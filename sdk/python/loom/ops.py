@@ -301,6 +301,7 @@ OpName = Literal[
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
@@ -865,6 +866,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
@@ -4192,6 +4194,19 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         3000,
+        False,
+        False,
+        replays=False,
+    ),
+    "knowledge.source.worker.renew": OpSpec(
+        "knowledge.source.worker.renew",
+        "KnowledgeSourceWorkerRenewInput",
+        "KnowledgeSourceWorkerRenewBody",
+        "KnowledgeSourceWorkerRenewOutput",
+        False,
+        "writer",
+        "experimental",
+        800,
         False,
         False,
         replays=False,
@@ -8072,6 +8087,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
     },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    "collection.settings_set": {
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "dry_run": "",
+    },
     "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
@@ -8079,9 +8099,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "dry_run": "",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
@@ -8171,6 +8194,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
         "contains_whole": "",
+        "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
@@ -8201,10 +8225,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
+        "exclude_tags": "",
         "include_turns": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "since": "",
+        "tags_every": "",
         "until": "",
     },
     "session.brief_list": {
@@ -21272,6 +21298,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -21317,6 +21344,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -21368,6 +21396,15 @@ class KnowledgeSearchOutput(TypedDict, total=False):
 
 
 class SearchHit(TypedDict, total=False):
+    ref: NotRequired[str]
+    created_at: NotRequired[Optional[str]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    evidence: NotRequired[Literal["discovery", "complete", "partial"]]
+    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    text_range: NotRequired[Optional["TextRange"]]
+    rerank_score: NotRequired[Optional[float]]
+    ranked_by: NotRequired[Optional[str]]
+    next: NotRequired[Optional["NextCall"]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     source_uri: Required[str]
     chunk_idx: Required[int]
@@ -21422,10 +21459,20 @@ class SearchHit(TypedDict, total=False):
     hidden: NotRequired[str]
 
 
+class TextRange(TypedDict, total=False):
+    "Where a hit's text sits in the text a default read serves of its document."
+
+    char_start: Required[int]
+    char_end: Required[int]
+    line_start: NotRequired[Optional[int]]
+    line_end: NotRequired[Optional[int]]
+
+
 class SyncedFrom(TypedDict, total=False):
-    "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
+    "Where a hit's copy came from: the source that wrote it, read once per page."
 
     name: NotRequired[str]
+    kind: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
@@ -22696,6 +22743,7 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     org: Required[str]
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -22704,6 +22752,7 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     org: NotRequired[str]
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -22713,6 +22762,8 @@ class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
     turn_ends_in_s: NotRequired[int]
     source: NotRequired[Optional["KnowledgeSourceWorkerTurn"]]
     attention: NotRequired[list["KnowledgeSourceWorkerAttention"]]
+    server_features: NotRequired[list[str]]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
 class KnowledgeSourceWorkerTurn(TypedDict, total=False):
@@ -22747,6 +22798,15 @@ class KnowledgeSourceWorkerAttention(TypedDict, total=False):
     reason: NotRequired[str]
 
 
+class KnowledgeSourceWorkerBudget(TypedDict, total=False):
+    "The share of the source's upstream budget the turn may spend: the worker sends at"
+
+    rps: Required[float]
+    ends_in_s: Required[float]
+    paused_for_s: NotRequired[float]
+    declared: NotRequired[bool]
+
+
 class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     "Record a claimed turn's progress, and with `done` its outcome, which ends the"
 
@@ -22766,6 +22826,8 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -22788,6 +22850,13 @@ class KnowledgeSourceWorkerObservation(TypedDict, total=False):
     kind: Required[Literal["gone", "absent", "denied"]]
 
 
+class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
+    "One upstream answer that limited the turn's calls: its status and its rate-limit"
+
+    status: Required[int]
+    headers: NotRequired[dict[str, str]]
+
+
 class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     "Record a claimed turn's progress, and with `done` its outcome, which ends the"
 
@@ -22807,6 +22876,8 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
@@ -22815,6 +22886,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -22834,6 +22906,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
@@ -22853,11 +22927,41 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     status: Required[str]
     source_uri: NotRequired[str]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerRenewInput(TypedDict, total=False):
+    "Renew a claimed turn's share of its source's upstream budget, and report the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    budget_want_rps: Required[float]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
+
+
+class KnowledgeSourceWorkerRenewBody(TypedDict, total=False):
+    "Renew a claimed turn's share of its source's upstream budget, and report the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    budget_want_rps: Required[float]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
+
+
+class KnowledgeSourceWorkerRenewOutput(TypedDict, total=False):
+    source_id: Required[str]
+    budget: Required["KnowledgeSourceWorkerBudget"]
 
 
 class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
@@ -22870,6 +22974,7 @@ class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
     after: NotRequired[str]
     limit: NotRequired[int]
     document_ids: NotRequired[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
@@ -22882,11 +22987,13 @@ class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
     after: NotRequired[str]
     limit: NotRequired[int]
     document_ids: NotRequired[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
     items: NotRequired[list["KnowledgeSourceWorkerStoredItem"]]
     next: NotRequired[str]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
 class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
@@ -33256,6 +33363,7 @@ class PolicyCheckBody(TypedDict, total=False):
 
 
 class PolicyCheckOutput(TypedDict, total=False):
+    judged: NotRequired[bool]
     decision: Required[Literal["allow", "deny"]]
     would_enforce: Required[bool]
     mode: Required[str]
@@ -33339,6 +33447,7 @@ class PolicyRuleOut(TypedDict, total=False):
     policy_id: Required[str]
     effect: Required[str]
     actions: Required[list[str]]
+    unjudged_actions: NotRequired[list[str]]
     condition: Required[dict[str, Any]]
     description: Required[str]
     enabled: Required[bool]
@@ -35214,6 +35323,8 @@ class SearchQueryInput(TypedDict, total=False):
     phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
@@ -35248,6 +35359,8 @@ class SearchQueryBody(TypedDict, total=False):
     phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]

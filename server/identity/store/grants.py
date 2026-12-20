@@ -36,13 +36,16 @@ async def insert_row(
     row: dict[str, Any],
     *,
     announce: bool = True,
+    keep_date: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one grant row. Used by both create and revoke (revoke is a new row
     with `revoked_at` populated + bumped version). `announce=False` leaves the
     watermark to a caller that writes many rows and moves it once; under Postgres
-    every write moves it in its own transaction."""
-    await _governed([row], announce=announce, ch=ch)
+    every write moves it in its own transaction. `keep_date` marks an erasure's
+    rewrite: the Postgres head versions it one above the row it replaces, never by
+    the clock (`pg_grants.put`); ClickHouse stores the row's own version."""
+    await _governed([row], announce=announce, keep_date=keep_date, ch=ch)
 
 
 async def insert_rows(
@@ -57,16 +60,22 @@ async def insert_rows(
         await _governed(rows, announce=True, ch=ch)
 
 
-async def _governed(rows: list[dict[str, Any]], *, announce: bool, ch: _CHClient | None) -> None:
+async def _governed(
+    rows: list[dict[str, Any]],
+    *,
+    announce: bool,
+    ch: _CHClient | None,
+    keep_date: bool = False,
+) -> None:
     """The rows through the governance journal (`governed_write`): a revocation's record
     before it, a grant's after it. Under Postgres a row the head cannot store is refused
-    before the journal reads or records anything."""
+    before the journal reads or records anything. `keep_date` as `insert_row` reads it."""
     if pg.enabled():
         pg_grants.refuse(rows)
 
     async def write() -> None:
         if pg.enabled():
-            await pg_grants.write(rows)
+            await pg_grants.write(rows, keep_date=keep_date)
             return
         try:
             await (ch or _default_client()).insert(

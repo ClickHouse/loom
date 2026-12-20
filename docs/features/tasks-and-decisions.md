@@ -1858,7 +1858,7 @@ await agent.policy.set(
 verdict = await agent.policy.check(
     operation="memory.delete", agent="cleanup-bot", args={"memory_key": "notes/old"}
 )
-# verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
+# verdict: {judged, decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
@@ -1925,8 +1925,18 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
-namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
-for one of them refuses no call.
+namespace that holds the decision.
+
+`policy.check` says when no call to an operation is judged. For `policy.*` and `ops.*`, an op whose namespace the role
+gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
+`judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
+it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
+parsed first, so one that does not parse is refused whatever the operation.
+
+The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
+their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives
+`["org.*"]`, and a name no op has gives itself. The rule is stored and enforced with them.
 
 ### Modes
 

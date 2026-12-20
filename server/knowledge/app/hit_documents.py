@@ -1,5 +1,6 @@
-"""What a search hit carries of its document: the title, the link at its source and the
-source's date, and for an imported copy where the copy came from (`synced_from`).
+"""What a search hit carries of its document: the title, the link at its source, the
+source's date, when the item was created and who wrote it, and for an imported copy where
+the copy came from (`synced_from`).
 
 One read of `loom.documents` for the page, at the addresses of the hits the search's
 read gate already admitted, in the caller's org: a hit's own namespace and address, or
@@ -16,6 +17,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
+from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import copy_freshness, synced_from
 from server.knowledge.app.synced_from import Hit
@@ -51,12 +53,15 @@ async def page_rows(org: str, keys: Sequence[tuple[str, str]]) -> list[PageDocum
 
 
 async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDocument]:
-    """Set `title`, `source_link` and `source_modified_at` on each of `hits` from its
-    live document, then `synced_from` from the same rows, and whether it is a meeting or
-    a chat (`_discussion_kind`, '' for a hit with no row) and the recording source that
-    gates its recording link (`_link_source`). The stored link and date are
-    served through `source_fields.served`: a link that is not https, or a text that is
-    no time, is None. A hit of a copy whose source passed the withhold bound is removed
+    """Set `title`, `source_link`, `source_modified_at` and `created_at` on each of `hits`
+    from its live document, the item's author as its `locator`'s (which
+    `discussion_hits.attach_discussion` replaces with the authors of the passages a hit
+    cites), then `synced_from` from the same rows, and whether it is a meeting or a chat
+    (`_discussion_kind`, '' for a hit with no row) and the recording source that gates
+    its recording link (`_link_source`). The stored link and date are served through
+    `source_fields.served`: a link that is not https, or a text that is no time, is None;
+    a creation time before 1971 is None too (`clean_iso`). Each row's metadata is parsed
+    once for the page. A hit of a copy whose source passed the withhold bound is removed
     from `hits` and its document is not read. Answers the rows read, by stored address
     (`stored_at`)."""
     if not hits:
@@ -67,20 +72,32 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
     hits[:] = [h for h in hits if not held.hides(*stored_at(h))]
     rows = await documents.page_documents(org, [stored_at(h) for h in hits])
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
+    metas = {key: json_object(row["metadata"]) for key, row in found.items()}
     for hit in hits:
-        row = found.get(stored_at(hit))
+        key = stored_at(hit)
+        row = found.get(key)
         if row is None:
             hit._discussion_kind = ""
             continue
-        meta = json_object(row["metadata"])
+        meta = metas[key]
         hit._discussion_kind = discussion_kind(meta)
         hit._link_source = link_source_of(row["namespace"], meta)
         hit.title = row["title"]
         hit.source_link, hit.source_modified_at = source_fields.served(
             row["source_link"], row["source_modified_at"]
         )
-    await synced_from.fill(org, hits, found)
+        hit.created_at = clean_iso(meta.get(source_fields.CREATED_KEY))
+        _with_author(hit, meta.get(source_fields.AUTHOR_KEY))
+    await synced_from.fill(org, hits, found, metas)
     return found
+
+
+def _with_author(hit: _SearchHit, author: object) -> None:
+    """`hit`'s `locator` naming the item's author its document stores; unchanged when it
+    stores none, or a value that is no name (`source_fields.stored_author`)."""
+    if isinstance(author, str) and (who := source_fields.stored_author(author)):
+        one = AuthorRef(name=who).model_dump()
+        hit.locator = {**(hit.locator or {}), "authors": [one], "authors_total": 1}
 
 
 async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], str]:

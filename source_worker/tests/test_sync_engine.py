@@ -328,6 +328,8 @@ class _Upstream:
     checkpoint is the index the next page starts at, and a listing that ended starts
     over. Only a call that starts the listing reads it whole."""
 
+    budgeted = True
+
     def __init__(self, documents: dict[str, str], *, page_size: int = 2) -> None:
         self.documents = dict(documents)
         self.page_size = page_size

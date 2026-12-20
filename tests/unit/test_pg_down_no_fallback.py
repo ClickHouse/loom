@@ -278,6 +278,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.update",
             "knowledge.source.worker.claim",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",

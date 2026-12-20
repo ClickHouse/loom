@@ -230,6 +230,32 @@ async def test_a_removal_is_previewed_and_confirmed_too(store: Store, maps: Maps
     assert store.listed() == ()
 
 
+async def test_a_preview_counts_only_the_people_the_list_gains_or_loses(
+    store: Store, maps: Maps
+) -> None:
+    """A removal names who comes off the list: an email not on it counts for nothing, so
+    the dashboard can say no one matches before anything is confirmed. An addition of a
+    person already listed counts for nothing too, and so does a call that removes and adds
+    back the same listed person."""
+    store.row[COLUMN] = encode([entry_of("o", ANA, actor=ADMIN, at=AT)])
+    both = {
+        "attribution_opt_out_add": ["ana@example.com"],
+        "attribution_opt_out_remove": ["ana@example.com"],
+    }
+
+    for change, counts in (
+        ({"attribution_opt_out_remove": ["ben@example.com"]}, (0, 0)),
+        ({"attribution_opt_out_add": ["ana@example.com"]}, (0, 0)),
+        ({"attribution_opt_out_add": ["ben@example.com"]}, (1, 0)),
+        ({"attribution_opt_out_remove": ["ana@example.com", "ben@example.com"]}, (0, 1)),
+        (both, (0, 0)),
+    ):
+        out = await h.handle_collection_settings_set(request(dry_run=True, **change))
+        assert out.attribution_preview is not None
+        assert (out.attribution_preview.added, out.attribution_preview.removed) == counts, change
+    assert store.writes == []
+
+
 async def test_a_namespace_that_changed_since_the_dry_run_is_refused(
     store: Store, maps: Maps
 ) -> None:

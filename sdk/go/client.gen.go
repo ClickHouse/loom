@@ -2750,6 +2750,9 @@ type KnowledgeSourceWorkerAssignPreviewOutput = wire.KnowledgeSourceWorkerAssign
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
 type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
 
+// KnowledgeSourceWorkerBudget is a model used by Loom operations.
+type KnowledgeSourceWorkerBudget = wire.KnowledgeSourceWorkerBudget
+
 // KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesInput = wire.KnowledgeSourceWorkerCapabilitiesInput
 
@@ -2813,11 +2816,20 @@ type KnowledgeSourceWorkerPutInput = wire.KnowledgeSourceWorkerPutInput
 // KnowledgeSourceWorkerPutOutput is the response from knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutOutput = wire.KnowledgeSourceWorkerPutOutput
 
+// KnowledgeSourceWorkerRateLimitAnswer is a model used by Loom operations.
+type KnowledgeSourceWorkerRateLimitAnswer = wire.KnowledgeSourceWorkerRateLimitAnswer
+
 // KnowledgeSourceWorkerRegisterInput is the request to knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInput
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerRenewInput is the request to knowledge.source.worker.renew.
+type KnowledgeSourceWorkerRenewInput = wire.KnowledgeSourceWorkerRenewInput
+
+// KnowledgeSourceWorkerRenewOutput is the response from knowledge.source.worker.renew.
+type KnowledgeSourceWorkerRenewOutput = wire.KnowledgeSourceWorkerRenewOutput
 
 // KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
 type KnowledgeSourceWorkerResourcesInput = wire.KnowledgeSourceWorkerResourcesInput
@@ -5620,6 +5632,9 @@ type TestedHypothesis = wire.TestedHypothesis
 
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
+
+// TextRange is a model used by Loom operations.
+type TextRange = wire.TextRange
 
 // TierFilter is a model used by Loom operations.
 type TierFilter = wire.TierFilter
@@ -9771,6 +9786,17 @@ func (s KnowledgeService) SourceWorkerPut(ctx context.Context, in KnowledgeSourc
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerPutOutput](s.client, ctx, "knowledge.source.worker.put", in)
+}
+
+// SourceWorkerRenew calls knowledge.source.worker.renew.
+func (s KnowledgeService) SourceWorkerRenew(ctx context.Context, in KnowledgeSourceWorkerRenewInput) (*KnowledgeSourceWorkerRenewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerRenewOutput](s.client, ctx, "knowledge.source.worker.renew", in)
 }
 
 // SourceWorkerStored calls knowledge.source.worker.stored.
@@ -14212,6 +14238,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.commit":         {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.worker.put":            {idempotent: false, readOnly: false, replays: false},
+	"knowledge.source.worker.renew":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.stored":         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.source.worker_accounts":       {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.worker_approve":        {idempotent: false, readOnly: false, replays: true},
@@ -14606,11 +14633,12 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":          {{"order", ""}},
 	"code.repo.set_documents":    {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
 	"code.repo.set_pr_decisions": {{"read_back", "read_back"}},
+	"collection.settings_set":    {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
 	"cost.summary":               {{"measures", ""}},
 	"decision.precedents":        {{"namespaces", ""}},
 	"decision.record":            {{"depends_on", ""}, {"supersedes", ""}},
 	"erasure.list":               {{"person_email", ""}},
-	"namespace.register":         {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":         {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":        {{"include_review_counts", ""}},
 	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}},
 	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}},
@@ -14624,7 +14652,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":             {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":           {{"recheck_hidden", ""}},
 	"knowledge.outline":          {{"include_hidden", ""}},
-	"knowledge.search":           {{"contains_whole", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}},
+	"knowledge.search":           {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}},
 	"knowledge.synthesize":       {{"include_hidden", ""}, {"include_turns", ""}},
 	"knowledge.update_metadata":  {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
@@ -14635,7 +14663,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.set_from_messages":   {{"source_class", ""}},
 	"namespace.worklist":         {{"upstream_key", ""}},
 	"run.active":                 {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":               {{"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"since", ""}, {"until", ""}},
+	"search.query":               {{"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
 	"session.brief_list":         {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
 	"skill.decide":               {{"dry_run", "dry_run"}},
 	"task.counts":                {{"question_namespaces", ""}},

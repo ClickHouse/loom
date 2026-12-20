@@ -94,7 +94,6 @@ BASELINE = {
     "server/identity/app/collections.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
-    "server/identity/app/namespace_classification.py": 1,
     "server/insights/app/admin_routes.py": 2,
     # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
     "server/insights/app/ops.py": 1,

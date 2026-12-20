@@ -28,12 +28,14 @@ are in [troubleshooting](../operations/troubleshooting.md).
 | Erasure              | `erasure.request` is a checkpointed saga. `erasure_recovery` resumes it, and a residue census over every table decides success.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 **Retryable answers.** `OVERLOADED`, `AUTH_UNAVAILABLE` and `RATE_LIMITED` carry
-`Retry-After` (and `retry_after_s`); retry after the hint. `SCHEMA_PENDING` clears when an
+`Retry-After` (`OVERLOADED` and an op's `RATE_LIMITED` also `retry_after_s`); retry after
+the hint. `SCHEMA_PENDING` clears when an
 operator applies the named migration. `EMBED_TIMEOUT`: a raw HTTP or MCP
 caller retries once; an SDK caller has already retried (idempotent ops), so it backs off.
 `BACKEND_TIMEOUT` is retryable only for an `idempotent` op, with an idempotency key for a
 write. `RETRY_BUDGET_EXHAUSTED` says a model provider is failing many calls at once: back
-off for its `Retry-After` before resending. The full list is in the [errors reference](../reference/errors.md).
+off for its `Retry-After` before resending. The full list is in the [errors reference](../reference/errors.md),
+and every code that carries `Retry-After` in the [header table](../reference/http-api.md#headers).
 
 **Why the retry share is per provider, not per org:** the share bounds what one process
 sends to a provider that is failing, and every org reaches that provider through the
@@ -45,11 +47,18 @@ answers for one customer is retried like any provider's, and while it repeats, a
 org's passing 503 can fail `RETRY_BUDGET_EXHAUSTED` sooner. An answer the gateway's table
 lists under `refused` or `wait` is not retried, so it spends none of the share.
 
-**Why the idempotency cache is best effort:** a cluster-consistent cache needs a lock per
-request. The ops that use it write the same content on a duplicate run into a
-`ReplacingMergeTree`, so a race costs a second handler run, not a second effect. Ops whose
-repeat would double an effect (`memory.set_from_messages`) are non-idempotent and bypass
-it.
+**Why the idempotency check fails closed and the store of its answer does not:** the check
+decides whether a write runs a second time. An op whose repeat would double an effect
+(`memory.set_from_messages`, which runs the model and writes new versions on every run)
+takes the key like every other op that is not read-only and not declared `replays=False`,
+and the key is what makes its resend safe. So the check reads the stored answer
+sequentially and holds the key's deployment-wide claim while the call runs: a duplicate in
+flight is refused, and a call whose stored answer cannot be read, or whose claim cannot be
+taken, runs nothing. The answer is stored after the handler, when the write has applied
+and a refusal would only invite another attempt. That store is best effort: a failed one
+is logged and counted (`store_failed`), and one resend runs the call again, except for the
+ops that record their key with what they write
+([idempotency](../reference/http-api.md#idempotency)).
 
 ### The write deadline
 
@@ -116,12 +125,12 @@ started with `background.detached_task` belongs to no request and carries none.
 Cross-table writes are not transactional. The fact and its vector land together; derived
 data catches up:
 
-| Derived data                              | Catches up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| BM25 statistics                           | Refreshable views every minute; search reads a live tail, so ranking stays exact (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Usage counters, reinforcement             | One `usage_fold` pass (every 300 s).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), or under the Postgres authority in `loom.graph_inflight` instead, and its end records the namespace's graph write before clearing it, on that store's clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. Past 32 projections of one namespace at once in the KeeperMap, the extra ones are not waited on; each counts as a graph write before its `memory.set` answers and again at its end. |
-| Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).                                                                                       |
+| Derived data                              | Catches up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| BM25 statistics                           | Refreshable views every minute; search reads a live tail, so ranking stays exact (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Usage counters, reinforcement             | One `usage_fold` pass (every 300 s).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), or under the Postgres authority in `loom.graph_inflight` instead, and its end records the namespace's graph write before clearing it, on that store's clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. In the KeeperMap, a projection whose begin claims none of its namespace's 32 slots (all held, or the free ones it tried taken first by other begins) is not waited on; it counts as a graph write before its `memory.set` answers and again at its end. |
+| Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).                                                                                                                                                           |
 
 A graph read serves a fact only while a live row links it at the value the row holds
 now ([what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves)),
@@ -220,8 +229,8 @@ a pass that runs twice converges.
 
 ## Fail-closed choices
 
-These refuse instead of degrading, because degrading would widen access or lie about a
-deletion:
+These refuse instead of degrading, because degrading would widen access, lie about a
+deletion or apply a write twice:
 
 - **Revocation.** Until a process has loaded the revoked-token set once, every token gets
   503 `AUTH_UNAVAILABLE`. After that, a ClickHouse outage keeps the last snapshot.
@@ -236,11 +245,18 @@ deletion:
   anywhere in scope fails the saga.
 - **Dev signing secret.** A deployment that requires auth refuses to start with the
   checked-in secret.
+- **Idempotency.** A call sent with an idempotency key whose stored answer cannot be read,
+  or that has none and cannot take its in-progress claim, gets 503 `BACKEND_UNAVAILABLE`
+  (`reason: "idempotency_unavailable"`) with `Retry-After: 1` and runs nothing, under
+  either authority: running it could apply its write a second time. A stored answer or a
+  conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the rate limiter, the idempotency cache read,
-the audit insert (except the two restores in [data-loss boundaries](#data-loss-boundaries)),
-boot calibration, the embedding caches and every telemetry write. See
+availability control: traffic classification, the rate limiter, the audit insert (except
+the two restores in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the
+embedding caches and every telemetry write. The store of an idempotency answer fails open
+too, since its call has already applied
+([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
 ## When a dependency is down
