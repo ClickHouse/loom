@@ -840,9 +840,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
 
     The memory rows kept for a session, branch or person off the request's line are left
     out unless `include_scoped` (`serve_line.drop_off_line_search_hits`). `since` and
-    `until` reach the memory leg, its repository decisions and the knowledge leg; the
-    profile, conversation and tracker legs take no date. A leading home fact withholds
-    none of the turns a search for exact text found."""
+    `until` reach the memory leg, its repository decisions, the knowledge leg and its
+    repository documents; the profile, conversation and tracker legs take no date. A
+    leading home fact withholds none of the turns a search for exact text found."""
     # The source access of a read of mirrored items, None for any other read.
     mirrored = plan.knowledge[1] if plan.knowledge and plan.knowledge[1].marked else None
     reviewed_only = plan.input.reviewed_only

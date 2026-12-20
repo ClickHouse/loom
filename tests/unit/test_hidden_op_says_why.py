@@ -440,8 +440,8 @@ def test_an_update_with_the_attestation_is_refused_on_mcp_and_the_rest_reach_it(
     )
     if refused:
         assert body["fields"] == ["members_notified"]
-        # The person runs the same add or update from the CLI with the attestation flag.
-        assert "`loom knowledge source add` (or `update`)" in body["instead"]
+        # The person runs the same update from the CLI with the attestation flag.
+        assert "`loom knowledge source update --namespace" in body["instead"]
         assert "`--members-notified`" in body["instead"]
 
 
