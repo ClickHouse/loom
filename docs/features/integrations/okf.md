@@ -162,8 +162,13 @@ implies and the `okf:` tags, and its value also counts as unchanged when the fil
 is the one the export wrote, though it could not carry the value exactly (outer
 whitespace, the value's own `# <title>` line). Such a row that Loom changed after the
 export (its `updated_at` later than the file's `loom.updated_at`) is not written, so the
-import does not undo that change: it names the file and exits 1, and an export taken
-after the change picks it up. A row deleted after the export is written again. So an
+import does not undo that change: it names the file and exits 1. Keep any edit of that
+file, export again (the export rewrites it) and re-apply the edit. A retirement, a
+conflict flag or a verification leaves `updated_at` as it was, so it does not count, and
+a row deleted after the export is written again. A row an import wrote (an `okf:` trace)
+is the bundle's copy: the next import puts the file back over an edit made to it in Loom
+that keeps the trace (the dashboard's edit, `memory.apply`), while a `memory.set` gives
+it the writer's trace, after which it counts as changed here. So an
 unedited round trip writes nothing, and an edited concept rewrites its row, as
 `imported` with the importer as actor, with the value as the file reads (without the
 outer whitespace, the leading `# <title>` line or a `# Related` section the value held;
@@ -204,8 +209,8 @@ vector and is not searchable
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
 deletes the rows of that agent with an `okf:` trace, written by its token, that the bundle
-lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder of
-an export of every namespace) and one whose concept files do not hash
+lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder
+imported through the folder that holds it) and one whose concept files do not hash
 to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes. A
 bundle whose root index does not carry `loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in

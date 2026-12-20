@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ def _op(url: str, token: str, org: str, op: str, body: dict[str, Any]) -> dict[s
     return dict(r.json())
 
 
-def _loom(url: str, token: str, *argv: str) -> str:
+def _loom(url: str, token: str, *argv: str, rc: int = 0) -> str:
     env = {**os.environ, "LOOM_ENV_FILE": ""}
     p = subprocess.run(
         [sys.executable, "-m", "server.cli", *argv, "--server-url", url, "--token", token],
@@ -39,8 +40,8 @@ def _loom(url: str, token: str, *argv: str) -> str:
         text=True,
         timeout=120,
     )
-    assert p.returncode == 0, p.stdout + p.stderr
-    return p.stdout
+    assert p.returncode == rc, p.stdout + p.stderr
+    return p.stdout + p.stderr
 
 
 def _versions(url: str, token: str, ns: str, key: str) -> int:
@@ -266,3 +267,49 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert all(before.values())
     assert "0 written" in _loom(url, writer, "import", str(repo), "--org", dst_org)
     assert {row: versions(*row) for row in rows} == before
+
+
+def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """`loom export` of a namespace, then `loom import` of it back into that namespace with
+    no --agent: an unedited round trip writes no version, an edited file rewrites its row
+    under its writer, and a row revised after the export is left alone (exit 1)."""
+    url = control_plane_url
+    org, ns = unique_org("okfhome"), f"okf-home-{uuid.uuid4().hex[:6]}"
+    token = mint_test_token(org=org, namespaces=[ns], subject="homer")
+    identity = {"namespace": ns, "agent": "claude", "user_id": "alice"}
+    keys = ("kept", "edited", "revised")
+    for key in keys:
+        body = {**identity, "memory_key": key, "value": f"{key} holds", "memory_type": "semantic"}
+        _op(url, token, org, "memory.set", body)
+
+    def row(key: str) -> dict[str, Any]:
+        return _op(url, token, org, "memory.get", {**identity, "memory_key": key})
+
+    def versions(key: str) -> int:
+        return len(_op(url, token, org, "memory.history", {**identity, "memory_key": key})["rows"])
+
+    repo = tmp_path / "repo"
+    _loom(url, token, "export", "--org", org, "--namespace", ns, "--out", str(repo))
+    before = {key: versions(key) for key in keys}
+    assert all(before.values())
+    assert "0 written" in _loom(url, token, "import", str(repo), "--org", org, "--namespace", ns)
+    assert {key: versions(key) for key in keys} == before
+
+    time.sleep(1.1)  # updated_at holds whole seconds: the revision lands in a later one
+    _op(
+        url,
+        token,
+        org,
+        "memory.set",
+        {**identity, "memory_key": "revised", "value": "revised again"},
+    )
+    edited = repo / "semantic" / "edited.md"
+    edited.write_text(edited.read_text().replace("edited holds", "edited holds twice"))
+    out = _loom(url, token, "import", str(repo), "--org", org, "--namespace", ns, rc=1)
+    assert "semantic/revised.md: changed in Loom since the export" in out
+    assert row("revised")["value"] == "revised again"
+    got = row("edited")
+    assert (got["value"], got["agent"], got["user_id"]) == ("edited holds twice", "claude", "alice")
+    assert versions("kept") == before["kept"]

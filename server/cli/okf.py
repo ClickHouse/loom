@@ -1245,13 +1245,21 @@ def _exported_sha256(c: okf.Concept) -> str:
     return recorded
 
 
+def _home(row: dict[str, Any]) -> bool:
+    """A row no import wrote (its trace is not `okf:`): the concept coming home. A trace the
+    read did not return says nothing, so only a read one marks it."""
+    return "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+
+
 def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
-    """A row no import wrote (the concept coming home) that Loom changed after the file
-    was exported: writing the file would undo that change."""
-    home = "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+    """A row coming home that Loom changed after the file was exported: writing the file
+    would undo that change."""
     exported, live = _when(c.loom.get("updated_at")), _when(row.get("updated_at"))
     return (
-        home and isinstance(exported, datetime) and isinstance(live, datetime) and live > exported
+        _home(row)
+        and isinstance(exported, datetime)
+        and isinstance(live, datetime)
+        and live > exported
     )
 
 
@@ -1265,8 +1273,7 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         # memory.list does not return source_resource_id, and naming it in bulk_get's
         # `fields` is a 422 from a server that predates the field.
         return False
-    # A trace the read did not return says nothing: only a read one marks a row no import wrote.
-    home = "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+    home = _home(row)
     tags = [t for t in payload["tags"] if not (home and t.startswith(_TRACE_PREFIX))]
     row_tags = [t for t in row.get("tags") or [] if not (home and t.startswith(_TRACE_PREFIX))]
     return (
@@ -1327,7 +1334,11 @@ async def _import_concepts(
             continue
         if row is not None and _moved_on(row, c):
             n["moved_on"] += 1
-            print(f"  ✗ {c.path}: changed in Loom since the export, not written", file=sys.stderr)
+            print(
+                f"  ✗ {c.path}: changed in Loom since the export, not written: export "
+                "again and re-apply any edit of this file",
+                file=sys.stderr,
+            )
             continue
         if args.dry_run:
             note = (
@@ -1579,7 +1590,9 @@ def _print_import_summary(
     would = " would be" if args.dry_run else ""
     if args.dry_run:
         head = (
-            f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged), "
+            f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged"
+            + (f", {n['moved_on']} changed in Loom since the export" if n["moved_on"] else "")
+            + "), "
             f"{chunks} raw chunks and {digests} session digests would be "
             f"written to {destination}"
         )
@@ -1599,7 +1612,7 @@ def _print_import_summary(
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
         if n["moved_on"]:
-            head += f", {n['moved_on']} changed in Loom since the export (export again)"
+            head += f", {n['moved_on']} changed in Loom since the export"
         head += (
             f" ({n['conflict']} flagged conflicted, {n['pending']} awaiting a conflict verdict, "
             f"{n['verified']} re-attested as caller"
@@ -1957,7 +1970,7 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         action="store_true",
         help="Delete the rows an earlier import wrote (this --agent and token, an okf: "
         "source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but "
-        "not a namespace's folder of an export of every namespace) or one that does not "
+        "not a namespace's folder imported through the folder that holds it) or one that does not "
         "match its loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. With --dry-run, lists the rows it would "
         "delete.",
