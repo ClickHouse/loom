@@ -20,7 +20,12 @@ Search every plane of the caller's Loom content in one call.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `query` | `str` | required | The question, searched in every plane at once. |
-| `phrase` | `str \| None` | `None` | An exact phrase every conversation hit must hold, such as an error string; the conversation section then lists the turns holding it, newest first, and a leading home fact withholds none of them. |
+| `contains` | `str \| None` | `None` | Keep only hits whose text holds this exact string, in any case (1-200 characters): an error code, an id, a quoted line. |
+| `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
+| `match` | `Literal['any', 'all']` | `'any'` | all: keep only knowledge chunks whose text or context holds every word of the query; the other sections are skipped. |
+| `uri_prefix` | `list[str]` | *(computed)* | Keep only documents whose address starts with one of these prefixes (at most 8); the other sections are skipped. |
+| `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
+| `min_similarity` | `float \| None` | `None` | Knowledge hits under this similarity are left out and counted in `coverage.trimmed.below_floor`; 0 turns the floor off. |
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs, any one of these (every one under `tags_every`); profile, conversations and tracker search ignore it. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one, in the memory and knowledge legs; default off. |
@@ -51,7 +56,7 @@ Search every plane of the caller's Loom content in one call.
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits; absent unless the optional live leg answered. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
-| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor dropped and counted in `below_floor_dropped` (absent when none was). |
+| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor (`min_similarity`) dropped and counted in `below_floor_dropped` (absent when none was), a literal match never among them. |
 | `profile` | `dict[str, Any]` | Profile sections whose label or text matches the query words, then by meaning. |
 | `conversations` | `dict[str, Any]` | The `conversation.search` hits under `results`. |
 

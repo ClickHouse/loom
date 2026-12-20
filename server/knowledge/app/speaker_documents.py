@@ -741,14 +741,15 @@ async def purge_older_versions(
     cause: RewriteCause = "erasure",
 ) -> PurgeResult:
     """Every version below each address's head (`below`), clean later ones included, and
-    a `knowledge.document.purged` row naming `cause` for each address done."""
+    a `knowledge.document.purged` row naming `cause` and `older_versions` for each address
+    done: the head stays."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
         org, ns, sorted(below), below_revision=dict(below), vectors="now"
     )
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u, cause) for u in res.done],
+        [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
         event_type=removal_audit.PURGED,
         pass_id=erasure_id,
         actor=actor,
@@ -764,7 +765,7 @@ async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[s
 
 
 def _removed_row(
-    org: str, ns: str, uri: str, cause: RewriteCause = "erasure"
+    org: str, ns: str, uri: str, cause: RewriteCause = "erasure", *, older_versions: bool = False
 ) -> removal_audit.RemovedRow:
     return removal_audit.RemovedRow(
         org=org,
@@ -775,6 +776,7 @@ def _removed_row(
         cause=cause,
         source_name="",
         mechanism=cause,
+        older_versions=older_versions,
     )
 
 

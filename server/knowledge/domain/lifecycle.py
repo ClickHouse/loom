@@ -105,9 +105,16 @@ def factor_for(namespace_row: Mapping[str, Any] | None) -> tuple[float, bool]:
 
 
 def _named(option: LifecycleOption, factor: float, own: bool) -> Applied:
-    """The `applied` entry of a down-rank by `factor`, naming where it came from."""
-    setting = NAMESPACE_FACTOR if own else "search_archived_down_rank_factor"
-    return Applied(field="lifecycle", requested=option, served=factor, setting=setting)
+    """The `applied` entry of a down-rank by `factor`, naming where it came from: the
+    namespace's own factor, else the deployment's setting."""
+    if own:
+        return Applied(field="lifecycle", requested=option, served=factor, setting=NAMESPACE_FACTOR)
+    return Applied(
+        field="lifecycle",
+        requested=option,
+        served=factor,
+        setting="search_archived_down_rank_factor",
+    )
 
 
 def in_force(archived_on: date | None, today: date) -> bool:

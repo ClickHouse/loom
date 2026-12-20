@@ -590,13 +590,15 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     support and accumulated tool steps. Release the slot after these checks. A verified
     citation carries the display fields of the item it matched, completed from its
     document's live row (`citation_rows.fill`). A citation whose source this answer did
-    not read is marked with the reason, and leaves the answer unsupported unless another
-    citation verified; a name the build neither serves nor documents is listed and makes
-    it unsupported. Neither withholds its text."""
+    not read, or whose provider span quotes text its result does not hold, is marked with
+    the reason, and leaves the answer unsupported unless another citation verified; a name
+    the build neither serves nor documents is listed and makes it unsupported. Neither
+    withholds its text."""
     try:
         text = "".join(answer.text)
         receipts = answer.state.receipts if answer.state else []
-        answer.citations = evidence.verify(text, receipts)
+        spans = answer.state.spans if answer.state else []
+        answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
         await citation_rows.fill(ticket.org, ticket.namespace, answer.citations)
         answer.unknown_names = await citations.unknown_names(text)
         answer.support = evidence.support(
