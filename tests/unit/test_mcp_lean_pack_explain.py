@@ -81,6 +81,14 @@ def test_a_truncated_or_abstaining_pack_says_so() -> None:
     assert out["truncated"] is True and out["abstain"] is True
 
 
+def test_a_pack_whose_every_hit_is_a_decision_says_its_search_abstained() -> None:
+    """With every hit a decision the pack has no memories section, and the decisions
+    entry carries the search's verdict."""
+    decisions = {"source_count": 1, "abstain": True, "retrieval_risk": "abstain"}
+    out = lean_pack({**PACK, "section_meta": {"decisions": decisions}})
+    assert (out["abstain"], out["retrieval_risk"]) == (True, "abstain")
+
+
 def test_the_mentor_hint_is_not_repeated_when_the_pack_renders_it() -> None:
     hint = ("facts_graph_unused", _MENTOR)
     out = mcp_op_result("context.pack", copy.deepcopy(PACK), {}, hint)

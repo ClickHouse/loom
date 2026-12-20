@@ -348,9 +348,11 @@ export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
   const { memories, decisions } = res.section_meta || {};
-  const memory = memories?.citations?.length || decisions?.abstain === undefined ? memories : decisions;
+  // Every row the search printed is a decision: the decisions entry holds its verdict.
+  const decisionsJudge = !memories?.citations?.length && decisions?.abstain !== undefined;
+  const verdict = decisionsJudge ? decisions : memories;
   const memoryTrusted =
-    !memory?.citations?.length || (!memory.abstain && Number(memory.retrieval_confidence ?? 0) >= minConfidence);
+    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
   const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;

@@ -169,7 +169,8 @@ def test_a_decisions_section_carries_its_search_verdict(
     )
     assert "memories" not in out.section_meta
     meta = out.section_meta["decisions"]
-    assert (meta["abstain"], meta["retrieval_confidence"]) == (abstain, confidence)
+    verdict = (meta["abstain"], meta["retrieval_confidence"], meta["retrieval_risk"])
+    assert verdict == (abstain, confidence, "low")
 
 
 def test_a_decision_line_names_its_writer_also_when_the_reader_wrote_it(

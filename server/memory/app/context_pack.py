@@ -1474,6 +1474,7 @@ async def _pack_decisions_from_hits(
         extra_meta={
             "abstain": search.abstain,
             "retrieval_confidence": search.retrieval_confidence,
+            "retrieval_risk": search.retrieval_risk,
         },
     )
     for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
