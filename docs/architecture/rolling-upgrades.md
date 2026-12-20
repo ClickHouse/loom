@@ -11768,7 +11768,21 @@ in ClickHouse as before.
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
      gate checks the filters and `phrase` across both builds (`literal_filters_across`).
 
-561. **An erasure's audit rows around its ledger rows** (migration
+561. **Knowledge reports have a Postgres table under the Postgres authority**
+     (`loom.knowledge_reports`, Postgres migration `131_knowledge_reports.sql`): N holds the
+     table and its erasure step `pg_reports.delete`, which deletes a namespace's reports and
+     a user's filed reports, and clears the user's name and words from the reports they
+     maintained, a page per transaction under the org's report lock. No report write of N
+     commits a row there: under the Postgres authority a report write inserts into
+     ClickHouse as N-1 does, and the step finds nothing. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
+     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
+     ignores the Postgres table. `tests/unit/test_pg_reports.py`,
+     `tests/unit/test_pg_reports_erasure.py` and
+     `tests/integration/test_pg_reports_erasure.py` check the paths; the mixed-version gate
+     does not check this rule.
+
+562. **An erasure's audit rows around its ledger rows** (migration
      `306_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
@@ -11842,7 +11856,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-562. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+563. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

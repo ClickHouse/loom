@@ -204,9 +204,10 @@ let chosen: Value = client
     .await?;
 ```
 
-`request` returns the status, headers and bytes of a response below 400.
-`request_json` decodes the body as the requested type. A status of 400 or
-higher is `Error::Api`. The SDK resends on a 429 after the server's hint and
+`request` returns the status, headers and bytes of a response below 400, and a
+status of 400 or higher is `Error::Api`. `request_json` decodes the body of a
+2xx response as the requested type, and every other status is `Error::Api`.
+The SDK resends on a 429 after the server's hint and
 within the client's pacing budget. A refused HTTP/2 stream returns
 `Error::Transport` without a retry. See the
 [route contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#routes-outside-the-op-registry).
@@ -237,11 +238,13 @@ available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.
 
-Calls do not follow redirects. The `Error::Api` for a response with status 301,
-302, 303, 307 or 308 keeps the status and holds one fixed message that names
-`base_url`, the code `HTTP_ERROR` and `retryable` false. No code, category,
-retry hint or detail is read from that response's body, and no part of the body
-or of the `Location` header is in the error.
+Calls do not follow redirects. An operation call, `request_json`, a file upload
+and a file download answer a response with status 301, 302, 303, 307 or 308
+with an `Error::Api` that keeps the status and holds one fixed message that
+names `base_url`, the code `HTTP_ERROR` and `retryable` false. No code,
+category, retry hint or detail is read from that response's body, and no part
+of the body or of the `Location` header is in the error. `request` returns the
+redirect as a response.
 
 `Error::NotApplied { op, fields, stored }` reports a 2xx answer that shows the
 server did not apply a request field the operation checks: a server a release
