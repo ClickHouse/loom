@@ -5,6 +5,7 @@ deletes only the rows an earlier import wrote, from a bundle that is a complete 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import json
 from datetime import UTC, datetime
@@ -219,9 +220,10 @@ class _Deployment:
     """A fake Loom per namespace, and the namespace listings a caller of every namespace
     reads: the org's for an org admin, else its own."""
 
-    def __init__(self, *, admin: bool = True) -> None:
+    def __init__(self, *, admin: bool = True, listing_fails: bool = False) -> None:
         self.by_namespace: dict[str, _FakeLoom] = {}
         self.admin = admin
+        self.listing_fails = listing_fails
 
     def __getitem__(self, namespace: str) -> _FakeLoom:
         return self.by_namespace.setdefault(namespace, _FakeLoom())
@@ -229,8 +231,11 @@ class _Deployment:
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
         if op == "namespace.list":
+            if self.listing_fails:
+                raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
             if not self.admin:
-                raise cli_okf._OpRefused("namespace.list → HTTP 403 FORBIDDEN", b"{}")
+                refusal = b'{"detail": {"code": "AUTH_INSUFFICIENT"}}'
+                raise cli_okf._OpRefused("namespace.list → HTTP 403 AUTH_INSUFFICIENT", refusal)
             return {"rows": [*rows, {"namespace": "code-x", "kind": "code"}], "next_cursor": None}
         if op == "namespace.list_mine":
             return {"rows": [*rows, {"namespace": "asked", "kind": "memory", "status": "pending"}]}
@@ -905,6 +910,56 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     lint = parser.parse_args(["lint", str(repo)])
     assert int(lint.func(lint)) == 0
     assert capsys.readouterr().out.count("root=") == 2
+    lint = parser.parse_args(["lint", str(repo), "--json"])
+    assert int(lint.func(lint)) == 0
+    assert sorted(json.loads(capsys.readouterr().out)) == ["home", "work"]
+
+
+def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = _Deployment(listing_fails=True)
+    broken["work"].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: broken)
+    with pytest.raises(cli_okf._OpRefused):
+        _export(tmp_path / "repo", namespace=None)
+    assert not (tmp_path / "repo").exists()
+
+
+def test_a_bundle_coming_home_writes_only_what_was_edited(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    for key in ("a", "b"):
+        # rows written in this Loom, not by an import
+        body = {
+            "agent": "claude",
+            "user_id": "alice",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "confidence": 1.0,
+            "source_trace": "mcp:loom_memory_set",
+            "value": f"{key} holds",
+            "tags": ["lesson"],
+        }
+        asyncio.run(loom.post("memory.set", body))
+    repo = tmp_path / "repo"
+    _export(repo)
+    loom.calls.clear()
+    assert _run(repo, agent=None) == 0
+    assert loom.writes() == []
+    assert loom.rows[("claude", "-", "a")]["source_class"] == "asserted"
+    edited = repo / "semantic" / "a.md"
+    edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
+    assert _run(repo, agent=None) == 0
+    assert loom.writes() == ["memory.set"]
+    row = loom.rows[("claude", "-", "a")]
+    assert (row["value"], row["user_id"], row["source_class"]) == (
+        "a holds twice",
+        "alice",
+        "imported",
+    )
 
 
 def test_identity_flags_without_an_agent_are_refused(tmp_path: Path, loom: _FakeLoom) -> None:

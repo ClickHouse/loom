@@ -24,7 +24,7 @@ as `relates_to` frontmatter; import re-creates them with `memory.link`
 `loom:` block carries `source_class`, `sensitivity`, `superseded_by` and
 `valid_to`; `sensitivity: high` rows stay home unless `--include-high`.
 
-Import is `memory.set` per concept (identity from the token or flags), subject
+Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
 to conflict detection. A concept whose live row already holds everything the
 set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
@@ -832,7 +832,11 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
                 cursor = page.get("next_cursor")
                 if not cursor:
                     return sorted(names)
-        except _OpRefused:
+        except _OpRefused as e:
+            from server.transport.gates import ROLE_REFUSAL_CODE  # the server's, only here
+
+            if e.code != ROLE_REFUSAL_CODE:
+                raise  # any other refusal would narrow an org admin's export without a word
             mine = await client.post("namespace.list_mine", {"org": org})
             rows = [r for r in mine.get("rows") or [] if r.get("status", "active") == "active"]
             return sorted({r["namespace"] for r in rows if _memory_kind(r)})
@@ -849,9 +853,15 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     if args.namespace:
         return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
+    if args.title:
+        print("--title needs --namespace: each namespace's index is titled with its name")
+        return 2
     # Every memory namespace, each into a folder of its name, which `loom import` reads back.
+    names = asyncio.run(_memory_namespaces(args, token, org))
+    if not names:
+        print("no memory namespace this token reads: nothing exported")
     rc = 0
-    for namespace in asyncio.run(_memory_namespaces(args, token, org)):
+    for namespace in names:
         print(f"{namespace}:")
         try:
             done = asyncio.run(_export_namespace(args, token, org, namespace, out_dir / namespace))
@@ -1082,8 +1092,12 @@ async def _live_rows(
             expires = _when(r.get("expires_at"))
             if isinstance(expires, datetime) and expires <= now:
                 continue  # memory.get and search already hide it, so write it again
-            # A scoped list leaves out the identity column it was scoped by.
-            who = (r.get("agent") or agent, r.get("user_id") or user_id)
+            # A scoped list leaves out the identity column it was scoped by; a stored ''
+            # user is the '-' the plan writes.
+            who = (
+                r.get("agent") or agent,
+                r.get("user_id") or (user_id if args.agent else SENTINEL),
+            )
             rows[(*who, str(r.get("session_id") or SENTINEL), str(r["memory_key"]))] = r
         if not page.get("truncated") or not entries:
             break
@@ -1152,16 +1166,21 @@ def _updated_at(c: okf.Concept) -> str:
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any]) -> bool:
     """True when the live row already holds everything memory.set would write.
-    `content_sha256` covers the value only, so the metadata is compared too."""
+    `content_sha256` covers the value only, so the metadata is compared too. A row no
+    import wrote (its trace is not `okf:`) is the concept coming home: the import's own
+    marks, its trace, the class that trace implies and the `okf:` tags, are not compared,
+    so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
         # memory.list does not return source_resource_id, and naming it in bulk_get's
         # `fields` is a 422 from a server that predates the field.
         return False
+    home = not str(row.get("source_trace") or "").startswith(_TRACE_PREFIX)
+    tags = [t for t in payload["tags"] if not (home and t.startswith(_TRACE_PREFIX))]
     return (
         row.get("content_sha256") == sha256_value(payload["value"])
         and row.get("memory_type") == payload["memory_type"]
-        and row.get("source_trace") == payload["source_trace"]
-        and _comparable_tags(row.get("tags") or [], payload["tags"]) == set(payload["tags"])
+        and (home or row.get("source_trace") == payload["source_trace"])
+        and _comparable_tags(row.get("tags") or [], tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
         # A bundle without entities leaves them to the target's extractor.
         and (
@@ -1170,16 +1189,17 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any]) -> bool:
         )
         and _when(row.get("valid_at")) == _when(payload.get("valid_at"))
         and _when(row.get("valid_to")) == _when(payload.get("valid_to"))
-        and _stored_class_matches(row, payload)
+        and _stored_class_matches(row, payload, home=home)
     )
 
 
-def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any]) -> bool:
+def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home: bool) -> bool:
     """Whether the live row carries the class this write would store: the declared one, or,
-    without one, what the server derives from the `okf:` trace (`imported`). A source row
-    that stops declaring `derived` must not leave its copy derived."""
-    expected = payload.get("source_class") or class_from_trace(
-        str(payload.get("source_trace") or "")
+    without one, what the server derives from the `okf:` trace (`imported`), which a row
+    coming home never took. A source row that stops declaring `derived` must not leave its
+    copy derived."""
+    expected = payload.get("source_class") or (
+        "" if home else class_from_trace(str(payload.get("source_trace") or ""))
     )
     return not expected or row.get("source_class") == expected
 
@@ -1654,12 +1674,15 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
     `loom export` of every namespace wrote: no server, no ClickHouse.
     Exit 2 on a critical finding, 1 on warnings (2 under --strict), 0 clean."""
     root = Path(args.path)
-    rc = 0
-    for _, path in _bundles(root, None) if root.is_dir() else [(None, root)]:
-        rep = okf_lint.lint_bundle(path, strict=bool(args.strict))
-        print(okf_lint.report_json(rep) if args.json else rep.render())
-        rc = max(rc, rep.exit_code)
-    return rc
+    bundles = _bundles(root, None) if root.is_dir() else [(None, root)]
+    reports = [(ns, okf_lint.lint_bundle(path, strict=bool(args.strict))) for ns, path in bundles]
+    if args.json and len(reports) > 1:
+        # One document, keyed by namespace: a reader loads the whole output.
+        print(json.dumps({ns: json.loads(okf_lint.report_json(r)) for ns, r in reports}, indent=2))
+    else:
+        for _, rep in reports:
+            print(okf_lint.report_json(rep) if args.json else rep.render())
+    return max(rep.exit_code for _, rep in reports)
 
 
 # ------------------------------------------------------------------
@@ -1682,8 +1705,8 @@ def _common(p: argparse.ArgumentParser) -> None:
 def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_exp = sub.add_parser(
         "export",
-        help="Write a namespace's memories to a folder as Markdown files, one per memory, "
-        "ready to commit to git.",
+        help="Write a namespace's memories, or every namespace's, to a folder as Markdown "
+        "files, one per memory, ready to commit to git.",
     )
     _common(p_exp)
     p_exp.add_argument(
@@ -1692,7 +1715,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         help="Bundle directory (created if missing). A complete export also removes the "
         "files an earlier export wrote there that this one no longer writes",
     )
-    p_exp.add_argument("--title", default=None, help="Root index title (default: namespace)")
+    p_exp.add_argument(
+        "--title", default=None, help="Root index title (default: the namespace); needs --namespace"
+    )
     p_exp.add_argument(
         "--include-tombstoned",
         action="store_true",
@@ -1738,7 +1763,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "import",
         help="Write the memories in a folder from `loom export` into a namespace.",
     )
-    p_imp.add_argument("path", help="Bundle directory (contains index.md)")
+    p_imp.add_argument(
+        "path", help="Bundle directory (contains index.md), or a folder of them, one per namespace"
+    )
     _common(p_imp)
     p_imp.add_argument(
         "--agent",
@@ -1808,7 +1835,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         help="Check a folder `loom export` wrote, offline: the gate a memory "
         "repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
     )
-    p_lint.add_argument("path", help="Bundle directory (contains index.md)")
+    p_lint.add_argument(
+        "path", help="Bundle directory (contains index.md), or a folder of them, one per namespace"
+    )
     p_lint.add_argument("--json", action="store_true", help="Machine-readable report")
     p_lint.add_argument(
         "--strict",

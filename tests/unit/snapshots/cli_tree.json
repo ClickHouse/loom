@@ -53907,7 +53907,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Root index title (default: namespace)",
+       "help": "Root index title (default: the namespace); needs --namespace",
        "metavar": null
       },
       {
@@ -54073,7 +54073,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -54376,7 +54376,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -70338,7 +70338,7 @@
     },
     {
      "dest": "export",
-     "help": "Write a namespace's memories to a folder as Markdown files, one per memory, ready to commit to git.",
+     "help": "Write a namespace's memories, or every namespace's, to a folder as Markdown files, one per memory, ready to commit to git.",
      "metavar": "export"
     },
     {

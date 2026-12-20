@@ -135,8 +135,10 @@ Without `--agent`, each row comes back under the agent, user and session the con
 records (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that
 names no agent). With `--agent`, every row is written under that agent, and under
 `--user-id` and `--session-id`, or each concept's own session with `--keep-sessions`;
-those three flags need `--agent`. The actor is always the token's subject. Afterwards it
-re-creates `relates_to` edges with `memory.link` (`--no-links` skips this).
+those three flags need `--agent`. Rows an earlier import without `--agent` wrote are
+`okf-import`'s, so `--agent okf-import` keeps updating those copies. The actor is always
+the token's subject. Afterwards it re-creates `relates_to` edges with `memory.link`
+(`--no-links` skips this).
 
 A folder that holds no `index.md` of its own, but folders that do, is read as one bundle
 per folder: `loom import DIR` writes each into the namespace the folder is named for, and
@@ -147,10 +149,15 @@ Before writing, the import reads the live rows it may write (the `--agent` ident
 every writer's without it) and skips every concept
 whose row already holds what the write would send: the value (`content_sha256`), type,
 tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared
-class, else `imported`), and the entities when the bundle carries them. It skips edges
+class, else `imported`), and the entities when the bundle carries them. A row no import
+wrote (its `source_trace` is not `okf:`), such as the source row when a bundle comes back
+to the namespace it was exported from, is compared without the import's own marks: its
+trace, the `imported` class that trace implies and the `okf:` tags. So an unedited round
+trip writes nothing, and an edited concept rewrites its row, as `imported` with the
+importer as actor. It skips edges
 that are already live, and counts and skips a self link (both ends one key), which
-`memory.link` refuses (422 `SELF_LINK`). Concepts that land on the same row (one key
-exported for several writers) are written once: the most recently updated wins. Re-sending
+`memory.link` refuses (422 `SELF_LINK`). Concepts that land on the same row (with
+`--agent`, one key exported for several writers) are written once: the most recently updated wins. Re-sending
 an identical row would count as a reinforcement, so importing the same bundle twice writes
 no concept or edge the second time, except a concept with `sources:`, which is written on
 every run because the reads the import makes do not return its source, and a concept the
@@ -279,9 +286,12 @@ people can read than the namespace's grants.
 
 `loom export` without `--namespace` writes every memory namespace the token reads into a
 folder of its name under `--out`: every namespace of the org for an org admin, else the
-namespaces the caller is an active member of. Only namespaces of kind `memory` are
-exported; code-index, collection, tracker and benchmark namespaces are left out. A private
-git repository can then hold a whole Loom's memory:
+namespaces the caller is an active member of. For an org admin that includes every
+member's private namespaces, so check who can read the repository first. Only namespaces
+of kind `memory` are exported; code-index, collection, tracker and benchmark namespaces
+are left out. Start from an empty directory: one that holds a single namespace's export
+(a root `index.md`) is read as that one bundle. A private git repository can then hold a
+whole Loom's memory:
 
 ```bash
 loom export --out ~/loom-memory
@@ -298,15 +308,18 @@ git clone <repository> ~/loom-memory
 loom import ~/loom-memory
 ```
 
-The rows are stored with `source_class: imported` and an `okf:` source trace, because the
-new machine's Loom did not see them written. Raw chunks and session digests travel too
-and are embedded again by the importing Loom. An import after a later pull writes the new
-and changed rows, and nothing for a row that has not changed.
+The rows are stored with an `okf:` source trace and `source_class: imported`, unless a
+file declares `derived` or `external`, because the new machine's Loom did not see them
+written. Raw chunks and session digests travel too, under the agent `okf-import` (or
+`--agent`), and the importing Loom embeds them again on every import: pass `--no-evidence`
+to later imports to skip that cost. An import after a later pull writes the new and
+changed rows, and nothing for a row that has not changed.
 
 Deletes reach the other machine only through `--prune`, which needs `--agent`: a machine
-that follows another imports every run with the same agent, such as
+that follows another imports every run, its first included, with the same agent, such as
 `loom import ~/loom-memory --agent from-laptop --prune`, and its copies are that agent's
-rows. Each export pushes only the memory one Loom holds, so several machines that write to
+rows. A first import without `--agent` and later ones with it leave two copies of each
+row. Each export pushes only the memory one Loom holds, so several machines that write to
 one memory connect to one Loom server. Git keeps every exported version, and an erasure in
 Loom does not reach the repository's history. A row with `sensitivity` `high` stays home,
 as in any export, unless `--include-high`. An export that did not read every row, because
