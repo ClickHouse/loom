@@ -194,7 +194,9 @@ def test_a_mutation_that_reports_a_failure_stops_the_run(capsys):
     # A rerun stops on it as well, issuing nothing.
     assert mp.main([*ARGS, "--yes"], ch=ch) == 8
     assert len(ch.alters) == 1
-    assert "KILL MUTATION it before a rerun" in capsys.readouterr().out
+    assert "check system.mutations for the table before a KILL MUTATION" in (
+        capsys.readouterr().out
+    )
 
 
 # A replica of a replicated table can list a mutation late, drop it from a
@@ -215,19 +217,22 @@ def test_a_replica_that_lags_gets_one_mutation_per_partition(reads, stale):
     assert all(names == BOTH for names in ch.built.values())
 
 
-def test_a_mutation_the_run_did_not_issue_is_not_taken_for_its_own():
+def test_a_mutation_the_run_did_not_issue_is_not_taken_for_its_own(capsys):
     # The run's own mutation is listed from the third read after its ALTER. An
     # erasure's DELETE and another partition's build are listed from the read
     # after the ALTER on, an earlier build of the partition all along, and a
-    # retention recalculation of the partition fails all along.
+    # retention recalculation of the partition runs when the run reaches it.
     ch = FakeCH({"202401": set(), "202402": set()}, reads="--d")
     ch.add("DELETE WHERE org = 'o'", reads="-d")
     ch.add("MATERIALIZE INDEX content_excerpt_cased_text IN PARTITION ID '202312'", reads="-d")
     ch.add("MATERIALIZE INDEX other_text IN PARTITION ID '202401'", reads="d")
-    ch.add("MATERIALIZE TTL IN PARTITION ID '202401'", reads="f")
+    ch.add("MATERIALIZE TTL IN PARTITION ID '202401'", reads="rd")
     assert mp.main([*ARGS, "--yes"], ch=ch) == 0
     assert _partitions(ch.alters) == ["202401", "202402"]
     assert all(names == BOTH for names in ch.built.values())
+    # Waiting for the recalculation as if it were a build would put the
+    # partition's own build on a second attempt.
+    assert "(attempt 2)" not in capsys.readouterr().out
 
 
 def test_a_rerun_waits_for_the_mutation_a_stopped_run_left_running():

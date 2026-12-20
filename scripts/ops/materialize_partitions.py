@@ -19,10 +19,12 @@ in partition order (the oldest month first for a monthly key):
    issued meanwhile (an erasure purge) waits on one partition's build at most.
 2. Wait for it in system.mutations, which lists it as a MATERIALIZE COLUMN or
    INDEX that names the partition. A mutation that reports a failure stops the
-   run, and every rerun while it fails: KILL MUTATION removes it. On a
-   replicated table the replica that answers a read may not list the mutation
-   yet: the run waits up to `--settle-s` for it to be listed, then stops, and
-   also stops when it goes unlisted that long (a KILL MUTATION).
+   run, and every rerun while it fails. The reason it reports can come from a
+   mutation queued before it on the same parts (a retention MATERIALIZE TTL,
+   an erasure DELETE), so check the table's mutations before a KILL MUTATION.
+   On a replicated table the replica that answers a read may not list the
+   mutation yet: the run waits up to `--settle-s` for it to be listed, then
+   stops, and also stops when it goes unlisted that long (a KILL MUTATION).
 3. Check every active part of the partition now stores each column
    (system.parts_columns) and each index (a lookup of a token no row holds
    keeps no part that has the index, `server.core.schema.build_check`),
@@ -157,8 +159,9 @@ class Build:
                 done, why = listed[m]
                 if why and not done:
                     return (
-                        f"mutation {m} reports: {why}; "
-                        "KILL MUTATION it before a rerun, which stops on it while it fails"
+                        f"mutation {m} reports: {why}; a rerun stops on it while it fails. "
+                        "The reason can come from a mutation queued before it on the same "
+                        "parts, so check system.mutations for the table before a KILL MUTATION"
                     )
             if ours <= listed.keys():
                 if all(listed[m][0] for m in ours):
