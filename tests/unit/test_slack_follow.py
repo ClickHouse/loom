@@ -494,8 +494,8 @@ def test_pending_summary_counts_unsettled_waits_and_names_the_oldest() -> None:
 
 def test_a_waiting_channel_the_patterns_no_longer_match_waits_for_nothing_at_once() -> None:
     """Fails when the count, the list or the confirm check (`waits`) keeps a waiting
-    channel a new exclude pattern matches until the next resolution drops it, or leaves
-    out one whose name no listing gave yet."""
+    channel a new exclude pattern matches until a resolution that lists it drops it, or
+    leaves out one whose name no listing gave yet."""
     entries = {
         "C0000000A": _pending("eng-api", since=LATER),
         "C0000000B": _pending("eng-web", since=NOW),

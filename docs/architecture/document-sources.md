@@ -3055,10 +3055,11 @@ the source's details and the worklist at once, and a confirmation naming it is r
 complete resolution and a confirmation store how many channels wait for their notice and
 the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
 since) in the sync state, for a reader of the state alone; a notice or follow item
-changed since moves them only at the next turn, which a follow item change asks for. A
-list or inspect answer, which builds the notice, counts the waiting channels itself,
-from the entries, the patterns and the confirmations against the notice as it reads now,
-so a confirmation, a notice change or a new pattern shows at once.
+changed since moves them only at the next complete resolution or confirmation, and a
+follow item change asks for a turn at once. A list or inspect answer, which builds the
+notice, counts the waiting channels itself, from the entries, the patterns and the
+confirmations against the notice as it reads now, so a confirmation, a notice change or
+a new pattern shows at once.
 
 Three readers take the waiting channels from the sync state. The namespace worklist's
 `channel_pending_notice` kind lists each one to an admin of the namespace by the same

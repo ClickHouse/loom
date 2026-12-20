@@ -681,7 +681,7 @@ def test_an_exclude_pattern_over_a_waiting_channel_settles_it_on_every_reader_at
 ) -> None:
     """Fails when the work list, the source's details, its waiting count or the confirm
     path disagree on a waiting channel a new exclude pattern matches: each leaves it out
-    at once, before the next turn drops it with nothing read."""
+    at once, before a turn whose resolution lists it drops it with nothing read."""
     from server.knowledge.app import worklist as knowledge_worklist
 
     monkeypatch.setattr(knowledge_worklist, "sources_store", world.store)
@@ -719,6 +719,35 @@ def test_an_exclude_pattern_over_a_waiting_channel_settles_it_on_every_reader_at
     world.advance(60)
     _turn(world, _stored(world), monkeypatch)
     assert ENG_API not in _entries(world) and _read(world) == {ENG_WEB}
+    assert docs.items == []
+
+
+def test_a_confirmed_channel_a_new_exclude_pattern_matches_is_not_shown_as_read(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the source's details show a channel confirmed for the current notice as
+    read after a new exclude pattern matches it and before any turn ran, or when the
+    next turn reads it."""
+    _turn(world, _following(world), monkeypatch)
+    assert _confirm(world, monkeypatch, ENG_API).confirmed == [ENG_API]
+
+    def shown() -> list[tuple[str, str]]:
+        seen = asyncio.run(
+            app.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="eng-slack")
+            )
+        )
+        return [(c.id, c.follow) for c in seen.channels]
+
+    assert (ENG_API, "reading") in shown()
+    world.advance(60)
+    narrowed = {"type": "follow", "include": ["eng-*"], "exclude": ["eng-old", "eng-api"]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update(add_items=[narrowed])))
+    for channels in ([(c.id, c.follow) for c in out.channels], shown()):
+        assert channels == [(ENG_WEB, "pending_notice")]
+    world.advance(60)
+    _turn(world, _stored(world), monkeypatch)
+    assert ENG_API not in _entries(world) and _read(world) == set()
     assert docs.items == []
 
 

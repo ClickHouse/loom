@@ -277,18 +277,19 @@ retired, and read again if the app rejoins while the confirmed notice still read
 same; one that was private waits for its notice again. A waiting channel an `exclude`
 pattern now matches leaves the waiting list, its count and the work list at once,
 nothing of it read, and can no longer be confirmed; `ops.incidents` and the alert follow
-once the sync the edit starts finishes. A waiting channel that is archived or shared
-with another organisation leaves the waiting list at the next sync, nothing of it read.
-Past `knowledge_source_follow_max_channels` (500 by default) channels a follow item
-reads or waits on, the rest are named on `inspect` and not read; the channels already
-read keep their places first, then the waiting ones, so lowering the limit leaves out a
-waiting channel before a read one. A read channel left out this way that turns private
-or is shared with another organisation has its copies removed as a read channel's are. A
-channel another Slack source of the namespace, added earlier for the same workspace,
-already reads is left to it. A sync that cannot list every channel the app is in follows
-no new channel and stops none; it goes on reading the confirmed channels it listed, and
-a channel it read that turned private or was deleted has its copies removed all the
-same. Over MCP a confirmation is refused, as it sends `members_notified`.
+at the next sync that lists every channel the app is in, or at the next confirmation. A
+waiting channel that is archived or shared with another organisation leaves the waiting
+list at the next sync, nothing of it read. Past `knowledge_source_follow_max_channels`
+(500 by default) channels a follow item reads or waits on, the rest are named on
+`inspect` and not read; the channels already read keep their places first, then the
+waiting ones, so lowering the limit leaves out a waiting channel before a read one. A
+read channel left out this way that turns private or is shared with another organisation
+has its copies removed as a read channel's are. A channel another Slack source of the
+namespace, added earlier for the same workspace, already reads is left to it. A sync
+that cannot list every channel the app is in follows no new channel and stops none; it
+goes on reading the confirmed channels it listed, and a channel it read that turned
+private or was deleted has its copies removed all the same. Over MCP a confirmation is
+refused, as it sends `members_notified`.
 
 ## Change how far back a source reads
 
