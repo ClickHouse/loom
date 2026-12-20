@@ -15,6 +15,7 @@ import pytest
 
 from server.auth import context as auth_ctx
 from server.auth import machines
+from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
@@ -385,6 +386,22 @@ async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
     await _register(name="works_at", cardinality="one")
     release.set()
     assert await reading == {}
+    assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
+
+
+async def test_the_read_after_a_register_sees_an_insert_another_replica_holds(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse replica the insert has not reached yet answers it only to a
+    sequentially consistent read."""
+    read = store.read_snapshot
+
+    async def lagging(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await read(*args, **kwargs)
+        return rows if sequential_reads_active() else []
+
+    monkeypatch.setattr(store, "read_snapshot", lagging)
+    await _register(name="works_at", cardinality="one")
     assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
