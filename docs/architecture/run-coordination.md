@@ -921,13 +921,14 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
   `DecisionProvenance`: `answered_via` from `answer_via`, `addressed_to` from the brief,
   `question_id`) and only then writes the `done` version, so an acknowledged answer is
   durable. A decision whose row's publication is pending under Postgres is committed with
-  its record, so the question closes on it and then answers `PUBLICATION_PENDING`; one whose
-  row was deleted meanwhile answers 409 `PRECONDITION_FAILED` and leaves the question open.
-  The task's `outcome` keeps `ANSWER_OUTCOME_KEYS` alone: the choice and the decision's key,
-  namespace and record id, never the answer's text, note or answerer, and the `done` version
-  is written as `ANSWER_ACTOR`, so the answerer is named in the decision alone. A replay of
-  an ask's key found under the create claim is waited on after the claim is released, so a
-  concurrent ask of the key replays it too.
+  its record, so the question closes on it and then answers `PUBLICATION_PENDING`. Under
+  Postgres a decision whose row was deleted while it was recorded answers 409
+  `PRECONDITION_FAILED`, pending or not, and leaves the question open. The task's `outcome`
+  keeps `ANSWER_OUTCOME_KEYS` alone: the choice and the decision's key, namespace and record
+  id, never the answer's text, note or answerer, and the `done` version is written as
+  `ANSWER_ACTOR`, so the answerer is named in the decision alone. A replay of an ask's key
+  found under the create claim is waited on after the claim is released, so a concurrent ask
+  of the key replays it too.
 - **Serving an answer.** Every answer to one question text in one namespace writes the
   same decision key, so a later answer supersedes the key's active record. `answer_view`
   therefore reads the record version the outcome names (`decision_versions`, active or

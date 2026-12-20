@@ -259,7 +259,7 @@ def _build(org: str, key: str, agent: str, schema: str = "decision") -> Any:
 async def _decision(
     org: str, key: str, agent: str, *, live_writer: bool = False, schema: str = "decision"
 ) -> None:
-    job, _ = await pg_records.write(
+    job, _, _ = await pg_records.write(
         _build(org, key, agent, schema),
         org=org,
         namespace=NS,
@@ -432,7 +432,7 @@ async def test_a_kind_record_written_after_its_writers_row_went_keeps_no_head(
 ) -> None:
     """The kind ops' record write checks its writer's row in its own transaction
     (`retire_unless_live`): a writer whose row is gone gets no head and a retired record,
-    and the other writer's head of the key stays."""
+    which the write says, and the other writer's head of the key stays."""
     org = unique_org("recwriters")
     await _kind_schema(org, "hypothesis")
     await _live_row(org, HYP, "w1", "hypothesis")
@@ -440,6 +440,7 @@ async def test_a_kind_record_written_after_its_writers_row_went_keeps_no_head(
     gone = await h.write_record(_hypothesis(org, "w2", "two"), retire_unless_live=True)
     assert await _heads(org) == [(HYP, "w1", kept.record_id)]
     assert _states(ch_client, org) == {kept.record_id: "active", gone.record_id: "tombstoned"}
+    assert (kept._retired, gone._retired) == (False, True)
 
 
 async def test_a_kind_rows_failed_send_answers_its_record_and_the_loop_lands_it(
