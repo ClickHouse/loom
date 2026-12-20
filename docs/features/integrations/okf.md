@@ -40,9 +40,9 @@ index of a type directory that leaves empty. So a directory exported into again,
 a git checkout, holds the namespace and nothing it no longer holds. A concept file counts
 as an earlier export's only when its `loom:` block names this namespace and a memory type
 whose directory holds it, and its body still hashes to its `loom.content_sha256` (or
-`loom.body_sha256`). So a file you add or edit by hand (a copy of an exported file
-included), a file in another folder or a deeper subfolder, and a file without Loom's
-frontmatter stay; the corpus digest then no longer matches, and `--prune` says so. `--dry-run` lists what it would
+`loom.body_sha256`; only a file with no value goes without one). So a file whose body
+you write or edit by hand, a copy of an exported file with a new body included, a file in
+another folder or a deeper subfolder, and a file without Loom's frontmatter stay; the corpus digest then no longer matches, and `--prune` says so. `--dry-run` lists what it would
 remove. When a namespace holds more than the 2,000 session digests the server serves, the
 export says so and removes no session digest file.
 

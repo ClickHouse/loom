@@ -223,7 +223,8 @@ def test_edited_since_export_on_a_concept_and_on_a_chunk() -> None:
 def test_untouched_concept_hash_matches_what_loom_computes() -> None:
     # the value the body round-trips to hashes to loom.content_sha256, so a
     # JSON value (fenced block) and a text value both pass untouched; a value with outer
-    # whitespace, which the body cannot carry, passes through loom.body_sha256
+    # whitespace, its own `# <title>` line or a `# Related` section, which a reader
+    # does not get back, passes through loom.body_sha256
     files = okf.plan_bundle(
         [
             _entry(value={"a": 1, "b": [1, 2]}, content_sha256=okf_sha({"a": 1, "b": [1, 2]})),
@@ -232,6 +233,10 @@ def test_untouched_concept_hash_matches_what_loom_computes() -> None:
                 memory_key="padded",
                 value="ends in a newline\n",
                 content_sha256=okf_sha("ends in a newline\n"),
+            ),
+            *(
+                _entry(memory_key=key, value=value, content_sha256=okf_sha(value))
+                for key, value in (("headed", "# Headed\n\nbody"), ("related", "a\n# Related\n- b"))
             ),
         ],
         namespace="coding",

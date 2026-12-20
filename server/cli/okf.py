@@ -607,9 +607,9 @@ def _export_shaped(rel: str) -> bool:
 def _written_kind(rel: str, text: str, namespace: str) -> str:
     """What an export of `namespace` wrote at the export-shaped `rel`, read from its
     frontmatter: `concept`, `chunk`, `digest`, or "" for a file it did not write. A concept
-    names the namespace, sits in its type's directory and still hashes to the
-    `content_sha256` it was written with, so a file a person adds or edits, even a copy of
-    an exported one, stays."""
+    names the namespace, sits in its type's directory and its body is still the one an
+    export wrote (`okf_lint.written_by_export`), so a file whose body a person writes or
+    edits, even in a copy of an exported one, stays."""
     fm, body = _frontmatter(text)
     raw = fm.get("loom")
     loom: dict[str, Any] = raw if isinstance(raw, dict) else {}
@@ -620,7 +620,7 @@ def _written_kind(rel: str, text: str, namespace: str) -> str:
         and loom.get("memory_key")
         and loom.get("namespace") == namespace
         and rel.split("/")[0] == okf.type_directory(str(loom.get("memory_type") or ""))
-        and not okf_lint.edited_since_export(fm, body, loom)
+        and okf_lint.written_by_export(fm, body, loom)
     )
     return "concept" if ours else ""
 

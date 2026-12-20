@@ -780,7 +780,9 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
         # an older export kept in a subfolder, and a copy in a folder of its own
         "old/semantic/b.md": (repo / "semantic" / "b.md").read_text(),
         "archive/b.md": (repo / "semantic" / "b.md").read_text(),
-        # a concept written by hand, to import next
+        # concepts written by hand, to import next, one naming the namespace
+        "semantic/named.md": "---\ntype: Fact\nloom:\n  namespace: dst\n  memory_key: named\n"
+        "  memory_type: semantic\n---\nnew rule\n",
         "semantic/new-rule.md": "---\ntype: Fact\nloom:\n  memory_key: new-rule\n"
         "  memory_type: semantic\n---\nbody\n",
         # tags PyYAML refuses with errors other than YAMLError
