@@ -22,20 +22,22 @@ SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
              aclexplode(c.relacl) a
         WHERE a.grantee = r.oid ORDER BY 1) AS privileges,
-  ARRAY(SELECT n.nspname || '.' || c.relname || ' ' || a.privilege_type
+  ARRAY(SELECT ARRAY[n.nspname || '.' || c.relname || ' ' || a.privilege_type,
+                     pg_get_userbyid(a.grantor)::text]
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
              aclexplode(c.relacl) a
-        WHERE a.grantee = r.oid AND n.nspname = 'loom'
-          AND pg_get_userbyid(a.grantor) <> current_user ORDER BY 1) AS granted_by_others,
+        WHERE a.grantee = r.oid AND a.grantor <> c.relowner ORDER BY 1) AS granted_by_others,
   ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
         WHERE m.member = r.oid ORDER BY 1) AS member_of,
   array_remove(ARRAY[
     CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
     CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
     CASE WHEN r.rolreplication THEN 'REPLICATION' END,
-    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes
+    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes,
+  pg_has_role(current_user, r.oid, 'USAGE WITH ADMIN OPTION') AS admin_option
 FROM pg_roles r WHERE r.rolname = $1
 """
+_LOOM_ROLE = "SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user"
 
 
 def _db() -> str:
@@ -187,10 +189,10 @@ async def locked(*, wait: bool) -> AsyncIterator[Any | None]:
         yield conn
 
 
-async def creates_roles(conn: Any) -> bool:
-    return bool(
-        await conn.fetchval("SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user")
-    )
+async def loom_role(conn: Any) -> tuple[bool, bool]:
+    """Whether Loom's own Postgres role is a superuser, and whether it holds CREATEROLE."""
+    row = await conn.fetchrow(_LOOM_ROLE)
+    return bool(row["rolsuper"]), bool(row["rolcreaterole"])
 
 
 async def version_num(conn: Any) -> int:
@@ -208,7 +210,8 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
         tuple(row["privileges"]),
         tuple(row["member_of"]),
         tuple(row["attributes"]),
-        tuple(row["granted_by_others"]),
+        tuple((str(p), str(g)) for p, g in row["granted_by_others"]),
+        bool(row["admin_option"]),
     )
 
 

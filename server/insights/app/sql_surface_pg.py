@@ -55,10 +55,6 @@ NOT_MADE = (
     "the SQL surface's source views are not made yet: the `loom migrate` that makes them "
     "points them"
 )
-# Why `loom migrate` cannot set up a role Loom owns.
-_NO_CREATEROLE = (
-    "Loom's Postgres role cannot create roles and LOOM_SQL_SURFACE_PG_PASSWORD is unset"
-)
 # Why the probe did not run when the surface's profiles cannot inherit the operator's.
 NO_OPERATOR_PROFILE = (
     "the settings profile LOOM_CH_PROFILE_ANALYST names does not exist in ClickHouse, so the "
@@ -268,21 +264,27 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     its SCRAM verifier, and its limit, bounds and grants in schema loom set again."""
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
-    exists = (await store.role_state(conn, role)).exists
-    if not await store.creates_roles(conn):
-        raise Unprovisioned(f"{_NO_CREATEROLE}: {_admin_steps(role, limit, version, exists)}")
+    state = await store.role_state(conn, role)
+    if why := await _setup_problem(conn, state):
+        steps = _admin_steps(role, limit, version, exists=state.exists)
+        raise Unprovisioned(f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {steps}")
     password = surface_pg.draw_password()
     verifier = surface_pg.scram_verifier(password)
     first = (
         surface_pg.password_role_sql(role, verifier)
-        if exists
+        if state.exists
         else surface_pg.create_role_sql(role, verifier, limit)
     )
     await store.run_pg(conn, [first, *surface_pg.role_spec_sql(role, limit, version)])
     return password
 
 
-def _admin_steps(role: str, limit: int, version: int, exists: bool) -> str:
+async def _setup_problem(conn: Any, state: surface_pg.RoleState) -> str:
+    superuser, createrole = await store.loom_role(conn)
+    return surface_pg.setup_problem(state, superuser=superuser, createrole=createrole)
+
+
+def _admin_steps(role: str, limit: int, version: int, *, exists: bool) -> str:
     steps = "; ".join(surface_pg.admin_role_sql(role, limit, version, exists=exists))
     return (
         f"an admin runs {steps}; then set LOOM_SQL_SURFACE_PG_PASSWORD to that password and "
@@ -458,17 +460,20 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
 async def _role_finding(conn: Any, deployment: str, limit: int) -> str:
     """What the setup refuses in the surface's role as Postgres holds it now, with the next
     step, or ''. An admin fixes an admin's role and what `loom migrate` leaves in place in a
-    role Loom owns; `loom migrate` resets the rest, unless Loom's Postgres role cannot
-    create roles: then the next `loom migrate` closes the surface, however sound the role."""
+    role Loom owns; `loom migrate` resets the rest, unless Loom's Postgres role may not set
+    the role up: then the next `loom migrate` closes the surface, however sound the role."""
     role = surface_pg.role_name(deployment)
     state = await store.role_state(conn, role)
     version = await store.version_num(conn)
     problem = surface_pg.role_problem(state, limit, version)
-    if not settings.sql_surface_pg_password and not await store.creates_roles(conn):
-        found = f"the Postgres role {role}: {problem}; " if problem else ""
+    if not settings.sql_surface_pg_password and (why := await _setup_problem(conn, state)):
+        # The admin's steps reset what `loom migrate` would, and leave the rest.
+        fix = ": an admin fixes it" if surface_pg.holds_beyond_setup(state) else ""
+        found = f"the Postgres role {role}: {problem}{fix}; " if problem else ""
+        steps = _admin_steps(role, limit, version, exists=state.exists)
         return (
-            f"{found}{_NO_CREATEROLE}, so the next `loom migrate` refuses and closes the "
-            f"surface: {_admin_steps(role, limit, version, state.exists)}"
+            f"{found}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the next `loom migrate` "
+            f"refuses and closes the surface: {steps}"
         )
     if not problem:
         return ""

@@ -52,7 +52,7 @@ RESTRICTED_TABLE = "sql_surface_restricted_pg"
 LINK_TABLE = "sql_surface_link_pg"
 # The Postgres views the role reads, and nothing else.
 PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
-# The role's privileges as `RoleState` names them.
+# The three SELECTs the role holds, spelled as `RoleState.privileges` spells them.
 _WANTED = frozenset(f"loom.{view} SELECT" for view in PG_VIEWS)
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -128,8 +128,9 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
 
 def role_access_sql(role: str, version_num: int) -> list[str]:
     """The role's bounds and its SELECT on the three views. The revoke takes back only the
-    privileges on relations in schema loom that the role running it granted (Postgres
-    revokes no other grantor's), and the setup refuses a role left holding any other."""
+    privileges on relations in schema loom that their owner granted: Postgres runs a revoke
+    by the owner, a member of it or a superuser as the owner's, and leaves every other
+    grantor's grant. The setup refuses a role left holding one."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -149,7 +150,7 @@ def role_spec_sql(role: str, limit: int, version_num: int) -> list[str]:
 
 
 def admin_role_sql(role: str, limit: int, version_num: int, *, exists: bool) -> list[str]:
-    """What an admin runs when Loom's own role cannot create roles: make the role, or give
+    """What an admin runs when Loom's own role may not set the role up: make it, or give
     the one that `exists` a password and set it as `role_spec_sql` does."""
     if exists:
         return [password_role_sql(role, "<password>"), *role_spec_sql(role, limit, version_num)]
@@ -179,8 +180,12 @@ class RoleState:
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
     attributes: tuple[str, ...] = ()
-    # Those of `privileges` in schema loom that a role other than Loom's granted.
-    granted_by_others: tuple[str, ...] = ()
+    # `(privilege, grantor)` for each of `privileges` that a role other than the relation's
+    # owner granted.
+    granted_by_others: tuple[tuple[str, str], ...] = ()
+    # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
+    # superuser holds it on every role).
+    admin_option: bool = False
 
 
 def seconds(value: str) -> float | None:
@@ -215,7 +220,8 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
     if state.attributes:
         return f"it holds {', '.join(state.attributes)}"
     if extra := sorted(set(state.privileges) - _WANTED):
-        return f"it holds {', '.join(extra)}, beyond SELECT on the three views"
+        held = ", ".join(_granted(state, privilege) for privilege in extra)
+        return f"it holds {held}, beyond SELECT on the three views"
     if missing := sorted(_WANTED - set(state.privileges)):
         return f"it lacks {', '.join(missing)}"
     if state.limit != limit:
@@ -229,13 +235,37 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
     return ""
 
 
+def _granted(state: RoleState, privilege: str) -> str:
+    """`privilege` with each role other than the relation's owner that granted it: the
+    owner's revoke leaves that grant."""
+    grantors = sorted(g for p, g in state.granted_by_others if p == privilege)
+    return ", ".join(
+        [f"{privilege} (granted by {g}, who revokes it)" for g in grantors] or [privilege]
+    )
+
+
 def holds_beyond_setup(state: RoleState) -> bool:
     """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
     attribute, a privilege on a relation outside schema loom, or one in schema loom beyond
-    the three SELECTs that another role granted."""
+    the three SELECTs that a role other than the owner granted."""
     outside = any(not p.startswith("loom.") for p in state.privileges)
-    others = set(state.granted_by_others) - _WANTED
+    others = any(p not in _WANTED for p, _ in state.granted_by_others)
     return bool(state.member_of or state.attributes or outside or others)
+
+
+def setup_problem(state: RoleState, *, superuser: bool, createrole: bool) -> str:
+    """Why Loom's Postgres role may not set the role up as `loom migrate` does, or ''. A
+    superuser may. A role with CREATEROLE may create it, and alter it only with the ADMIN
+    option on it, which Postgres gives such a role on the roles it creates."""
+    if superuser:
+        return ""
+    if not createrole:
+        return "Loom's Postgres role cannot create roles"
+    if state.exists and not state.admin_option:
+        return (
+            "Loom's Postgres role may not alter the surface's role without the ADMIN option on it"
+        )
+    return ""
 
 
 @dataclass(frozen=True)
