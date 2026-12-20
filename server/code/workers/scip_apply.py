@@ -1106,8 +1106,10 @@ def _reaching(
     `modules` stopped at its cap (`go_named_dirs`), and for a file no module holds, which
     module holds a file is not known, and the file's own directories stand for its module's.
     A file costs its depth, whatever the number of manifests, and the files of a module
-    share one set of those that reach them: a caller with a namespace's files calls it in a
-    thread; pure."""
+    share one set of those that reach them, as do the modules below a workspace whose
+    changed workspace files are the same, their own module files among the workspace's: a
+    dependency bump of 2,048 modules below a root `go.work` holds one set of 2,048, not
+    one per module. A caller with a namespace's files calls it in a thread; pure."""
     from server.code.domain.index.compiler_tiers import owns_path
     from server.code.workers.scip_go_delta import (
         _MODULE_FILES,
@@ -1119,10 +1121,12 @@ def _reaching(
     changed = set(manifests)
     named = [p.rpartition("/") for p in changed]
     works = {*workspaces, *(d for d, _, name in named if name == "go.work")}
-    used = {p for p in changed if p.rpartition("/")[2] in _MODULE_FILES}
+    used = frozenset(p for p in changed if p.rpartition("/")[2] in _MODULE_FILES)
     out: dict[str, frozenset[str]] = {}
     # (module, the directory the walk starts at) -> the manifests that reach its files
     found_hits: dict[tuple[str | None, str], frozenset[str]] = {}
+    # the changed workspace files above a module below a workspace -> those and `used`
+    in_workspace: dict[frozenset[str], frozenset[str]] = {}
     for path in paths:
         if not owns_path("go", path):
             continue
@@ -1133,11 +1137,16 @@ def _reaching(
             got: set[str] = set()
             if module is not None:
                 got |= changed.intersection(posixpath.join(module, n) for n in _MODULE_FILES)
+            below = False
             for d in _dirs_up(start):
                 got |= changed.intersection(posixpath.join(d, n) for n in _WORKSPACE_FILES)
-                if d in works:
-                    got |= used
-            hits = found_hits[(module, start)] = frozenset(got)
+                below = below or d in works
+            if not below:
+                hits = frozenset(got)
+            # below a workspace, the module's own files are among `used`
+            elif (hits := in_workspace.get(extra := frozenset(got - used))) is None:
+                hits = in_workspace[extra] = used | extra
+            found_hits[(module, start)] = hits
         if hits:
             out[path] = hits
     return out

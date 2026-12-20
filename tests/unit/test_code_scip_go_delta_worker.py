@@ -219,6 +219,29 @@ async def test_a_window_that_changes_what_a_linked_module_file_reads_selects_its
     assert w.modules_for_window(changed, dirs) == ["a", "c"]
 
 
+@pytest.mark.asyncio
+async def test_a_window_that_turns_a_link_on_a_module_file_s_way_into_a_directory_selects_it(
+    tmp_path: Path,
+) -> None:
+    """`a/go.mod` leads to `config/../module.txt` and `a/config` is a link to `../v1/dir`,
+    so the go command reads `v1/module.txt` for `a`. A window that replaces `a/config` with
+    a directory holding `.keep`, which git reports as those two paths, makes it read
+    `a/module.txt`, whose `replace` differs: the walk passes `a/config` as a directory now,
+    and the module file counts as changed. Before, the walk named only the links on the
+    way, and the window selected no module."""
+    co = tmp_path / "co"
+    for d in ("a/config", "v1/dir"):
+        (co / d).mkdir(parents=True)
+    (co / "v1" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v1\n")
+    (co / "a" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v2\n")
+    (co / "a" / "config" / ".keep").write_text("")
+    (co / "a" / "go.mod").symlink_to("config/../module.txt")
+    changed = ["a/config", "a/config/.keep"]
+    assert await w._linked_module_files(co, changed, ["a"]) == ["a/go.mod"]
+    assert w.modules_for_window([*changed, "a/go.mod"], ["a"]) == ["a"]
+    assert await w._linked_module_files(co, ["v1/dir/.keep"], ["a"]) == []
+
+
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
     mods = ["", "svc", "svc/internal/tool", "lib"]
     paths = [

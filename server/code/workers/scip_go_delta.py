@@ -373,9 +373,10 @@ async def _linked_module_files(
     """The module and workspace files the builds of the checkout's modules `dirs` read
     (each module's `go.mod` and `go.sum`, and each `go.work` and `go.work.sum` in its
     directory or above it) that are links `changed` leaves out and whose read reaches a
-    path it holds, a link on the way or the file it ends at (`_link_reads`): `a/go.mod`
-    linking to `a/module.txt` changes with an edit of `module.txt` alone, which git reports
-    as a change of that file only, and so does the build that reads it. One whose read
+    path it holds, a directory or a link on the way or the file it ends at
+    (`_link_reads`): `a/go.mod` linking to `a/module.txt` changes with an edit of
+    `module.txt` alone, which git reports as a change of that file only, and so does the
+    build that reads it. One whose read
     leaves the checkout, loops or ends at no file counts too, as no diff of the checkout
     shows what it reads. Each costs a look at the checkout, in a thread."""
     if not changed:
@@ -398,11 +399,14 @@ async def _linked_module_files(
 
 
 def _link_reads(checkout: Path, path: str) -> set[str] | None:
-    """The checkout-relative names a read of `path` passes: each link on the way and the
-    file it ends at, walked a name at a time as the kernel walks them, a link's target
-    read from the directory that holds the link. None where the walk leaves the checkout
-    (an absolute target, a `..` past its root), passes more links than the kernel follows
-    or ends at no file."""
+    """The checkout-relative names a read of `path` passes: each name on the way, a
+    directory, a link or the file it ends at, walked a name at a time as the kernel walks
+    them, a link's target read from the directory that holds the link. A directory counts
+    as a link does: `a/go.mod` leading to `config/../module.txt` reads `v1/module.txt`
+    while `a/config` links to `../v1/dir`, and `a/module.txt` once a directory replaces
+    that link, a window git reports as a change of `a/config` alone. None where the walk
+    leaves the checkout (an absolute target, a `..` past its root), passes more links than
+    the kernel follows or ends at no file."""
     rest = path.split("/")
     at: list[str] = []  # the names walked so far, none of them a link
     names: set[str] = set()
@@ -417,18 +421,17 @@ def _link_reads(checkout: Path, path: str) -> set[str] | None:
             at.pop()
             continue
         step = "/".join([*at, name])
+        names.add(step)
         if os.path.islink(checkout / step):
-            names.add(step)
             target = os.readlink(checkout / step)
             if os.path.isabs(target) or (hops := hops + 1) > 40:  # the kernel's ELOOP
                 return None
             rest = [*target.split("/"), *rest]
             continue
         at.append(name)
-    end = "/".join(at)
-    if not os.path.isfile(checkout / end):
+    if not os.path.isfile(checkout / "/".join(at)):
         return None
-    return names | {end}
+    return names
 
 
 async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:

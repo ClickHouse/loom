@@ -934,6 +934,44 @@ def test_a_go_window_reads_a_linked_module_file_through_what_it_leads_to(
         assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
 
 
+@pytest.mark.parametrize("change", ["link-to-directory", "inside-directory"])
+def test_a_go_window_reads_a_directory_on_a_linked_module_file_s_way(
+    tmp_path: Path, change: str
+) -> None:
+    """`a/go.mod` leads to `config/../module.txt` and `a/config` is a link to `../v1/dir`,
+    so the go command reads `v1/module.txt` for `a`. A window that replaces `a/config` with
+    a directory holding `.keep` makes it read `a/module.txt`, whose `replace` differs, and
+    `a` builds whole: the walk passes a directory the base held as a link
+    (`link_reads`). Before, it named only the links on the way and the file it ended at,
+    none of which the window changed, and `a` had nothing to build. Adding a file in that
+    directory once it is one leaves the read as it was."""
+    w = _Window(tmp_path, "go")
+    for d in ("a", "v1/dir"):
+        (w.repo / d).mkdir(parents=True)
+    (w.repo / "a" / "x.go").write_text("package x\n")
+    (w.repo / "v1" / "dir" / ".keep").write_text("")
+    (w.repo / "v1" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v1\n")
+    (w.repo / "a" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v2\n")
+    (w.repo / "a" / "go.mod").symlink_to("config/../module.txt")
+    (w.repo / "a" / "config").symlink_to("../v1/dir")
+    w.base = _commit(w.repo, "a go.mod read through a linked directory")
+    (w.repo / "a" / "config").unlink()
+    (w.repo / "a" / "config").mkdir()
+    (w.repo / "a" / "config" / ".keep").write_text("")
+    head = _commit(w.repo, "replace the link with a directory")
+    if change == "inside-directory":
+        w.base = head
+        (w.repo / "a" / "config" / "note.txt").write_text("a note\n")
+        head = _commit(w.repo, "add a file to the directory")
+    w.env["MODULES"] = "a"
+    w.run(head, ["x.go"])
+    out = tmp_path / "out" / "a.json"
+    assert out.exists() == (change == "link-to-directory"), w.output
+    if out.exists():
+        delta = json.loads(out.read_text())
+        assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
+
+
 def test_a_go_window_reads_a_workspace_sibling_s_linked_go_mod_through_its_target(
     tmp_path: Path,
 ) -> None:

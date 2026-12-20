@@ -171,7 +171,11 @@ literal_pathspec() {
 # <path> passes: each link on the way and the file it ends at, walked a name at a time as
 # the kernel walks them, a link's target read from the directory that holds the link (as
 # `scip_go_delta._link_reads` walks them). Fails where the walk leaves the checkout (an
-# absolute target, a `..` past its root), passes more than 40 links or ends at no file.
+# absolute target, a `..` past its root), passes more than 40 links or ends at no file,
+# and where it passes a directory the base holds as no directory: `a/go.mod` leading to
+# `config/../module.txt` reads `v1/module.txt` while `a/config` links to `../v1/dir`, and
+# `a/module.txt` once a directory replaces that link. A pathspec of the directory would
+# match each file below it, so the base's tree is asked instead.
 link_reads() {
   local rest=$1 at="" name step target hops=0
   while [[ -n "$rest" ]]; do
@@ -186,6 +190,9 @@ link_reads() {
         ;;
     esac
     step=${at:+$at/}$name
+    if [[ -n "$rest" && -d "$CHECKOUT/$step" && ! -L "$CHECKOUT/$step" ]]; then
+      [[ "$(git -C "$CHECKOUT" cat-file -t "$BASE:$step" 2>/dev/null)" == tree ]] || return 1
+    fi
     if [[ -L "$CHECKOUT/$step" ]]; then
       printf '%s\0' "$step"
       ((++hops <= 40)) || return 1

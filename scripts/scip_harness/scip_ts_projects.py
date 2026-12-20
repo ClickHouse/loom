@@ -22,8 +22,8 @@ cannot read it fails with a message. This module turns the oracle into:
   reference through (`extended_configs`), to a workspace package's `tsconfig.json`
   or `package.json` that makes it a member at one end of the window alone
   (`workspace_moved`), an added or deleted file that can move a member an
-  umbrella's `include` covers (`covered_moved`), or, where the workspace `paths`
-  rewrite runs, to a package's name or export targets (`exports_moved`) or to
+  umbrella's `include` covers (`covered_moved`), to a package's name or export
+  targets (`exports_moved`), or, where the workspace `paths` rewrite runs, to
   the files its exports resolve to, by adding or deleting one or changing a
   link (`sources_moved`), keeps the full set, and so does a TypeScript path
   that no member's directory holds when the window also selects a member or
@@ -1886,6 +1886,36 @@ def _entries(listed: bytes) -> Iterator[tuple[bytes, bytes, bytes, str]]:
         yield mode, kind, oid, name
 
 
+_OBJECT_ID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _followed_at(checkout: Path, commit: str, names: list[str]) -> dict[str, bytes]:
+    """The blob each of `names` leads to at `commit`, read through the links on its way in
+    the tree (`git cat-file --batch-check --follow-symlinks`), by name. One whose read leads
+    out of the tree, to nothing, round in a loop or to no blob, or that the batch input
+    cannot name (a newline), is left out. git answers a link it cannot follow on two lines:
+    `dangling`, `loop` or `notdir` with the name asked, or `symlink` with the target outside
+    the tree, of the size the header gives; a name it cannot find, on one, after the name."""
+    asked = [name for name in names if "\n" not in name]
+    if not asked:
+        return {}
+    payload = b"".join(f"{commit}:{name}\n".encode() for name in asked)
+    out = _git_out(checkout, "cat-file", "--batch-check", "--follow-symlinks", stdin=payload)
+    found: dict[str, bytes] = {}
+    at = 0
+    for name in asked:
+        end = out.find(b"\n", at)
+        line, at = out[at:end], end + 1
+        kind, _, rest = line.partition(b" ")
+        if kind in (b"dangling", b"loop", b"notdir"):
+            at = out.find(b"\n", at) + 1  # the name asked, which holds no newline
+        elif kind == b"symlink":
+            at += int(rest) + 1  # the target, which can hold one
+        elif _OBJECT_ID.fullmatch(kind) and rest.startswith(b"blob "):
+            found[name] = kind
+    return found
+
+
 def _sizes_at(checkout: Path, oids: list[bytes]) -> dict[bytes, int]:
     """Each blob's size, through one `git cat-file --batch-check`, which reads no blob."""
     if not oids:
@@ -2051,14 +2081,18 @@ def _manifest_at(data: bytes) -> object:
 
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
-    """Whether a window that changes `paths` moves an alias the workspace rewrite writes
-    into the configs of the members (`scip_ts_paths.py`): one changes, adds or deletes a
-    `package.json` the rewrite reads, outside node_modules and dot-directories, whose
+    """Whether a window that changes `paths` moves an import of a member through a
+    package's manifest: one changes, adds or deletes a `package.json` the workspace
+    rewrite reads (`scip_ts_paths.py`), outside node_modules and dot-directories, whose
     name or export targets (`_ALIAS_FIELDS`) differ at `base`. The rewrite maps each
     package's name to the source of the file those name in each other member's config,
-    so the window moves an import of a member whose files it does not change. Without
-    `base`, or where the base holds the manifest as a link or past the read limit, each
-    such `package.json` moves one."""
+    and without it the compiler resolves the import through the workspace's link in
+    node_modules by the same fields, so the window moves an import of a member whose
+    files it does not change, whether the rewrite runs or not. A manifest the base holds
+    as a link is read through it to the file it leads to in the tree, as TypeScript reads
+    it (`_followed_at`). Without `base`, or where the base's link leads out of the tree or
+    to nothing, or its manifest is past the read limit, each such `package.json` moves
+    one."""
     wanted = {
         path
         for path in map(posix_path, paths)
@@ -2071,14 +2105,19 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
     if not base:
         return True
     tree = _tree_at(checkout, base, wanted)
-    if wanted & tree.links.keys():
-        return True
-    sizes = _sizes_at(checkout, list(tree.asked))
+    asked = {oid: list(names) for oid, names in tree.asked.items()}
+    if linked := sorted(wanted & tree.links.keys()):
+        followed = _followed_at(checkout, base, linked)
+        if len(followed) < len(linked):
+            return True
+        for name, oid in followed.items():
+            asked.setdefault(oid, []).append(name)
+    sizes = _sizes_at(checkout, list(asked))
     if any(size > _BASE_CONFIG_LIMIT for size in sizes.values()):
         return True
     before: dict[str, object] = {}
-    for oid, data in _read_blobs(checkout, list(tree.asked)):
-        before.update(dict.fromkeys(tree.asked[oid], _alias_fields(_manifest_at(data))))
+    for oid, data in _read_blobs(checkout, list(asked)):
+        before.update(dict.fromkeys(asked[oid], _alias_fields(_manifest_at(data))))
     for path in wanted:
         try:
             head = _manifest_at((checkout / path).read_bytes())
@@ -2761,9 +2800,9 @@ def main(argv: list[str] | None = None) -> int:
         help="the window's base commit: with --umbrella, a change to a config that was an "
         "umbrella config there keeps the full set too (`hubs_at`), as does a change to a "
         "workspace package's tsconfig.json or package.json that makes it a member at one "
-        "end of the window alone (`workspace_moved`); with --workspace-paths, "
-        "each changed manifest's name and export targets are compared with theirs there "
-        "(`exports_moved`), and a changed path the diff from it lists as added is an "
+        "end of the window alone (`workspace_moved`); each changed manifest's name and "
+        "export targets are compared with theirs there (`exports_moved`); with "
+        "--workspace-paths, a changed path the diff from it lists as added is an "
         "added one, and one it lists as a link at either end a changed link "
         "(`sources_moved`)",
     )
@@ -2771,8 +2810,9 @@ def main(argv: list[str] | None = None) -> int:
         "--workspace-paths",
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the members' configs "
-        "(scip_ts_paths.py): a window that moves one, by a manifest or by a file it adds or "
-        "deletes or a link it changes, keeps the full set (`exports_moved`, `sources_moved`)",
+        "(scip_ts_paths.py): a window that moves one by a file it adds or deletes or a "
+        "link it changes keeps the full set (`sources_moved`), as one that moves a "
+        "manifest's exports does with or without it (`exports_moved`)",
     )
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
@@ -2920,10 +2960,12 @@ def main(argv: list[str] | None = None) -> int:
                     moved = covered_moved(tree, args.checkout, args.base, edited, deleted)
                     if args.base and not moved:
                         moved = workspace_moved(args.checkout, args.base, changed)
+                if not moved:
+                    # the compiler resolves a package through a workspace link in
+                    # node_modules by the exports the rewrite reads, so with or without it
+                    moved = exports_moved(args.checkout, args.base, changed)
                 if args.workspace_paths and not moved:
-                    moved = exports_moved(args.checkout, args.base, changed) or sources_moved(
-                        args.checkout, args.base, edited, deleted, args.projects
-                    )
+                    moved = sources_moved(args.checkout, args.base, edited, deleted, args.projects)
         except subprocess.CalledProcessError as e:  # the base, which git cannot read
             print(f"filter: {e}: {e.stderr.decode(errors='replace').strip()}", file=sys.stderr)
             return 2

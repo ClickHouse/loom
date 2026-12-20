@@ -558,6 +558,68 @@ async def test_a_manifest_check_past_its_bound_leaves_the_files_of_the_builds_it
     assert reads == [{C: set(manifests), builds[0]: set(manifests)}]
 
 
+@pytest.mark.asyncio
+async def test_a_manifest_check_below_a_workspace_counts_each_build_s_names_before_joining_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dependency bump changes the `go.mod` of 2,048 modules below a root `go.work`, and
+    each module's file has a newest build of its own: every file shares one set of the
+    2,048 manifests (`_reaching`), and the check counts each build's names against
+    `_BUILT_NAMES` before it joins them, so it reads the batch's commit and 47 builds,
+    98,304 names, its peak memory a small part of what joining every build's names takes.
+    Before, each module held a copy of the set (4,194,304 entries) and each build's names
+    were joined before the bound, near 550 MB at the check's peak."""
+    import tracemalloc
+
+    reads = _manifest_reads(monkeypatch)
+    modules = {f"m{i:04}" for i in range(2048)}
+    files = sorted(f"{m}/f.go" for m in modules)
+    reach = scip_apply._reaching(files, [f"{m}/go.mod" for m in modules], modules, workspaces={""})
+    assert len({id(hits) for hits in reach.values()}) == 1
+    rows = {f: {f"{i + 1:040x}"} for i, f in enumerate(files)}
+    tracemalloc.start()
+    try:
+        built = await scip_delta.built_against("o", "n", C, rows, reach)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    (read,) = reads
+    assert sum(map(len, read.values())) == 98_304
+    assert built == set(files[:47])
+    assert peak < 64 * 2**20, peak
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_check_asks_each_build_about_the_commits_beside_it_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each of 4,000 modules holds one file whose rows hold a base the builds share and a
+    build of its own, which contains the base: each build is asked about the base alone
+    and the base about every build, 8,000 pairs in 4,001 reads, not each commit about
+    every other one (16,004,000). Past `_ANCESTRY_PAIRS` pairs the sets left have no
+    newest build, and their files are not among those the check shows built."""
+    from server.code.app.index import gitrepo
+
+    _manifest_reads(monkeypatch)
+    base = "b" * 40
+    pairs: list[int] = []
+
+    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
+        pairs.append(len(shas))
+        return {s for s in shas if s != tip and (tip == base or s != base)}
+
+    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
+    reach = {f"m{i}/f.go": frozenset({f"m{i}/go.mod"}) for i in range(4000)}
+    rows = {f"m{i}/f.go": {base, f"{i + 1:040x}"} for i in range(4000)}
+    assert await scip_delta.built_against("o", "n", C, rows, reach) == set(reach)
+    assert (len(pairs), sum(pairs)) == (4001, 8000)
+    pairs.clear()
+    monkeypatch.setattr(scip_delta, "_ANCESTRY_PAIRS", 10)
+    built = await scip_delta.built_against("o", "n", C, rows, reach)
+    assert built == {f"m{i}/f.go" for i in range(5)}
+    assert sum(pairs) == 10
+
+
 def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_below() -> None:
     """The go command reads the first `go.work` it finds from a module's directory up, so
     `svc/go.work`, or its `go.work.sum`, reaches the files of `svc/m` and `svc/m/sub`, not
@@ -626,15 +688,19 @@ def test_a_path_is_under_a_directory_its_own_directories_name() -> None:
 
 def test_the_files_of_a_module_share_the_manifests_that_reach_them() -> None:
     """A dependency bump changes the `go.mod` of 400 modules below a root `go.work`, each
-    module of 25 files: each file is reached by all 400, and the files of a module share
-    one set of them, 400 sets in all, not one per file (10,000)."""
+    module of 25 files: each file is reached by all 400, and the files of every module
+    below the workspace share one set of them, not one per module (400) or per file
+    (10,000). Outside a workspace, the files of a module share one set of its own."""
     modules = {f"m{i:03}" for i in range(400)}
     files = [f"{m}/p{j % 3}/f{j}.go" for m in sorted(modules) for j in range(25)]
     manifests = [f"{m}/go.mod" for m in modules]
     reach = scip_apply._reaching(files, manifests, modules, workspaces={""})
     assert set(reach) == set(files)
     assert all(hits == set(manifests) for hits in reach.values())
-    assert len({id(hits) for hits in reach.values()}) == len(modules)
+    assert len({id(hits) for hits in reach.values()}) == 1
+    alone = scip_apply._reaching(files, manifests, modules)
+    assert all(hits == {f"{p.partition('/')[0]}/go.mod"} for p, hits in alone.items())
+    assert len({id(hits) for hits in alone.values()}) == len(modules)
 
 
 def test_a_module_file_change_outside_a_workspace_reaches_every_module_of_it() -> None:
@@ -802,10 +868,10 @@ async def test_a_go_link_counts_as_changed_where_what_it_leads_to_changed(
     git_dir = str(wt / ".git")
 
     async def changed(since: str, commit: str) -> set[str]:
-        links = await scip_delta._go_links(git_dir, commit)
+        links = await scip_delta.input_links(git_dir, commit, "go")
         return await scip_delta._changed_links(git_dir, since, commit, links)
 
-    assert await scip_delta._go_links(git_dir, c6) == {"a/go.mod", "b/go.mod", "go.work"}
+    assert await scip_delta.input_links(git_dir, c6, "go") == {"a/go.mod", "b/go.mod", "go.work"}
     assert await changed(c1, c2) == {"a/go.mod"}
     assert await changed(c2, c3) == set()
     assert await changed(c3, c4) == set()
@@ -832,6 +898,33 @@ async def test_a_go_link_read_that_fails_makes_the_batch_wait(
     monkeypatch.setattr(gitrepo, "missing_commits", fails)
     with pytest.raises(OrderUnread):
         await scip_delta.go_links_changed("o", "n", E, C)
+
+
+@pytest.mark.asyncio
+async def test_a_go_window_read_that_fails_makes_the_batch_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirror here holds both ends of the window from the watermark's commit to the
+    batch's, but its diff fails: the batch waits for a read that works (`OrderUnread`).
+    Before, the failure read as no window, so a `go.mod` it changed, of a module beside a
+    workspace's, marked none of the files it reaches, and the move vouched for them."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.entry_lock import OrderUnread
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "mirror.git"
+
+    async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
+        return []
+
+    async def fails(*args: object, **kw: object) -> list[str]:
+        raise gitrepo.GitError("git diff rc=128")
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", missing)
+    monkeypatch.setattr(gitrepo, "diff_name_only", fails)
+    with pytest.raises(OrderUnread):
+        await scip_delta.window_files_named("o", "n", E, C, ("go.mod",))
 
 
 @pytest.mark.asyncio

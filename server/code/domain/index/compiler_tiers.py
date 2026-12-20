@@ -257,6 +257,7 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 _TS_CONFIG_NAMES = frozenset(
     {"yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "pnpm-workspace.yaml"}
 )
+_GO_BUILD_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 
 
 def build_input(producer: str, path: str) -> bool:
@@ -265,12 +266,26 @@ def build_input(producer: str, path: str) -> bool:
     if tier == "typescript":
         return name.endswith(".json") or name in _TS_CONFIG_NAMES
     if tier == "go":
-        return name in ("go.mod", "go.sum", "go.work", "go.work.sum")
+        return name in _GO_BUILD_NAMES
     if tier == "python":
         return path in ("pyrightconfig.json", "scip-pyrightconfig.json")
     if tier == "clang":
         return name in ("CMakeLists.txt", "compile_commands.json") or name.endswith(".cmake")
     return False
+
+
+def build_input_specs(producer: str) -> tuple[str, ...]:
+    """Git pathspecs that match each build input of a TypeScript or Go tier
+    (`build_input`), at the root and below, for a listing of a tree that `build_input`
+    then filters; none for another tier."""
+    tier = normalize_producer(producer)
+    names: tuple[str, ...] = ()
+    if tier == "typescript":
+        names = tuple(sorted(_TS_CONFIG_NAMES))
+    elif tier == "go":
+        names = _GO_BUILD_NAMES
+    specs = tuple(spec for name in names for spec in (name, f"*/{name}"))
+    return ("*.json", *specs) if tier == "typescript" else specs
 
 
 def path_tier(path: str) -> str:

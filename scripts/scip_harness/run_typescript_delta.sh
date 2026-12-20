@@ -563,8 +563,9 @@ if [[ "$BASE" != "--full" ]]; then
     fi
   else
     # `--base`: a change to a config that was a hub at the base keeps every member too, as
-    # does a window that moves an alias the paths rewrite writes into every member's config,
-    # by a manifest, by a file it adds or deletes or by a link it changes
+    # does a window that moves a package's name or exports, which the compiler reads
+    # through a workspace link in node_modules and the paths rewrite writes into every
+    # member's config, or, with the rewrite, a file it adds or deletes or a link it changes
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" --tree "$WORK/tree.json" \

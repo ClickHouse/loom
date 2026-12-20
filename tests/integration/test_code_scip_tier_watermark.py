@@ -2731,6 +2731,64 @@ async def test_a_batch_that_deletes_a_file_a_later_commit_restored_keeps_its_row
 
 
 @pytest.mark.asyncio
+async def test_a_deletion_whose_restored_read_fails_waits_and_retires_no_row(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As above, `a` deletes `web/app.ts`, `b` restores it and the fast tier indexed the
+    restoration, but the mirror's read of the file's blob at `a` fails once while `a`'s
+    batch applies. The batch waits for a read that works, its watermark unmoved and the
+    file's rows kept; the next pass reads the restoration and keeps them, marked at `a`.
+    Before, the failed read counted as no restoration: the deletion retired the rows, and
+    no later mark could find a file with none."""
+    from server.code.app.index import gitrepo
+
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    c: dict[str, str] = {}
+    for name in ("base", "a", "b"):
+        if name == "a":
+            (root / TS).unlink()
+        else:
+            (root / TS).parent.mkdir(parents=True, exist_ok=True)
+            (root / TS).write_text(f"// {name}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", name)
+        c[name] = _git(root, "rev-parse", "HEAD")
+    org, ns = unique_org("scip-ts-restored-unread"), "code-ts-restored-unread"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blob = {name: {TS: _git(root, "rev-parse", f"{c[name]}:{TS}")} for name in ("base", "b")}
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["base"], blob["base"])
+    base = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "base.f")])
+    await _stage(repo, org, ns, base, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(100), c["b"], blob["b"])
+    await _stage(
+        repo, org, ns, ScipDelta(commit=c["a"], deleted_files=[TS]), producer="scip-typescript"
+    )
+    blob_ids_at = gitrepo.blob_ids_at
+    failures = [gitrepo.GitError("git cat-file rc=128")]
+
+    async def fails_once(*args: Any, **kw: Any) -> dict[str, dict[str, str]]:
+        if failures:
+            raise failures.pop()
+        return await blob_ids_at(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitrepo, "blob_ids_at", fails_once)
+        await _apply_uploads(org, monkeypatch, _ago(60))
+    assert not failures
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["base"]
+    assert await _names(repo, org, ns, TS) == {"base.f"}
+    await _apply_uploads(org, monkeypatch, _ago(50))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await _names(repo, org, ns, TS) == {"base.f"}
+    marks = await repo.scip_stale_marks(org, ns, "typescript", value=f"revision:{c['a']}")
+    assert marks == {TS}
+
+
+@pytest.mark.asyncio
 async def test_a_go_deletion_of_a_name_that_is_not_utf8_leaves_the_file_it_decodes_to(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -4004,6 +4062,64 @@ async def test_a_batch_marks_the_importer_past_a_window_that_retargets_a_link_to
         later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(_APP_OTHER, "z.b")])
         await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
         call = ScipEdge(from_qualified_name=_APP, to_qualified_name="packages.lib.api::b")
+        importer = ScipFile(path=_APP, symbols=_symbol_file(_APP, _APP).symbols, edges=[call])
+        built = ScipDelta(commit=c["a"], base=c["base"], files=[importer])
+        await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
+        assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+        marked = f"window:{c['a']}..{c['b']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=marked) == {_APP}
+    assert await repo.scip_stale_paths(org, ns, [_APP, _APP_OTHER]) == {_APP}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", ["unbuilt", "late"])
+async def test_a_batch_marks_the_importer_past_a_window_that_changes_a_linked_manifest_s_target(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str
+) -> None:
+    """`packages/lib/package.json` is a link to `manifest.txt`, and a window changes only
+    that file, retargeting `./api` from `./dist/api.js` to `./dist/api2.js`: git lists
+    `manifest.txt`, no build input, yet the compiler reads the manifest through the link,
+    so the import in `packages/app/src/a.ts` moves. Past a window no build covered that
+    changes it, the batch of `y`, built from `x`, marks the importer, which it does not
+    list, with that window; and where `a` changes it and `b` changes it back, the late
+    batch of `a` marks the file its build wrote with the window from `a` to `b`. Before,
+    neither window counted the link, and the importer read current."""
+    manifest = '{"name": "lib", "exports": {"./api": "./dist/api.js"}}\n'
+    retarget = {"packages/lib/manifest.txt": manifest.replace("api.js", "api2.js")}
+    first = {
+        "packages/lib/manifest.txt": manifest,
+        _LIB_MANIFEST[0]: _Link("manifest.txt"),
+        _LIB_API: "export const b = 1\n",
+        "packages/lib/api2.ts": "export const b = 2\n",
+        _APP: "import { b } from 'lib/api'\n",
+        _APP_OTHER: "// base\n",
+    }
+    if window == "unbuilt":
+        steps = [("base", first), ("b", {}), ("x", retarget), ("y", {_APP_OTHER: "// y\n"})]
+    else:
+        back = {"packages/lib/manifest.txt": manifest, _APP_OTHER: "// b\n"}
+        steps = [("base", first), ("a", retarget), ("b", back)]
+    root = tmp_path / "mirror"
+    c = _commits(root, steps)
+    org, ns = unique_org("scip-ts-linked-manifest"), "code-ts-linked-manifest"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    head = steps[-1][0]
+    blobs = {p: _git(root, "rev-parse", f"{c[head]}:{p}") for p in (_APP, _APP_OTHER)}
+    _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c[head], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in (_APP, _APP_OTHER)])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    if window == "unbuilt":
+        moved = ScipDelta(commit=c["b"], base=c["base"])
+        await _stage_and_apply(repo, org, ns, monkeypatch, moved, 160)
+        past = ScipDelta(commit=c["y"], base=c["x"], files=[_symbol_file(_APP_OTHER, "z.y")])
+        await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
+        assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
+        marked = f"window:{c['b']}..{c['x']}"
+    else:
+        later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(_APP_OTHER, "z.b")])
+        await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
+        call = ScipEdge(from_qualified_name=_APP, to_qualified_name="packages.lib.api2::b")
         importer = ScipFile(path=_APP, symbols=_symbol_file(_APP, _APP).symbols, edges=[call])
         built = ScipDelta(commit=c["a"], base=c["base"], files=[importer])
         await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)

@@ -932,11 +932,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   that is no file path looks for, such as the nearest one to its config, a created or
   deleted one included; and of each member a changed `package.json` above it is the
   nearest one to at either end of the window, as TypeScript reads a file's `type`,
-  `imports` and self-named `exports` from that one; and of every member when the
-  workspace `paths` rewrite runs and a changed `package.json` moves a package's `name`,
-  `exports`, `types`, `module` or `main`, from which the rewrite writes an alias into
-  each other member's config; a `package.json` that is a link changes when the file it
-  names does),
+  `imports` and self-named `exports` from that one; and of every member when a changed
+  `package.json` moves a package's `name`, `exports`, `types`, `module` or `main`, from
+  which the workspace `paths` rewrite writes an alias into each other member's config,
+  and by which, without the rewrite, the compiler resolves an import that the
+  workspace's link in `node_modules` leads to the package; a `package.json` that is a
+  link changes when the file it names does),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. Where the workspace `paths` rewrite runs, so does a window whose added or
   deleted files move the source the rewrite maps an export to, or that changes a link (a
@@ -2772,8 +2773,10 @@ every module the `go.work` uses, which can lie outside its directory (`use ../b`
 applies their `replace` directives to all of them, so one module's bump can move
 another's edges. Loom reads no `go.work`, so it counts every module as one the workspace
 uses. A `go.mod`, `go.sum`, `go.work` or `go.work.sum` the checkout tracks as a link
-counts as changed where the window changes a path its read passes, a link on the way or
-the file it leads to (`a/go.mod` to `a/module.txt`), or where its read leaves the checkout,
+counts as changed where the window changes a path its read passes, a directory or a link
+on the way or the file it leads to (`a/go.mod` to `a/module.txt`, or `a/config`, on the way
+to `config/../module.txt`, turned from a link into a directory), or where its read leaves
+the checkout,
 and the harness builds a module that reads such a link whole, as no diff of the link's
 own path shows a change of what it reads. A changed Go file with compiler rows
 that its module's build leaves out of the module's index (a build constraint excludes it
@@ -2951,9 +2954,11 @@ export to each entry of its source root, a file of any name or a directory, and 
 server reads no manifest to tell which paths an export can resolve through. An edit of a
 file that is a link at neither end does not. The Go layout these reach over is the tree at
 the window's head, read in the entry's mirror, whatever the fast tier's scope leaves out,
-and a `go.mod`, `go.sum`, `go.work` or `go.work.sum` there that is a link counts as
+and a build input there that is a link, a `go.mod`, `go.sum`, `go.work` or `go.work.sum`,
+or a TypeScript `package.json`, tsconfig or other `.json` file or lockfile, counts as
 changed where the file it leads to changed, read through the link at both ends, or where
-it leads out of the tree or to nothing. After a late move back,
+it leads out of the tree or to nothing, in the window between, in a late batch's window
+and in the batch's own. After a late move back,
 a file the late batch wrote at the watermark's commit counts every change since that
 commit, and any other file only a change since the kept commit; where the kept commit's
 build ran from the watermark's commit (`past_base`), the late batch's rows hold at both
@@ -2978,7 +2983,9 @@ commit's bytes. A batch writes, retires and marks only the files of the tier it 
 for, the one its producer names, or the C++ tier for a producer that names none. On a
 host whose mirror holds the batch's commit, a deletion of a file whose fast-tier row that
 commit did not compile, as when a later commit restored it, keeps the file's rows, marked
-stale at the batch's commit, until a build that compiled its bytes applies it. Parts sent
+stale at the batch's commit, until a build that compiled its bytes applies it; where that
+read of the mirror fails, the batch waits for one that works before it retires any row
+of the round. Parts sent
 again under a pending batch's ID make another batch to the apply: before it applies them,
 it marks stale the files an earlier attempt of the batch wrote. Parts that are a delta of
 another commit than the batch's record names apply nothing: the batch stays pending when
@@ -3117,13 +3124,18 @@ contains the others holds the same bytes of each manifest as the batch's commit,
 entry's mirror, as when another module's batch of that commit applied the file, or an
 earlier commit's batch did and the fast tier wrote the `go.mod` again after it. The batch
 reads each such commit for the manifests of its own files alone, and stops past 100,000
-names: a file whose newest build it did not read is marked. A manifest that is a link is
+names, counted before it joins any build's manifests: a file whose newest build it did
+not read is marked. To find the newest commit, it asks the mirror's ancestry about each
+commit beside those it shares a file's rows with, at most 100,000 pairs, and a file
+whose commits are past that bound is marked too. A manifest that is a link is
 compared by the file it leads to. A
 manifest row whose bytes the batch's commit lacks, as one a fast tier ahead of the batch
 wrote, read as the batch reads the rows of the files it lists, still marks the file, as
 does every manifest change where no mirror here holds the batch's commit or its read
-fails. A change neither read finds stays unmarked: one in a window no mirror here read (no
-entry mirrors the namespace, the mirror lacked a commit, or its read failed) whose row the
+fails; where the read of the window between the watermark's commit and the batch's
+fails, the batch waits for one that works. A change neither read finds stays unmarked: one
+in a window no mirror here read (no entry mirrors the namespace, or the mirror lacked a
+commit) whose row the
 fast tier wrote before the previous move, and a deleted `go.mod` or `go.work` outside a
 window the mirror read.
 
