@@ -437,8 +437,11 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 - ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
   `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
   the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.
-  Each `loom migrate` writes all of it into the collection again, the DSN's database
-  included, so a Postgres restored under another database name is read from then on.
+  Each `loom migrate` writes every key it has a value for into the collection again, the
+  DSN's database included, so a Postgres restored under another database name is read from
+  then on. A key it no longer has a value for, an `sslmode` the DSN dropped or a CA neither
+  source names, stays in the collection until an admin drops the collection and runs
+  `loom migrate` again.
 - Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
   `loom sql-access` refuses), which holds the six views and no scope row, and reads each
   view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks
