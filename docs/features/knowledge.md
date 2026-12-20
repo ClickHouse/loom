@@ -6867,5 +6867,7 @@ a decision's **More** menu.
   place.
 - [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
   goes instead of a document.
+- [Bring a document corpus from another search system](../guides/bring-a-document-corpus.md)
+  — which source, filter and check serves each part of a move.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and
   document tables from the inside.
