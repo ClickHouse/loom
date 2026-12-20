@@ -37,7 +37,13 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput,
 )
-from server.knowledge.app import document_rules, hidden_visible, ingest_jobs, legal_holds
+from server.knowledge.app import (
+    document_rules,
+    hidden_visible,
+    ingest_jobs,
+    legal_holds,
+    screening,
+)
 from server.knowledge.app.extractors import format_availability
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.ingest_states import OPEN_STATES, published_waiting
@@ -200,6 +206,11 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     # takes the file's own title, else its name (`ingest_run._converted`).
     converted = _server_format(input, upload)
     options = input.options.model_copy(update={"format": converted}) if converted else input.options
+    # Masked as a write's are, so the job row holds no value either (`ingest_run._parse`
+    # masks them again for a job any build queued).
+    title, description = await screening.masked_all(
+        [input.title or ("" if converted else upload["filename"]), input.description]
+    )
     row = ingestions.ingestion_row(
         **author,
         org=input.org,
@@ -210,8 +221,8 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         sha256=upload["sha256"],
         filename=upload["filename"],
         content_type=upload["content_type"],
-        title=input.title or ("" if converted else upload["filename"]),
-        description=input.description,
+        title=title,
+        description=description,
         tags=input.tags,
         metadata=json.dumps(input.metadata, sort_keys=True),
         options=options.model_dump_json(),

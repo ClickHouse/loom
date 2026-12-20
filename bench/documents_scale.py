@@ -244,6 +244,7 @@ CHUNK_COLUMNS = {
     "hidden_reason": "''",
     "hidden_passage": "''",
     "hidden": "0",
+    "embed_last_error": "''",
 }
 
 

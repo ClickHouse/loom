@@ -685,6 +685,9 @@ async def store_rewrite(
                 permissions=access_list.from_json(row.access_json),
                 duplicate_hints=False,
                 review_route=review_route,
+                # Its source's screen, where a refuse policy masks: a rewrite that stored
+                # nothing would leave the words it removes.
+                rewrite=True,
             )
     except HeadMoved:
         return Rewritten(False, True, row.revision, 0, 0, False)

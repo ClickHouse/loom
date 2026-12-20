@@ -1,7 +1,8 @@
 /**
  * Privacy and retention…: each retention step (loading, a failed read, unreadable settings,
  * editing, the preview with its typed confirm, a quiet change, turning off, a pending
- * deletion), the bodies each sends, the refusals it words, and a Zoom source's links.
+ * deletion), the bodies each sends, the refusals it words, a Zoom source's links and the
+ * secret policy.
  */
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -688,9 +689,67 @@ describe("SourcePrivacyDialog: links", () => {
   });
 });
 
+describe("SourcePrivacyDialog: secrets", () => {
+  // Fails when the policy is sent without its patterns' intent, the stored patterns are
+  // cleared by an empty field, or the section shows for a server that answers no policy.
+  it("sends the policy alone, then new patterns, then a cleared list", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ secret_policy: "", secret_allow_pattern_count: 2 }));
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({ name: NAME } as never);
+    const { user, onChanged } = open();
+    const save = await screen.findByRole("button", { name: "Save secret policy" });
+    expect(save).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: "Hold apart" }));
+    await user.click(save);
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await user.type(
+      screen.getByRole("textbox", { name: "Allow patterns: 2 kept. New patterns, one per line, replace them" }),
+      "acme-\\d+{enter}{enter}build-id-.*",
+    );
+    await user.click(screen.getByRole("button", { name: "Save secret policy" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole("switch", { name: "Clear the allow patterns" }));
+    await user.click(screen.getByRole("button", { name: "Save secret policy" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(updateKnowledgeSource).mock.calls.map(([, , body]) => body)).toEqual([
+      { secret_policy: "hold" },
+      { secret_policy: "hold", secret_allow_patterns: ["acme-\\d+", "build-id-.*"] },
+      { secret_policy: "hold", secret_allow_patterns: [] },
+    ]);
+    expect(screen.queryByRole("switch", { name: "Clear the allow patterns" })).toBeNull();
+  });
+
+  // Fails when a caller without the admin role is told about retention.
+  it("words a refusal for a caller who is not an admin as one of these settings", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ secret_policy: "" }));
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(refused(403, "AUTH_INSUFFICIENT"));
+    const { user, onChanged } = open();
+    await user.click(await screen.findByRole("radio", { name: "Hold apart" }));
+    await user.click(screen.getByRole("button", { name: "Save secret policy" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only a namespace admin can change these.");
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("names a policy the server did not apply, and draws nothing for an older server", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ secret_policy: "redact" }));
+    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ name: NAME, ignored_args: ["secret_policy"] } as never);
+    const { user, onChanged } = open();
+    await user.click(await screen.findByRole("radio", { name: "Refuse the document" }));
+    await user.click(screen.getByRole("button", { name: "Save secret policy" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not applied by this server: the secret policy.");
+    expect(onChanged).not.toHaveBeenCalled();
+    cleanup();
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    open();
+    await screen.findByRole("switch", { name: "Delete automatically" });
+    expect(screen.queryByRole("button", { name: "Save secret policy" })).toBeNull();
+  });
+});
+
 describe("SourcePrivacyDialog: accessibility", () => {
   it("labels every control", async () => {
-    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ retention_days: 30 }));
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(
+      detail({ retention_days: 30, secret_policy: "", secret_allow_pattern_count: 1 }),
+    );
     open();
     await screen.findByRole("switch", { name: "Delete automatically" });
     expect(unlabeledControls(document.body)).toEqual([]);

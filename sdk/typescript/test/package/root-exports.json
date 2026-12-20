@@ -39,6 +39,7 @@
   "SDK_NAME",
   "SDK_VERSION",
   "SENTINEL",
+  "SecretRefused",
   "Session",
   "SessionCapture",
   "SessionProtection",

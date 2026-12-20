@@ -160,6 +160,9 @@ class ChunkHit:
     unread: bool = False
     # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
     hidden: str = ""
+    # The passages of the chunk's document reads leave out, and the tag-character runs
+    # removed from it (`ChunkStructure.hidden_spans`).
+    hidden_spans: int = 0
     # Where the chunk's text starts in its document's text, -1 when its metadata records
     # no `char_start`; and the line it starts on, None when it records no `line_start`.
     char_start: int = -1
@@ -289,6 +292,7 @@ def _structure(row: dict[str, Any]) -> dict[str, Any]:
         "locator": meta.locator,
         "noise": meta.noise,
         "hidden": str(row.get("hidden_reason") or ""),
+        "hidden_spans": meta.hidden_spans,
     }
 
 

@@ -84,6 +84,11 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")
     named += sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY)
+    # What a source does with the credentials its documents hold is an admin's choice.
+    if input.secret_policy is not None:
+        named.append("secret_policy")
+    if input.secret_allow_patterns is not None:
+        named.append("secret_allow_patterns")
     return tuple(named)
 
 

@@ -548,8 +548,16 @@ _ATTRIBUTION_OPT_OUT = (
     "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
     f"or remove. {_NO_WORKAROUND}"
 )
+_SECRET_POLICY = (
+    "A namespace admin sets a source's secret policy and allow patterns, in the dashboard "
+    "(Documents → the source → Privacy and retention…) or with `loom call "
+    "knowledge.source.update org=<org> namespace=<ns> name=<source> secret_policy=hold` "
+    f"(the SDK CLI). Tell the user which policy or patterns to set. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "secret_policy": _SECRET_POLICY,
+    "secret_allow_patterns": _SECRET_POLICY,
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "confirm_channels": (

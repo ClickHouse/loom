@@ -1315,6 +1315,10 @@ Raised in `server/memory/app/extract/handler.py`.
 
 HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound. Category `input`, retryable: no.
 
+#### `SECRET_REFUSED`
+
+HTTP 422, raised as `server.core.errors.SecretRefusedError`. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored. Category `input`, retryable: no.
+
 #### `SECTION_NOT_FOUND`
 
 Raised in `server/memory/app/profile.py`.
