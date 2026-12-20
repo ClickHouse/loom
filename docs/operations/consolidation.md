@@ -111,8 +111,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
    ```
 
    Under the Postgres authority, a bundle that holds memories with a recheck time needs
-   a live server and no live process of a build without the recheck columns sharing the
-   ClickHouse: until then such a memory's commit answers 503 `OVERLOADED`
+   a live server and no live process of a build without the recheck columns beating into
+   the Postgres: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way; run it again once the
    servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 547).
 

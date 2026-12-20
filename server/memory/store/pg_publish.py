@@ -148,7 +148,7 @@ def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
 async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """A build without the recheck columns stores a head as it builds it, so its next
     version of a row drops the row's recheck time, and its delivery worker cannot publish
-    a head that holds one. While a live process of any deployment sharing this ClickHouse
+    a head that holds one. While a live process of any deployment beating into this Postgres
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
     worker's version (docs/architecture/rolling-upgrades.md, rule 547). The live processes
@@ -171,9 +171,9 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
         live, older_age_ms = [], 0
     if not live:
         raise RecheckRolloutRefused(
-            "no live Loom process was read (ClickHouse did not answer, or no server is "
+            "no live Loom process was read (Postgres did not answer, or no server is "
             "running), so whether every one keeps recheck times is unknown; retry once a "
-            "server of a build that keeps recheck times runs and ClickHouse answers",
+            "server of a build that keeps recheck times runs and Postgres answers",
             retry_after_s=30,
         )
     if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):

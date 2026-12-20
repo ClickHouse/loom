@@ -11430,7 +11430,7 @@ in ClickHouse as before.
      one, never the source's: set it again once N serves. Under the Postgres authority a
      head is stored as the build that writes it builds it, so N-1's next version of a row
      would drop both columns, and an N-1 delivery worker cannot publish a head that holds
-     them: while a live process of any deployment sharing the ClickHouse runs a build
+     them: while a live process of any deployment beating into the Postgres runs a build
      without this migration, N refuses a commit of a row with a recheck time with a 503
      `rollout_incomplete` and a 30-second retry, whichever write it is (a set, an update,
      a restore, an import, a copy, a worker's version), and commits a delete and a row
