@@ -204,7 +204,7 @@ async def _write_covered(org: str, rows: Sequence[LinkRow], head: str) -> None:
                 follows=a["version"],
                 covered=1,
                 checked_commit=anchor_follow.checked_at(a, a["state"], head),
-                checked_at=anchor_follow.covered_at(a["state"], a["checked_at"], now),
+                checked_at=anchor_follow.check_time(a["state"], a["checked_at"], now),
             )
             for a in rows
             if (*store.key_of(a), a["version"]) in live
