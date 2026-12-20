@@ -181,8 +181,12 @@ def _one_mailbox(raw: str) -> str:
     address in ASCII, which a relay without SMTPUTF8 takes."""
     if raw:
         header = EmailMessage()
-        header["From"] = raw  # refuses a line break
-        boxes = [a.addr_spec for a in header["From"].addresses]
+        try:
+            header["From"] = raw  # refuses a line break
+            boxes = [a.addr_spec for a in header["From"].addresses]
+        except IndexError:
+            # Python 3.12.0 to 3.12.3 parse an address that ends at its `@` this way.
+            boxes = []
         if (
             len(boxes) != 1
             or "@" not in boxes[0]
