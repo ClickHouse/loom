@@ -219,7 +219,9 @@ class _Turns:
             if seated.org != self.holder or org == self.holder:
                 raise Busy(alias)
             seated.displaced = True
-            if seated.slice is not None and not seated.slice.expired():
+            # set in the step that seats the waiter (`async with ... as seat.slice`)
+            assert seated.slice is not None
+            if not seated.slice.expired():
                 # Its slice's end is queued now, ahead of any wake-up a release queues for
                 # the waiter (a release clears the holder first, which refuses this search),
                 # so the waiter is cancelled before it resumes, and a turn it was woken for
