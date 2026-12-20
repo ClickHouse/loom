@@ -7,7 +7,12 @@ reads `.github/workflows/` alone, so a template is linted only where the job nam
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+import pytest
+
+from tests.unit._docs_tables import cells
 
 ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "integrations" / "README.md"
@@ -20,11 +25,7 @@ COPIED = re.compile(r"copy `([^`]+)` to `\.github/workflows/`")
 
 def linted_templates() -> list[str]:
     """The template of each row whose Tests cell lists the workflow lint, as a repository path."""
-    rows = [
-        [cell.strip() for cell in line.strip("|").split("|")]
-        for line in README.read_text().splitlines()
-        if line.startswith("|")
-    ]
+    rows = [cells(line) for line in README.read_text().splitlines() if line.startswith("|")]
     path, install, tests = (rows[0].index(name) for name in ("Path", "Install", "Tests"))
     templates = []
     for row in rows[2:]:
@@ -49,3 +50,18 @@ def test_every_template_the_table_lists_as_linted_is_read_by_the_lint_job() -> N
     assert templates, "no row of integrations/README.md lists the workflow lint"
     commands = lint_commands()
     assert [template for template in templates if template not in commands] == []
+
+
+def test_a_bar_written_inside_a_cell_keeps_the_row_under_its_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `\\|` in a cell is a bar of its text, so the Tests cell after it is still read."""
+    page = tmp_path / "README.md"
+    page.write_text(
+        "| Path | Lifecycle events | Install | Tests |\n"
+        "| --- | --- | --- | --- |\n"
+        "| [`made-up/`](made-up/README.md) | push \\| pull request "
+        "| copy `made-up.yml` to `.github/workflows/` | `actionlint` |\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "README", page)
+    assert linted_templates() == ["integrations/made-up/made-up.yml"]
