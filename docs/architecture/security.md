@@ -3358,11 +3358,13 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   by the request's namespace. A call that names no org is the deployment's own (the
   startup probe, the recalibration pairs) and carries no tenant text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
-  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
-  names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
-  last hour, neither loopback nor allowed), each namespace's rows go in calls of their
-  own, so a restricted namespace holds its own rows and the org's other namespaces' go
-  on. With none, an org's rows share calls. A keyless https endpoint shows only once
+  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
+  provider switch's rebuild target that names a plain-HTTP URL, or a host this process
+  called plain HTTP or keyless in the last hour, neither loopback nor allowed), each
+  namespace's rows go in calls of their own, so a restricted namespace holds its own rows
+  and the org's other namespaces' go on. With none, an org's rows share calls. The
+  settings name a switch's target only once it serves, so the rebuild reads its target's
+  URL itself. A keyless https endpoint shows only once
   called, and stops showing after an hour with no keyless call and on a restart: the
   batches a job forms until its next call lists it again are held whole, for five
   minutes.
