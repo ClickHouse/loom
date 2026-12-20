@@ -256,7 +256,8 @@ Work that reads a mirrored or connected source, or a person's own account, runs 
 private work, which keeps what it read out of logs, spans and metrics ([the
 mirror](document-sources.md#the-mirror)). This is all of it
 (`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
-source's sync turn and backfill, the retirement pass and `loom rechunk` over a mirror):
+source's sync turn and backfill, the retirement pass, `loom rechunk` over a mirror and a
+source worker's upload into a mirror):
 
 - source access's own reads of a namespace's mirrored registrations and access evidence
   (`source_access.prepare` and its checks), and of the mirrors and their publication
@@ -287,6 +288,8 @@ source's sync turn and backfill, the retirement pass and `loom rechunk` over a m
   caller administers the source's items;
 - a mirrored source's private sync pass and its turn backfill, and `loom rechunk` over a
   mirror's documents;
+- the write of a source worker's upload whose copy lands in the namespace's mirror
+  (`knowledge.source.worker.put`);
 - the source retirement pass (`knowledge_source_retire`), an assigned source's copy-age
   scan and retirement included;
 - a connected source: adding, checking and updating it, every native search of it, and a
@@ -298,6 +301,8 @@ source's sync turn and backfill, the retirement pass and `loom rechunk` over a m
 - the owner and access checks `knowledge.source.list` and `knowledge.source.inspect`
   make, and the owner check `knowledge.source.update` makes before it sets a connected
   source's rate;
+- `knowledge.access.explain`'s reading of an item's copies, their access lists and the
+  person's grants;
 - the native assistant's answer on a namespace that holds an active mirrored source,
   with its cost check and the slot, token and caller line it takes before it streams;
 - the commit of a marked request's own event row.
@@ -320,7 +325,8 @@ it: [the switch, the customer and the endpoint
 check](llm-architecture.md#the-customer-of-a-model-call) read the org the request was
 admitted for or, in a worker pass or `loom rechunk`, the org `customer.for_org` names.
 Provider health, the `providers` block of `/v1/health`, counts its outcome as any other
-call's, except for work under `private_sync.scope` (above), which records none. A record
+call's, except for work under `private_sync.scope` (above), which records none; of the
+work a request does, only a source worker's upload into a mirror runs there. A record
 keeps each provider's label, when it last answered and last failed, and a failure's error
 kind and HTTP status, never the text the call carried or the org it was for.
 
@@ -335,6 +341,7 @@ whether or not anything was admitted. These mark it:
 - a `search.query` live leg, a native search of a connected source, and a fresh re-read
   of a mirrored copy or of a connected account;
 - connecting an account, and the MCP source worker's resource setup and protected reads;
+- a source worker's upload whose copy lands in the namespace's mirror;
 - an operation on a connected, crawl or worker source that checks its owner or operator,
   such as adding, checking, updating, rotating, pausing, removing or syncing it;
 - `knowledge.source.list` and `knowledge.source.inspect` when a source they show is

@@ -901,6 +901,45 @@ def test_a_keyless_model_client_built_where_diagnostics_are_not_public_is_not_ke
 
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_keyless_fallback_model_built_where_diagnostics_are_not_public_is_not_kept(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A keyed model whose LOOM_LLM_FALLBACK_MODEL's provider has no key: the default
+    client and a `mid_model`'s, built under private work or later in a marked request,
+    wrap a fallback client built with no line, and neither is kept, so the next ordinary
+    build logs the fallback model's line once and is kept."""
+    from server.llm import client as llm_client
+    from server.llm.fallback import FallbackLLMClient
+
+    monkeypatch.setattr(llm_client, "provider_key_missing", lambda p: p == "anthropic")
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(settings, "llm_model", "fake-primary")
+    monkeypatch.setattr(settings, "llm_fallback_model", "claude-fallback-x")
+    monkeypatch.setattr(llm_client, "_cached", None)
+    monkeypatch.setattr(llm_client, "_override_cache", {})
+    monkeypatch.setattr(llm_client, "_wrapped_cache", {})
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    log = logging.getLogger(llm_client.__name__)
+    lines = unfiltered_lines(monkeypatch, log)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=log.name):
+        with not_public(kind):
+            default = llm_client.get_llm_client()
+            mid = llm_client.get_llm_client_for_model("fake-mid")
+        assert lines == []
+        assert isinstance(default, FallbackLLMClient) and isinstance(mid, FallbackLLMClient)
+        assert llm_client.get_llm_client() is not default
+        assert llm_client.get_llm_client_for_model("fake-mid") is not mid
+        assert llm_client.get_llm_client() is llm_client.get_llm_client()
+        assert llm_client.get_llm_client_for_model("fake-mid") is (
+            llm_client.get_llm_client_for_model("fake-mid")
+        )
+    assert [r.getMessage() for r in caplog.records] == [
+        "LOOM_LLM_PROVIDER=anthropic but its API key is not set; falling back to the fake "
+        "LLM client for stage override model='claude-fallback-x'."
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not_spent(
     metered: None,
     caplog: pytest.LogCaptureFixture,

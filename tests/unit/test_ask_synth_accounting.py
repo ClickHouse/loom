@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-# ---- the ledger ---------------------------------------------------------------------
-
 
 def test_accumulator_and_wire_carry_the_cache_counters() -> None:
     from server.memory.app.ask.handler import _synth_accounting

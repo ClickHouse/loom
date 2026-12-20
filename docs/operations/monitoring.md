@@ -118,7 +118,8 @@ configured). `providers` also counts the outcome of a call made under [private
 work](../architecture/live-broker.md#private-work) or later in a [marked
 request](../architecture/live-broker.md#marked-requests), but not of one made under
 [`private_sync.scope`](../architecture/live-broker.md#private-work): a mirror's sync turn
-and backfill, the retirement pass and `loom rechunk` over a mirror. `?include=` accepts
+and backfill, the retirement pass, `loom rechunk` over a mirror and a source worker's
+upload into a mirror. `?include=` accepts
 the subsystems [the HTTP
 reference](../reference/http-api.md) lists (`capacity` answers only an unscoped platform
 admin); each subsystem is reported on its own and only ClickHouse decides the HTTP status.
