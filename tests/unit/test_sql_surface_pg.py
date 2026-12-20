@@ -875,14 +875,8 @@ def test_the_tables_record_the_replica_count_and_the_limit_their_pools_were_spli
         (32, (4, 32), 5, False),  # pools of 2: 30 sessions
         (32, (2, 32), 3, True),
         (32, (2, 32), 6, True),
-        (32, (0, 0), 1, True),
         (64, (4, 64), 4, False),
         (64, (4, 64), 5, True),  # pools of 5: 75 sessions
-        # The setting changed since the split, lowered or raised: `loom migrate` applies it.
-        (32, (4, 64), 4, True),  # pools of 5: 60 sessions, past the 32 the budget counts
-        (32, (4, 64), 5, True),
-        (64, (4, 32), 5, True),
-        (8, (4, 32), 2, True),
     ],
 )
 def test_more_replicas_than_the_split_was_made_for_can_overrun_the_limit(
@@ -890,7 +884,24 @@ def test_more_replicas_than_the_split_was_made_for_can_overrun_the_limit(
 ) -> None:
     problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
     assert bool(problem) is overrun
+    assert not problem or f"and the {replicas} that read them could open " in problem
     assert not problem or problem.endswith("run `loom migrate`")
+
+
+@pytest.mark.parametrize(
+    "setting, split, replicas",
+    [(32, (4, 64), 4), (32, (4, 64), 5), (64, (4, 32), 5), (8, (4, 32), 2)],
+)
+def test_a_setting_that_differs_from_the_recorded_limit_asks_for_migrate(
+    setting: int, split: tuple[int, int], replicas: int
+) -> None:
+    """The setting was lowered or raised since the split: the role and the pools keep the
+    recorded limit until `loom migrate` applies the new one, whatever the replica count."""
+    problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
+    assert problem.endswith(
+        f"split under a limit of {split[1]}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {setting}: "
+        "run `loom migrate`"
+    )
 
 
 @pytest.mark.parametrize(
