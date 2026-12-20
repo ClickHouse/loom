@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import pg
+from server.core import pg, pg_registry
 from server.core.repo_base import _CHClient, _default_client
 
 # Newer than the row it replaces whatever the server's clock says: the writers
@@ -53,6 +53,39 @@ async def rewrite_live_rows(
     if left:
         raise RuntimeError(f"{table}: {left} of {n} rows still match after their rewrite")
     return n
+
+
+async def opt_out_lists(org: str, *, ch: _CHClient | None = None) -> dict[str, str]:
+    """{namespace: its stored attribution opt-out list} of the org's namespaces that hold
+    one, read from the registry under either authority."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "attribution_opt_out"),
+            "org = $1 AND attribution_opt_out <> ALL($2::text[])",
+            org,
+            ["", "[]"],
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT namespace, attribution_opt_out FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND attribution_opt_out NOT IN ('', '[]')",
+            params={"org": org},
+        )
+    return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
+
+
+async def namespace_row(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The registry row of (org, namespace), every column; None for no row."""
+    if pg.enabled():
+        return await pg_registry.row(org, namespace)
+    row = await (ch or _default_client()).query_one(
+        "SELECT * FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return dict(row) if row else None
 
 
 async def groups_of_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> list[str]:

@@ -19,7 +19,9 @@ import { NamespaceCuratorControl } from "../NamespaceCuratorControl";
 import { NamespaceExtractionRules } from "../NamespaceExtractionRules";
 import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "../NamespacePolicyControls";
 import { SqlAccessLine } from "../SqlAccessLine";
+import type { Hold } from "./fields";
 import { NotServed } from "./NotServed";
+import { SettingRows } from "./SettingRows";
 import { fieldServed } from "./tabs";
 
 const REPO_JOIN_RULES = [
@@ -74,16 +76,20 @@ export interface GeneralTabProps {
     change: (held: DocumentRulesOut | null) => Partial<NamespaceRegisterFields> | null,
   ) => Promise<string | null>;
   editPrefixes: (edit: PrefixEdit) => Promise<string | null>;
+  /** Reads the namespace again, after a save of its archive, and answers it. */
+  reread: () => Promise<NamespaceInfo | null>;
+  /** Runs a save of its archive under the dialog's lock. */
+  hold: Hold;
   onDelete: () => void;
 }
 
 /**
  * A namespace's own settings in this order: its description, how captured conflicts
  * settle, its visibility, cost cap and budget alerts, how people join, its consent and
- * review rules, the curator and extraction rules, its documents' rules, who reads it
- * through the SQL views, and its danger zone. A repository's shows its description, how
- * people join and its danger zone. A field the server did not return is read-only and says
- * why, in the nested controls too.
+ * review rules, the curator and extraction rules, its documents' rules, its archive, who
+ * reads it through the SQL views, and its danger zone. A repository's shows its
+ * description, how people join and its danger zone. A field the server did not return is
+ * read-only and says why, in the nested controls too.
  */
 export function GeneralTab({
   org,
@@ -107,6 +113,8 @@ export function GeneralTab({
   saveReviewPolicy,
   saveDocumentRules,
   editPrefixes,
+  reread,
+  hold,
   onDelete,
 }: GeneralTabProps) {
   const visibility = ns.visibility || "private";
@@ -398,6 +406,16 @@ export function GeneralTab({
               </div>
             )}
           </NamespaceAnchorSettings>
+
+          <SettingRows
+            key={`rows:${openKey}`}
+            tab="general"
+            subject={{ kind: "namespace", org, namespace }}
+            info={ns}
+            locked={locked}
+            reread={reread}
+            hold={hold}
+          />
         </>
       )}
 

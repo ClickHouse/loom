@@ -304,7 +304,14 @@ def test_shape_lines_are_sorted_and_masked() -> None:
 
 def test_a_setting_that_follows_the_clickhouse_release_has_no_line() -> None:
     # Fails when a snapshot line would change with the replicas' ClickHouse version.
-    rows = [_statement("a", use_query_condition_cache="0", wait_for_async_insert="1")]
+    rows = [
+        _statement(
+            "a",
+            use_query_condition_cache="0",
+            http_wait_end_of_query="1",
+            wait_for_async_insert="1",
+        )
+    ]
     assert "settings=[wait_for_async_insert=1]" in shape_lines(shape_counts(rows))[0]
 
 

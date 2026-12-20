@@ -486,6 +486,14 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "review_policy",
         "user_corrections",
         "link_suggestions",
+        "archived_on",
+        "preferred_namespaces",
+        "archived_down_rank_factor",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "the people whose meeting turns read as Participant; no access",
+        "attribution_opt_out",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -597,6 +605,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary(
         "loom.service_accounts", _BOOK, "created_by", "created_at", "revoked_by", "version"
     ),
+    **_ordinary("loom.service_accounts", _PG_LOOKUP, "created_by_folded"),
     **_ordinary("loom.sso_links", _KEY, "email", "org", "namespace"),
     **_ordinary(
         "loom.sso_links",

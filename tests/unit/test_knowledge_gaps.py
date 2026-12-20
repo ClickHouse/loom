@@ -553,6 +553,9 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
         ({}, {**_EMPTY, "profile": {"results": [{}]}}, "", False),
         # Tags and a date window narrow the search; a later page was judged with the first.
         ({"tags": ["x"]}, _EMPTY, "", False),
+        ({"exclude_tags": ["x"]}, _EMPTY, "", False),
+        # The every-tag switch with no tag narrows nothing.
+        ({"tags_every": True}, _EMPTY, "", True),
         ({"since": datetime(2026, 11, 2, tzinfo=UTC)}, _EMPTY, "", False),
         ({"until": datetime(2026, 11, 9, tzinfo=UTC)}, _EMPTY, "", False),
         ({"page": "p2"}, _EMPTY, "", False),
@@ -680,6 +683,22 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     cov = Coverage(complete=True, legs=payload.pop(_LEGS, []), summary="")
     handler._record_gap_miss(q, payload, cov, repo_namespace)
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
+def test_loom_search_records_no_miss_when_exclude_archived_left_the_hits_out(
+    misses: list[dict[str, Any]],
+) -> None:
+    """Fails when a `search.query` whose knowledge hits were all archived and left out
+    by `lifecycle: exclude_archived` records a gap, which `knowledge.search` does not."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr", lifecycle="exclude_archived")
+    left_out = Coverage(complete=True, trimmed={"archived": 2}, summary="")
+    handler._record_gap_miss(q, dict(_EMPTY), left_out, "")
+    assert misses == []
+    handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")  # nothing archived: a gap
+    assert [c["op"] for c in misses] == ["search.query"]
 
 
 def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(

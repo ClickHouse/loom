@@ -16,6 +16,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
   RemovalAsk,
   RemovalReason,
@@ -29,6 +30,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
+import type { SourceLifecycle } from "../lib/sourceArchive";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -60,6 +62,12 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source: a new backfill window in days; a wider one needs `members_notified`,
    *  as its notice changes. */
   backfill_days?: number;
+  /** A slack source: the followed channels whose notice the person posted, at most
+   *  MAX_CONFIRM_CHANNELS, with `members_notified` and nothing else. */
+  confirm_channels?: string[];
+  /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
+   *  changed since is refused `notice_changed`, with the new one. */
+  expected_notice_sha256?: string;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -72,6 +80,13 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** The card's archive date, YYYY-MM-DD; "" clears it. Sent apart from any other change. */
+  archived_on?: string;
+  /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
+  preferred_sources?: string[];
+  /** A namespace admin's declared upstream rate, sent with no other change (beside
+   *  `paused` for a source assigned to a worker); {} clears it. */
+  rate_budget?: Partial<KnowledgeSourceRateBudget>;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -93,6 +108,10 @@ export interface KnowledgeSourceUpdateResult {
   /** A shared source of a native kind: its options and author-tagged types as stored. */
   kind_options?: KnowledgeSourceKindOptions | null;
   author_tag_types?: string[] | null;
+  /** A confirmation: the channels whose reading it started. */
+  confirmed?: string[];
+  /** A card change: the card as stored, here only its archive. */
+  card?: { lifecycle?: SourceLifecycle | null } | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }

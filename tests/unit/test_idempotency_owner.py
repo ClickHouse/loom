@@ -98,7 +98,7 @@ def test_namespace_erasure_deletes_the_orgs_replay_rows() -> None:
     assert " ".join(sql.split()).startswith("ALTER TABLE loom.idempotency DELETE WHERE")
     assert "loom.embedding_cache" in vectors[0] and vectors[1]["org"] == "o"
     assert "org = {org:String}" in sql and params["org"] == "o"
-    assert "namespace" not in sql  # the table has no namespace column
+    assert "namespace" not in sql  # the org's rows: no predicate on `row_namespace`
     assert " FINAL" not in ch.counts[0][0]
 
 

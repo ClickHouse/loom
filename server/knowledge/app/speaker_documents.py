@@ -72,8 +72,9 @@ log = logging.getLogger(__name__)
 REWRITTEN_EVENT = "knowledge.document.rewritten"
 
 SlackMissReason = Literal["slack_email_scope_missing", "slack_unreachable"]
-# Why a document was rewritten: a person's erasure, or its source's retention.
-RewriteCause = Literal["erasure", "retention"]
+# Why a document was rewritten: a person's erasure, its source's retention, or its
+# namespace's attribution opt-out list.
+RewriteCause = Literal["erasure", "retention", "attribution_opt_out"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 _EMAIL_SCOPE = "users:read.email"
@@ -107,9 +108,12 @@ class LoadedDoc:
     item_time: datetime | None
 
 
-async def discussion_namespaces(org: str, *, limit: int) -> list[str]:
-    """S0: the org's namespaces with a turn map or a discussion document."""
-    return await store.discussion_namespaces(org, limit=limit)
+async def discussion_namespaces(
+    org: str, *, limit: int, where: str = "", params: Mapping[str, Any] | None = None
+) -> list[str]:
+    """S0: the org's namespaces with a turn map or a discussion document, within the
+    org-wide view `where` and `params` name."""
+    return await store.discussion_namespaces(org, limit=limit, where=where, params=params)
 
 
 async def candidate_uris(org: str, ns: str, keys: Sequence[str], *, limit: int) -> list[str]:
@@ -512,9 +516,10 @@ async def matching_by_hash(
     name_only: bool,
     deleted: bool = False,
     limit: int,
+    after: str = "",
 ) -> list[str]:
     """S6: the heads of `ns` whose map names the person by email or Slack id, or
-    (`name_only`) by a name alone, by address."""
+    (`name_only`) by a name alone, by address after `after`."""
     found = await store.matching_by_hash(
         org,
         ns,
@@ -525,6 +530,7 @@ async def matching_by_hash(
         name_only=name_only,
         deleted=deleted,
         limit=limit,
+        after=after,
     )
     return [u for u, _ in found]
 
@@ -550,7 +556,7 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
 
 
 def _as_writer(actor: str) -> AbstractContextManager[None]:
-    """Writes in the block are the erasure's own: `actor`, and no end user."""
+    """Writes in the block are the rewrite's own: `actor`, and no end user."""
 
     @contextmanager
     def _block() -> Iterator[None]:
@@ -629,13 +635,15 @@ async def store_rewrite(
     metadata: Mapping[str, Any] | None = None,
     description: str | None = None,
     tags: Sequence[str] | None = None,
+    writer: str = SPEAKER_ERASURE_ACTOR,
 ) -> Rewritten:
     """`r` stored as a new revision of `d` through the document funnel as the writer it
-    had: unguarded, so a participant-only plan stores its reduced map, and checked
-    against the version loaded (`read_version`), so a write since is never overwritten:
-    that, or an answer that stored nothing, is a `conflict`, audited as nothing. A stored
-    one is audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the
-    head's (default: its metadata, a description of the new text, and its tags)."""
+    had when a source owns it, else as `writer`: unguarded, so a participant-only plan
+    stores its reduced map, and checked against the version loaded (`read_version`), so a
+    write since is never overwritten: that, or an answer that stored nothing, is a
+    `conflict`, audited as nothing. A stored one is audited (`audit_rewritten`).
+    `metadata`, `description` and `tags` replace the head's (default: its metadata, a
+    description of the new text, and its tags)."""
     row = d.row
     body = KnowledgeUpsertInput(
         org=org,
@@ -654,7 +662,7 @@ async def store_rewrite(
         "agent": row.agent or "-",
         "user_id": row.user_id or "-",
         "session_id": row.session_id or "-",
-        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else SPEAKER_ERASURE_ACTOR,
+        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else writer,
         "source_class": row.source_class or "asserted",
     }
     try:
@@ -702,8 +710,8 @@ async def audit_rewritten(
     actor: str,
 ) -> None:
     """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
-    (`erasure_id`) or its retention pass (`pass_id`); never a title or a word of the
-    text."""
+    (`erasure_id`) or its retention or opt-out pass (`pass_id`); never a title or a word
+    of the text."""
     id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
@@ -724,17 +732,23 @@ async def audit_rewritten(
 
 
 async def purge_older_versions(
-    org: str, ns: str, below: Mapping[str, int], *, erasure_id: str, actor: str
+    org: str,
+    ns: str,
+    below: Mapping[str, int],
+    *,
+    erasure_id: str,
+    actor: str,
+    cause: RewriteCause = "erasure",
 ) -> PurgeResult:
     """Every version below each address's head (`below`), clean later ones included, and
-    a `knowledge.document.purged` row for each address done."""
+    a `knowledge.document.purged` row naming `cause` for each address done."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
         org, ns, sorted(below), below_revision=dict(below), vectors="now"
     )
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u) for u in res.done],
+        [_removed_row(org, ns, u, cause) for u in res.done],
         event_type=removal_audit.PURGED,
         pass_id=erasure_id,
         actor=actor,
@@ -749,16 +763,18 @@ async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[s
     return await document_purge.residue(org, ns, sorted(below), below_revision=dict(below))
 
 
-def _removed_row(org: str, ns: str, uri: str) -> removal_audit.RemovedRow:
+def _removed_row(
+    org: str, ns: str, uri: str, cause: RewriteCause = "erasure"
+) -> removal_audit.RemovedRow:
     return removal_audit.RemovedRow(
         org=org,
         namespace=ns,
         source_uri=uri,
         item_type="",
         item_time=None,
-        cause="erasure",
+        cause=cause,
         source_name="",
-        mechanism="erasure",
+        mechanism=cause,
     )
 
 

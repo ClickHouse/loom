@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from server.core.read_envelope import Coverage, CoverageView
+from server.core.tag_sql import BlankFreeTags
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
@@ -76,9 +77,9 @@ class MemorySearchFields(BaseModel):
         | None
     ) = None
     # Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost
-    # under `tags_soft`. Empty = no tag filter. Prefer tags over memory_type for any
-    # discrimination finer than the coarse type enum.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # under `tags_soft`. Empty = no tag filter, and a blank tag is dropped. Prefer tags
+    # over memory_type for any discrimination finer than the coarse type enum.
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Refused with `tags_soft`, which makes `tags` a rank boost.
     tags_every: bool = Field(
         default=False,
@@ -86,8 +87,8 @@ class MemorySearchFields(BaseModel):
         "default false.",
     )
     # A hard filter whatever `tags_soft` says: the window fills from the other rows. A
-    # shared copy carries no tags, so none is left out.
-    exclude_tags: list[str] = Field(
+    # shared copy carries no tags, so none is left out. A blank tag is dropped.
+    exclude_tags: BlankFreeTags = Field(
         default_factory=list,
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
@@ -463,8 +464,9 @@ class MemorySearchFields(BaseModel):
     # resolved date is appended to the embedded query text. Empty = no expansion.
     observation_date: str = Field(default="", max_length=10)
     # Per-request reranker override. Empty = use the namespace's rerank_endpoint.
-    # "none" = no rerank; "builtin:openai[:<model>]" / "builtin:cohere[:<model>]", or the
-    # name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON, reranks this call. A URL is refused.
+    # "none" = no rerank; "builtin:openai[:<model>]" / "builtin:cohere[:<model>]" /
+    # "builtin:local[:<alias>]" (a cross-encoder on the server's CPU), or the name of an
+    # endpoint in LOOM_RERANK_ENDPOINTS_JSON, reranks this call. A URL is refused.
     rerank: RerankName = ""
     # Cost posture. "standard" stages cheap recall first, spending expensive
     # LLM/graph/rerank legs only when the planner or fallback gates justify them.

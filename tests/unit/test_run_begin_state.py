@@ -169,15 +169,25 @@ def test_a_begin_files_a_url_with_user_info_under_the_repository_it_names(
     assert (row["repo_id"], row["repo_name"]) == ("f838eeb29e", "acme/api")
 
 
-def test_a_begin_stores_no_name_for_a_reference_with_an_at_sign_in_its_name(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "https:/made-up@git.example/acme/api",
+        "ci:made/up/more@git.example/acme/api",
+        "https://git.example/acme/api.git?name=made-up",
+    ],
+    ids=["at-in-the-name", "at-past-the-name", "query"],
+)
+def test_a_begin_stores_no_id_and_no_name_for_a_reference_that_names_no_repository(
+    monkeypatch: pytest.MonkeyPatch, repo: str
 ) -> None:
-    """Fails when a run begun with a reference whose name holds an `@` stores a name
-    with it: the run is filed under the id the reference derives, with no name."""
+    """Fails when a run begun with a reference whose reduction holds an `@` or a `?` in
+    a part stores an id or a name taken from it: with no repository of that name in the
+    registry the run has no repository."""
     ch = _install(monkeypatch, None)
-    _begin(repo="https:/made-up@git.example/acme/api")
+    _begin(repo=repo)
     (row,) = ch.inserted("run_state")
-    assert (row["repo_id"], row["repo_name"]) == ("1ffd455c2a", "")
+    assert (row["repo_id"], row["repo_name"]) == ("", "")
 
 
 def test_a_re_begin_reads_neither_its_task_nor_its_repository_again(

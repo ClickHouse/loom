@@ -232,6 +232,44 @@ def _no_speaker_suppressions() -> Iterator[None]:
     ) = real  # type: ignore[assignment]
 
 
+@pytest.fixture(autouse=True)
+def _no_attribution_opt_outs() -> Iterator[None]:
+    """A meeting write and the sync gate read their namespace's attribution opt-out list,
+    and the governance worker the namespaces that hold one; here none holds one, with no
+    read. A test of the list replaces `attribution_optout.read`, or these two reads.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.store import attribution_optout
+
+    async def no_row(org: str, namespace: str, **_: Any) -> str | None:
+        return None
+
+    async def none_listed(**_: Any) -> list[Any]:
+        return []
+
+    real = (attribution_optout.read_list, attribution_optout.namespaces_with_lists)
+    attribution_optout.read_list = no_row  # type: ignore[assignment]
+    attribution_optout.namespaces_with_lists = none_listed  # type: ignore[assignment]
+    yield
+    attribution_optout.read_list, attribution_optout.namespaces_with_lists = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_lifecycle_read() -> Iterator[None]:
+    """A search reads no archive of its hits' sources and namespaces, so they stay
+    unlabelled, with no read and no note; a test of archives replaces the read with
+    `monkeypatch.setattr(lifecycle, "read", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import lifecycle
+
+    async def unread(org: str, hits: Any, reach: Any) -> None:
+        return None
+
+    real = lifecycle.read
+    lifecycle.read = unread  # type: ignore[assignment]
+    yield
+    lifecycle.read = real  # type: ignore[assignment]
+
+
 @pytest.fixture
 def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every namespace's relation registry is the seed vocabulary, with no read: for a

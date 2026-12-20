@@ -40,6 +40,14 @@ const api = vi.hoisted(() => ({
   knowledgeIngestStatus: vi.fn(),
   deleteKnowledge: vi.fn(),
   listGrants: vi.fn(async (): Promise<{ rows: unknown[] }> => ({ rows: [] })),
+  getNamespace: vi.fn(
+    async (id: { namespace: string }): Promise<unknown> => ({
+      namespace: id.namespace,
+      archived_on: null,
+      preferred_namespaces: [],
+      attribution_opt_out: [],
+    }),
+  ),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ next: false }));
@@ -198,7 +206,7 @@ describe("LibraryCollections", () => {
       expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
     });
 
-    it("opens the collection's settings on four tabs for its admin, reading nothing", async () => {
+    it("opens the collection's settings on four tabs for its admin, reading only its settings", async () => {
       useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
       const reads = api.listCollections.mock.calls.length;
       await userEvent.click(await settings(ROWS[1]!));
@@ -208,7 +216,8 @@ describe("LibraryCollections", () => {
           .getAllByRole("tab")
           .map((t) => t.textContent),
       ).toEqual(["General", "Answers", "Governance", "Vector search"]);
-      expect(within(dialog).getByRole("tabpanel", { name: "General" })).toHaveTextContent("Nothing to set here yet.");
+      expect(await within(dialog).findByLabelText("Archived since")).toBeEnabled();
+      expect(api.getNamespace).toHaveBeenCalledWith({ org: "acme", namespace: "col-q3" }, expect.anything());
       fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Vector search" }));
       expect(within(dialog).getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent(
         "Nothing to set here yet.",

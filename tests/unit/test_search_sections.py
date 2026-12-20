@@ -18,9 +18,10 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import cut_deadline, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import (
+    Applied,
     Coverage,
     CoverageNotes,
     LegCoverage,
@@ -46,6 +47,8 @@ ORG = "acme"
 HOME = "home"
 # How far past its deadline the answer may leave.
 CUT_GRACE_S = 0.25
+# The setting a down-rank's factor comes from when the namespace sets none.
+_FACTOR = "search_archived_down_rank_factor"
 # The knowledge section's last step, which the `reads` fixture stands in.
 _PUBLISHED_KNOWLEDGE = fanout._published_knowledge
 
@@ -173,16 +176,16 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
     registry: Callable[..., None],
 ) -> None:
     """A section that bounds a wait of its own reads the deadline `run_sections` runs it
-    under (`time_left`), and nothing outside a section does: fails when a section reads
-    no deadline, another's, or the deadline leaks past the sections."""
+    under (`cut_deadline.left_s`), and nothing outside a section does: fails when a section
+    reads no deadline, another's, or the deadline leaks past the sections."""
 
     async def left() -> float:
-        return sections.time_left()
+        return cut_deadline.left_s()
 
     registry(_Stub("memory", left))
     results = await run_sections(_plan("memory"), _At(5.0))
     assert 4.0 < results[0].value <= 5.0
-    assert sections.time_left() == math.inf
+    assert cut_deadline.left_s() == math.inf
     results = await run_sections(_plan("memory"), NO_DEADLINE)
     assert results[0].value == NO_DEADLINE.left()
 
@@ -523,6 +526,30 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
     assert payload["knowledge"] == {"results": []}
 
 
+async def test_a_last_step_reads_the_section_deadline_as_its_cut() -> None:
+    """Fails when `finish_section` runs its step without the deadline it cuts it at
+    (`cut_deadline`), so a wait in the step that can fail open, the local reranker's for
+    its slot, would run to the cut and lose the section's hits. The knowledge step reaches
+    one when it widens: `fanout._knowledge_section` runs `repo_docs.run_repo_search`, whose
+    base knowledge search keeps its reranker."""
+    seen: list[float] = []
+
+    async def step() -> SectionResult:
+        seen.append(cut_deadline.left_s())
+        return SectionResult(
+            "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+        )
+
+    first = SectionResult(
+        "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+    )
+    deadline = _At(5)
+    finished = await sections.finish_section(first, step, deadline)
+    assert finished.leg.state == "searched"
+    assert len(seen) == 1 and 0 < seen[0] <= 5
+    assert cut_deadline.left_s() == math.inf  # the caller's own context carries none
+
+
 async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -776,10 +803,84 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
             raise BackendUnavailableError("the wider search failed")
         return wider
 
-    section, _, notes = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    section, _, notes, *_ = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
     assert bool(asked) is drops_a_hit
     assert notes.recheck_unavailable == [served]
     assert "_coverage_notes" not in section
+
+
+@pytest.mark.parametrize(
+    ("option", "applied", "archived"),
+    [
+        pytest.param(
+            "down_rank",
+            [Applied(field="lifecycle", requested="down_rank", served=0.5, setting=_FACTOR)],
+            0,
+            id="down_rank",
+        ),
+        pytest.param("exclude_archived", [], 2, id="exclude_archived"),
+        pytest.param(
+            "exclude_archived",
+            [
+                Applied(
+                    field="lifecycle",
+                    requested="exclude_archived",
+                    served="include",
+                    reason="lifecycle_unread",
+                )
+            ],
+            0,
+            id="lifecycle_unread",
+        ),
+    ],
+)
+async def test_the_knowledge_section_hands_its_lifecycle_to_the_answer(
+    reads: _Reads,
+    monkeypatch: pytest.MonkeyPatch,
+    option: str,
+    applied: list[Applied],
+    archived: int,
+) -> None:
+    """Fails when `search.query` does not pass its `lifecycle` to the knowledge search,
+    drops the `applied` entries or the archived hits left out of the search whose hits it
+    serves, or leaves `applied` in the knowledge section."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.app.loom_search import handler
+    from server.observability import capture_consent
+    from server.settings import settings
+
+    sent: list[str] = []
+    searched = KnowledgeSearchOutput(results=[_hit("a")], embedding_model="m", applied=applied)
+    searched._archived_trimmed = archived
+
+    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+        sent.append(input.lifecycle)
+        return "knowledge", ReadPlan(input.org)
+
+    async def unwidened(k: int) -> Any:
+        raise AssertionError("no hit asks for a wider search")
+
+    async def published(*_args: Any) -> Any:
+        return await fanout._filtered_knowledge(searched, unwidened, "a", 1)
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
+    monkeypatch.setattr(capture_consent, "narrow_to", nothing)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    out = await handler.handle_search(
+        SearchInput(org=ORG, namespace=HOME, query="deploy day", coverage="full", lifecycle=option)
+    )
+    assert sent == [option]
+    assert out.applied == applied
+    assert "applied" not in out.knowledge
+    assert out.coverage is not None
+    assert out.coverage.trimmed.get("archived", 0) == archived
 
 
 async def test_the_knowledge_section_serves_the_notes_of_the_repository_search_too() -> None:
@@ -815,6 +916,49 @@ async def test_the_knowledge_section_serves_the_notes_of_the_repository_search_t
     )
     assert (cov.source_withheld, cov.connect_to_read) == ([wiki], [tracker])
     assert (cov.rechecked, cov.recheck_unavailable) == (1, ["base", "repo"])
+
+
+async def test_the_repository_search_applies_the_lifecycle_and_counts_what_it_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scoped repository's search is not sent the request's `lifecycle`,
+    or when the knowledge section merged from it drops the archived hits it left out or
+    the options it served otherwise."""
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.app import knowledge_search, repo_docs
+    from server.knowledge.app.source_access import ReadPlan
+
+    sent: list[tuple[str, str]] = []
+
+    async def resolve(input: KnowledgeSearchInput) -> Any:
+        sent.append((input.namespace, input.lifecycle))
+        return knowledge_search.SearchRequest(input, (input.namespace,), ())
+
+    monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
+    asked = KnowledgeSearchInput(
+        org=ORG, namespace=HOME, query="deploy day", lifecycle="exclude_archived"
+    )
+    request = await repo_docs.resolve_repo_search(asked, repo_namespace="repo")
+    assert sent == [(HOME, "exclude_archived"), ("repo", "exclude_archived")]
+
+    own = Applied(field="lifecycle", requested="down_rank", served=0.1, setting="x")
+    setting = Applied(field="lifecycle", requested="down_rank", served=0.5, setting=_FACTOR)
+    base = KnowledgeSearchOutput(results=[_hit("a")], embedding_model="m", applied=[own])
+    repo = KnowledgeSearchOutput(
+        results=[_hit("repo-doc")], embedding_model="m", applied=[own, setting]
+    )
+    base._archived_trimmed, repo._archived_trimmed = 1, 2
+    unmarked: Any = SimpleNamespace(marked=False)
+    merged = repo_docs.RepoSearch(
+        request,
+        *(knowledge_search.CheckedSearch(out, None, unmarked, [], 0) for out in (base, repo)),
+    )
+    result = await fanout._knowledge_result(merged, ReadPlan(ORG), "support-bot", [])
+    assert result.trimmed["archived"] == 3
+    assert result.applied == [own, setting]
+    assert (base._archived_trimmed, base.applied) == (1, [own])  # the base output unchanged
 
 
 async def test_unread_source_states_leave_the_documents_leg_partial(

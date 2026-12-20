@@ -640,20 +640,15 @@ async def _read(org: str, subject: str) -> GrantMap:
     revocations that cap, never a grant that admits. One row: the
     namespaces' ranks, and every spelling read, for `invalidate`. The `held` it
     returns is the statement's less an address that spells another subject
-    (`account_address_refusal`). Under Postgres the ties are read from the registry's and
-    the links' heads, and the ranks from the grants' head; a subject of one spelling (an
-    agent, a service account, a group) has no ties to read."""
+    (`account_address_refusal`). Under Postgres it reads the registry's, the links' and the
+    grants' heads (`_read_in_postgres`); a subject of one spelling (an agent, a service
+    account, a group) has no ties to read."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
     human = has_aliases(subject)
     if pg.enabled():
-        held, capping = await _ties(org, subject) if human else ([subject], [])
-        return GrantMap(
-            ranks=await _ranks_in_postgres(org, held, capping),
-            spellings=frozenset([*held, *capping]),
-            held=_held(held),
-        )
+        return await _read_in_postgres(org, subject, human)
     with own_write_reads():
         row = await get_client().query_one(
             _TIES_AND_RANKS, params={"org": org, "sub": subject, "human": human}
@@ -673,53 +668,66 @@ def _held(read: list[str]) -> tuple[str, ...]:
     return (first, *(s for s in pairs if not account_address_refusal(s)))
 
 
-async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
-    """The spellings that tie to a person's `subject`, from the registry's and the links'
-    heads, as `_TIES` reads them: those that set its rank, `subject` first, and those that
-    only cap it. `released_aliases <> '{}'` is the predicate of the index that holds the
-    released spellings' keys."""
-    from server.core import pg, pg_grants
+async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
+    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_TIES_AND_RANKS` is
+    ClickHouse-only's."""
+    from server.core import pg
+
+    rows = await pg.fetch_rows(_pg_read_sql(), org, subject, human)
+    # fetch_rows sends nothing for text Postgres cannot store; the statement itself always
+    # answers one row.
+    if not rows:
+        return GrantMap(ranks={}, spellings=frozenset([subject]), held=(subject,))
+    row = rows[0]
+    return GrantMap(
+        ranks=dict(zip(row["namespaces"] or [], row["ranks"] or [], strict=True)),
+        spellings=frozenset([*row["held"], *row["capping"]]),
+        held=_held(row["held"]),
+    )
+
+
+@functools.cache
+def _pg_read_sql() -> str:
+    """`_read_in_postgres`'s statement: the person's rows of the registry's head, read only
+    when `$3` (the subject has aliases) is true, the held and capping spellings folded from
+    them as `_read` describes, and the grants of those spellings, one
+    `namespace_grants_by_subject` descent each. `released_aliases <> '{}'` is the predicate
+    of the index that holds the released spellings' keys. The helpers are imported here:
+    their modules import this one."""
+    from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
-    rows = await pg.fetch_rows(
-        f"SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,"
-        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
-        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
-        " FROM loom.namespaces AS n WHERE n.org = $1"
-        f" AND ((n.contact_email <> '' AND ({equals(owner, '$2')} OR {equals(contact, '$2')}))"
-        " OR (n.released_aliases <> '{}'"
-        f" AND {index_keys('n.released_aliases')} @> ARRAY[{index_key('$2::text')}]"
-        " AND n.released_aliases @> ARRAY[$2::text]))",
-        org,
-        subject,
-    )
-    held, capping = [subject], []
-    for r in rows:
-        if not r["own"]:  # matched on a spelling a release kept: its owner is someone else
-            capping += r["released_aliases"]
-        elif r["holds"]:
-            held += [r["owner"], r["contact"]]
-        else:
-            capping += [r["owner"], r["contact"]]
-    return held, capping
-
-
-async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> dict[str, int]:
-    """The highest live rank per namespace that a `held` spelling's rows give, and 0 where
-    only a `capping` spelling's rows, or no live one, name the subject."""
-    from server.core import pg, pg_grants
-
-    rows = await pg.fetch_rows(
-        "SELECT namespace, max(CASE WHEN "
-        f"{LIVE_GRANT} AND lower(subject) = ANY($2::text[]) THEN {pg_grants.RANK} ELSE 0 END)"
-        " AS rank FROM loom.namespace_grants WHERE org = $1"
-        " AND lower(subject) = ANY($2::text[] || $3::text[]) GROUP BY namespace",
-        org,
-        held,
-        capping,
-    )
-    return {str(r["namespace"]): int(r["rank"]) for r in rows}
+    return f"""WITH ties AS (
+    SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
+        n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
+        n.active AND {pg_grants.VERIFIED_EMAIL} AS holds
+    FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1
+        AND ((n.contact_email <> '' AND ({equals(owner, "$2")} OR {equals(contact, "$2")}))
+            OR (n.released_aliases <> '{{}}'
+                AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
+                AND n.released_aliases @> ARRAY[$2::text]))
+), tied AS (
+    SELECT ARRAY[$2::text]
+            || ARRAY(SELECT unnest(ARRAY[owner, contact]) FROM ties WHERE own AND holds)
+            AS held,
+        ARRAY(SELECT unnest(CASE WHEN NOT own THEN released_aliases
+                                 WHEN holds THEN '{{}}'
+                                 ELSE ARRAY[owner, contact] END) FROM ties) AS capping
+)
+SELECT t.held, t.capping, g.namespaces, g.ranks
+FROM tied AS t, LATERAL (
+    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks
+    FROM (
+        SELECT namespace,
+            max(CASE WHEN {LIVE_GRANT} AND lower(subject) = ANY(t.held)
+                THEN {pg_grants.RANK} ELSE 0 END) AS rank
+        FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
+        GROUP BY namespace
+    ) AS r
+) AS g"""
 
 
 # The grant map's read under ClickHouse-only: the spellings that tie to the subject

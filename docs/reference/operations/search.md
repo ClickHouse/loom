@@ -22,7 +22,9 @@ Search every plane of the caller's Loom content in one call.
 | `query` | `str` | required | The question, searched in every plane at once. |
 | `phrase` | `str \| None` | `None` | An exact phrase every conversation hit must hold, such as an error string; the conversation section then lists the turns holding it, newest first, and a leading home fact withholds none of them. |
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
-| `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs; profile and conversations ignore it. |
+| `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs, any one of these (every one under `tags_every`); profile, conversations and tracker search ignore it. |
+| `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one, in the memory and knowledge legs; default off. |
+| `exclude_tags` | `list[str]` | *(computed)* | Leave out memory rows and documents carrying any one of these tags, as written (at most 64, default none); profile, conversations and tracker search ignore it, and live sources are not searched with it. |
 | `kinds_first` | `list[str]` | *(computed)* | The first page's memory rows whose `kind:<name>` tag names one of these come first, around the rows that keep their places (the home fact that leads, rows placed by something other than rank), each group in rank order; empty = rank order. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | Memory, knowledge, profile and conversation scope: `this` reads the addressed namespace (for knowledge, a collection and the collections inside it the caller reads), `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or… |
 | `known_as_of` | `datetime \| None` | `None` | ISO time: answer from what was recorded by then. |
@@ -40,6 +42,7 @@ Search every plane of the caller's Loom content in one call.
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
+| `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

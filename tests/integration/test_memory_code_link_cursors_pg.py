@@ -26,7 +26,7 @@ import pytest
 from server.core import pg
 from server.core.hashing import sha256_value
 from server.memory.store import pg_memory
-from tests.integration._indexed_repo import Repo, index_commit
+from tests.integration._indexed_repo import Repo, index_commit, registry_snapshot
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -61,6 +61,7 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     import asyncpg
 
     from server.code.app import memory_links
+    from server.code.app.index import repo_registry
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.core.schema import link_queue_view
@@ -103,9 +104,9 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
                 github_token="",
                 source="registry",
             )
+            monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
             set_registry_repos([cfg], frozenset())
             await index_commit(cfg.org, cfg.namespace, repo, sha, [PATH])
-            monkeypatch.setattr(memory_links, "refresh_repos", _nothing)
             # the old reader's queue position: (queued_at µs, version, *identity)
             started = [int(datetime.now(UTC).timestamp() * 1_000_000), 0, *[""] * 6]
             await memory_links.set_link_cursor("queue", json.dumps(started), namespace=state_ns)
@@ -116,10 +117,6 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             set_registry_repos([], frozenset())
             await ch.disconnect()
             await pool.close()
-
-
-async def _nothing() -> None:
-    return None
 
 
 def _kept(seconds: int) -> None:

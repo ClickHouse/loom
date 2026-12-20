@@ -1,14 +1,16 @@
 """Tag predicates: the any-case matches memory.list and knowledge.list share, and the exact
-matches memory.search's legs use."""
+matches the legs of memory.search and knowledge.search use."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import AfterValidator
 
 # folded_any / folded_all: one tag / every tag in any case (memory.list, knowledge.list);
-# exact_any / exact_all: one tag / every tag as written (memory.search's legs).
+# exact_any / exact_all: one tag / every tag as written (memory.search, knowledge.search).
 TagMatch = Literal["folded_any", "folded_all", "exact_any", "exact_all"]
 
 
@@ -71,10 +73,33 @@ def tag_where(tag_filter: TagFilter, params: dict[str, Any], column: str = "tags
 
 def list_tag_filter(tags: Sequence[str], *, every: bool) -> TagFilter | None:
     """A list op's filter: every tag when `tags_every` is set, otherwise any one, in any case."""
-    kept = tuple(t for t in tags if t)
+    kept = tuple(without_blank_tags(tags))
     if not kept:
         return None
     return TagFilter(kept, "folded_all" if every else "folded_any")
+
+
+def without_blank_tags(tags: Sequence[str]) -> list[str]:
+    """`tags` less its blank entries, which no filter applies: a search request drops
+    them where it is read, so what narrows it is what its statements filter by."""
+    return [t for t in tags if t]
+
+
+# A search request's tag list, read without its blank entries.
+BlankFreeTags = Annotated[list[str], AfterValidator(without_blank_tags)]
+
+
+def exact_tag_filter(
+    tags: Sequence[str] | None, *, every: bool, exclude: Sequence[str] | None
+) -> TagFilter | None:
+    """A search's filter, matched as written: any one of `tags` (every one when `every`
+    is set) and none of `exclude`. Blank tags are dropped; None when neither list names
+    one."""
+    kept = tuple(without_blank_tags(tags or ()))
+    left_out = tuple(without_blank_tags(exclude or ()))
+    if not kept and not left_out:
+        return None
+    return TagFilter(kept, "exact_all" if every else "exact_any", left_out)
 
 
 def tags_match(tag_filter: TagFilter, tags: Sequence[str]) -> bool:

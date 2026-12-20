@@ -67,7 +67,9 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
 
     granted = []
 
-    async def grant_write(rows):  # the head's rows, then each org's generation and policy bump
+    # The head's rows, then each org's generation and policy bump.
+    async def grant_write(rows, *, keep_date=False):
+        assert not keep_date  # a restore's admin grant is a writer's, dated by the clock
         granted.extend(rows)
         for org in sorted({r["org"] for r in rows}):
             await bump(org)
