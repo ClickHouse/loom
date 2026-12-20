@@ -49,8 +49,8 @@ class Change:
             meeting_maps=len(p.maps),
             held=p.held,
             mirrored=p.mirrored,
-            added=len(p.added),
-            removed=len(p.removed),
+            added=p.joining,
+            removed=p.leaving,
             preview_sha256="" if self.confirmed else self.preview_sha256,
         )
 
@@ -121,8 +121,8 @@ async def after_write(org: str, namespace: str, change: Change, *, actor: str) -
         namespace=namespace,
         actor=actor,
         subject={
-            "added": len(p.added),
-            "removed": len(p.removed),
+            "added": p.joining,
+            "removed": p.leaving,
             "meeting_maps": len(p.maps),
             "held": p.held,
         },

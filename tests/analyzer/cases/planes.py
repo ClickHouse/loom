@@ -2824,7 +2824,7 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.read_list(ORG, NS, ch=ch)
     await store.namespaces_with_lists(ch=ch)
-    await store.read_states([(ORG, NS), ("o2", "n2")], ch=ch)
+    await store.read_leg_states([(ORG, NS), ("o2", "n2")], ch=ch)
     await steps_principals.opt_out_lists(ORG, ch=ch)
     await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
 
