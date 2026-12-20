@@ -18,19 +18,23 @@ in partition order (the oldest month first for a monthly key):
    INDEX ... IN PARTITION ID` for what that partition misses, so a mutation
    issued meanwhile (an erasure purge) waits on one partition's build at most.
 2. Wait for it in system.mutations; a mutation that reports a failure stops
-   the run.
+   the run. On a replicated table the replica that answers may list the new
+   mutation a few seconds late: the run waits up to `--settle-s` for it to be
+   listed and stops if it is not.
 3. Check every active part of the partition now stores each column
    (system.parts_columns) and each index (a lookup of a token no row holds
-   keeps no part that has the index, `server.core.schema.build_check`).
-   A build issued right after its `ADD INDEX` can write nothing on ClickHouse
-   Cloud, so a partition still missing something gets the mutation once more,
-   then fails the run.
+   keeps no part that has the index, `server.core.schema.build_check`),
+   checking again for up to `--settle-s`, since a replica can serve the old
+   parts for a few seconds after the mutation is done. A build issued right
+   after its `ADD INDEX` can write nothing on ClickHouse Cloud, so a
+   partition still missing something gets the mutation once more, then fails
+   the run.
 
 A rerun skips the finished partitions, so the run can be stopped between
 partitions (Ctrl-C) and started again. Only text indexes are checked.
 
 Exit codes: 0 done or nothing to do, 3 refused, 4 needs `--yes`,
-7 a partition still misses something, 8 a mutation failed.
+7 a partition still misses something, 8 a mutation failed or was not listed.
 """
 
 from __future__ import annotations
@@ -122,21 +126,40 @@ class Build:
         ]
         before = set(self.mutation_ids())
         self.ch.command(f"ALTER TABLE loom.{self.table} {', '.join(clauses)}")
-        ours = [m for m in self.mutation_ids() if m not in before]
+        # A replica of a replicated table lists a new mutation when it has
+        # fetched it, so the first reads may not show it yet.
+        deadline = time.monotonic() + self.args.settle_s
+        while not (ours := [m for m in self.mutation_ids() if m not in before]):
+            if time.monotonic() >= deadline:
+                return f"no new mutation is listed after {self.args.settle_s:g} s"
+            time.sleep(self.args.poll_s)
         while True:
-            pending = self.q(
-                "SELECT mutation_id, latest_fail_reason FROM system.mutations "
+            # Done only when every one of ours is listed as done: the replica
+            # that answers this read may not list them yet either.
+            rows = self.q(
+                "SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations "
                 "WHERE database = currentDatabase() AND table = {table:String} "
-                "AND mutation_id IN {ids:Array(String)} AND NOT is_done",
+                "AND mutation_id IN {ids:Array(String)}",
                 table=self.table,
                 ids=ours,
             )
-            if not pending:
-                return ""
-            failed = [str(why) for _, why in pending if why]
+            failed = [str(why) for _, done, why in rows if why and not done]
             if failed:
-                return failed[0]
+                return f"the mutation reports: {failed[0]}"
+            if {str(m) for m, done, _ in rows if done} == set(ours):
+                return ""
             time.sleep(self.args.poll_s)
+
+    def settled(self, partition: str) -> list[str]:
+        """What `partition` still misses, checked again for up to --settle-s
+        while it misses something: a replica can serve the old parts for a
+        few seconds after the mutation is done."""
+        deadline = time.monotonic() + self.args.settle_s
+        while (names := self.missing(partition).get(partition, [])) and (
+            time.monotonic() < deadline
+        ):
+            time.sleep(self.args.poll_s)
+        return names
 
     def mutation_ids(self) -> list[str]:
         return [
@@ -165,9 +188,9 @@ class Build:
                 started = time.monotonic()
                 why = self.materialize(partition, names)
                 if why:
-                    log(f"FAILED: the mutation on partition {partition} reports: {why}")
+                    log(f"FAILED: partition {partition}: {why}")
                     return MUTATION_FAILED
-                names = self.missing(partition).get(partition, [])
+                names = self.settled(partition)
                 if not names:
                     log(f"partition {partition}: done in {time.monotonic() - started:.0f} s")
                     break
@@ -187,6 +210,12 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--index", action="append", help="a text index to build")
     ap.add_argument("--yes", action="store_true", help="build what the plan prints")
     ap.add_argument("--poll-s", type=float, default=5.0, help="how often to check a mutation")
+    ap.add_argument(
+        "--settle-s",
+        type=float,
+        default=60.0,
+        help="how long to wait for a replica to list the mutation and serve its parts",
+    )
     return ap.parse_args(argv)
 
 

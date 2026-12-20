@@ -1,14 +1,26 @@
 """scripts/ops/materialize_partitions.py over a fake ClickHouse: one mutation
 per partition, in partition order, checked, retried once, and nothing issued
-without --yes."""
+without --yes. A replica that lists the mutation or its parts late gets no
+second mutation."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
+import pytest
+
 from scripts.ops import materialize_partitions as mp
 from server.core.schema import build_check as bc
+from tests.unit.clock_fake import ManualClock
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    clock = ManualClock()
+    monkeypatch.setattr(mp.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mp.time, "sleep", clock.sleep)
+    return clock
 
 
 def _plan(index: str, kept: int) -> str:
@@ -20,13 +32,31 @@ def _plan(index: str, kept: int) -> str:
 class FakeCH:
     """A table whose partitions each hold one part; `built` maps a partition to
     the names its part stores. A mutation builds what it names, unless the
-    partition is in `deaf` (Cloud's build-nothing case)."""
+    partition is in `deaf` (Cloud's build-nothing case), and is done once it
+    is listed; in a partition of `failing` it reports a failure instead.
+    Two lags of a replicated table: the first `unlisted` reads of
+    system.mutations after an ALTER neither list nor run its mutation, and the
+    first `stale` checks of the parts after it runs see the parts before it."""
 
-    def __init__(self, built: dict[str, set[str]], deaf: set[str] | None = None) -> None:
-        self.built, self.deaf = built, deaf or set()
+    def __init__(
+        self,
+        built: dict[str, set[str]],
+        deaf: set[str] | None = None,
+        failing: set[str] | None = None,
+        unlisted: int = 0,
+        stale: int = 0,
+    ) -> None:
+        self.built, self.deaf, self.failing = built, deaf or set(), failing or set()
+        self.unlisted, self.stale = unlisted, stale
         self.alters: list[str] = []
         self.mutations: list[str] = []
+        self.failed: set[str] = set()
         self.probes: list[str] = []
+        self.queued = ""  # the ALTER whose mutation is not listed yet
+        self.hidden = 0
+        self.old_parts: dict[str, set[str]] = {}
+        self.old_checks = 0
+        self.view = built
 
     class _Result:
         def __init__(self, rows: list[tuple[Any, ...]]) -> None:
@@ -42,12 +72,15 @@ class FakeCH:
         if "system.data_skipping_indices" in sql:
             return self._Result([("content_excerpt_cased_text", "content_excerpt_cased")])
         if "FROM system.parts\n" in sql:
-            return self._Result([(p, 1) for p in self.built])
+            # Every check of the parts starts with this read.
+            self.view = self.old_parts if self.old_checks else self.built
+            self.old_checks = max(0, self.old_checks - 1)
+            return self._Result([(p, 1) for p in self.view])
         if "system.parts_columns" in sql:
             return self._Result(
                 [
                     (p, c, 1)
-                    for p, names in self.built.items()
+                    for p, names in self.view.items()
                     for c in parameters["columns"]
                     if c in names
                 ]
@@ -55,19 +88,40 @@ class FakeCH:
         if sql.startswith("EXPLAIN"):
             p = parameters["partition"]
             self.probes.append(p)
-            kept = 0 if "content_excerpt_cased_text" in self.built[p] else 1
+            kept = 0 if "content_excerpt_cased_text" in self.view[p] else 1
             return self._Result([(_plan("content_excerpt_cased_text", kept),)])
-        if "NOT is_done" in sql:
-            return self._Result([])
         if "system.mutations" in sql:
-            return self._Result([(m,) for m in self.mutations])
+            if self.hidden:
+                self.hidden -= 1
+            elif self.queued:
+                self._run(self.queued)
+                self.queued = ""
+            listed = self.mutations[:-1] if self.queued else self.mutations
+            if "mutation_id IN" in sql:
+                return self._Result(
+                    [
+                        (m, 0, "Code: 241. MEMORY_LIMIT_EXCEEDED")
+                        if m in self.failed
+                        else (m, 1, "")
+                        for m in listed
+                        if m in parameters["ids"]
+                    ]
+                )
+            return self._Result([(m,) for m in listed])
         raise AssertionError(sql)
 
     def command(self, sql: str) -> None:
         self.alters.append(sql)
         self.mutations.append(f"m{len(self.mutations)}")
+        self.queued, self.hidden = sql, self.unlisted
+
+    def _run(self, sql: str) -> None:
+        self.old_parts = {p: set(names) for p, names in self.built.items()}
+        self.old_checks = self.stale
         partition = sql.split("IN PARTITION ID '")[1].split("'")[0]
-        if partition not in self.deaf:
+        if partition in self.failing:
+            self.failed.add(self.mutations[-1])
+        elif partition not in self.deaf:
             for name in ("content_excerpt_cased_text", "content_excerpt_cased"):
                 if f" {name} IN PARTITION" in sql:
                     self.built[partition].add(name)
@@ -80,8 +134,6 @@ ARGS = [
     "content_excerpt_cased",
     "--index",
     "content_excerpt_cased_text",
-    "--poll-s",
-    "0",
 ]
 BOTH = {"content_excerpt_cased", "content_excerpt_cased_text"}
 
@@ -124,6 +176,36 @@ def test_a_build_that_writes_nothing_is_issued_once_more_then_fails():
     ch = FakeCH({"202401": set()}, deaf={"202401"})
     assert mp.main([*ARGS, "--yes"], ch=ch) == 7
     assert len(ch.alters) == 2
+
+
+def test_a_mutation_that_reports_a_failure_stops_the_run():
+    ch = FakeCH({"202401": set(), "202402": set()}, failing={"202401"})
+    assert mp.main([*ARGS, "--yes"], ch=ch) == 8
+    assert len(ch.alters) == 1
+
+
+def test_a_mutation_listed_late_is_waited_for_not_issued_again():
+    # The replica that answers the reads after the ALTER lists the mutation on
+    # the third read; until then nothing is built.
+    ch = FakeCH({"202401": set(), "202402": set()}, unlisted=2)
+    assert mp.main([*ARGS, "--yes"], ch=ch) == 0
+    assert len(ch.alters) == 2  # one per partition
+    assert all(names == BOTH for names in ch.built.values())
+
+
+def test_rewritten_parts_served_late_get_no_second_mutation():
+    # The mutation is done, and the next check still sees the old parts.
+    ch = FakeCH({"202401": set(), "202402": set()}, stale=1)
+    assert mp.main([*ARGS, "--yes"], ch=ch) == 0
+    assert len(ch.alters) == 2  # one per partition
+    assert all(names == BOTH for names in ch.built.values())
+
+
+def test_a_mutation_never_listed_stops_the_run(clock):
+    ch = FakeCH({"202401": set(), "202402": set()}, unlisted=1000)
+    assert mp.main([*ARGS, "--yes", "--settle-s", "60"], ch=ch) == 8
+    assert len(ch.alters) == 1
+    assert clock.t == 60
 
 
 def test_an_unknown_column_is_refused():
