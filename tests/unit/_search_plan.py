@@ -17,7 +17,7 @@ from unittest import mock
 from server.core.read_envelope import Coverage, LegCoverage, fanout_coverage
 from server.knowledge.api.models_conversations import ConversationSearchOutput
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.app.loom_search.sections import SearchPlan
+from server.memory.app.loom_search.sections import SearchPlan, plan_filters
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
 
 
@@ -105,6 +105,7 @@ def knowledge_plan(agent: str = "a", **fields: Any) -> SearchPlan:
         view="summary",
         knowledge=None,
         min_similarity=0.3,
+        filters=plan_filters(input),
     )
 
 

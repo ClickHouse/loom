@@ -49,8 +49,10 @@ SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracke
 
 
 class SearchInput(BaseModel):
-    """Search every plane of the caller's Loom content in one call; `min_similarity: 0`
-    serves the hits `coverage.trimmed.below_floor` counts.
+    """Search every plane of the caller's Loom content in one call.
+
+    Knowledge hits under the similarity floor are counted in
+    `coverage.trimmed.below_floor`; send `min_similarity: 0` to serve them.
 
     `namespace` is the namespace the search addresses (and is authorized
     against); `namespace_scope="all_mine"` also reads the caller's own

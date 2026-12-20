@@ -37,6 +37,7 @@ from server.memory.app.loom_search.sections import (
     BudgetDeadline,
     SearchPlan,
     SectionResult,
+    plan_filters,
     register_section,
     run_sections,
 )
@@ -141,6 +142,7 @@ def _plan(*names: str, **fields: Any) -> SearchPlan:
         view="summary",
         knowledge=None,
         min_similarity=0.3,
+        filters=plan_filters(input),
     )
 
 

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-from server.memory.app.ask.identifiers import (
-    _injectable_identifiers,
-    next_identifiers,
-    technical_identifiers,
-)
+from server.memory.app.ask.identifiers import _injectable_identifiers, next_identifiers
+from server.memory.domain.query_planner import technical_identifiers
 from server.memory.domain.synth_policy import CHEAP, STRONG, SynthFeatures, decide
 
 

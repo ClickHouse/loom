@@ -46,10 +46,11 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
     with no readable tracker namespace has no tracker corpus, so the section is not
-    listed. Under `reviewed_only` or a narrowed read the search is not prepared, so no
-    discovery tells whether the caller reads one: the section is listed and reports
-    itself skipped. The knowledge scope and source access are prepared after the
-    consent is narrowed, unless the knowledge section does not run."""
+    listed. Under `reviewed_only`, a narrowed read or a literal filter (`plan_filters`)
+    the search is not prepared, so no discovery tells whether the caller reads one: the
+    section is listed and reports itself skipped. The knowledge scope and source access
+    are prepared after the consent is narrowed, unless the knowledge section does not
+    run."""
     from server.auth.fanout import namespaces_to_search
     from server.observability.capture_consent import narrow_to
 
@@ -67,10 +68,9 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     repo_namespace = await repo_namespace_in_scope(input.org)
     narrowed = request_scope().narrowed
     sections = set(input.sections or SECTION_NAMES)
+    filters = plan_filters(input)
     # Under a literal filter the tracker section is skipped (`filter_skip`): no discovery.
-    prepared = "tracker" in sections and not (
-        input.reviewed_only or narrowed or plan_filters(input)
-    )
+    prepared = "tracker" in sections and not (input.reviewed_only or narrowed or filters)
     tracker = await _tracker(input) if prepared else None
     consent = [*read, repo_namespace] if repo_namespace else list(read)
     if isinstance(tracker, TrackerSearchPlan) and tracker.org == input.org:
@@ -121,6 +121,7 @@ async def build_plan(input: SearchInput) -> SearchPlan:
             if input.min_similarity is None
             else input.min_similarity
         ),
+        filters=filters,
         live_deadline_s=live_deadline_s,
         live_applied=live_applied,
     )

@@ -2684,6 +2684,14 @@ TOOL_DESCRIPTIONS["assistant.ask"] = (
     "daily model cost cap, so ask what one search or read would not answer."
 )
 
+# ---- search.query: listed as `loom_search`, whose descriptor is its own ----
+# The `loom_op` help row's purpose, the first sentence of a description: it names the
+# floor count, since `min_similarity` is hidden from the listing (`HELP_ONLY_ARGS`).
+TOOL_DESCRIPTIONS["search.query"] = (
+    "Search every plane of the caller's Loom content in one call; `min_similarity: 0` "
+    "serves the hits `coverage.trimmed.below_floor` counts."
+)
+
 # ---- tracker.*: addressed at a tracker namespace ----
 TOOL_DESCRIPTIONS["tracker.test_signal"] = (
     "Before blaming a change for a failing CI test, read the test's own "

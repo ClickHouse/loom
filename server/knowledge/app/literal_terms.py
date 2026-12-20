@@ -5,8 +5,7 @@ leg, `search.literal_scan`)."""
 from __future__ import annotations
 
 from server.knowledge.domain.docset import literal_tokens
-from server.memory.app.ask.identifiers import technical_identifiers
-from server.memory.domain.query_planner import identifier_tokens
+from server.memory.domain.query_planner import identifier_tokens, technical_identifiers
 
 # The passes one search runs at most: one OR arm each in the literal leg's statement.
 MAX_LITERAL_TERMS = 3  # not a setting: bounds the arms one statement carries

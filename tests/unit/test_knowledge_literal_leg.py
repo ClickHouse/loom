@@ -9,14 +9,15 @@ from typing import Any
 
 import pytest
 
+from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import knowledge_search, lexical_leg, search, search_legs
 from server.knowledge.app.knowledge_search import (
     _literal_applied,
+    literal_coverage,
     literal_first,
-    literal_leg,
-    literal_passes,
+    literal_terms_for,
 )
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, fuse_rrf, fused_order
 from server.knowledge.store import source_candidates
@@ -44,12 +45,36 @@ def _input(**over: Any) -> KnowledgeSearchInput:
 def test_the_leg_runs_on_a_hybrid_search_by_relevance_that_asks_for_it() -> None:
     """Fails when the default runs the leg, or when `auto` runs it in one mode, by date or
     beside a `contains` every hit already holds."""
-    assert literal_passes(_input(literal="auto")) == (WHOLE_ID_NEEDLE,)
-    assert literal_passes(_input()) == ()
-    assert literal_passes(_input(literal="auto", search_mode="semantic")) == ()
-    assert literal_passes(_input(literal="auto", search_mode="lexical")) == ()
-    assert literal_passes(_input(literal="auto", order="recent")) == ()
-    assert literal_passes(_input(literal="auto", contains="x")) == ()
+    assert literal_terms_for(_input(literal="auto")) == (WHOLE_ID_NEEDLE,)
+    assert literal_terms_for(_input()) == ()
+    assert literal_terms_for(_input(literal="auto", search_mode="semantic")) == ()
+    assert literal_terms_for(_input(literal="auto", search_mode="lexical")) == ()
+    assert literal_terms_for(_input(literal="auto", order="recent")) == ()
+    assert literal_terms_for(_input(literal="auto", contains="x")) == ()
+
+
+async def test_literal_terms_read_every_namespace_in_one_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a close private hit that holds no identifier ends an `all_mine` search
+    before the public namespaces, where a document holding one may be, are read."""
+
+    async def visibility(_org: str, _namespaces: list[str]) -> dict[str, str]:
+        return {"home": "private", "team": "public", "wiki": "public"}
+
+    async def run(namespaces: list[str]) -> list[tuple[str, list[ChunkHit]]]:
+        read.append(namespaces)
+        return [(ns, [replace(_hit(f"{ns}.md", distance=0.1), namespace=ns)]) for ns in namespaces]
+
+    monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
+    asked = _input(namespace="home", namespace_scope="all_mine", literal="auto")
+    everyone = ["home", "team", "wiki"]
+    read: list[list[str]] = []
+    await knowledge_search._search_private_first(asked, everyone, run)
+    assert read == [["home"]], "without terms a close private hit ends the search"
+    read.clear()
+    await knowledge_search._search_private_first(asked, everyone, run, literals=(WHOLE_ID_NEEDLE,))
+    assert read == [everyone]
 
 
 @pytest.mark.parametrize(
@@ -247,7 +272,7 @@ def test_the_documents_leg_names_what_the_literal_did(
 ) -> None:
     """Fails when the coverage leg claims a literal led an answer it did not lead, or
     hides a leg that failed."""
-    assert literal_leg(passes, first) == leg
+    assert literal_coverage(passes, first) == leg
 
 
 def test_a_literal_match_answers_its_query() -> None:

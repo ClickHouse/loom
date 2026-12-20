@@ -105,9 +105,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
-        # knowledge.search and search.query: whether a literal matched as a whole
-        # identifier, whether every query word must match, whether the literal pass ran,
-        # and the similarity floor asked for; never the literal itself.
+        # A search's enum and numeric knobs, never text: whether a literal matched as a
+        # whole identifier, whether every query word must match, whether the literal
+        # passes ran, and the similarity floor asked for.
         "contains_whole",
         "match",
         "literal",

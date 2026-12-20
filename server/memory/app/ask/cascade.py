@@ -13,7 +13,6 @@ from server.core.background import create_deferred_task
 from server.core.diagnostics import codes_only
 from server.knowledge.app.source_corpus import LostCorpus
 from server.llm import endpoint_posture
-from server.memory.app.ask.identifiers import technical_identifiers
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
@@ -22,6 +21,7 @@ from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import _LAST_SYNTH_MODEL, _retain_task_result
 from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
+from server.memory.domain.query_planner import technical_identifiers
 from server.observability import degradations
 
 

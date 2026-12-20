@@ -4076,7 +4076,7 @@ module ClickHouse
       # The `search.*` operations.
       class SearchOps < OpGroup
         # `search.query` (viewer, read-only, experimental).
-        # Search every plane of the caller's Loom content in one call; `min_similarity: 0`
+        # Search every plane of the caller's Loom content in one call.
         # Required: org, namespace, query.
         def query(body = nil, request_options: nil, **fields)
           call_op("search.query", body, fields, request_options)

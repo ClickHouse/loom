@@ -64,6 +64,22 @@ _RECHECK_S = 0.25
 _CANCEL_WAIT_S = 0.1
 
 
+# A literal filter of the request (`plan_filters`), which a section either honours or
+# reports itself skipped for (`filter_skip`).
+PlanFilter = Literal["contains", "contains_whole", "match_all", "uri_prefix"]
+
+
+def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
+    """The literal filters `input` sets. `contains_whole` without `contains` sets none."""
+    on: dict[PlanFilter, bool] = {
+        "contains": input.contains is not None,
+        "contains_whole": input.contains is not None and input.contains_whole,
+        "match_all": input.match == "all",
+        "uri_prefix": bool(input.uri_prefix),
+    }
+    return frozenset(name for name, set_ in on.items() if set_)
+
+
 @dataclass(frozen=True)
 class SearchPlan:
     """What one `search.query` request reads, settled by `build_plan` before any section
@@ -98,27 +114,14 @@ class SearchPlan:
     # The similarity under which the knowledge section leaves a hit out: `min_similarity`,
     # else `mcp_loom_search_knowledge_min_similarity`; 0 keeps every hit.
     min_similarity: float
+    # The literal filters the request sets (`plan_filters`), which each section honours
+    # or is skipped for (`filter_skip`).
+    filters: frozenset[PlanFilter]
     # Seconds the live section may take: `live_deadline_ms`, else
     # `knowledge_live_search_timeout_s`, at most `knowledge_live_search_timeout_max_s`.
     live_deadline_s: float | None = None
     # `live_deadline_ms` as the clamp served it; None when it was served as sent.
     live_applied: Applied | None = None
-
-
-# A literal filter of the request (`plan_filters`), which a section either honours or
-# reports itself skipped for (`filter_skip`).
-PlanFilter = Literal["contains", "contains_whole", "match_all", "uri_prefix"]
-
-
-def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal filters `input` sets. `contains_whole` without `contains` sets none."""
-    on: dict[PlanFilter, bool] = {
-        "contains": input.contains is not None,
-        "contains_whole": input.contains is not None and input.contains_whole,
-        "match_all": input.match == "all",
-        "uri_prefix": bool(input.uri_prefix),
-    }
-    return frozenset(name for name, set_ in on.items() if set_)
 
 
 def filter_skip(
@@ -127,7 +130,7 @@ def filter_skip(
     """The skipped leg of section `name` when the request sets a literal filter outside
     `honours`, the ones the section applies: it serves no hit lacking the literal. None
     when it honours every one the request sets."""
-    if plan_filters(plan.input) - honours:
+    if plan.filters - honours:
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     return None
 
@@ -194,6 +197,9 @@ class SectionResult:
     notes: CoverageNotes = field(default_factory=CoverageNotes)
     # The request options the section served otherwise than sent; the answer's `applied`.
     applied: list[Applied] = field(default_factory=list)
+    # What the section's literal passes did (`knowledge_search.LiteralOutcome`), which its
+    # leg names once the answer-first rules trimmed the answer; None for no literal.
+    literal: str | None = None
 
 
 class Section(Protocol):

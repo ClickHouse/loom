@@ -35337,7 +35337,7 @@ class RunRevisionRunsListedRun(TypedDict, total=False):
 
 
 class SearchQueryInput(TypedDict, total=False):
-    "Search every plane of the caller's Loom content in one call; `min_similarity: 0`"
+    "Search every plane of the caller's Loom content in one call."
 
     org: Required[str]
     namespace: Required[str]
@@ -35378,7 +35378,7 @@ class SearchQueryInput(TypedDict, total=False):
 
 
 class SearchQueryBody(TypedDict, total=False):
-    "Search every plane of the caller's Loom content in one call; `min_similarity: 0`"
+    "Search every plane of the caller's Loom content in one call."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

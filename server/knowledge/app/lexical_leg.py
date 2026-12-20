@@ -121,12 +121,14 @@ class LexicalPage:
 class Report:
     """The pages the lexical legs of one request returned, by the namespaces each
     ranked. A later leg over the same namespaces replaces the earlier one: a search
-    that fetches a deeper page serves that page alone."""
+    that fetches a deeper page serves that page alone. It is the request's one report
+    of its legs, so the literal leg records its failure here too."""
 
     pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
     # The pages the exact-key legs returned, kept the same way.
     key_pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
-    # A literal leg failed and its search went on without it (`search.literal_scan`).
+    # A literal leg failed and its search went on without it (`search.literal_dropped`),
+    # over the ordinary scan or the mirrored copies.
     literal_dropped: bool = False
 
     def lexical_methods(self) -> list[str]:

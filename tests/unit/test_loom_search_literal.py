@@ -16,14 +16,20 @@ import server.memory.app.loom_search.fanout as fanout
 from server.core.errors import PastTimeUnsupportedError, TooManyTokensError
 from server.core.read_envelope import Coverage, finish_coverage
 from server.knowledge.api.models_conversations import ConversationSearchInput
-from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
+from server.knowledge.api.models_knowledge import (
+    KnowledgeSearchInput,
+    KnowledgeSearchOutput,
+    _SearchHit,
+)
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import knowledge_search, source_access
+from server.knowledge.app import knowledge_search, repo_docs, source_access
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
-from server.memory.app.loom_search.sections import plan_filters
+from server.memory.app.loom_search import plan as loom_plan
+from server.memory.app.loom_search.sections import SectionResult, plan_filters
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import mcp_op
 from server.transport.arg_check import ignored_block
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
 from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
@@ -149,6 +155,49 @@ def test_the_knowledge_search_applies_every_literal_field(legs: dict[str, Any]) 
     assert (asked.uri_prefix, asked.literal) == (["docs/"], "auto")
 
 
+async def test_the_repository_documents_take_every_literal_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scoped repository's documents are searched without one of the
+    literal fields, which would merge documents lacking the literal into a filtered
+    knowledge section."""
+    asked: list[KnowledgeSearchInput] = []
+
+    async def resolve_search(inp: KnowledgeSearchInput) -> Any:
+        asked.append(inp)
+        return SimpleNamespace(namespaces=(inp.namespace,))
+
+    monkeypatch.setattr(knowledge_search, "resolve_search", resolve_search)
+    request = SearchInput(
+        org="acme",
+        namespace=HOME,
+        query=f"why does {WHOLE_ID_NEEDLE} fail",
+        contains=WHOLE_ID_NEEDLE,
+        contains_whole=True,
+        match="all",
+        uri_prefix=["docs/"],
+        literal="auto",
+    )
+    await repo_docs.resolve_repo_search(
+        loom_plan._knowledge_input(request, "this"), repo_namespace="code-kj"
+    )
+
+    def literal_fields(inp: KnowledgeSearchInput) -> tuple[Any, ...]:
+        return (inp.contains, inp.contains_whole, inp.match, inp.uri_prefix, inp.literal)
+
+    assert [(i.namespace, literal_fields(i)) for i in asked] == [
+        (ns, (WHOLE_ID_NEEDLE, True, "all", ["docs/"], "auto")) for ns in (HOME, "code-kj")
+    ]
+
+
+def test_the_help_row_names_the_floor_and_its_hidden_field() -> None:
+    """Fails when an agent reading `search.query`'s `loom_op` help row cannot learn that
+    hits under the similarity floor are counted, or which hidden field serves them."""
+    row = mcp_op._row(OPERATIONS_BY_NAME["search.query"])
+    assert "min_similarity" in row["optional"]
+    assert "trimmed.below_floor" in row["purpose"]
+
+
 def test_no_filter_skips_no_section() -> None:
     """Fails when `contains_whole` without `contains`, or the defaults, count as a filter."""
     base = {"org": "acme", "namespace": HOME, "query": "deploy"}
@@ -187,6 +236,23 @@ def test_auto_also_keeps_the_word_and_key_matches(literal: str, kept: list[str])
     section, dropped = fanout.knowledge_above_floor(knowledge, 0.3, literal=literal)  # type: ignore[arg-type]
     assert [h["source_uri"] for h in section["results"]] == kept
     assert dropped == 5 - len(kept)
+
+
+@pytest.mark.parametrize(
+    ("served", "literal"), [(["lit", "far"], "first"), (["far"], "none"), ([], "none")]
+)
+def test_the_documents_leg_names_the_literal_of_the_hit_served_first(
+    served: list[str], literal: str
+) -> None:
+    """The answer-first rules may withhold the literal match the search ranked first:
+    fails when the leg says a literal match leads an answer that does not serve it, or
+    says none leads one it leads."""
+    leg = knowledge_search.knowledge_leg(None, [], sources_unread=False)
+    result = SectionResult("knowledge", {}, leg, literal="ran")
+    hits = {"lit": _doc("lit", 0.9, "literal", "meaning"), "far": _doc("far", 0.5, "meaning")}
+    payload = {"knowledge": {"results": [hits[uri].model_dump() for uri in served]}}
+    (knowledge,) = fanout._coverage([result], payload, {}).legs
+    assert (knowledge.literal, knowledge.hits) == (literal, len(served))
 
 
 def test_min_similarity_replaces_the_deployment_floor(legs: dict[str, Any]) -> None:

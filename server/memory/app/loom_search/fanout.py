@@ -44,6 +44,7 @@ from server.core.read_envelope import (
     fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
+from server.knowledge.api.models_docset import LiteralPass
 from server.knowledge.app import (
     coverage_sources,
     coverage_tally,
@@ -51,7 +52,7 @@ from server.knowledge.app import (
     repo_docs,
     source_publication,
 )
-from server.knowledge.app.knowledge_search import knowledge_leg, literal_leg
+from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverage
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
@@ -184,8 +185,15 @@ def profile_hit_matches(query: str, label: str, value: str) -> bool:
     return any(len(t) >= 5 and t not in _PROFILE_STOPWORDS and t in value_l for t in words)
 
 
+# The match kinds (`matched_by`) the similarity floor never leaves out, by `literal`.
+_FLOOR_EXEMPT: dict[LiteralPass, frozenset[str]] = {
+    "auto": frozenset({"literal", "words", "key"}),
+    "off": frozenset({"literal"}),
+}
+
+
 def knowledge_above_floor(
-    knowledge: dict[str, Any], min_similarity: float, *, literal: Literal["auto", "off"]
+    knowledge: dict[str, Any], min_similarity: float, *, literal: LiteralPass
 ) -> tuple[dict[str, Any], int]:
     """The knowledge section without the hits under `min_similarity`, and how many it
     left out. A literal match is never left out; under `literal` auto neither is a hit
@@ -204,13 +212,6 @@ def knowledge_above_floor(
         or float(h.get("similarity") or 0.0) >= min_similarity
     ]
     return {**knowledge, "results": kept}, len(hits) - len(kept)
-
-
-# The match kinds (`matched_by`) the similarity floor never leaves out, by `literal`.
-_FLOOR_EXEMPT: dict[str, frozenset[str]] = {
-    "auto": frozenset({"literal", "words", "key"}),
-    "off": frozenset({"literal"}),
-}
 
 
 _FloorMode = Literal["readmit", "ids_only", "drop"]
@@ -623,19 +624,18 @@ async def _knowledge_result(
 ) -> SectionResult:
     """The knowledge section served from its search `first` and source access `read`,
     with the coverage `sources` read beside the search. Its leg is the search's
-    (`knowledge_leg`) and names what its literal passes did for the first hit it serves,
-    the hits the similarity floor dropped are a trim of the answer, and its notes are
-    those of the search whose hits it serves."""
+    (`knowledge_leg`), the hits the similarity floor dropped are a trim of the answer,
+    and its notes are those of the search whose hits it serves. What its literal passes
+    did rides on the result, for the leg to name once the answer is trimmed
+    (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
     section, lexical, notes, applied, archived, literal = knowledge
-    hits = section.get("results") or []
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
-        literal=literal_leg(literal, hits[0].get("matched_by") or () if hits else ()),
     )
-    result = SectionResult("knowledge", section, leg, applied=list(applied))
+    result = SectionResult("knowledge", section, leg, applied=list(applied), literal=literal)
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
     if archived:
@@ -991,14 +991,18 @@ def _coverage(
     results: Iterable[SectionResult], payload: dict[str, Any], held: dict[str, dict[str, int]]
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
-    hits its section serves, and the hits the answer-first rules held back (`held`, per
+    hits its section serves and what its literal passes did for the first of them
+    (`literal_coverage`), and the hits the answer-first rules held back (`held`, per
     section and reason), which count as trims of the answer. Every section's coverage
     notes join the block in the same order."""
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
         if leg.state in SERVED_STATES:
-            leg.hits = _hit_count(payload.get(result.name))
+            served = payload.get(result.name)
+            leg.hits = _hit_count(served)
+            if result.literal is not None:
+                leg.literal = literal_coverage(result.literal, _first_matched_by(served))
         leg.held_back = held_back_of(held.get(result.name, {}))
         coverage_add_leg(cov, leg)
         for extra in result.legs:
@@ -1022,6 +1026,13 @@ def _hit_count(section: Any) -> int:
         section.get("results") if isinstance(section, dict) else getattr(section, "results", None)
     )
     return len(rows) if isinstance(rows, list) else 0
+
+
+def _first_matched_by(section: Any) -> Sequence[str]:
+    """How the first hit a served section holds matched (`matched_by`); () for none."""
+    rows = section.get("results") if isinstance(section, dict) else None
+    first = rows[0] if isinstance(rows, list) and rows else None
+    return (first.get("matched_by") or ()) if isinstance(first, dict) else ()
 
 
 # The key `search_sections` returns the search models of the served memory rows under.

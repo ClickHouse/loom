@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `search.query`
 
-Search every plane of the caller's Loom content in one call; `min_similarity: 0` serves the hits `coverage.trimmed.below_floor` counts.
+Search every plane of the caller's Loom content in one call.
 
 `POST /v1/search.query` · MCP `loom_search` · role `viewer` · read · experimental
 

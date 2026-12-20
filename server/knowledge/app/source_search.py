@@ -12,7 +12,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
 from server.knowledge.app import coverage_tally
-from server.knowledge.app.search import HybridSearchQuery, _common_where
+from server.knowledge.app.search import HybridSearchQuery, _common_where, literal_dropped
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.search_order import copy_position
@@ -48,7 +48,11 @@ async def collect_leg(
 
     With a tally open, the leg also counts the copies of the sources whose listing is
     past the bound (`ReadPlan.stale_sources`) from a statement of its own, closed at
-    `limit` rows (`_count_stale`): the stream never reads them."""
+    `limit` rows (`_count_stale`): the stream never reads them.
+
+    A failed statement leaves every mirror unread, except the literal leg's: that leg
+    is additive, so its failure drops its own pool and the other legs still serve, as
+    on the ordinary scan (`search.literal_scan`)."""
     sources = _asked(plan.discovery_sources, query)
     stale = _asked(plan.stale_sources, query) if coverage_tally.counting() else {}
     if not (sources or stale) or limit <= 0:
@@ -93,7 +97,12 @@ async def collect_leg(
                         await take(batch)
             if stale:
                 await _count_stale(plan, query, leg, stale, limit=limit, after=after)
-    except Exception:  # noqa: BLE001 — an unconditional discovery failure invalidates every mirror leg
+    except Exception:  # noqa: BLE001 — a discovery failure invalidates every mirror leg
+        if leg == "literal":
+            # An additive leg: it drops alone, named without its error as `mirror_unread`
+            # is, since the read spans copies the caller may not see.
+            literal_dropped()
+            return []
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
         request_work.mark_mirrored()

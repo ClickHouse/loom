@@ -343,12 +343,20 @@ async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
     try:
         return await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the search
-        # Imported here: the leg's module reads this one's query and hit.
-        from server.knowledge.app import lexical_leg
-
-        degradations.partial("knowledge", "literal_dropped", e)
-        lexical_leg.note_literal_dropped()
+        literal_dropped(e)
         return []
+
+
+def literal_dropped(reason: object = "") -> None:
+    """Record that a literal leg failed and its search went on without it:
+    `knowledge: literal_dropped` in `degraded`, with `reason` (the error, '' for none),
+    and the flag in the search's leg report (`lexical_leg.Report.literal_dropped`), which
+    the documents leg names."""
+    # Imported here: the report's module reads this one's query and hit.
+    from server.knowledge.app import lexical_leg
+
+    degradations.partial("knowledge", "literal_dropped", reason)
+    lexical_leg.note_literal_dropped()
 
 
 async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:

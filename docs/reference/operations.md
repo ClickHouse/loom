@@ -955,7 +955,7 @@ Fields for every `search` op: [operations/search.md](operations/search.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`search.query`](operations/search.md#searchquery) | Search every plane of the caller's Loom content in one call; `min_similarity: 0` serves the hits `coverage.trimmed.below_floor` counts. | viewer | read | yes |  |
+| [`search.query`](operations/search.md#searchquery) | Search every plane of the caller's Loom content in one call. | viewer | read | yes |  |
 
 ### session
 

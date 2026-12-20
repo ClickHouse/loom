@@ -3802,10 +3802,13 @@ The text index takes from each identifier its whole inner tokens, or the runs of
 letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
 a letter outside ASCII touches the identifier; the other legs still rank that chunk. In
 one mode, ordered by date, or at a record time no literal leg runs, and `applied` names
-`literal` served `off`. A literal leg that fails leaves the search to the other legs,
-names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's `literal`
-to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor carries the
-field: a page read with it is not continued by the same search without it.
+`literal` served `off`. Under `namespace_scope: "all_mine"` a search whose literal leg
+runs reads every namespace in one pass rather than private first, so a close private hit
+that holds no identifier never leaves a public document that holds one unread. A literal
+leg that fails, over the documents or over their mirrored copies, leaves the search to the
+other legs, names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's
+`literal` to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor
+carries the field: a page read with it is not continued by the same search without it.
 
 ### Filtering by date
 
@@ -4223,8 +4226,9 @@ tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides th
 addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
-A search ordered by date, or with a `lifecycle` other than `include`
-([archived sources](#archived-sources)), reads every namespace in one pass.
+A search ordered by date, with a `lifecycle` other than `include`
+([archived sources](#archived-sources)), or whose literal leg runs
+([identifiers in the query](#identifiers-in-the-query)), reads every namespace in one pass.
 
 **A collection and the collections inside it.** Under `this`, a search addressed to a
 [collection](../architecture/sharing.md) also reads the collections inside it that the

@@ -824,7 +824,7 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
-    # Not on the wire: what the literal passes did (`knowledge_search.LiteralPasses`; None
+    # Not on the wire: what the literal passes did (`knowledge_search.LiteralOutcome`; None
     # when no literal applied), which the coverage's documents leg names.
     _literal: str | None = PrivateAttr(default=None)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
