@@ -36,7 +36,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -46,6 +46,7 @@ from server.knowledge.domain.reports import (
     OPEN_STATES,
     SAGA_COMPLETED,
     ReportPage,
+    TargetKind,
     parse_resolution_action,
     row_person_keys,
 )
@@ -240,7 +241,7 @@ async def reporters(org: str, pairs: Sequence[tuple[str, str]]) -> dict[tuple[st
 # OPEN_STATES as the partial indexes write them (a unit test ties the two).
 _OPEN = "state IN ('open', 'taken', 'needs_evidence')"
 _TARGETED = "target_kind <> ''"
-_KINDS = ("document", "memory")  # what a targeted report's target_kind holds
+_KINDS: tuple[str, ...] = get_args(TargetKind)  # what a targeted report's target_kind holds
 _TAKEN = "kind = 'remove' AND state = 'taken'"
 # A queue row holds every column but `search`, as the ClickHouse list's does.
 _LIST_COLUMNS = ", ".join(c for c in COLUMNS if c != "search")

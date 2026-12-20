@@ -491,16 +491,16 @@ async def test_a_walk_says_when_it_stopped_at_its_scan_cap(
 async def test_a_page_at_an_address_past_the_cap_serves_the_newest_changes(
     org: str, ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Twelve reports at one address, the first filed changed last: under a cap of 5 a
-    page of 3 serves what the uncapped ClickHouse list serves, with the address's kind and
-    without it."""
+    """Twelve reports at one address, the kinds in turn and the first filed changed last:
+    under a cap of 5 a page of 3 serves what the uncapped ClickHouse list serves, for each
+    kind and for the address without its kind, whose page merges the two kinds' reads."""
     rows = [
         _row(
             org,
             n,
             kind="incorrect",
             state="open",
-            target_kind="memory",
+            target_kind=("memory", "document")[n % 2],
             target_key="kx",
             remove_what="",
             updated_at=NOW + timedelta(seconds=n),
@@ -516,11 +516,15 @@ async def test_a_page_at_an_address_past_the_cap_serves_the_newest_changes(
     monkeypatch.setattr(settings, "knowledge_reports_scan_cap", 5)
     both = _Both(ch, monkeypatch)
     kw = {"states": [], "kinds": [], "assignee": "", "reporter": "", "limit": 3}
-    for kind in ("memory", ""):
+    for kind, newest in (
+        ("memory", ["r000", "r010", "r008"]),
+        ("document", ["r011", "r009", "r007"]),
+        ("", ["r000", "r011", "r010"]),
+    ):
         from_pg, from_ch = await both(
             reports.list_reports, org, NS, target_kind=kind, target_key="kx", **kw
         )
-        assert [r["report_id"] for r in from_pg.rows] == ["r000", "r011", "r010"], kind
+        assert [r["report_id"] for r in from_pg.rows] == newest, kind
         assert from_pg == from_ch, kind
 
 
