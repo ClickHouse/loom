@@ -775,10 +775,8 @@ function ScopedSourcesList({
       reason: takesControls(s) ? null : NO_CONTROLS_REASON,
     };
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
-    // source its owner's alone: a crawl source's fetches follow its crawl options, and an
-    // assigned source's rate is in Edit assignment.
+    // source its owner's alone; an assigned source's rate is in Edit assignment.
     const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
-    const takesRate = manageable && s.credential_mode !== "crawl";
     const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
       return manageable && at >= 0 ? [...items.slice(0, at), privacy, ...items.slice(at)] : items;
@@ -835,8 +833,8 @@ function ScopedSourcesList({
       return manageable ? disable(withPrivacy(closed ? [check, retire] : [check, sync, retire])) : [];
     // Apart from a connected source, the dashboard acts only on a shared source its
     // namespace reads. A crawl source's ops need an org admin and options the dashboard
-    // does not edit, and a mode or access a later build wrote is not served, so only Retire
-    // remains.
+    // does not edit, and it takes no declared rate, since its fetches follow its crawl
+    // options; a mode or access a later build wrote is not served. So only Retire remains.
     const served = s.credential_mode === "shared" && s.access === "namespace";
     const opensHold = s.on_hold
       ? openHoldItems(orderedHolds(s.hold_ids ?? []), (id) =>
@@ -853,7 +851,7 @@ function ScopedSourcesList({
     const hold = [...(served ? placeHoldItems(manageable, placement, act("hold")) : []), ...opensHold];
     const items = closed
       ? [check, ...hold, retire]
-      : [check, sync, ...(rotates ? [rotate] : []), ...(takesRate ? [rate] : []), ...hold, retire];
+      : [check, sync, ...(rotates ? [rotate] : []), ...(manageable ? [rate] : []), ...hold, retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
     if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))

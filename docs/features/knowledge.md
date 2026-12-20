@@ -1730,6 +1730,14 @@ source's sync state, outside the assignment, and inspect shows it, but its worke
 its own requests, which draw on no budget of Loom's, so the stored rate paces none of
 them.
 
+The op stores `rate_budget` whole, so a call that sends `declared_rps` alone drops a stored
+`burst` and `classes`. `loom knowledge source update` reads the stored rate through
+inspect first and changes only what its flags name: `--declared-rps` and `--burst` replace
+their own value and keep the rest, and each `--class-rps` sets its class and keeps the
+other classes. `--no-rate-budget` clears the rate, its burst and every class rate; to drop
+one class rate or the burst, clear the rate, then declare again what stays. When inspect
+shows the caller no `rate_budget`, the command sends nothing.
+
 A namespace admin reads each source's budget as `rate` on `knowledge.source.list`,
 `knowledge.source.inspect` (with the stored `rate_budget`) and `knowledge.catalog`. A
 connected source's budget is its owner's account connection's, drawn by their sources in

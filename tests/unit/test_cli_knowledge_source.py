@@ -2456,18 +2456,83 @@ def test_the_rate_flags_build_the_declared_rate(
     assert _run(add) == 0 and "rate_budget" not in calls[-1][1]
     assert _run([*add, "--declared-rps", "2", "--burst", "4"]) == 0
     assert calls[-1][1]["rate_budget"] == {"declared_rps": 2.0, "burst": 4.0}
-    update = ["update", "--namespace", "docs", "--name", "chat"]
     rated = ["--declared-rps", "0.5", "--class-rps", "users.info=1", "--class-rps", "a.b=0.25"]
-    assert _run([*update, *rated]) == 0
-    assert calls[-1] == (
-        "knowledge.source.update",
-        {
-            "name": "chat",
-            "rate_budget": {"declared_rps": 0.5, "classes": {"users.info": 1.0, "a.b": 0.25}},
-        },
-    )
-    assert _run([*update, "--no-rate-budget", "--pause"]) == 0
-    assert calls[-1][1] == {"name": "chat", "rate_budget": {}, "paused": True}
+    assert _run([*add, *rated]) == 0
+    assert calls[-1][1]["rate_budget"] == {
+        "declared_rps": 0.5,
+        "classes": {"users.info": 1.0, "a.b": 0.25},
+    }
+
+
+RATE_UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "chat"]
+STORED_RATE = {"declared_rps": 2.0, "burst": 10.0, "classes": {"users.info": 1.0}}
+
+
+def _rate_answers(
+    monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """`knowledge.source.inspect` answers the `stored` declared rate with nulls for what
+    it does not hold, as the server does, or no rate at all for None, and
+    `knowledge.source.update` the name; what each call sent is returned."""
+    sent: list[dict[str, Any]] = []
+    unset = {"declared_rps": None, "burst": None, "classes": {}}
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append({"op": op, **body})
+        if op == "knowledge.source.inspect" and stored is not None:
+            return 200, {"name": body["name"], "rate_budget": unset | stored}
+        return 200, {"name": body["name"]}
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("flags", "rate"),
+    [
+        (
+            ["--declared-rps", "0.5"],
+            {"declared_rps": 0.5, "burst": 10.0, "classes": {"users.info": 1.0}},
+        ),
+        (
+            ["--class-rps", "users.info=0.4", "--class-rps", "a.b=3"],
+            {"declared_rps": 2.0, "burst": 10.0, "classes": {"a.b": 3.0, "users.info": 0.4}},
+        ),
+        (["--burst", "20"], {"declared_rps": 2.0, "burst": 20.0, "classes": {"users.info": 1.0}}),
+    ],
+)
+def test_a_rate_update_changes_only_what_its_flags_name(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], rate: dict[str, Any]
+) -> None:
+    """Fails when an update sends its flags alone, which the server stores whole, so a
+    stored burst, rate or class rate the run does not name is dropped."""
+    sent = _rate_answers(monkeypatch, STORED_RATE)
+    assert _run([*RATE_UPDATE, *flags]) == 0
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect", "knowledge.source.update"]
+    assert _updates(sent) == [{"rate_budget": rate}]
+
+
+def test_no_rate_budget_clears_the_whole_rate_without_reading_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _rate_answers(monkeypatch, STORED_RATE)
+    assert _run([*RATE_UPDATE, "--no-rate-budget"]) == 0
+    assert _run([*RATE_UPDATE, "--no-rate-budget", "--pause"]) == 0
+    assert [s["op"] for s in sent] == ["knowledge.source.update"] * 2
+    assert _updates(sent) == [{"rate_budget": {}}, {"rate_budget": {}, "paused": True}]
+
+
+def test_a_rate_update_over_no_rate_inspect_shows_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update whose caller inspect shows no stored rate sends its flags
+    alone, which would replace a rate the caller could not read."""
+    sent = _rate_answers(monkeypatch, None)
+    assert _run([*RATE_UPDATE, "--declared-rps", "1", "--resume"]) == 1
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect"]
+    assert cli._RATE_UNREAD in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -2526,22 +2591,55 @@ def test_a_burst_alone_is_refused_before_any_call(
     key = tmp_path / "key.json"
     key.write_text("k", encoding="utf-8")
     add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
-    update = ["update", "--namespace", "docs", "--name", "chat"]
-    for argv in ([*add, "--credential-file", str(key), "--burst", "4"], [*update, "--burst", "4"]):
-        assert _run(argv) == 2 and calls == []
-        assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
+    assert _run([*add, "--credential-file", str(key), "--burst", "4"]) == 2 and calls == []
+    assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
 
 
-def test_a_burst_past_100_seconds_at_the_lowest_rate_is_refused_before_any_call(
-    calls: list[Any], capsys: pytest.CaptureFixture[str]
+def test_an_update_s_burst_over_no_stored_rate_is_refused_before_the_update(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Requests sent back to back hold the budget back burst/rate seconds, 100 at most."""
-    update = ["update", "--namespace", "docs", "--name", "chat"]
-    for rated, cap in (
-        (["--declared-rps", "0.01"], 1),
-        (["--declared-rps", "1", "--class-rps", "a.b=0.02"], 2),
-    ):
-        assert _run([*update, *rated, "--burst", "3"]) == 2 and calls == []
-        assert f"--burst is at most {cap} at the lowest rate given" in capsys.readouterr().err
-    assert _run([*update, "--declared-rps", "0.03", "--burst", "3"]) == 0
-    assert calls[-1][1]["rate_budget"] == {"declared_rps": 0.03, "burst": 3.0}
+    sent = _rate_answers(monkeypatch, {})
+    assert _run([*RATE_UPDATE, "--burst", "4"]) == 2
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect"]
+    assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("stored", "flags", "said"),
+    [
+        ({}, ["--declared-rps", "0.01", "--burst", "3"], "--burst is at most 1 "),
+        ({}, ["--declared-rps", "1", "--class-rps", "a.b=0.02", "--burst", "3"], "at most 2 "),
+        # A stored class rate the run does not name bounds the burst too.
+        ({"classes": {"a.b": 0.5}}, ["--declared-rps", "2", "--burst", "60"], "at most 50 "),
+        # So does a stored burst the run keeps.
+        (
+            {"declared_rps": 2.0, "burst": 150.0},
+            ["--declared-rps", "1"],
+            "at most 100 at the lowest rate declared, below the stored burst of 150:",
+        ),
+        # The cap reads to the millionth it is rounded to, never six digits past it.
+        ({}, ["--declared-rps", "1.234567", "--burst", "124"], "--burst is at most 123.4567 "),
+    ],
+)
+def test_a_burst_past_100_seconds_at_the_lowest_rate_is_refused_before_the_update(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stored: dict[str, Any],
+    flags: list[str],
+    said: str,
+) -> None:
+    """Requests sent back to back hold the budget back burst/rate seconds, 100 at most, at
+    the lowest rate of the rate the update leaves stored."""
+    sent = _rate_answers(monkeypatch, stored)
+    assert _run([*RATE_UPDATE, *flags]) == 2 and _updates(sent) == []
+    assert said in capsys.readouterr().err
+
+
+def test_a_burst_at_the_printed_cap_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _rate_answers(monkeypatch, {})
+    assert _run([*RATE_UPDATE, "--declared-rps", "0.03", "--burst", "3"]) == 0
+    assert _run([*RATE_UPDATE, "--declared-rps", "1.234567", "--burst", "123.4567"]) == 0
+    assert _updates(sent) == [
+        {"rate_budget": {"declared_rps": 0.03, "burst": 3.0}},
+        {"rate_budget": {"declared_rps": 1.234567, "burst": 123.4567}},
+    ]

@@ -93,7 +93,8 @@ hits and time:
   (`breaker_open`), its hits failed their renewal, or the caller's access could not be
   verified (`reach_unverified`);
 - `rate_limited`: its upstream, or its credential's budget, refused the call;
-  `retry_after_s` gives the seconds until the budget lets the next call out;
+  `retry_after_s` gives the seconds until the budget lets the next call out, and the
+  answer's `degraded` lists `knowledge: live_rate_limited`;
 - `skipped`: `source_limit` past the registration limit, `budget` when too many live legs
   of the org, or of the registration, ran at once.
 

@@ -50,6 +50,12 @@ def burst_max(budget: Mapping[str, Any]) -> float:
     return round(HOLD_MAX_S * min(rates), 6) if rates else 0.0
 
 
+def millionths(n: float) -> str:
+    """`n` to the millionth `burst_max` rounds to, with no trailing zero: a cap of
+    123.4567 reads 123.4567, where `{:g}` would read 123.457, a burst past it."""
+    return f"{n:.6f}".rstrip("0").rstrip(".")
+
+
 def stored(budget: Mapping[str, Any]) -> dict[str, Any]:
     """`budget` as it is stored: the keys set, `classes` sorted; {} when none is set."""
     out: dict[str, Any] = {}

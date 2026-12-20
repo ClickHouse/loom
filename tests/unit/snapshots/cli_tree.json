@@ -45949,7 +45949,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_burst",
                "required": false,
-               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate",
                "metavar": "N"
               },
               {
@@ -46609,7 +46609,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_declared_rps",
                "required": false,
-               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it",
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it; an update keeps the stored burst and class rates",
                "metavar": "RPS"
               },
               {
@@ -46624,7 +46624,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_burst",
                "required": false,
-               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate; an update keeps the stored rate and class rates",
                "metavar": "N"
               },
               {
@@ -46639,7 +46639,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_class_rps",
                "required": false,
-               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable; an update keeps the stored rate, burst and other classes",
                "metavar": "CLASS=RPS"
               },
               {
@@ -46654,7 +46654,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Clear the source's declared rate: each request runs at its documented rate",
+               "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
                "metavar": null
               }
              ]

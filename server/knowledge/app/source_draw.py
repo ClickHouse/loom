@@ -76,8 +76,9 @@ def check_rate_budget(kind: str, budget: Mapping[str, Any]) -> None:
         )
     if burst > cap:
         raise BadConfigError(
-            f"rate_budget.burst: at most {cap:g} at the lowest rate declared: a burst holds "
-            f"the budget back burst/rate seconds, {rate_budget.HOLD_MAX_S:g} at most",
+            f"rate_budget.burst: at most {rate_budget.millionths(cap)} at the lowest rate "
+            "declared: a burst holds the budget back burst/rate seconds, "
+            f"{rate_budget.HOLD_MAX_S:g} at most",
             reason="rate_budget",
         )
 

@@ -1073,18 +1073,15 @@ class KnowledgeSourceRateBudget(ClosedModel):
     declared_rps: Rps | None = Field(
         None,
         description="Requests a second, 0.01 to 10000, of each kind of request the source's "
-        "client sends that `classes` does not name; null: the upstream's documented rate, "
-        "else learned from its answers. A request holds the budget back 1/rate seconds and "
-        "a burst burst/rate seconds, so requests sent at a lowered rate delay a raised or "
-        "cleared one by up to 100 seconds.",
+        "client sends that `classes` does not name; null: the documented rate, else a learned "
+        "one.",
     )
     burst: float | None = Field(
         None,
         ge=1,
         le=RPS_MAX,
-        description="Requests sent back to back at most, beside declared_rps or classes, and "
-        "at most 100 times the lowest of those rates; null: the larger of 1 and the rate. "
-        "A larger burst is refused.",
+        description="Requests sent back to back at most, with declared_rps or classes set, up "
+        "to 100 times the lowest of those rates; null: the larger of 1 and the rate.",
     )
     classes: dict[str, Rps] = Field(
         default_factory=dict,
