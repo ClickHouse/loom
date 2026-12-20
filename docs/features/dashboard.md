@@ -738,12 +738,14 @@ down-rank factor has no field: `loom call` sets it
 ([settings of a namespace](namespaces-and-sharing.md#settings-of-a-namespace-or-a-collection)).
 Governance's **Attribution opt-out** lists the people on the
 [list](namespaces-and-sharing.md#attribution-opt-out), masked, with when each was added.
-**Add…** takes up to 50 people, one a line, and **Remove…** one email; each first shows
-its dry run, the stored meeting maps the change rewrites and the people it adds or takes
-off the list, and **Confirm** applies it. A removal that matches no one says so and
-cannot be confirmed. A server a release behind counts every email a removal sends, so a
-confirmed removal whose list read back still holds everyone it held says "The list read
-back still holds everyone it held before" and keeps the email. When the list changed
+To the owner who completes a namespace's registration without administering it, the row
+says "Only an admin of the namespace reads this list." with **Add…** and **Remove…**
+unavailable. **Add…** takes up to 50 people, one a line, and **Remove…** one email; each
+first shows its dry run, the stored meeting maps the change rewrites and the people it
+adds or takes off the list, and **Confirm** applies it. A removal that matches no one says
+so and cannot be confirmed. A server a release behind counts every email a removal sends,
+so a confirmed removal whose list read back still holds everyone it held says "The list
+read back still holds everyone it held before" and keeps the email. When the list changed
 since the dry run, the dialog says so and offers the dry run again. A server a release
 behind that ignores a field answers "Not applied by this server: …", and what was typed
 stays. When the settings cannot be read again after a stored change, the dialog says
@@ -2891,9 +2893,11 @@ be incomplete."
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's
-retention", "3 deletions deferred by a legal hold", "Purged 214 documents". A pass that
-removed documents for two causes, such as retention and an exclusion rule, is two lines.
-The count is of the rows loaded, with "+" while **Load more** can add to it, and
+retention", "3 deletions deferred by a legal hold", "Purged 214 documents", "Older
+versions purged from 12 documents by an erasure" (the documents stay). A pass that
+removed documents for two causes, such as retention and an exclusion rule, is two lines,
+and so is an erasure that purged kept documents' older versions and deleted documents
+whole. The count is of the rows loaded, with "+" while **Load more** can add to it, and
 **Documents** under the line reads the pass back and lists each document by its item
 type, item time and cause, never by its title. **Show previews**, off by default, draws
 the rows of previews too (a retention dialog's Save, a legal hold's coverage check), whose

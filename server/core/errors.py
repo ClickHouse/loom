@@ -13,6 +13,8 @@ import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
+from server.core.listed_names import quoted_name
+
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
@@ -86,6 +88,11 @@ class ValidationError(LoomServerError):
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`.
+    `knowledge.source.worker.put` answers it with `field` `access` and `reason`
+    `namespace_source` for an access list sent to a source every reader of its namespace
+    reads, and `knowledge.bulk_add` with `field` `source` and `reason`
+    `access_needs_source` for an entry that carries an access list, which only a mirrored
+    source's upload stores; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -897,12 +904,12 @@ class WrongCellError(LoomServerError):
     def __init__(self, org: str, *, cell: str = "") -> None:
         if cell:
             message = (
-                f"org {org!r} is not held by this cell: it is placed in cell {cell!r}. "
+                f"org {quoted_name(org)} is not held by this cell: it is placed in cell {cell!r}. "
                 "Call that cell."
             )
         else:
             message = (
-                f"org {org!r} is not held by this cell. An org reaches a cell through a "
+                f"org {quoted_name(org)} is not held by this cell. An org reaches a cell through a "
                 "request with a token of that org."
             )
         super().__init__(message, org=org, cell=cell)
@@ -978,7 +985,7 @@ class OrgSuspendedError(LoomServerError):
 
     def __init__(self, org: str, state: str) -> None:
         super().__init__(
-            f"org {org!r} is {state}, not active: this cell refuses calls in it",
+            f"org {quoted_name(org)} is {state}, not active: this cell refuses calls in it",
             org=org,
             state=state,
         )
@@ -993,8 +1000,8 @@ class OrgNotFoundError(LoomServerError):
 
     def __init__(self, org: str) -> None:
         super().__init__(
-            f"this cell's org registry, which is required here, has no row for org {org!r}: "
-            "a platform admin creates it with org.create",
+            "this cell's org registry, which is required here, has no row for org "
+            f"{quoted_name(org)}: a platform admin creates it with org.create",
             org=org,
         )
 
@@ -1022,7 +1029,7 @@ class OrgNameRetiredError(LoomServerError):
     status_code = 409
 
     def __init__(self, org: str) -> None:
-        super().__init__(f"org {org!r} was deleted, and its name is retired", org=org)
+        super().__init__(f"org {quoted_name(org)} was deleted, and its name is retired", org=org)
 
 
 class OrgNotSuspendedError(LoomServerError):

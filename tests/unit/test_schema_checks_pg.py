@@ -33,8 +33,8 @@ from server.erasure.domain.scopes import ERASED, Unfinished
 from server.erasure.store import org_scope, steps_pg
 from server.erasure.store.predicates import label_actors
 from server.knowledge.api.models_schema_checks import SchemaCheckSetInput
+from server.knowledge.app import gaps, schema_checks_boot
 from server.knowledge.app import schema_checks as app
-from server.knowledge.app import schema_checks_boot
 from server.knowledge.domain import schema_checks as rules
 from server.knowledge.store import pg_schema_checks
 from server.knowledge.store import schema_checks as store
@@ -524,6 +524,49 @@ def test_under_postgres_an_erasure_since_the_call_began_refuses_the_write(
     assert not postgres.rows
 
 
+def test_under_postgres_a_user_erasure_is_matched_on_the_turn_s_connection(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger and the caller's spellings are read in the turn, on its connection:
+    another person's erasure lets the set write, and the caller's own, under a spelling
+    only the directory ties to the caller, or a directory that cannot be read refuses
+    it."""
+    erasures = [{"scope_type": "user_id", "scope_value": "ana"}]
+    directory: dict[str, Any] = {"down": False}
+
+    async def reaching(*_: Any, conn: Any = None, **__: Any) -> list[dict[str, Any]]:
+        assert conn == "conn"
+        postgres.calls.append("ledger")
+        return erasures
+
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
+        assert conn == "conn"
+        postgres.calls.append("directory")
+        if directory["down"]:
+            raise RuntimeError("directory down")
+        return [subject, "bo"]
+
+    monkeypatch.setattr(app, "erasure_since", gaps.erasure_since)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", reaching)
+    monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+
+    assert _set().changed
+    decide = ["results", "turn", "newest", "count", "ledger", "directory"]
+    assert postgres.calls == [*decide, "put", "commit"]
+
+    erasures.append({"scope_type": "user_id", "scope_value": "BO"})
+    postgres.calls.clear()
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        _set("other")
+    assert postgres.calls == decide
+
+    erasures.pop()
+    directory["down"] = True
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        _set("other")
+    assert list(postgres.rows) == [("memory", KEY, "-")]
+
+
 def test_under_postgres_the_ceiling_counts_inside_the_turn(postgres: _Postgres) -> None:
     for i in range(rules.MAX_CHECKS):
         postgres.rows[("memory", f"k{i}", "-")] = {}
@@ -651,8 +694,8 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     assert written == 2
     sql, args = session.sql.pop()
     assert sql == (
-        "SELECT (SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
-        "AND actor = ANY($3::text[]) AND at > $2)"
+        "SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
+        "AND actor = ANY($3::text[]) AND at > $2"
     )
     assert args == (ORG, after, label_actors(["bo"]))
     asyncio.run(

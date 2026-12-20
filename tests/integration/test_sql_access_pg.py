@@ -1,14 +1,6 @@
-"""The SQL surface under the Postgres authority, on the deployment's ClickHouse and Postgres
-(docs/reference/sql-surface.md#under-the-postgres-authority): a grant is a Postgres row and
-no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
-own, a namespace the directory's or the code registry's head restricts leaves them at once,
-pointing the views again, with a new password, keeps them open, closed views answer no row
-with no read of Postgres, the compute LOOM_CH_ANALYST_HOST names reads the tables too, and
-the tables record the replica count and the limit their pools were split for, which
-`loom doctor` checks, with the surface's role as Postgres holds it: a grant another role
-made, which `loom migrate` cannot revoke, sends the doctor to an admin and names its
-grantor, and Loom's role sets the role up as Postgres lets it.
-Skips without LOOM_CH_HOST or under ClickHouse-only."""
+"""The SQL surface under the Postgres authority, on the deployment's ClickHouse and
+Postgres: its views, tables and Postgres role, and what `loom doctor` and `loom migrate` say
+of them. Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
 
@@ -41,6 +33,19 @@ pytestmark = [
 _MEMORY = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
 _MEMORY += ["value", "version", "status"]
 _MEMORIES = "SELECT namespace, memory_key FROM loom.sql_v1_memories"
+# The end of role_problem's `it holds ...`: what the role should hold.
+_BEYOND = "beyond USAGE on schema loom and SELECT on the three views"
+# The grants a role made on schema loom, its relations and their columns.
+_GRANTS_BY = """
+SELECT count(*) FROM (
+  SELECT nspacl AS acl FROM pg_namespace WHERE nspname = 'loom'
+  UNION ALL SELECT c.relacl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'loom'
+  UNION ALL SELECT t.attacl FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom'
+) o, aclexplode(o.acl) a
+WHERE a.grantor = (SELECT oid FROM pg_roles WHERE rolname = $1)
+"""
 
 
 @pytest.fixture
@@ -256,7 +261,8 @@ async def test_the_tables_record_their_split_and_the_doctor_checks_it(
 async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
     """A limit or a grant changed in Postgres since `loom migrate` fails the doctor, which
     reads the role as it is now. Loom owns the role here, so the doctor names `loom migrate`
-    for the limit and a grant on a sequence in schema loom, which it resets, and an admin
+    for the limit and for a grant in schema loom that the owner made, on a sequence, a
+    column or the schema, or the grant option on its USAGE, which it resets, and an admin
     for a membership, which it leaves and the setup refuses."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role = surface_pg.role_name(await pg_profile.deployment_id())
@@ -268,7 +274,17 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
         ),
         (
             f"GRANT USAGE ON SEQUENCE loom.lease_tokens TO {role}",
-            "it holds loom.lease_tokens USAGE, beyond SELECT on the three views",
+            f"it holds loom.lease_tokens USAGE, {_BEYOND}",
+        ),
+        # The owner's revoke on a table takes back its grants on the table's columns too.
+        (
+            f"GRANT SELECT (org) ON loom.sql_access TO {role}",
+            f"it holds loom.sql_access.org SELECT, {_BEYOND}",
+        ),
+        (f"GRANT CREATE ON SCHEMA loom TO {role}", f"it holds loom CREATE, {_BEYOND}"),
+        (
+            f"GRANT USAGE ON SCHEMA loom TO {role} WITH GRANT OPTION",
+            f"it holds loom USAGE WITH GRANT OPTION, {_BEYOND}",
         ),
     ]
     try:
@@ -290,46 +306,309 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
         async with pg.dedicated() as conn:
             await conn.execute(f"ALTER ROLE {role} CONNECTION LIMIT {limit}")
             await conn.execute(f"REVOKE ALL ON SEQUENCE loom.lease_tokens FROM {role}")
+            await conn.execute(f"REVOKE SELECT (org) ON loom.sql_access FROM {role}")
+            await conn.execute(f"REVOKE CREATE ON SCHEMA loom FROM {role}")
+            await conn.execute(f"REVOKE GRANT OPTION FOR USAGE ON SCHEMA loom FROM {role}")
             await conn.execute(f"REVOKE pg_read_all_data FROM {role}")
     text = (await sql_surface_pg.doctor_checks(ch))[0][2]
     assert "the Postgres role" not in text
 
 
-async def test_a_grant_another_role_made_is_left_to_an_admin(ch: Any) -> None:
-    """The owner's revoke leaves another grantor's grant, so a SELECT on a table in schema
-    loom that a second role holding the grant option gave the surface's role survives
-    `loom migrate`, which then refuses the role and closes the surface: the doctor names an
-    admin, not `loom migrate`, and the grantor, whose revoke takes the grant back."""
+@pytest.mark.parametrize(
+    ("privilege", "held", "to"),
+    [
+        ("USAGE ON SCHEMA loom", "loom USAGE WITH GRANT OPTION", "another role"),
+        (
+            "SELECT ON loom.sql_surface_scope",
+            "loom.sql_surface_scope SELECT WITH GRANT OPTION",
+            "another role",
+        ),
+        # A grant the role made to itself is its own, not another grantor's.
+        (
+            "SELECT ON loom.sql_access",
+            "loom.sql_access SELECT, loom.sql_access SELECT WITH GRANT OPTION",
+            "itself",
+        ),
+    ],
+)
+async def test_migrate_takes_a_grant_the_role_made_through_the_owners_option(
+    ch: Any, privilege: str, held: str, to: str
+) -> None:
+    """A grant the role made through a grant option the owner gave it depends on that
+    option, so the setup's revokes cascade to it: the doctor names `loom migrate`, which
+    opens the surface and leaves no grant the role made."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role = surface_pg.role_name(await pg_profile.deployment_id())
+    created = f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
+    grantee = {"another role": created, "itself": role}[to]
+    async with pg.dedicated() as conn:
+        if grantee == created:
+            await conn.execute(f"CREATE ROLE {grantee} NOLOGIN")
+        await conn.execute(f"GRANT {privilege} TO {role} WITH GRANT OPTION")
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL ROLE {role}")
+            await conn.execute(f"GRANT {privilege} TO {grantee}")
+    try:
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert f"the Postgres role {role}: it holds {held}, {_BEYOND}: run `loom migrate`" in text
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        async with pg.dedicated() as conn:
+            assert await conn.fetchval(_GRANTS_BY, role) == 0
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE GRANT OPTION FOR {privilege} FROM {role} CASCADE")
+            if grantee == created:
+                await conn.execute(f"DROP ROLE {grantee}")
+    text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+    assert "the Postgres role" not in text
+
+
+@pytest.mark.parametrize("to", ["another role", "PUBLIC", "itself"])
+async def test_a_column_grant_the_role_made_is_left_to_an_admin(ch: Any, to: str) -> None:
+    """A column grant the role made through the owner's grant option on the table sits in
+    the column's ACL, which the setup's cascading revoke of that option does not reach: the
+    doctor names an admin, and the setup refuses the role before it alters it. A revoke of
+    the option leaves the grant, one the role made to itself too; the step the refusal gives
+    the table's owner clears it without acting as the role."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role = surface_pg.role_name(await pg_profile.deployment_id())
+    created = f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
+    grantee = {"another role": created, "PUBLIC": "PUBLIC", "itself": role}[to]
+    scope = f"loom.{surface_pg.SCOPE}"
+    option = f"{scope} SELECT WITH GRANT OPTION"
+    made = f"{scope}.user_name SELECT to {grantee}"
+    problem = (
+        f"the Postgres role {role}: it granted {made}; for each grant, the owner of the table "
+        "grants the role that privilege on the column WITH GRANT OPTION, then revokes it from "
+        "the role with CASCADE"
+    )
+    grant = f"GRANT SELECT (user_name) ON {scope} TO {grantee}"
+    # The refusal's step; Postgres runs a superuser's GRANT and REVOKE as the owner's.
+    owners_step = [
+        f"GRANT SELECT (user_name) ON {scope} TO {role} WITH GRANT OPTION",
+        f"REVOKE SELECT (user_name) ON {scope} FROM {role} CASCADE",
+    ]
+    async with pg.dedicated() as conn:
+        if grantee == created:
+            await conn.execute(f"CREATE ROLE {grantee} NOLOGIN")
+        await conn.execute(f"GRANT SELECT ON {scope} TO {role} WITH GRANT OPTION")
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL ROLE {role}")
+            await conn.execute(grant)
+    try:
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert f"{problem}: an admin fixes it before the next `loom migrate`" in text
+        # The doctor is right: the setup's revokes leave the column grant.
+        async with pg.dedicated() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            for sql in surface_pg.role_access_sql(role, await store.version_num(conn)):
+                await conn.execute(sql)
+            assert (await store.role_state(conn, role)).made == (made,)
+            await tx.rollback()
+        closed = (await sql_surface_pg.point(ch, rotate=True)).closed
+        assert closed == f"{problem}: an admin fixes it, then run `loom migrate`"
+        async with pg.dedicated() as conn:
+            assert option in (await store.role_state(conn, role)).privileges
+            await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {scope} FROM {role} CASCADE")
+            state = await store.role_state(conn, role)
+            assert option not in state.privileges and state.made == (made,)
+        assert (await sql_surface_pg.point(ch, rotate=True)).closed == closed
+        async with pg.dedicated() as conn:
+            for sql in owners_step:
+                await conn.execute(sql)
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        async with pg.dedicated() as conn:
+            assert await conn.fetchval(_GRANTS_BY, role) == 0
+    finally:
+        async with pg.dedicated() as conn:
+            for sql in owners_step:
+                await conn.execute(sql)
+            await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {scope} FROM {role} CASCADE")
+            if grantee == created:
+                await conn.execute(f"DROP ROLE {grantee}")
+    text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+    assert "the Postgres role" not in text
+
+
+async def test_a_column_option_another_role_gave_is_named_before_the_owners_step(
+    ch: Any,
+) -> None:
+    """The owner's step takes only the owner's grant of the column option, so a column grant
+    the role made through the option a second role gave it stays: the refusal names that
+    role, whose revoke with CASCADE takes the role's grant too, and the surface opens."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role = surface_pg.role_name(await pg_profile.deployment_id())
     grantor = f"loom_test_grantor_{uuid.uuid4().hex[:12]}"
-    problem = (
-        f"it holds loom.sql_access SELECT (granted by {grantor}, who revokes it), beyond SELECT "
-        "on the three views"
-    )
+    scope = f"loom.{surface_pg.SCOPE}"
+    column = f"SELECT (user_name) ON {scope}"
+    held = f"{scope}.user_name SELECT WITH GRANT OPTION"
+    problem = f"the Postgres role {role}: it holds {held} (granted by {grantor}, who revokes it)"
+    # The owner's step; Postgres runs a superuser's GRANT and REVOKE as the owner's.
+    owners_step = [
+        f"GRANT {column} TO {role} WITH GRANT OPTION",
+        f"REVOKE {column} FROM {role} CASCADE",
+    ]
     async with pg.dedicated() as conn:
         await conn.execute(f"CREATE ROLE {grantor} NOLOGIN")
     try:
         async with pg.dedicated() as conn:
             await conn.execute(f"GRANT USAGE ON SCHEMA loom TO {grantor}")
-            await conn.execute(f"GRANT SELECT ON loom.sql_access TO {grantor} WITH GRANT OPTION")
+            await conn.execute(f"GRANT {column} TO {grantor} WITH GRANT OPTION")
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL ROLE {grantor}")
-                await conn.execute(f"GRANT SELECT ON loom.sql_access TO {role}")
+                await conn.execute(f"GRANT {column} TO {role} WITH GRANT OPTION")
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL ROLE {role}")
+                await conn.execute(f"GRANT {column} TO PUBLIC")
+            for sql in owners_step:
+                await conn.execute(sql)
+            made = f"{scope}.user_name SELECT to PUBLIC"
+            assert (await store.role_state(conn, role)).made == (made,)
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert f"{problem}, {_BEYOND}: an admin fixes it before the next `loom migrate`" in text
+        closed = (await sql_surface_pg.point(ch, rotate=True)).closed
+        assert closed == f"{problem}, {_BEYOND}: an admin fixes it, then run `loom migrate`"
+        async with pg.dedicated() as conn:
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL ROLE {grantor}")
+                await conn.execute(f"REVOKE {column} FROM {role} CASCADE")
+            assert await conn.fetchval(_GRANTS_BY, role) == 0
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE {column} FROM {grantor} CASCADE")
+            for sql in owners_step:
+                await conn.execute(sql)
+            await conn.execute(f"REVOKE USAGE ON SCHEMA loom FROM {grantor}")
+            await conn.execute(f"DROP ROLE {grantor}")
+    text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+    assert "the Postgres role" not in text
+
+
+@pytest.mark.parametrize(
+    ("privilege", "option", "held"),
+    [
+        ("SELECT ON loom.sql_access", "", "loom.sql_access SELECT"),
+        ("SELECT (org) ON loom.sql_access", "", "loom.sql_access.org SELECT"),
+        ("CREATE ON SCHEMA loom", "", "loom CREATE"),
+        # With the grant option the role could grant the view on, to PUBLIC too.
+        (
+            "SELECT ON loom.sql_surface_scope",
+            " WITH GRANT OPTION",
+            "loom.sql_surface_scope SELECT WITH GRANT OPTION",
+        ),
+        ("TEMPORARY ON DATABASE {db}", "", "TEMPORARY on database {db}"),
+    ],
+)
+async def test_a_grant_another_role_made_is_left_to_an_admin(
+    ch: Any, privilege: str, option: str, held: str
+) -> None:
+    """The owner's revoke leaves another grantor's grant, so a privilege on a table, a
+    column, schema loom or the database, or the grant option on a view, that a second role
+    holding the grant option gave the surface's role survives `loom migrate`, which refuses
+    the role and closes the surface: the doctor names an admin, not `loom migrate`, and the
+    grantor, whose revoke takes the grant back."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role = surface_pg.role_name(await pg_profile.deployment_id())
+    grantor = f"loom_test_grantor_{uuid.uuid4().hex[:12]}"
+    async with pg.dedicated() as conn:
+        db = await conn.fetchval("SELECT current_database()")
+    privilege, held = privilege.format(db=db), held.format(db=db)
+    problem = f"it holds {held} (granted by {grantor}, who revokes it), {_BEYOND}"
+    async with pg.dedicated() as conn:
+        await conn.execute(f"CREATE ROLE {grantor} NOLOGIN")
+    try:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"GRANT USAGE ON SCHEMA loom TO {grantor}")
+            await conn.execute(f"GRANT {privilege} TO {grantor} WITH GRANT OPTION")
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL ROLE {grantor}")
+                await conn.execute(f"GRANT {privilege} TO {role}{option}")
         name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
         assert (name, grade) == ("sql_surface", "FAIL")
         assert (
             f"the Postgres role {role}: {problem}: an admin fixes it before the next `loom migrate`"
         ) in text
         assert ": run `loom migrate`" not in text
-        # The doctor is right: the setup's revoke leaves the grant and refuses the role.
+        # The doctor is right: the owner's revokes, as the setup sends them, leave the grant.
+        async with pg.dedicated() as conn:
+            access = surface_pg.role_access_sql(role, await store.version_num(conn))
+            await store.run_pg(conn, access)
+            assert held in (await store.role_state(conn, role)).privileges
+        # So the setup refuses the role, before it alters it.
         closed = (await sql_surface_pg.point(ch, rotate=True)).closed
-        assert closed == f"the Postgres role {role}: {problem}"
+        assert closed == (
+            f"the Postgres role {role}: {problem}: an admin fixes it, then run `loom migrate`"
+        )
     finally:
         async with pg.dedicated() as conn:
-            await conn.execute(f"REVOKE SELECT ON loom.sql_access FROM {grantor} CASCADE")
+            await conn.execute(f"REVOKE {privilege} FROM {grantor} CASCADE")
             await conn.execute(f"REVOKE USAGE ON SCHEMA loom FROM {grantor}")
             await conn.execute(f"DROP ROLE {grantor}")
+        reopened = await sql_surface_pg.point(ch, rotate=True)
+    assert reopened == sql_surface_pg.Verdict()
+    text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+    assert "the Postgres role" not in text
+
+
+@pytest.mark.parametrize(
+    ("make", "held", "undo"),
+    [
+        (
+            "CREATE SCHEMA {schema} AUTHORIZATION {role}",
+            "ownership of schema {schema}",
+            "DROP SCHEMA {schema}",
+        ),
+        (
+            "GRANT TEMPORARY ON DATABASE {db} TO {role}",
+            "TEMPORARY on database {db}",
+            "REVOKE TEMPORARY ON DATABASE {db} FROM {role}",
+        ),
+        (
+            "GRANT CONNECT ON DATABASE {db} TO {role} WITH GRANT OPTION",
+            "CONNECT WITH GRANT OPTION on database {db}",
+            "REVOKE CONNECT ON DATABASE {db} FROM {role}",
+        ),
+        # CONNECT alone, which an admin grants when PUBLIC lacks it, is the role's to hold.
+        (
+            "GRANT CONNECT ON DATABASE {db} TO {role}",
+            "",
+            "REVOKE CONNECT ON DATABASE {db} FROM {role}",
+        ),
+    ],
+)
+async def test_what_the_role_owns_or_holds_beyond_schema_loom_is_left_to_an_admin(
+    ch: Any, make: str, held: str, undo: str
+) -> None:
+    """An object the role owns, whose ACL may name no one, is read from Postgres's shared
+    dependencies, and a privilege on the database from the database's ACL, which names it:
+    `loom migrate` resets neither, so the doctor names an admin and the setup refuses the
+    role before it alters it."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role = surface_pg.role_name(await pg_profile.deployment_id())
+    async with pg.dedicated() as conn:
+        db = await conn.fetchval("SELECT current_database()")
+    names = {"role": role, "db": db, "schema": f"loom_test_owned_{uuid.uuid4().hex[:12]}"}
+    async with pg.dedicated() as conn:
+        await conn.execute(make.format(**names))
+    try:
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        if held:
+            problem = f"the Postgres role {role}: it holds {held.format(**names)}, {_BEYOND}"
+            assert (name, grade) == ("sql_surface", "FAIL")
+            assert f"{problem}: an admin fixes it before the next `loom migrate`" in text
+            closed = (await sql_surface_pg.point(ch, rotate=True)).closed
+            assert closed == f"{problem}: an admin fixes it, then run `loom migrate`"
+        else:
+            assert "the Postgres role" not in text
+            assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(undo.format(**names))
         reopened = await sql_surface_pg.point(ch, rotate=True)
     assert reopened == sql_surface_pg.Verdict()
     text = (await sql_surface_pg.doctor_checks(ch))[0][2]

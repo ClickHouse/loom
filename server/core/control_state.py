@@ -45,11 +45,13 @@ _STRICT = "SETTINGS keeper_map_strict_mode = 1"
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 # `insert_keeper_max_retries = 0`: the KeeperMap sink would otherwise retry its create multi
 # inside the server after a Keeper connection loss, and a retry of a create that landed answers
-# `Node exists`.
+# `Node exists`. The server ends `gen` with a UUID of its own, so an insert the client sends again
+# after the key was deleted makes another incarnation.
 INSERT = (
     f"INSERT INTO loom.control_state (key, rev, by, gen, body) {_STRICT}, async_insert = 0, "
     "insert_keeper_max_retries = 0 "
-    "VALUES ({key:String}, 1, {by:String}, {gen:String}, {body:String})"
+    "VALUES ({key:String}, 1, {by:String}, concat({gen:String}, '-', toString(generateUUIDv4())), "
+    "{body:String})"
 )
 # The version and incarnation test sits in the WHERE: it is evaluated on the znode version the
 # write checks, so a write that read an older value or another incarnation changes nothing.
@@ -195,9 +197,9 @@ class KeeperControlState:
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         """Insert the key, whatever the insert answers (success, an error, `Node exists`
         included: the client library may resend a request on its own), and then one read of
-        the key decides: this call's `gen` there answers revision 1; another key answers
-        False; no key raises the insert's error, or `BackendUnavailableError` when the insert
-        answered success. The write deadline is checked before the insert."""
+        the key decides: a `gen` that begins with this call's answers revision 1, another key
+        answers False, and no key raises the insert's error, or `BackendUnavailableError` when
+        the insert answered success. The write deadline is checked before the insert."""
         gen = _nonce()
         params = {"key": key, "by": _nonce(), "gen": gen, "body": _body_text(body)}
         write_deadline.check("a control-state create")
@@ -208,7 +210,7 @@ class KeeperControlState:
             failed = e
         now = await self.read(key)
         if now is not None:
-            return 1 if now.gen == gen else False
+            return 1 if now.gen.startswith(gen) else False
         if failed is not None:
             raise failed
         raise BackendUnavailableError("a control-state create was answered and wrote no row")

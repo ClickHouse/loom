@@ -94,7 +94,11 @@ A leg or a source leaves out its null fields. The documents leg's `lexical` says
 keyword ranking scored: `exhaustive` (every posting or every chunk's text), `pruned` (the
 postings that can reach the page) or `capped` (a sample of a namespace's postings, which
 leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ranking ran
-([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). Its `literal`
+says what the request's literal did: `filter` when every hit holds `contains`, `first` when
+the literal leg ran and one of its matches leads the answer, `none` when it ran and none
+leads, and `dropped` when it failed; it is absent when neither applied
+([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)).
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |
@@ -366,13 +370,13 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 
 `matched_by` lists each kind once, in this order:
 
-| Kind      | The hit matched                                                  |
-| --------- | ---------------------------------------------------------------- |
-| `literal` | the request's literal string (`contains`), which every hit holds |
-| `words`   | the query's words, in the BM25 leg                               |
-| `meaning` | the query's meaning, in the vector leg                           |
-| `key`     | an identifier the query names, in the exact-key leg              |
-| `title`   | the item's title; no leg of `knowledge.search` reports it        |
+| Kind      | The hit matched                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `literal` | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
+| `words`   | the query's words, in the BM25 leg                                                                                    |
+| `meaning` | the query's meaning, in the vector leg                                                                                |
+| `key`     | an identifier the query names, in the exact-key leg                                                                   |
+| `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
 kind, and a search ordered by date lists `words` when its query has words.
@@ -422,10 +426,26 @@ that asks:
 | MCP, the op routed through `loom_op` | `{"tool": "loom_op", "arguments": {"op": "<op>", "arguments": {...}}}` |
 | Anything else                        | absent: the cut keeps its counts                                       |
 
-Anything else is an op the server does not know or, on MCP, an op hidden from MCP, a write
-on a read-only connection, or a listing that carries neither the op's tool nor `loom_op`.
-The call names no tool: the tool comes from the operation registry, so a continuation
-names only what the connection can call.
+Anything else is an op the server does not know or, on MCP, a write on a read-only
+connection, or an op whose tool the listing does not carry and that `loom_op` does not
+route, as for an op hidden from MCP. A listing that carries a hidden op's tool, as the
+`assistant` toolset carries `memory.search`, renders it as that tool. The call names no
+tool: the tool comes from the operation registry, so a continuation names only what the
+connection can call.
+
+HTTP serves each continuation as the op answers it, `{"op", "arguments"}`. An MCP result
+renders each continuation its op's output declares (a document hit's `next`, a cut's
+`next` and `next_live`) for the listing of the connection's URL (`?toolset=` and
+`?schema_profile=`), whose `tools/list` names the same tools. Nothing else is read: a
+string under `next`, such as a memory hit's or a refusal's next step, and JSON a caller
+wrote, such as a task's `brief`, are left as they are.
+
+Over MCP a document hit leaves out its evidence fields at their documented default
+([results](mcp.md#results)). It also leaves out its `next` when that is the read of its
+own whole document, `knowledge.get` with its `source_uri` and `namespace`, except on a
+compact-shaped profile. HTTP keeps both. On `?schema_profile=full` each tool's
+`outputSchema` declares a continuation as rendered, `{tool, arguments}`, and also accepts
+`{op, arguments}`, as a previous build serves it during a rolling upgrade.
 
 ## Related
 

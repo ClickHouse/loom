@@ -8,7 +8,7 @@ by), a request option of the call itself (`REQUEST_OPTIONS`), or a namespace's o
 (`NAMESPACE_ONLY`, with why). A field set on both carries the same type and bounds on
 `collection.settings_set`, and the dashboard's settings dialogs show a row for it
 (`SETTING_FIELDS` in `frontend/src/flows/namespaceSettings/fields.ts`), unless `NO_ROW`
-says why not. The dialogs' opt-out limit is the server's.
+says why not. The dialogs' opt-out and replacement limits are the server's.
 
 `tests/integration/test_collection_settings_census.py` sets each field both ways on both
 subjects and reads it back.
@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from server.identity.api.models import NamespaceGetOutput, NamespaceRegisterInput
 from server.identity.api.models_collections import CollectionSettingsSetInput, _CollectionEntry
 from server.knowledge.domain.attribution_optout import MAX_CHANGES
+from server.knowledge.domain.lifecycle import PREFERRED_MAX
 
 # input field -> the path `namespace.get` and the `collection.list` item read it back by
 SHARED_FIELDS: dict[str, str] = {
@@ -167,3 +168,9 @@ def test_the_opt_out_limit_matches_the_server() -> None:
     """The dialog refuses a list the server would: its per-call limit is the server's."""
     [limit] = re.findall(r"\bMAX_OPT_OUT_CHANGES = (\d+);", FIELDS_TS.read_text())
     assert int(limit) == MAX_CHANGES
+
+
+def test_the_replacement_limit_matches_the_server() -> None:
+    """The dialog's hint names the most replacements the server takes."""
+    [limit] = re.findall(r"\bMAX_PREFERRED_NAMESPACES = (\d+);", FIELDS_TS.read_text())
+    assert int(limit) == PREFERRED_MAX

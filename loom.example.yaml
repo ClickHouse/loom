@@ -3992,6 +3992,11 @@ settings:
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
 
+  # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+  # access list after the worker read it. A larger permission_lag_bound_s is refused,
+  # and one stored before this was lowered is read as this value. [live]
+  # knowledge_source_permission_lag_max_seconds: 604800
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
@@ -4229,8 +4234,9 @@ settings:
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
-  # loom_search drops knowledge hits below this cosine similarity (the conversation
-  # leg's floor, applied to the knowledge leg). [restart]
+  # loom_search's default floor: a knowledge hit under this cosine similarity is left
+  # out when the request sets no `min_similarity`. A literal match (under `literal:
+  # "auto"`, a words or key match too) is kept at any similarity. [restart]
   # mcp_loom_search_knowledge_min_similarity: 0.3
 
   # loom_search's profile leg: sections the words missed pass by cosine against

@@ -3365,6 +3365,12 @@ class KnowledgeSettings(BaseModel):
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
+    # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+    # access list after the worker read it. A larger permission_lag_bound_s is refused,
+    # and one stored before this was lowered is read as this value.
+    knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
+        default=604_800, ge=60, le=604_800
+    )
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -3680,8 +3686,9 @@ class LiveSettings(BaseModel):
 class McpSettings(BaseModel):
     """The MCP transport: tool listing, lean results, session runs."""
 
-    # loom_search drops knowledge hits below this cosine similarity (the
-    # conversation leg's floor, applied to the knowledge leg).
+    # loom_search's default floor: a knowledge hit under this cosine similarity is left
+    # out when the request sets no `min_similarity`. A literal match (under `literal:
+    # "auto"`, a words or key match too) is kept at any similarity.
     mcp_loom_search_knowledge_min_similarity: float = 0.30
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
@@ -7464,8 +7471,9 @@ class StorageSettings(BaseModel):
     # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
     # host and port.
     sql_surface_pg_host: str = ""
-    # Password of the SQL surface's Postgres role when an admin made it, because Loom's own
-    # role cannot create roles; Loom then never alters that role. "" = Loom makes the role.
+    # Password of the SQL surface's Postgres role when an admin set it up, because Loom's
+    # own role cannot create roles, or lacks the ADMIN option on the role that exists; Loom
+    # then never alters that role. "" = Loom makes or alters the role itself.
     sql_surface_pg_password: str = ""
     # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
     # the file LOOM_PG_DSN's sslrootcert names.
@@ -8760,22 +8768,23 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.worker.claim": 800,
     # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
     # with observations one read and one bulk delete of at most 40 documents more. A
-    # commit that reports revoked access is the shape `revoked`. After the lease, each
-    # rate-limit answer taught to the upstream budget, then one reservation, or on the
-    # last commit one release: each a read and a write of the budget's row, up to 1 s of
-    # store wait at most.
+    # commit that reports revoked access is the shape `revoked`. After the lease, the
+    # rate-limit answers it reports taught to the upstream budget in one report, then one
+    # reservation, or on the last commit one release: each a read and a write of the
+    # budget's row, up to 1 s of store wait at most.
     "knowledge.source.worker.commit": 1000,
     # The turn's proof (three reads), the address read, a count for a new address, then
     # one upsert: an embedding call for the document's chunks and two inserts. A put
     # that changes the source's record of held puts adds up to 1 s once for the
     # namespace's lease, the turn's proof again (two reads), one read of the state and
     # one insert; a put a required suite holds embeds and stores nothing. With the
-    # budget's fields, each rate-limit answer taught and one reservation: each a read and
-    # a write of the upstream budget's row, up to 1 s of store wait at most.
+    # budget's fields, the rate-limit answers taught in one report and one reservation:
+    # each a read and a write of the upstream budget's row, up to 1 s of store wait at
+    # most.
     "knowledge.source.worker.put": 3000,
-    # The turn's proof (three reads), then each rate-limit answer taught to the upstream
-    # budget and one reservation on it, each a read and a write of the budget's row, up
-    # to 1 s of store wait at most.
+    # The turn's proof (three reads), then the rate-limit answers it reports taught to
+    # the upstream budget in one report and one reservation on it: each a read and a
+    # write of the budget's row, up to 1 s of store wait at most.
     "knowledge.source.worker.renew": 800,
     # The turn's proof, then two reads of one page of the source's key range, 500 rows
     # at most: the page's addresses, and the copies with the chunks of that page. With

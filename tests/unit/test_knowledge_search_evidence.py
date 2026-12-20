@@ -250,6 +250,17 @@ async def test_a_literal_request_leads_every_hit_s_match_list(
     assert out.results[0].matched_by == ["literal", "words", "meaning"]
 
 
+async def test_a_chunk_only_the_literal_leg_found_lists_literal_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hit the query's identifier alone found lists another kind, or none."""
+    chunk = _chunk("docs/a.md", matched=("literal",))
+    out = await _search(
+        monkeypatch, [_row("docs/a.md", {})], [chunk], query="why x-ab-12", literal="auto"
+    )
+    assert out.results[0].matched_by == ["literal"]
+
+
 async def test_an_item_s_own_author_is_named_when_no_passage_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

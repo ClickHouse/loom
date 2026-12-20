@@ -321,7 +321,7 @@ def _serve_search(monkeypatch: pytest.MonkeyPatch, stores: _LexicalStores) -> No
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
         return names
 
-    async def every_pass(input: Any, namespaces: list[str], run: Any) -> Any:
+    async def every_pass(input: Any, namespaces: list[str], run: Any, **_kw: Any) -> Any:
         return await run(namespaces)
 
     degradations.begin()

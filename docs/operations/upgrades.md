@@ -402,6 +402,21 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Access lists on a worker's uploads
+
+Migration 306 marks the first release that stores the access list a source worker sends
+with each upload ([access lists on worker uploads](../architecture/access-lists.md)). A
+build without it would serve such a copy to nobody, and its rewrite of the copy would
+drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answers 503
+`rollout_incomplete` with `retry_after_s: 30` until every live replica runs migration
+306, and `ops.capabilities` reports `access_lists: pending` until then. No source worker
+release sends a list yet, so a mirrored source stores no copy: each upload of its turn
+is answered `access_missing`, and nothing is stored. A rollback keeps a mirrored source
+listed; the older build offers it no turn and serves its copies to nobody. Under the
+Postgres authority, Postgres migration 132 builds the index the walk of the assigned
+sources reads, concurrently; the index migration 102 built stays for the older build's
+walk.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the

@@ -73,7 +73,7 @@ from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
-from server.knowledge.domain.reports import resolution_action_text as report_action_text
+from server.knowledge.domain.reports import DECLINED_SCRUBBED as REPORT_DECLINED_SCRUBBED
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.schema_checks import (
     writer_lease_name as schema_check_writer_lease_name,
@@ -316,14 +316,10 @@ async def drop_instance_transfers(
     the statements name the transfers read here as parameters (a mutation with a subquery
     is refused on a replicated table), so a transfer named after the read keeps its org
     row and fails the census. Every read is sequential: the rows were written on any
-    replica. Under the Postgres authority, where a transfer is a job, the job is cancelled
-    first, its token raised so its run writes nothing more, and the step waits out that
-    run's lease before it deletes the parts, then deletes the job in place of the ledger's
-    rows; it refuses while the ledger still holds one of the transfers, which only a boot
-    carries into a job. Returns the org rows deleted."""
+    replica. Each slice of transfers is ended as `end_instance_transfers` says. Returns the
+    org rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
-    is_pg = pg.enabled()
     total = 0
     with sequential_reads():
         found = await ch.query_all(
@@ -331,35 +327,46 @@ async def drop_instance_transfers(
             params={"org": org},
         )
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
-            params = {"ids": ids}
-            named = "transfer_id IN {ids:Array(String)}"
-            job_ids = [UUID(t) for t in ids] if is_pg else []
-            if is_pg:
-                await _require_carried(ids, ch)
-                await pg.wait_out(
-                    await jobs.fence_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
-                )
-            await count_then_mutate(
-                "loom.instance_transfer_parts",
-                count_where=named,
-                mutation="DELETE",
-                mutation_where=named,
-                params=params,
-                final=False,
-                ch=ch,
-            )
-            if is_pg:
-                await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
-            else:
-                await _end_ledger_transfers(ids, ch)
+            await end_instance_transfers(ids, ch=ch)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
-                scope_where=named,
-                params=params,
+                scope_where="transfer_id IN {ids:Array(String)}",
+                params={"ids": ids},
                 ch=ch,
             )
     return total
+
+
+async def end_instance_transfers(ids: list[str], *, ch: _CHClient) -> None:
+    """End the transfers `ids`, one slice that fits a parameter, for an erasure's step or a
+    reconcile after a Postgres restore: their parts are deleted and each ledger row is left
+    deleted (`_end_ledger_transfers`); no org row is deleted. Under the Postgres authority,
+    where a transfer is a job, the job is cancelled first, its token raised so its run
+    writes nothing more, and that run's lease is waited out before the parts are deleted,
+    then the job is deleted in place of the ledger's rows; it refuses while the ledger
+    still holds one of the transfers, which only a boot carries into a job. The caller
+    holds `sequential_reads()`: the rows were written on any replica."""
+    params = {"ids": ids}
+    named = "transfer_id IN {ids:Array(String)}"
+    is_pg = pg.enabled()
+    job_ids = [UUID(t) for t in ids] if is_pg else []
+    if is_pg:
+        await _require_carried(ids, ch)
+        await pg.wait_out(await jobs.fence_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids))
+    await count_then_mutate(
+        "loom.instance_transfer_parts",
+        count_where=named,
+        mutation="DELETE",
+        mutation_where=named,
+        params=params,
+        final=False,
+        ch=ch,
+    )
+    if is_pg:
+        await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
+    else:
+        await _end_ledger_transfers(ids, ch)
 
 
 async def _require_carried(ids: list[str], ch: _CHClient) -> None:
@@ -853,13 +860,12 @@ async def delete_knowledge_gaps_by_user(
 # the item's text and stays when the item it names is deleted or erased. Only a resolution
 # with no target and no kind is a maintainer's words, and a declined removal request's
 # action holds the decliner's reason, as `reason` does: it keeps its kind, without the words.
-_DECLINED_SCRUBBED = report_action_text("declined", "", "")
 _REPORT_SCRUB = (
     f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
     f" reason = if({REPORT_REASON_BY}, '', reason),"
     f" resolution_action = if({REPORT_REASON_BY}"
     " AND JSONExtractString(resolution_action, 'kind') = 'declined',"
-    f" '{_DECLINED_SCRUBBED}', resolution_action),"
+    f" '{REPORT_DECLINED_SCRUBBED}', resolution_action),"
     " resolution_revision = if("
     f"target_kind = '' AND resolution_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"

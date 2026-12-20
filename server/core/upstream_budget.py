@@ -560,7 +560,8 @@ async def reserve(
         return Reservation(rps, _at(until), _paused(new, now), _at(now)), new, True
 
     def contended(now: float) -> Reservation:
-        return Reservation(0.0, _at(now + 1.0), None, _at(now))
+        # Nothing for one lease, so the holder renews no sooner than a granted share.
+        return Reservation(0.0, _at(now + pol.lease_s), None, _at(now))
 
     return await _decided(key, "reserve", decide, contended, within_s=within_s)
 

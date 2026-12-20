@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.assistant.app import service
+from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
 from server.core.ch import set_query_tag
@@ -32,14 +33,26 @@ class State:
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
     carried: set[tuple[str, str]] = field(default_factory=set)
+    # The provider citation spans of the answer's turns, unchecked until its checks run.
+    spans: list[models.CitationSpan] = field(default_factory=list)
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
     return {"object": obj, "id": state.run_id, "choices": [], **fields}
 
 
+# What a route with search results sends in place of a tool message's `content`, which
+# holds the same text.
+_RESULT_KEYS = frozenset({"search_results", "details"})
+
+
 def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
-    return len(json.dumps([messages, tools], ensure_ascii=False).encode())
+    """The request's size in UTF-8 bytes, a tool message measured by its `content`."""
+    sized = [
+        {k: v for k, v in m.items() if k not in _RESULT_KEYS} if _RESULT_KEYS & m.keys() else m
+        for m in messages
+    ]
+    return len(json.dumps([sized, tools], ensure_ascii=False).encode())
 
 
 def _reserve(state: State, size: int, definition: service.Definition) -> float:
@@ -124,8 +137,8 @@ async def _model(
     messages: list[dict[str, Any]],
     descriptors: list[dict[str, Any]],
     turn: models.Turn,
+    definition: service.Definition,
 ) -> AsyncGenerator[dict[str, Any]]:
-    definition = service.current_definition()
     reserve = _reserve(state, _size(messages, descriptors), definition)
     state.turns += 1
     started = time.monotonic()
@@ -154,6 +167,7 @@ async def _model(
                         "choices": [{"index": 0, "delta": {"content": text}}],
                     }
             turn.check()
+            state.spans.extend(turn.citations)
         finally:
             if turn.sent:
                 span.note_attempt()
@@ -191,7 +205,12 @@ def _append(
     receipts: list[Receipt],
     *,
     vertex_parts: list[dict[str, Any]] | None = None,
+    sends_search_results: bool = False,
 ) -> None:
+    """The model's tool calls and their results. On a route that sends search results, a
+    document read's message also carries the documents it read as `search_results` and
+    the rest of its result as `details`; its `content` stays whole, for the context
+    bound."""
     message: dict[str, Any] = {
         "role": "assistant",
         "content": "",
@@ -201,13 +220,16 @@ def _append(
         message["vertex_parts"] = vertex_parts
     messages.append(message)
     for call, receipt in zip(calls, receipts, strict=True):
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": json.dumps(receipt.result, ensure_ascii=False),
-            }
-        )
+        tool_message: dict[str, Any] = {
+            "role": "tool",
+            "tool_call_id": call.id,
+            "content": json.dumps(receipt.result, ensure_ascii=False),
+        }
+        if sends_search_results:
+            sent, details = documents(receipt.op, receipt.result)
+            if sent:
+                tool_message |= {"search_results": sent, "details": details}
+        messages.append(tool_message)
 
 
 async def _call(
@@ -269,7 +291,10 @@ async def run(
     state.receipts = tools.receipts
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
+    # One definition for the whole answer: its tool messages are shaped for its route,
+    # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
+    sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": definition.instructions + "\nCaller context: " + asker},
         *history,
@@ -288,7 +313,7 @@ async def run(
         name = OPERATIONS_BY_NAME[op].mcp_tool_name
         receipt = await _call(tools, name, args, origin="host_context", state=state)
         call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
-        _append(messages, [call], [receipt])
+        _append(messages, [call], [receipt], sends_search_results=sends_search_results)
         yield _event(
             "loom.context",
             state,
@@ -298,7 +323,9 @@ async def run(
         )
     for _ in range(settings.assistant_max_steps):
         turn = models.Turn()
-        async with contextlib.aclosing(_model(state, messages, descriptors, turn)) as output:
+        async with contextlib.aclosing(
+            _model(state, messages, descriptors, turn, definition)
+        ) as output:
             async for frame in output:
                 yield frame
         if not turn.calls:
@@ -342,5 +369,11 @@ async def run(
                 origin=receipt.origin,
                 duration_ms=receipt.duration_ms,
             )
-        _append(messages, turn.calls, receipts, vertex_parts=turn.vertex_parts)
+        _append(
+            messages,
+            turn.calls,
+            receipts,
+            vertex_parts=turn.vertex_parts,
+            sends_search_results=sends_search_results,
+        )
     raise AssistantUpstreamError("the answer exhausted its model step budget", reason="step_budget")

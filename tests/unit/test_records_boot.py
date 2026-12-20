@@ -166,4 +166,6 @@ def test_the_copy_steps_run_after_the_record_schemas_and_before_the_shared_copy(
     names = list(boot.MODE_STEPS)
     at = names.index("heads_copied:record_schemas") + 1
     assert names[at : at + 2] == list(records_boot.STEPS)
-    assert names[at + 2] == "shared_copy"
+    # Other copies may run between them and the shared steps, which end the list
+    # (test_shared_boot_copy.py).
+    assert names.index("shared_copy") > at + 1

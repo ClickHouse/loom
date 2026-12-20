@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from typing import Any
 
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_knowledge import _SearchHit
@@ -38,6 +39,14 @@ def default_next(hit: _SearchHit, known_as_of: datetime | None = None) -> NextCa
     if known_as_of is not None:
         arguments["known_as_of"] = known_as_of.isoformat()
     return NextCall(op="knowledge.get", arguments=arguments)
+
+
+def is_default_next(call: object, hit: Mapping[str, Any]) -> bool:
+    """Whether `call`, a dumped continuation, is the `default_next` of the dumped `hit` for
+    a search about now: the read of its whole document as it stands, by the `source_uri`
+    and `namespace` the hit carries."""
+    own = {"source_uri": hit.get("source_uri"), "namespace": hit.get("namespace")}
+    return call == {"op": "knowledge.get", "arguments": own}
 
 
 def fill(
@@ -71,4 +80,4 @@ def fill(
         hit.next = default_next(hit)
 
 
-__all__ = ["default_next", "fill", "label_ranking"]
+__all__ = ["default_next", "fill", "is_default_next", "label_ranking"]

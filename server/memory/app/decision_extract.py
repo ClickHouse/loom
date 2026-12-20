@@ -104,6 +104,8 @@ from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet
 from server.core.ch import own_write_reads
 from server.core.errors import LoomServerError
+from server.core.listed_names import quoted_name
+from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import TurnMap
@@ -1104,7 +1106,7 @@ async def _discover_code(
 
 
 def _held_error(org: str, e: LoomServerError) -> str:
-    return f"model calls for {org} are held ({e.code}); try again later"
+    return f"model calls for {quoted_name(org)} are held ({e.code}); try again later"
 
 
 def source_windows(chunks: list[CorpusChunk], skipped: set[str], window_chars: int) -> list[Window]:
@@ -2187,14 +2189,24 @@ async def _reconcile(
             return rec
         rec.action = "revised"
     if not dry_run:
-        from server.memory.app.decision import handle_decision_record
-
-        # decision.record takes no precondition: a decision.outcome that lands between the
-        # read above and this write is replaced by the new record, outcome and all. The
-        # extractor's decision answers no question, whichever transport runs the pass.
-        await handle_decision_record(inp, provenance=DecisionProvenance())
-        await _audit("decision.record", inp)
+        await _record_decision(inp, key)
     return rec
+
+
+async def _record_decision(inp: DecisionRecordInput, key: str) -> None:
+    """decision.record of `inp` under `key`, then its audit row. A decision whose
+    publication is pending under Postgres is committed with its record, edges and
+    supersedes, so it is audited as written."""
+    from server.memory.app.decision import handle_decision_record
+
+    # decision.record takes no precondition: a decision.outcome that lands between the run's
+    # read and this write is replaced by the new record, outcome and all. The extractor's
+    # decision answers no question, whichever transport runs the pass.
+    try:
+        await handle_decision_record(inp, provenance=DecisionProvenance())
+    except PublicationPending:
+        log.warning("decisions extract: %s is written; its publication is pending", key)
+    await _audit("decision.record", inp)
 
 
 def _restated(

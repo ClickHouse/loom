@@ -5,6 +5,15 @@ package wire
 
 import "encoding/json"
 
+// AccessListIn is a model used by Loom operations.
+type AccessListIn struct {
+	Emails    *[]string `json:"emails,omitempty"`
+	Groups    *[]string `json:"groups,omitempty"`
+	Domains   *[]string `json:"domains,omitempty"`
+	Anyone    *bool     `json:"anyone,omitempty"`
+	CheckedAt string    `json:"checked_at"`
+}
+
 // ActiveRun is a model used by Loom operations.
 type ActiveRun struct {
 	RunID          string                  `json:"run_id"`
@@ -375,12 +384,29 @@ type AssistantAskOutput struct {
 
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation struct {
-	Kind     string  `json:"kind"`
-	Text     string  `json:"text"`
-	Verified *bool   `json:"verified,omitempty"`
-	Reason   *string `json:"reason,omitempty"`
-	Ref      *string `json:"ref,omitempty"`
-	Anchor   *string `json:"anchor,omitempty"`
+	Kind       string                               `json:"kind"`
+	Text       string                               `json:"text"`
+	Verified   *bool                                `json:"verified,omitempty"`
+	Reason     *string                              `json:"reason,omitempty"`
+	Ref        *string                              `json:"ref,omitempty"`
+	Anchor     *string                              `json:"anchor,omitempty"`
+	Title      *string                              `json:"title,omitempty"`
+	Link       *string                              `json:"link,omitempty"`
+	Date       *string                              `json:"date,omitempty"`
+	DateKind   *string                              `json:"date_kind,omitempty"`
+	ModifiedAt *string                              `json:"modified_at,omitempty"`
+	CreatedAt  *string                              `json:"created_at,omitempty"`
+	SyncedAt   *string                              `json:"synced_at,omitempty"`
+	Status     *string                              `json:"status,omitempty"`
+	Authority  *string                              `json:"authority,omitempty"`
+	Complete   *bool                                `json:"complete,omitempty"`
+	Origin     Optional[map[string]json.RawMessage] `json:"origin,omitempty"`
+	Namespace  *string                              `json:"namespace,omitempty"`
+	Source     *string                              `json:"source,omitempty"`
+	SourceKind *string                              `json:"source_kind,omitempty"`
+	Tags       *[]string                            `json:"tags,omitempty"`
+	Snippet    *string                              `json:"snippet,omitempty"`
+	SQLDigest  *string                              `json:"sql_digest,omitempty"`
 }
 
 // AssistantMessage is a model used by Loom operations.
@@ -9174,6 +9200,7 @@ type KnowledgeBulkEntry struct {
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
+	Access              Optional[AccessListIn]      `json:"access,omitempty"`
 }
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
@@ -10543,6 +10570,7 @@ type KnowledgeSearchInput struct {
 	Match              *string          `json:"match,omitempty"`
 	Contains           Optional[string] `json:"contains,omitempty"`
 	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
+	Literal            *string          `json:"literal,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
 	IncludeTurns       *bool            `json:"include_turns,omitempty"`
@@ -11370,19 +11398,21 @@ type KnowledgeSourceWorkerApproveOutput = WorkerApproveOutput
 
 // KnowledgeSourceWorkerAssignInput is the request to knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignInput struct {
-	Org           string                        `json:"org"`
-	Namespace     string                        `json:"namespace"`
-	Name          string                        `json:"name"`
-	WorkerSubject string                        `json:"worker_subject"`
-	Reader        string                        `json:"reader"`
-	Ref           string                        `json:"ref"`
-	Generation    int64                         `json:"generation"`
-	ProfileDigest string                        `json:"profile_digest"`
-	Selection     string                        `json:"selection"`
-	ChangedSince  *bool                         `json:"changed_since,omitempty"`
-	Items         []KnowledgeSourceAssignedItem `json:"items"`
-	MaxDocuments  *int64                        `json:"max_documents,omitempty"`
-	Paused        *bool                         `json:"paused,omitempty"`
+	Org                 string                        `json:"org"`
+	Namespace           string                        `json:"namespace"`
+	Name                string                        `json:"name"`
+	WorkerSubject       string                        `json:"worker_subject"`
+	Reader              string                        `json:"reader"`
+	Ref                 string                        `json:"ref"`
+	Generation          int64                         `json:"generation"`
+	ProfileDigest       string                        `json:"profile_digest"`
+	Selection           string                        `json:"selection"`
+	ChangedSince        *bool                         `json:"changed_since,omitempty"`
+	Items               []KnowledgeSourceAssignedItem `json:"items"`
+	MaxDocuments        *int64                        `json:"max_documents,omitempty"`
+	Paused              *bool                         `json:"paused,omitempty"`
+	Access              Optional[string]              `json:"access,omitempty"`
+	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
@@ -11399,35 +11429,40 @@ type KnowledgeSourceWorkerAssignOutput struct {
 
 // KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
 type KnowledgeSourceWorkerAssignPreviewInput struct {
-	Org           string                        `json:"org"`
-	Namespace     string                        `json:"namespace"`
-	Name          string                        `json:"name"`
-	WorkerSubject string                        `json:"worker_subject"`
-	Reader        string                        `json:"reader"`
-	Ref           string                        `json:"ref"`
-	Generation    int64                         `json:"generation"`
-	ProfileDigest string                        `json:"profile_digest"`
-	Selection     string                        `json:"selection"`
-	ChangedSince  *bool                         `json:"changed_since,omitempty"`
-	Items         []KnowledgeSourceAssignedItem `json:"items"`
-	MaxDocuments  *int64                        `json:"max_documents,omitempty"`
-	Paused        *bool                         `json:"paused,omitempty"`
+	Org                 string                        `json:"org"`
+	Namespace           string                        `json:"namespace"`
+	Name                string                        `json:"name"`
+	WorkerSubject       string                        `json:"worker_subject"`
+	Reader              string                        `json:"reader"`
+	Ref                 string                        `json:"ref"`
+	Generation          int64                         `json:"generation"`
+	ProfileDigest       string                        `json:"profile_digest"`
+	Selection           string                        `json:"selection"`
+	ChangedSince        *bool                         `json:"changed_since,omitempty"`
+	Items               []KnowledgeSourceAssignedItem `json:"items"`
+	MaxDocuments        *int64                        `json:"max_documents,omitempty"`
+	Paused              *bool                         `json:"paused,omitempty"`
+	Access              Optional[string]              `json:"access,omitempty"`
+	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
 type KnowledgeSourceWorkerAssignPreviewOutput struct {
-	IgnoredArgs          *[]string                 `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string        `json:"did_you_mean,omitempty"`
-	Mirrored             *bool                     `json:"mirrored,omitempty"`
-	Degraded             *[]string                 `json:"degraded,omitempty"`
-	Name                 string                    `json:"name"`
-	SourceID             *string                   `json:"source_id,omitempty"`
-	Created              bool                      `json:"created"`
-	Changed              bool                      `json:"changed"`
-	AccessRule           KnowledgeSourceAccessRule `json:"access_rule"`
-	StoresCopy           bool                      `json:"stores_copy"`
-	IncludesLaterMatches bool                      `json:"includes_later_matches"`
-	ItemCount            int64                     `json:"item_count"`
+	IgnoredArgs                *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean                 *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored                   *bool                     `json:"mirrored,omitempty"`
+	Degraded                   *[]string                 `json:"degraded,omitempty"`
+	Name                       string                    `json:"name"`
+	SourceID                   *string                   `json:"source_id,omitempty"`
+	Created                    bool                      `json:"created"`
+	Changed                    bool                      `json:"changed"`
+	AccessRule                 KnowledgeSourceAccessRule `json:"access_rule"`
+	StoresCopy                 bool                      `json:"stores_copy"`
+	IncludesLaterMatches       bool                      `json:"includes_later_matches"`
+	ItemCount                  int64                     `json:"item_count"`
+	PermissionLagBoundMinS     *int64                    `json:"permission_lag_bound_min_s,omitempty"`
+	PermissionLagBoundMaxS     *int64                    `json:"permission_lag_bound_max_s,omitempty"`
+	PermissionLagBoundDefaultS *int64                    `json:"permission_lag_bound_default_s,omitempty"`
 }
 
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
@@ -11512,14 +11547,16 @@ type KnowledgeSourceWorkerCommitOutput struct {
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts struct {
-	Listed     *int64 `json:"listed,omitempty"`
-	Uploaded   *int64 `json:"uploaded,omitempty"`
-	Unchanged  *int64 `json:"unchanged,omitempty"`
-	TooLarge   *int64 `json:"too_large,omitempty"`
-	Failed     *int64 `json:"failed,omitempty"`
-	OverCap    *int64 `json:"over_cap,omitempty"`
-	OverBudget *int64 `json:"over_budget,omitempty"`
-	Absent     *int64 `json:"absent,omitempty"`
+	Listed        *int64 `json:"listed,omitempty"`
+	Uploaded      *int64 `json:"uploaded,omitempty"`
+	Unchanged     *int64 `json:"unchanged,omitempty"`
+	TooLarge      *int64 `json:"too_large,omitempty"`
+	Failed        *int64 `json:"failed,omitempty"`
+	OverCap       *int64 `json:"over_cap,omitempty"`
+	OverBudget    *int64 `json:"over_budget,omitempty"`
+	Absent        *int64 `json:"absent,omitempty"`
+	AccessMissing *int64 `json:"access_missing,omitempty"`
+	WithheldN1    *int64 `json:"withheld_n1,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
@@ -11579,6 +11616,7 @@ type KnowledgeSourceWorkerPutInput struct {
 	Tags             *[]string                               `json:"tags,omitempty"`
 	Payload          string                                  `json:"payload"`
 	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`
+	Access           Optional[AccessListIn]                  `json:"access,omitempty"`
 	BudgetWantRps    Optional[float64]                       `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
 }
@@ -11591,6 +11629,7 @@ type KnowledgeSourceWorkerPutOutput struct {
 	Degraded    *[]string                             `json:"degraded,omitempty"`
 	Status      string                                `json:"status"`
 	SourceURI   *string                               `json:"source_uri,omitempty"`
+	Reason      *string                               `json:"reason,omitempty"`
 	Budget      Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 
@@ -11646,10 +11685,11 @@ type KnowledgeSourceWorkerStoredInput struct {
 
 // KnowledgeSourceWorkerStoredItem is a model used by Loom operations.
 type KnowledgeSourceWorkerStoredItem struct {
-	DocumentID    string `json:"document_id"`
-	Revision      string `json:"revision"`
-	ContentSHA256 string `json:"content_sha256"`
-	Searchable    bool   `json:"searchable"`
+	DocumentID      string  `json:"document_id"`
+	Revision        string  `json:"revision"`
+	ContentSHA256   string  `json:"content_sha256"`
+	Searchable      bool    `json:"searchable"`
+	AccessCheckedAt *string `json:"access_checked_at,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
@@ -11665,20 +11705,22 @@ type KnowledgeSourceWorkerStoredOutput struct {
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn struct {
-	Namespace          string                       `json:"namespace"`
-	Name               string                       `json:"name"`
-	SourceID           string                       `json:"source_id"`
-	Reader             string                       `json:"reader"`
-	Ref                string                       `json:"ref"`
-	Generation         int64                        `json:"generation"`
-	ProfileDigest      string                       `json:"profile_digest"`
-	Selection          string                       `json:"selection"`
-	ChangedSince       bool                         `json:"changed_since"`
-	Items              *[]KnowledgeSourceWorkerItem `json:"items,omitempty"`
-	Full               bool                         `json:"full"`
-	Checkpoint         *string                      `json:"checkpoint,omitempty"`
-	RemainingDocuments *int64                       `json:"remaining_documents,omitempty"`
-	Excluded           *[]string                    `json:"excluded,omitempty"`
+	Namespace           string                       `json:"namespace"`
+	Name                string                       `json:"name"`
+	SourceID            string                       `json:"source_id"`
+	Reader              string                       `json:"reader"`
+	Ref                 string                       `json:"ref"`
+	Generation          int64                        `json:"generation"`
+	ProfileDigest       string                       `json:"profile_digest"`
+	Selection           string                       `json:"selection"`
+	ChangedSince        bool                         `json:"changed_since"`
+	Items               *[]KnowledgeSourceWorkerItem `json:"items,omitempty"`
+	Full                bool                         `json:"full"`
+	Checkpoint          *string                      `json:"checkpoint,omitempty"`
+	RemainingDocuments  *int64                       `json:"remaining_documents,omitempty"`
+	Excluded            *[]string                    `json:"excluded,omitempty"`
+	Access              *string                      `json:"access,omitempty"`
+	PermissionLagBoundS *int64                       `json:"permission_lag_bound_s,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -17549,6 +17591,7 @@ type OpsCapabilitiesOutput struct {
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
 	Egress              *string            `json:"egress,omitempty"`
+	AccessLists         *string            `json:"access_lists,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.
@@ -21018,7 +21061,12 @@ type SearchInput struct {
 	Namespace      string             `json:"namespace"`
 	Agent          *string            `json:"agent,omitempty"`
 	Query          string             `json:"query"`
-	Phrase         Optional[string]   `json:"phrase,omitempty"`
+	Contains       Optional[string]   `json:"contains,omitempty"`
+	ContainsWhole  *bool              `json:"contains_whole,omitempty"`
+	Match          *string            `json:"match,omitempty"`
+	URIPrefix      *[]string          `json:"uri_prefix,omitempty"`
+	Literal        *string            `json:"literal,omitempty"`
+	MinSimilarity  Optional[float64]  `json:"min_similarity,omitempty"`
 	TopK           *int64             `json:"top_k,omitempty"`
 	Tags           *[]string          `json:"tags,omitempty"`
 	TagsEvery      *bool              `json:"tags_every,omitempty"`
