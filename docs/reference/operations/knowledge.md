@@ -24,7 +24,7 @@ Say why a person can or cannot read one item of the namespace, as reason codes.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reads` | `bool` | Whether the person can read the item now. |
-| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed']]` | Why, each code once, in the order the reference lists them. |
+| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed', 'not_discoverable']]` | Why, each code once, in the order the reference lists them. |
 
 ## `knowledge.add`
 
@@ -1422,6 +1422,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only: the source's declared upstream rate; refused for a crawl source. |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; default false. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1557,6 +1558,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
+| `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
@@ -1909,6 +1911,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
 | `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch behind a placeholder, refuse stores… |
 | `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2132,6 +2135,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 | `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2163,6 +2167,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 | `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
+| `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

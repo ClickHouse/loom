@@ -2745,6 +2745,15 @@ A reader sees a mirrored document when all of these hold:
    its `source-id` tag), or that email's domain is in its `domains`, or its `anyone` is
    set.
 
+Search and listing ask one thing more of a copy the list admits only through `domains`
+or `anyone`, an org-wide or link-shared one: unless the source sets `discover_org_wide`,
+they show it only to a reader the list names by owner, email or group, and a read by
+address serves it to every reader the list admits
+([who discovers a copy](access-lists.md#who-discovers-a-copy)). A Drive source keeps a
+domain or `anyone` share only when Drive lets people find the file
+(`allowFileDiscovery`), so its `anyone` copies are public and shown, and its domain copies
+are org-wide and hidden until an administrator sets the switch.
+
 The reader's verified emails are its subject's directory emails that
 `VERIFIED_EMAIL_SQL` admits (an SSO account's or a linked one's,
 `server/core/grant_sql.py`), and nothing else: a subject that merely spells an address

@@ -2925,6 +2925,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("kind_options", ""),
             ("preferred_sources", ""),
             ("tags", "card"),
+            ("discover_org_wide", ""),
         ],
     ),
     (
@@ -2946,6 +2947,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("kind_options", ""),
             ("preferred_sources", ""),
             ("tags", "card"),
+            ("discover_org_wide", ""),
         ],
     ),
     (
@@ -3025,11 +3027,19 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "knowledge.source.worker_assign",
-        &[("access", ""), ("permission_lag_bound_s", "")],
+        &[
+            ("access", ""),
+            ("permission_lag_bound_s", ""),
+            ("discover_org_wide", ""),
+        ],
     ),
     (
         "knowledge.source.worker_assign_preview",
-        &[("access", ""), ("permission_lag_bound_s", "")],
+        &[
+            ("access", ""),
+            ("permission_lag_bound_s", ""),
+            ("discover_org_wide", ""),
+        ],
     ),
     (
         "knowledge.synthesize",
@@ -39338,6 +39348,8 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     MembershipStale,
     #[serde(rename = "not_listed")]
     NotListed,
+    #[serde(rename = "not_discoverable")]
+    NotDiscoverable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39495,6 +39507,23 @@ pub struct KnowledgeBulkAddOutput {
     pub embedding_dim: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AccessListInDiscoverability {
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "named")]
+    Named,
+    #[serde(rename = "group")]
+    Group,
+    #[serde(rename = "org")]
+    Org,
+    #[serde(rename = "link")]
+    Link,
+    #[serde(rename = "public")]
+    Public,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AccessListIn {
@@ -39523,6 +39552,12 @@ pub struct AccessListIn {
     )]
     pub anyone: Option<bool>,
     pub checked_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub discoverability: Option<Option<AccessListInDiscoverability>>,
 }
 impl AccessListIn {
     pub fn new(checked_at: impl Into<String>) -> Self {
@@ -39532,6 +39567,7 @@ impl AccessListIn {
             domains: None,
             anyone: None,
             checked_at: checked_at.into(),
+            discoverability: None,
         }
     }
     pub fn emails(mut self, emails: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -39548,6 +39584,14 @@ impl AccessListIn {
     }
     pub fn anyone(mut self, anyone: bool) -> Self {
         self.anyone = Some(anyone);
+        self
+    }
+    pub fn discoverability(mut self, discoverability: AccessListInDiscoverability) -> Self {
+        self.discoverability = Some(Some(discoverability));
+        self
+    }
+    pub fn discoverability_null(mut self) -> Self {
+        self.discoverability = Some(None);
         self
     }
 }
@@ -50153,6 +50197,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub discover_org_wide: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -50187,6 +50237,7 @@ impl KnowledgeSourceAddInput {
             archived_on: None,
             preferred_sources: None,
             rate_budget: None,
+            discover_org_wide: None,
             dry_run: None,
         }
     }
@@ -50370,6 +50421,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn rate_budget_null(mut self) -> Self {
         self.rate_budget = Some(None);
+        self
+    }
+    pub fn discover_org_wide(mut self, discover_org_wide: bool) -> Self {
+        self.discover_org_wide = Some(Some(discover_org_wide));
+        self
+    }
+    pub fn discover_org_wide_null(mut self) -> Self {
+        self.discover_org_wide = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -51247,6 +51306,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_inspect_output_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_discover_org_wide")]
+    pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
@@ -51431,6 +51492,8 @@ pub struct KnowledgeSourceEntry {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_entry_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_entry_discover_org_wide")]
+    pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_entry_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_entry_kind_options")]
@@ -53050,6 +53113,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub secret_allow_patterns: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub discover_org_wide: Option<Option<bool>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -53086,6 +53155,7 @@ impl KnowledgeSourceUpdateInput {
             rate_budget: None,
             secret_policy: None,
             secret_allow_patterns: None,
+            discover_org_wide: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53319,6 +53389,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn secret_allow_patterns_null(mut self) -> Self {
         self.secret_allow_patterns = Some(None);
+        self
+    }
+    pub fn discover_org_wide(mut self, discover_org_wide: bool) -> Self {
+        self.discover_org_wide = Some(Some(discover_org_wide));
+        self
+    }
+    pub fn discover_org_wide_null(mut self) -> Self {
+        self.discover_org_wide = Some(None);
         self
     }
     pub async fn send(
@@ -54650,6 +54728,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
         deserialize_with = "present_nullable"
     )]
     pub permission_lag_bound_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub discover_org_wide: Option<Option<bool>>,
 }
 impl KnowledgeSourceWorkerAssignInput {
     pub fn new(required: KnowledgeSourceWorkerAssignInputRequired) -> Self {
@@ -54669,6 +54753,7 @@ impl KnowledgeSourceWorkerAssignInput {
             paused: None,
             access: None,
             permission_lag_bound_s: None,
+            discover_org_wide: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -54705,6 +54790,14 @@ impl KnowledgeSourceWorkerAssignInput {
     }
     pub fn permission_lag_bound_s_null(mut self) -> Self {
         self.permission_lag_bound_s = Some(None);
+        self
+    }
+    pub fn discover_org_wide(mut self, discover_org_wide: bool) -> Self {
+        self.discover_org_wide = Some(Some(discover_org_wide));
+        self
+    }
+    pub fn discover_org_wide_null(mut self) -> Self {
+        self.discover_org_wide = Some(None);
         self
     }
     pub async fn send(
@@ -54820,6 +54913,12 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
         deserialize_with = "present_nullable"
     )]
     pub permission_lag_bound_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub discover_org_wide: Option<Option<bool>>,
 }
 impl KnowledgeSourceWorkerAssignPreviewInput {
     pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
@@ -54839,6 +54938,7 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             paused: None,
             access: None,
             permission_lag_bound_s: None,
+            discover_org_wide: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -54875,6 +54975,14 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn permission_lag_bound_s_null(mut self) -> Self {
         self.permission_lag_bound_s = Some(None);
+        self
+    }
+    pub fn discover_org_wide(mut self, discover_org_wide: bool) -> Self {
+        self.discover_org_wide = Some(Some(discover_org_wide));
+        self
+    }
+    pub fn discover_org_wide_null(mut self) -> Self {
+        self.discover_org_wide = Some(None);
         self
     }
     pub async fn send(
@@ -116688,6 +116796,9 @@ fn default_knowledge_source_inspect_output_uri_prefix() -> String {
 fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -117037,6 +117148,9 @@ fn default_knowledge_source_entry_uri_prefix() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_repo() -> String {

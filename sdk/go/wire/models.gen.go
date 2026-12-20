@@ -7,11 +7,12 @@ import "encoding/json"
 
 // AccessListIn is a model used by Loom operations.
 type AccessListIn struct {
-	Emails    *[]string `json:"emails,omitempty"`
-	Groups    *[]string `json:"groups,omitempty"`
-	Domains   *[]string `json:"domains,omitempty"`
-	Anyone    *bool     `json:"anyone,omitempty"`
-	CheckedAt string    `json:"checked_at"`
+	Emails          *[]string        `json:"emails,omitempty"`
+	Groups          *[]string        `json:"groups,omitempty"`
+	Domains         *[]string        `json:"domains,omitempty"`
+	Anyone          *bool            `json:"anyone,omitempty"`
+	CheckedAt       string           `json:"checked_at"`
+	Discoverability Optional[string] `json:"discoverability,omitempty"`
 }
 
 // ActiveRun is a model used by Loom operations.
@@ -10685,6 +10686,7 @@ type KnowledgeSourceAddInput struct {
 	ArchivedOn       json.RawMessage                        `json:"archived_on,omitempty"`
 	PreferredSources Optional[[]string]                     `json:"preferred_sources,omitempty"`
 	RateBudget       Optional[KnowledgeSourceRateBudget]    `json:"rate_budget,omitempty"`
+	DiscoverOrgWide  Optional[bool]                         `json:"discover_org_wide,omitempty"`
 	DryRun           *bool                                  `json:"dry_run,omitempty"`
 }
 
@@ -10852,6 +10854,7 @@ type KnowledgeSourceEntry struct {
 	MaxDocuments            *int64                               `json:"max_documents,omitempty"`
 	URIPrefix               *string                              `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
+	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -10993,6 +10996,7 @@ type KnowledgeSourceInspectOutput struct {
 	MaxDocuments            *int64                               `json:"max_documents,omitempty"`
 	URIPrefix               *string                              `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
+	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
 	Repo                    *string                              `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
@@ -11376,6 +11380,7 @@ type KnowledgeSourceUpdateInput struct {
 	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
 	SecretPolicy         Optional[string]                      `json:"secret_policy,omitempty"`
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
+	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -11455,6 +11460,7 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Paused              *bool                         `json:"paused,omitempty"`
 	Access              Optional[string]              `json:"access,omitempty"`
 	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
+	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
@@ -11486,6 +11492,7 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	Paused              *bool                         `json:"paused,omitempty"`
 	Access              Optional[string]              `json:"access,omitempty"`
 	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
+	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.

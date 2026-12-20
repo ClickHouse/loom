@@ -87,7 +87,8 @@ class ValidationError(LoomServerError):
     with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
-    sends) `rate_budget`.
+    sends) `rate_budget`; `discover_org_wide` sent beside another change answers
+    `discovery_alone`.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -1376,6 +1377,9 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns` while a live
     replica runs a build that does not screen documents (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written); a
+    `knowledge.source.add`, `.update` or `.worker_assign` turning `discover_org_wide` on
+    while a live replica runs a build that does not read it (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

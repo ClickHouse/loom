@@ -38,7 +38,7 @@ from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequenc
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import authz
+from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
@@ -130,6 +130,7 @@ from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check_domain
+from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -203,6 +204,11 @@ _RATE_WORKER = (
 _RATE_ASSIGNED_CLASSES = (
     "rate_budget.classes: a source assigned to a worker has one method class, default; "
     "set declared_rps"
+)
+_DISCOVERY_ADMIN = "discover_org_wide is set by a namespace administrator"
+_DISCOVERY_WORKER = (
+    "discover_org_wide applies to a source whose copies the namespace's readers read; a "
+    "source worker's own registration keeps its copies for its owner"
 )
 # The days of retirements inspect counts, inside the 120 days a finished removal record
 # is kept.
@@ -1154,6 +1160,7 @@ async def handle_knowledge_source_list(
                     assignment=assignment,
                 ),
                 mine_decisions=domain.mines(s),
+                discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
                 worker=registration.worker,
@@ -1373,6 +1380,7 @@ async def handle_knowledge_source_inspect(
                 assignment=assignment,
             ),
             mine_decisions=domain.mines(src),
+            discover_org_wide=src.discover_org_wide,
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,
@@ -1628,6 +1636,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
     budget = await _added_rate_budget(input, kind)
+    if input.discover_org_wide:
+        await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -1682,6 +1692,16 @@ async def _added_rate_budget(input: KnowledgeSourceAddInput, kind: str) -> dict[
     source_draw.check_rate_budget(kind, budget)
     await _require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
     return budget
+
+
+async def _require_discovery(org: str, namespace: str, *, dry_run: bool = False) -> None:
+    """Turning `discover_org_wide` on: a namespace administrator's call, written only once
+    every live process reads the option, since an older build's rewrite would drop it and
+    its crawl reads a crawl source's options that hold it as unavailable. A dry run writes
+    nothing, so it does not wait."""
+    await _require_source_admin(org, namespace, refused=_DISCOVERY_ADMIN)
+    if not dry_run:
+        await machines.require_fleet(ch.get_client(), DISCOVERABILITY_MIGRATION)
 
 
 async def _add_shared(
@@ -1751,6 +1771,7 @@ async def _add_shared(
         repo=repo,
         kind_options=options,
         rate_budget=budget,
+        discover_org_wide=bool(input.discover_org_wide),
         created_by=acting_subject(),
     )
     src = _with_credential(src, input.credential)
@@ -2263,6 +2284,8 @@ async def _update(
     # any other change is.
     if catalog_admin.card_fields_sent(input):
         return await catalog_admin.update_card(src, input)
+    if input.discover_org_wide is not None:
+        return await _set_discovery(src, input, input.discover_org_wide)
     # Before `paused`, which a source assigned to a worker takes beside it.
     if (budget := _sent_rate_budget(input.rate_budget)) is not None:
         return await _set_rate_budget(src, input, budget)
@@ -2411,6 +2434,42 @@ async def _set_rate_budget(
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
         if fresh.rate_budget != budget:
             await store.insert_source(dataclasses.replace(fresh, rate_budget=budget))
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def _set_discovery(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, on: bool
+) -> KnowledgeSourceUpdateOutput:
+    """Set `discover_org_wide`, sent with no other change, for a namespace administrator,
+    and for a crawl source its current operator, as every change of one needs; under the
+    sources lease, and a value the source holds writes nothing. A source assigned to a
+    worker keeps it in its stored options, changed only by the subject that assigned it
+    (`assigned_sources.set_discovery`), and every other source in its row's. A source
+    worker's own registration refuses it: its copies are its owner's."""
+    if domain.is_worker_source(src) and not domain.is_assigned(src):
+        raise ValidationError(_DISCOVERY_WORKER, code="SOURCE_WORKER_OWNED")
+    if other := sorted(catalog_admin.sent_fields(input) - {"discover_org_wide"}):
+        raise BadConfigError(
+            f"discover_org_wide is set in its own call: send it without {', '.join(other)}",
+            reason="discovery_alone",
+        )
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
+    if on:
+        await _require_discovery(input.org, input.namespace)
+    else:
+        await _require_source_admin(input.org, input.namespace, refused=_DISCOVERY_ADMIN)
+    if domain.is_assigned(src):
+        from server.knowledge.app.assigned_sources import set_discovery
+
+        await set_discovery(src, on)
+        return KnowledgeSourceUpdateOutput(name=src.name, **await card_update_registration(src))
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        if fresh.discover_org_wide != on:
+            await store.insert_source(dataclasses.replace(fresh, discover_org_wide=on))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
@@ -3809,10 +3868,14 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
     return out
 
 
-def _rate_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> dict[str, Any]:
-    """The declared rate a call sent, as stored: a limit, never content."""
+def _option_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> dict[str, Any]:
+    """The declared rate and the discovery switch a call sent, as stored: a limit and a
+    flag, never content."""
     budget = _sent_rate_budget(input.rate_budget)
-    return {} if budget is None else {"rate_budget": budget}
+    found: dict[str, Any] = {} if budget is None else {"rate_budget": budget}
+    if input.discover_org_wide is not None:
+        found["discover_org_wide"] = input.discover_org_wide
+    return found
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
@@ -3827,6 +3890,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "credential_mode": "crawl",
             "dry_run": input.dry_run,
             "delegation": response["crawl_proof"],
+            **_option_audit(input),
         }
     if input.credential_mode == "connected":
         return {
@@ -3836,7 +3900,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "kind": response["kind"],
             "credential_mode": "connected",
             "dry_run": input.dry_run,
-            **_rate_audit(input),
+            **_option_audit(input),
         }
     subject = {
         "org": input.org,
@@ -3849,7 +3913,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "mine_decisions": input.mine_decisions,
         "dry_run": input.dry_run,
         **_card_audit(input),
-        **_rate_audit(input),
+        **_option_audit(input),
     }
     if input.retention is not None:
         subject["retention"] = {
@@ -3889,10 +3953,10 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **card}
     if policy := _screening_audit(input):
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **policy}
-    # `paused` is a flag and a declared rate a limit, not content: a marked request's row
-    # names them too.
+    # `paused` and `discover_org_wide` are flags and a declared rate a limit, not content:
+    # a marked request's row names them too.
     paused = {} if input.paused is None else {"paused": input.paused}
-    paused |= _rate_audit(input)
+    paused |= _option_audit(input)
     if request_work.mirror_marked():
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **paused}
     attested: dict[str, Any] = {}

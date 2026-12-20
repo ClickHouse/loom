@@ -1,15 +1,18 @@
 """The reason codes `knowledge.access.explain` gives for one mirrored copy agree with the
-rule a read admits the copy by (`access_list.allows`): a code that names a list entry
-appears exactly when the list admits the person, and the codes come in their one order."""
+rule a read admits the copy by (`access_list.allows`) and the one search and listing
+show it by (`access_list.discoverable`): a code that names a list entry appears exactly
+when the list admits the person, `not_discoverable` exactly when search would leave an
+admitted copy out, and the codes come in their one order."""
 
 from __future__ import annotations
 
 import random
+from functools import partial
 
 import pytest
 
 from server.knowledge.domain.access_explain import ACCESS_CODES, is_person, list_reasons
-from server.knowledge.domain.access_list import AccessList, allows
+from server.knowledge.domain.access_list import AccessList, allows, discoverable
 
 ANA = "ana@example.com"
 # The codes that name the list entry a reader is admitted by.
@@ -51,7 +54,34 @@ ADMITTING = frozenset({"anyone", "listed_owner", "listed_email", "listed_domain"
                 "domains": frozenset({"example.com"}),
             },
             True,
+            ["listed_domain", "not_discoverable"],
+        ),
+        # Search and listing show an org-wide copy on a source that sets the switch, and a
+        # link-shared one to a reader a named entry admits.
+        (
+            AccessList(domains=("example.com",)),
+            {
+                "fresh": True,
+                "subject": "ana",
+                "emails": frozenset({ANA}),
+                "domains": frozenset({"example.com"}),
+                "opted_in": True,
+            },
+            True,
             ["listed_domain"],
+        ),
+        (
+            AccessList(emails=(ANA,), anyone=True),
+            {"fresh": True, "subject": "ana", "emails": frozenset({ANA}), "classified": True},
+            True,
+            ["anyone", "listed_email"],
+        ),
+        # Whom no entry can name finds no link-shared copy; a public one they do (above).
+        (
+            AccessList(anyone=True),
+            {"fresh": True, "subject": "", "classified": True},
+            True,
+            ["anyone", "not_discoverable"],
         ),
         (
             AccessList(owner="ana-alias"),
@@ -158,10 +188,15 @@ def test_the_codes_agree_with_the_rule_a_read_admits_by():
         }
         stale_groups = _some(rng, _GROUPS) - kwargs["groups"]
         fresh = rng.random() < 0.85
+        source = {"opted_in": rng.random() < 0.3, "classified": rng.random() < 0.5}
 
-        reads, codes = list_reasons(access, fresh=fresh, stale_groups=stale_groups, **kwargs)
+        reads, codes = list_reasons(
+            access, fresh=fresh, stale_groups=stale_groups, **kwargs, **source
+        )
 
         assert reads == (fresh and allows(access, **kwargs))
+        shown = discoverable(access, **source, admits=partial(allows, **kwargs))
+        assert ("not_discoverable" in codes) == (reads and not shown)
         assert reads == bool(ADMITTING.intersection(codes))
         assert codes, "every copy is explained by at least one code"
         assert len(set(codes)) == len(codes)

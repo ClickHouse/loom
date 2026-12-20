@@ -233,3 +233,56 @@ def test_the_keys_follow_the_stored_expressions_order() -> None:
     ]
     assert access_list.access_keys(access_list.UNREAD) == []
     assert access_list.entry_count(listed) == 4
+
+
+@pytest.mark.parametrize("kind", access_list.DISCOVERABILITY)
+def test_each_class_round_trips_through_the_stored_form(kind: str) -> None:
+    """Fails when a stored class reads back as another, or a list with one as unread."""
+    listed = access_list.AccessList(
+        emails=("a@example.com",), checked_at=CHECKED, discoverability=kind
+    )
+    assert access_list.from_json(access_list.to_json(listed)) == listed
+
+
+@pytest.mark.parametrize("value", ["secret", "ORG", "", 3, None, ["org"]])
+def test_a_class_that_is_none_of_the_known_reads_unread(value: Any) -> None:
+    """Fails when a stored list whose class this build does not know admits anyone: a
+    later class may narrow who finds it. An empty class is the derived one."""
+    text = json.dumps({"unread": False, "emails": ["a@example.com"], "discoverability": value})
+    read = access_list.from_json(text)
+    if value == "":
+        assert read == access_list.AccessList(emails=("a@example.com",))
+    else:
+        assert read == access_list.UNREAD
+    with pytest.raises(ValueError):
+        access_list.AccessList(discoverability="secret")
+    with pytest.raises(ValueError):
+        access_list.AccessList(unread=True, discoverability="org")
+
+
+def test_a_list_without_a_class_is_stored_as_before_and_a_class_keeps_its_keys() -> None:
+    """Fails when the key is stored for a list that has none, so a server-pulled list's
+    bytes change, or when a class changes the keys the store selects candidates by."""
+    listed = access_list.AccessList(domains=("example.com",), anyone=True)
+    assert "discoverability" not in access_list.to_json(listed)
+    classed = access_list.AccessList(domains=("example.com",), anyone=True, discoverability="org")
+    assert json.loads(access_list.to_json(classed))["discoverability"] == "org"
+    assert access_list.access_keys(classed) == access_list.access_keys(listed)
+
+
+def test_the_wire_list_takes_each_class_and_carries_it_to_the_stored_list() -> None:
+    """Fails when the wire's classes and the stored ones differ, or a sent class is not
+    stored."""
+    from typing import get_args
+
+    from server.knowledge.api.models_access import AccessListIn
+
+    field = AccessListIn.model_fields["discoverability"].annotation
+    (choices, _none) = get_args(field)
+    assert get_args(choices) == access_list.DISCOVERABILITY
+    at = datetime.fromisoformat(CHECKED)
+    sent = AccessListIn(anyone=True, checked_at=at, discoverability="public")
+    assert sent.to_domain(max_entries=10, now=at).discoverability == "public"
+    assert AccessListIn(anyone=True, checked_at=at).to_domain(max_entries=10, now=at) == (
+        access_list.AccessList(anyone=True, checked_at=CHECKED)
+    )
