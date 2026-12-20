@@ -1210,6 +1210,36 @@ def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
     assert "nothing exported" in capsys.readouterr().out
 
 
+def test_an_export_of_every_namespace_names_what_it_cannot_list_and_checks_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export of every namespace without a token (a single-user server lists
+    only registered namespaces, and a write without a token registers none) does not
+    say how to export the rest, prints a check line per namespace, or prints one when
+    no namespace was exported."""
+    empty_home(monkeypatch, tmp_path)
+    deployment = _Deployment()
+    for ns in ("local", "work"):
+        deployment[ns].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    out = tmp_path / "repo"
+    args = parser.parse_args(["export", "--out", str(out)])
+    assert int(args.func(args)) == 0
+    printed = capsys.readouterr().out
+    assert f"exports with --namespace NS --out {out / 'NS'}" in printed
+    assert printed.count("check with:") == 1
+
+    refused = _Deployment()
+    refused[".."].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: refused)
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(out)])
+    assert int(args.func(args)) == 1
+    printed = capsys.readouterr().out
+    assert "check with:" not in printed and "--namespace NS" not in printed
+
+
 def test_a_bundle_without_its_root_index_is_one_bundle_not_one_per_type_folder(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
@@ -1326,7 +1356,7 @@ def test_prune_dry_run_skips_and_counts_rows_another_token_wrote(
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune", "--dry-run") == 0
     out = capsys.readouterr().out
     assert "would delete" not in out
-    assert "0 would be pruned (1 kept: written by another token under this --agent" in out
+    assert "0 would be pruned (1 kept: written by another writer under this --agent" in out
 
 
 def test_prune_keeps_a_row_replaced_between_its_read_and_the_delete(

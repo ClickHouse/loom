@@ -218,7 +218,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
     )
     third = sync(3, "--prune")
     assert "0 written, 2 unchanged, 0 failed" in third
-    assert "1 pruned (1 kept: written by another token under this --agent" in third
+    assert "1 pruned (1 kept: written by another writer under this --agent" in third
 
     assert not get("okf-sync", keys[2])["found"]
     assert get("okf-sync", keys[0])["found"]

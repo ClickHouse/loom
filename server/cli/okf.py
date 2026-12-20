@@ -34,9 +34,9 @@ scheduled sync stays a no-op until the source changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle. With
 `--verify`, concepts whose frontmatter carries a `human:` verification are
 re-attested through `memory.verify` AS THE IMPORTING CALLER — the server
-decides the actor from the token (a single-user server's one user without one); the
-bundle's actor is recorded in the
-memory's tags for provenance, never forged.
+decides the actor from the token (without one, the single user of a server only this
+machine reaches, such as Loom Lite); the bundle's actor is recorded in the memory's
+tags for provenance, never forged.
 """
 
 from __future__ import annotations
@@ -834,8 +834,8 @@ async def _export_namespace(
 
 async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
     """The memory namespaces the caller reads (without a token, a single-user server's
-    registered ones), in name order: the org's every one for an
-    org admin (namespace.list), else the caller's own (namespace.list_mine)."""
+    registered ones), in name order: the org's every one for an org admin
+    (namespace.list), else the caller's own (namespace.list_mine)."""
     names: set[str] = set()
     async with _Client(args, token) as client:
         try:
@@ -930,13 +930,7 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     except RuntimeError as e:
         print(f"could not list the namespaces to export: {e}", file=sys.stderr)
         return 1
-    if not names:
-        print(
-            "no memory namespace is listed for this caller: nothing exported (a namespace "
-            "it reads but is not listed, under a `*` claim or written without a token, "
-            f"exports with --namespace NS --out {out_dir / 'NS'})"
-        )
-    rc = 0
+    rc, exported = 0, 0
     for namespace in names:
         print(f"{namespace}:")
         if not fits_rule(namespace):
@@ -955,8 +949,19 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         except RuntimeError as e:
             print(f"  ✗ {namespace}: {e}", file=sys.stderr)
             done = 1
-        rc = max(rc, done)
-    if names and not args.dry_run:
+        rc, exported = max(rc, done), exported + (done == 0)
+    if not names or not token:
+        # A single-user server registers no namespace a write without a token made.
+        print(
+            (
+                "no memory namespace is listed for this caller: nothing exported; "
+                if not names
+                else ""
+            )
+            + "a namespace it reads that is not listed (under a `*` claim, or written without "
+            f"a token) exports with --namespace NS --out {out_dir / 'NS'}"
+        )
+    if exported and not args.dry_run:
         print("check with:", printed_command(["loom", "lint", str(out_dir)]))
     return rc
 
@@ -1653,7 +1658,7 @@ def _print_import_summary(
         notes = []
         if n["prune_kept"]:
             notes.append(
-                f"{n['prune_kept']} kept: written by another token under this --agent, "
+                f"{n['prune_kept']} kept: written by another writer under this --agent, "
                 "locked, or changed during the run"
             )
         if n["prune_failed"]:
@@ -1858,7 +1863,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--org",
         default=None,
-        help="Org (default: the token's `org` claim; without a token, a single-user server's)",
+        help="Org (default: the token's `org` claim; without a token, a single-user "
+        "server's, and elsewhere pass --org)",
     )
     p.add_argument(
         "--namespace",
@@ -1993,8 +1999,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--prune",
         action="store_true",
-        help="Delete the rows an earlier import wrote (this --agent, this token or no token, "
-        "and an okf: source_trace) whose key is no longer in the bundle. Refuses an empty "
+        help="Delete the rows an earlier import wrote (this --agent, an okf: source_trace, "
+        "and the token this run sends, or none when it sends none) whose key is no longer "
+        "in the bundle. Refuses an empty "
         "bundle (but not a namespace's folder imported through the folder that holds it) or "
         "one that does not match its loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. With --dry-run, lists the rows it would "

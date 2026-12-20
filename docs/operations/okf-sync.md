@@ -54,8 +54,8 @@ for each part on standard error, with the number of calls that carried it:
 `degraded: <entry> (in <n> calls)`.
 Exit 1 means the target could not be read or a write, link, delete, evidence batch or
 `--verify` failed; exit 2 means the import refused before any request: a lint finding, a
-prune guard, a path that is not a directory, a missing `--agent`, or a token that names no
-org with no `--org`.
+prune guard, a path that is not a directory, a missing `--agent`, a token that names no
+org with no `--org`, or an agent's run without a token.
 
 ## Guards
 
