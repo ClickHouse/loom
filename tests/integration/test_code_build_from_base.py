@@ -45,6 +45,11 @@ _BASE = {
     "src/moved.py": b"def moved_one():\n    return other()\n",
     "src/uses_moved.py": b"def run_m():\n    return moved_one()\n",
     "tests/test_gone.py": b"from old import retired\n\n\ndef test_gone():\n    assert retired() == 3\n",
+    # an import through a file that re-exports another one
+    "src/web/index.ts": b"export * from './shape';\n",
+    "src/web/page.ts": b"import { area } from './index';\nexport const one = () => area(1);\n",
+    "src/web/user.ts": b"import { area } from './index';\nexport const user = () => area(3);\n",
+    "src/web/shape.ts": b"export const area = (n: number) => n * n;\n",
 }
 # what the branch deletes: a source file, a renamed file's old path, a test file
 _GONE = ("src/old.py", "src/moved.py", "tests/test_gone.py")
@@ -55,6 +60,9 @@ _BRANCH = {
     "src/changed.py": b"def changed():\n    return other()\n\n\ndef extra():\n    return helper()\n",
     # a definition the unchanged src/b.py names
     "src/new.py": b"def fresh():\n    return 4\n",
+    # both ends of the import change, so the importer is indexed before its target is back
+    "src/web/page.ts": b"import { area } from './index';\nexport const two = () => area(2);\n",
+    "src/web/shape.ts": b"export const area = (n: number) => 2 * n;\n",
     # a test the stem of a file the branch adds maps to
     "tests/test_new.py": b"from new import fresh\n\n\ndef test_fresh():\n    assert fresh() == 4\n",
 }
@@ -135,6 +143,7 @@ async def _build_full(
     from server.code.app.index import gitrepo
     from server.code.app.index.bootstrap import record_backfill_stamps
     from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.ingest_resolve import forget_index_reads
     from server.embedding.embedder import get_embedder
 
     model = get_embedder().model_name
@@ -142,6 +151,7 @@ async def _build_full(
         p for p in await gitrepo.ls_tree(cfg.git_dir, sha, cfg.path_prefixes) if p not in skip
     )
     for edges_only in (False, True) if second_pass else (False,):
+        forget_index_reads()
         for path in paths:
             await ingest_file(
                 repo,
@@ -288,6 +298,9 @@ async def test_a_branch_built_from_its_base_answers_as_the_same_head_built_in_fu
         (src, test) for src, test, *_ in seeded_map
     }
     # The fixture's cases are in the answer, not vacuous.
+    through = "AND path = 'src/web/page.ts' AND edge_kind = 'includes'"
+    includes = await _rows(ch, "code_edges", seeded, "to_qualified_name", through)
+    assert includes == [("src/web/index.ts",), ("src/web/shape.ts",)]
     assert await _callers(seeded, "fresh") != []
     assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/old.py'") == []
     # `code_test_facets` is keyed on the file's own path, and the base's rows for it
@@ -801,7 +814,7 @@ async def test_a_base_in_a_stamp_migration_seeds_a_branch_that_continues_it(
     )
     # The branch's own migration pass goes on after the cursor, then converges.
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 2)
-    for _ in range(10):
+    for _ in range(20):
         await w._maybe_rechunk(repo, seeded, feat_sha, CodeIngestResult())
         row = (await repo.all_state(seeded.org, seeded.namespace))["extractor_stamp"]
         if row["value"] == extractor_stamp():
@@ -1113,6 +1126,72 @@ async def test_a_large_difference_is_built_over_several_calls(env, monkeypatch) 
     await _assert_same_as_full(repo, seeded, full)
 
 
+async def _gave_up_for_the_queue(env: Any, monkeypatch: Any, room: int) -> str:
+    """The calls of the build from the base, with `room` paths of dependents queue, until the
+    branch takes the full build; why it did."""
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", room)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    for _ in range(10):
+        with git_text_source(seeded.git_dir, feat_sha):
+            step = await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+        if step is None:
+            return await _full_reason(env)
+        assert step["stage"] == "indexing"
+    raise AssertionError("neither built nor given up in ten calls")
+
+
+@pytest.mark.parametrize("room", [0, 5])
+async def test_a_branch_whose_dependents_do_not_fit_the_queue_takes_the_full_build(
+    env, monkeypatch, room
+) -> None:
+    """At the copy (`room` 0; five files name what stays out) and in the repair (the
+    repaired files go into the queue once all are in)."""
+    from server.code.app.index.seed import _QUEUE_FULL
+
+    assert await _gave_up_for_the_queue(env, monkeypatch, room) == _QUEUE_FULL
+
+
+async def test_a_queue_that_starts_with_files_the_drain_skips_is_drained_before_the_finish(
+    env, monkeypatch
+) -> None:
+    """The base's queue names two files the branch no longer has; the drain skips them, and the
+    pass is not idle for that: the files behind them are still owed."""
+    from server.code.app.index import seed
+    from server.code.app.index.dependents import read_pending, write_pending
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    extra = {"src/aa1.py": b"def aa1():\n    return 1\n", "src/aa2.py": b"def aa2():\n    return 2\n"}
+    main_sha = _commit(work, {**_BASE, **extra})
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _BRANCH, gone=(*_GONE, *extra))
+    await _build_full(repo, base, main_sha)
+    await _build_full(repo, entries["full"], feat_sha)
+    await write_pending(repo, base.org, base.namespace, [*extra, "src/b.py"], head=main_sha)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 2)
+
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    for _ in range(40):
+        step = await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+        assert step is not None, "the build fell back to a full build"
+        if step["stage"] != "indexing":
+            break
+    else:
+        raise AssertionError("not built in forty calls")
+
+    assert (await read_pending(repo, seeded.org, seeded.namespace))[0] == []
+    await _assert_same_as_full(repo, seeded, entries["full"])
+
+
 _STOPS = {
     "in the copy": ("server.code.store.index.CodeRepo.seed_unbound_paths", 0),
     "after the copy, before the document": ("server.code.app.index.seed_state.advance", 1),
@@ -1253,6 +1332,7 @@ async def _build_as_the_pass_does(repo: Any, cfg: Any, sha: str, *, bind: bool) 
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import reextract_paths
     from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.ingest_resolve import forget_index_reads
     from server.code.app.index.pass_budget import git_text_source
     from server.embedding.embedder import get_embedder
 
@@ -1260,6 +1340,7 @@ async def _build_as_the_pass_does(repo: Any, cfg: Any, sha: str, *, bind: bool) 
         while (await index_slice(cfg, repo, sha))["stage"] == "indexing":
             pass
         if bind:
+            forget_index_reads()
             paths = sorted(p for p, _c, _b in await repo.file_identities(cfg.org, cfg.namespace))
             await reextract_paths(
                 repo,

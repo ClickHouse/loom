@@ -54,7 +54,13 @@ _COPY_TRIES = 3
 # The state key of the reconcile's record (`ingest_pass._maybe_reconcile`).
 _RECONCILE_KEY = "reconcile"
 # What a pass of the reconcile got done, by the counts of its record.
-_DONE_COUNTS = ("healed", "backfilled", "gone_tombstoned", "dependents_drained")
+_DONE_COUNTS = (
+    "healed",
+    "backfilled",
+    "gone_tombstoned",
+    "dependents_drained",
+    "dependents_skipped",
+)
 _EDGES_OWED_KEY = "backfill_edges_owed:index"
 _STAMP_PREFIX = "extractor_stamp"
 # The base is between a commit's slices and its `git_head` write (`pass_stream.SLICE_KEY`):
@@ -553,6 +559,7 @@ async def _repair(
     the file it failed on."""
     from server.code.app.index.dependents import enqueue_pending, owed_in, read_pending
     from server.code.app.index.ingest_pass import _UNINDEXABLE_KEPT, _maybe_reconcile
+    from server.code.app.index.ingest_resolve import forget_index_reads
     from server.code.app.index.pass_budget import PassBudget
 
     org, ns = cfg.org, cfg.namespace
@@ -587,6 +594,8 @@ async def _repair(
                 - sum(int(record[k]) for k in ("healed", "gone_tombstoned"))
             )
             if not (left > 0 and did):
+                # What the passes cached of the index was read before every file was in.
+                forget_index_reads()
                 files_only, left = False, len(owed)
                 if owed:
                     _, left, dropped = await enqueue_pending(
