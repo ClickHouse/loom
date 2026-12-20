@@ -34,6 +34,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_at_sql,
     live_chunk_sql,
 )
+from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store import chunk_terms, source_candidates, source_documents, sources
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -696,15 +697,23 @@ def test_the_live_inputs_read_names_digests_in_chunk_order_at_its_addresses() ->
     sql = statement.sql
     assert "doc_superseded_at IS NULL" in sql
     assert "arrayMap(c -> c.2, arraySort(groupUniqArray((chunk_idx, embed_input_sha256))))" in sql
+    # A held value's placeholder chunk has no vector on purpose and counts as embedded.
     assert (
         " AND embedding_model = {em:String} AND source_uri IN (SELECT source_uri FROM listed)"
-        " AND embedding_dim = {dim:UInt16}" in sql
+        " AND (embedding_dim = {dim:UInt16} OR startsWith(embed_last_error, {held:String}))" in sql
     )
     assert sql.endswith(" GROUP BY source_uri LIMIT {n:UInt32}")
     (scope,) = _subquery_scopes(sql)
     assert scope.endswith(" AND source_uri IN (SELECT source_uri FROM listed)")
     assert not _left_out_unfixed(sql, statement.params)
-    assert statement.params == {"org": "o", "ns": "a", "em": MODEL, "dim": 8, "n": 2}
+    assert statement.params == {
+        "org": "o",
+        "ns": "a",
+        "em": MODEL,
+        "dim": 8,
+        "held": HELD_UNEMBEDDED,
+        "n": 2,
+    }
     assert not any(u in sql for u in uris)
     files = {f.name: (f.structure, f.data) for f in statement.external_data.files}
     assert files == {

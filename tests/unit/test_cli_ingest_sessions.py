@@ -1507,15 +1507,17 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     }
 
 
+@pytest.mark.parametrize(
+    "remote", ["ci:made/up/more@git.example/acme/api", "/srv/git/acme/api.git"]
+)
 def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_project_tag_alone(
-    home: Path, srv: Server, tmp_path: Path
+    home: Path, srv: Server, tmp_path: Path, remote: str
 ) -> None:
     """Fails when an imported window carries a `repo:<id>` for a checkout whose remote
-    reduces with an `@` in a part: such a remote names no host/owner/name, so the window
-    is tagged as one from a checkout with no remote."""
+    reduces with an `@` in a part, or is a path on the machine: such a remote names no
+    host/owner/name, so the window is tagged as one from a checkout with no remote."""
     checkout = tmp_path / "api"
     checkout.mkdir()
-    remote = "ci:made/up/more@git.example/acme/api"
     for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
         subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
     write_claude_session(home, "s1", _said(4), cwd=str(checkout))

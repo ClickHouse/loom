@@ -17,11 +17,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
 # it to the file.
 SOURCE_CONTROLS_MIGRATION = 254
+# The migration that adds the document screen's table and the controls' secret policy:
+# the screen's hidden reasons, held rows and a source's policy are written only once every
+# live replica runs it (schemas/migrations/309_document_screening.sql).
+SCREEN_MIGRATION = 306
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
@@ -114,6 +119,11 @@ class Controls:
     follow_store: bool = False
     recording_links: bool = False
     optout_reaction: str = ""
+    # What a document write does with a credential-shaped value: '' the deployment's
+    # default, else one of `screen.POLICIES`.
+    secret_policy: str = ""
+    # RE2 patterns of identifiers that look like credentials and are not.
+    secret_allow_patterns: tuple[str, ...] = ()
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -166,6 +176,10 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         links = int(row["recording_links"])
         reaction = str(row["optout_reaction"] or "")
         version = int(row["version"])
+        policy = str(row["secret_policy"] or "")
+        patterns = row["secret_allow_patterns"]
+        if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
+            raise TypeError("secret_allow_patterns")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -178,8 +192,19 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         raise ControlsUnreadable("a reaction name past its bound")
     if reaction and kind not in REACTION_KINDS:
         raise ControlsUnreadable("an opt-out reaction on a kind this build does not apply")
+    if policy not in ("", *POLICIES) or len(patterns) > ALLOW_PATTERNS_MAX:
+        raise ControlsUnreadable("a secret policy this build does not write")
+    if any(len(p) > ALLOW_PATTERN_CHARS_MAX for p in patterns):
+        raise ControlsUnreadable("an allow pattern past its bound")
     controls = Controls(
-        source_id, days, resolve_scope(kind, raw), bool(follow), bool(links), reaction
+        source_id,
+        days,
+        resolve_scope(kind, raw),
+        bool(follow),
+        bool(links),
+        reaction,
+        policy,
+        tuple(patterns),
     )
     return StoredControls(controls, raw, version)
 

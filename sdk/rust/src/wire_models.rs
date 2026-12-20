@@ -6321,6 +6321,8 @@ pub struct KnowledgeGetOutput {
     pub hidden_note: String,
     #[serde(default = "default_knowledge_get_output_hidden_passages")]
     pub hidden_passages: Vec<HiddenPassageOut>,
+    #[serde(default = "default_knowledge_get_output_bidi_controls")]
+    pub bidi_controls: Integer,
     #[serde(default = "default_knowledge_get_output_discussion")]
     pub discussion: Option<DiscussionDocument>,
     #[serde(default = "default_knowledge_get_output_on_hold")]
@@ -6796,6 +6798,8 @@ pub struct KnowledgeSearchHit {
     pub glossary_name: String,
     #[serde(default = "default_knowledge_search_hit_noise")]
     pub noise: bool,
+    #[serde(default = "default_knowledge_search_hit_hidden_spans")]
+    pub hidden_spans: Integer,
     #[serde(default = "default_knowledge_search_hit_synced_from")]
     pub synced_from: Option<SyncedFrom>,
     #[serde(default = "default_knowledge_search_hit_code_state")]
@@ -50772,6 +50776,12 @@ pub struct KnowledgeSourceSync {
     pub comments_cut: Integer,
     #[serde(default = "default_knowledge_source_sync_comments_unread")]
     pub comments_unread: Integer,
+    #[serde(default = "default_knowledge_source_sync_secrets_masked")]
+    pub secrets_masked: Integer,
+    #[serde(default = "default_knowledge_source_sync_secrets_held")]
+    pub secrets_held: Integer,
+    #[serde(default = "default_knowledge_source_sync_documents_refused")]
+    pub documents_refused: Integer,
     #[serde(default = "default_knowledge_source_sync_skipped")]
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
@@ -51191,6 +51201,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub recording_links: bool,
     #[serde(default = "default_knowledge_source_inspect_output_optout_reaction")]
     pub optout_reaction: String,
+    #[serde(default = "default_knowledge_source_inspect_output_secret_policy")]
+    pub secret_policy: String,
+    #[serde(default = "default_knowledge_source_inspect_output_secret_allow_pattern_count")]
+    pub secret_allow_pattern_count: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_participants")]
     pub participants: KnowledgeSourceInspectOutputParticipants,
     #[serde(default = "default_knowledge_source_inspect_output_missing_scope")]
@@ -51367,6 +51381,10 @@ pub struct KnowledgeSourceEntry {
     pub recording_links: bool,
     #[serde(default = "default_knowledge_source_entry_optout_reaction")]
     pub optout_reaction: String,
+    #[serde(default = "default_knowledge_source_entry_secret_policy")]
+    pub secret_policy: String,
+    #[serde(default = "default_knowledge_source_entry_secret_allow_pattern_count")]
+    pub secret_allow_pattern_count: Integer,
     #[serde(default = "default_knowledge_source_entry_participants")]
     pub participants: KnowledgeSourceEntryParticipants,
     #[serde(default = "default_knowledge_source_entry_missing_scope")]
@@ -52729,6 +52747,19 @@ impl<'de> Deserialize<'de> for KnowledgeSourceUpdateInputArchivedOn {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputSecretPolicy {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "hold")]
+    Hold,
+    #[serde(rename = "refuse")]
+    Refuse,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceUpdateInput {
@@ -52907,6 +52938,18 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub rate_budget: Option<Option<KnowledgeSourceRateBudget>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub secret_policy: Option<Option<KnowledgeSourceUpdateInputSecretPolicy>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub secret_allow_patterns: Option<Option<Vec<String>>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -52941,6 +52984,8 @@ impl KnowledgeSourceUpdateInput {
             archived_on: None,
             preferred_sources: None,
             rate_budget: None,
+            secret_policy: None,
+            secret_allow_patterns: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53153,6 +53198,27 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn rate_budget_null(mut self) -> Self {
         self.rate_budget = Some(None);
+        self
+    }
+    pub fn secret_policy(mut self, secret_policy: KnowledgeSourceUpdateInputSecretPolicy) -> Self {
+        self.secret_policy = Some(Some(secret_policy));
+        self
+    }
+    pub fn secret_policy_null(mut self) -> Self {
+        self.secret_policy = Some(None);
+        self
+    }
+    pub fn secret_allow_patterns(
+        mut self,
+        secret_allow_patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.secret_allow_patterns = Some(Some(
+            secret_allow_patterns.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn secret_allow_patterns_null(mut self) -> Self {
+        self.secret_allow_patterns = Some(None);
         self
     }
     pub async fn send(
@@ -108039,6 +108105,9 @@ fn default_knowledge_get_output_hidden_note() -> String {
 fn default_knowledge_get_output_hidden_passages() -> Vec<HiddenPassageOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_get_output_bidi_controls() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_discussion_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -108197,6 +108266,9 @@ fn default_knowledge_search_hit_glossary_name() -> String {
 }
 fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_search_hit_hidden_spans() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_synced_from_name() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -116416,6 +116488,15 @@ fn default_knowledge_source_sync_comments_cut() -> Integer {
 fn default_knowledge_source_sync_comments_unread() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_sync_secrets_masked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_secrets_held() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_documents_refused() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_sync_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -116450,7 +116531,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -116712,6 +116793,12 @@ fn default_knowledge_source_inspect_output_recording_links() -> bool {
 fn default_knowledge_source_inspect_output_optout_reaction() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_secret_policy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_secret_allow_pattern_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_participants() -> KnowledgeSourceInspectOutputParticipants
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -116825,7 +116912,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -116927,6 +117014,12 @@ fn default_knowledge_source_entry_recording_links() -> bool {
 }
 fn default_knowledge_source_entry_optout_reaction() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_secret_policy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_secret_allow_pattern_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_entry_participants() -> KnowledgeSourceEntryParticipants {
     serde_json::from_str("\"\"").expect("schema default")

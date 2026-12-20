@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -561,3 +563,82 @@ def test_the_analyst_leg_needs_a_saturating_load_and_no_serving_statement(
     assert row["analyst"]["failed"] == {"159": 2}
     assert {k: row[k] for k in verdict} == verdict
     assert ("not_built" in row) == ("not_built" in verdict)
+
+
+def _backfill(**kw: Any) -> tuple[list[dict[str, Any]], list[str], Any]:
+    """`backfill_writer` at 60 documents a second for 0.25 s in batches of 3 (five calls),
+    on a fake server that refuses the batch from `doc3` with a 429 and drops the one
+    from `doc6`: the bodies it was sent, the outcomes `answered` got, and the loop."""
+    sent: list[dict[str, Any]] = []
+    outcomes: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert request.headers["authorization"] == "Bearer sync"
+        sent.append(body)
+        first = body["entries"][0]["source_uri"]
+        if first == f"{ds.LARGEST}doc3":
+            return httpx.Response(429, json={"detail": {"code": "RATE_LIMITED", "tier": "org"}})
+        if first == f"{ds.LARGEST}doc6":
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json={})
+
+    async def go() -> Any:
+        async with httpx.AsyncClient(
+            base_url="http://bench",
+            headers={"Authorization": "Bearer sync"},
+            transport=httpx.MockTransport(answer),
+        ) as http:
+            return await ds.backfill_writer(
+                http,
+                random.Random(0),
+                60.0,
+                0.25,
+                batch=3,
+                answered=lambda outcome, _ms: outcomes.append(outcome),
+                **kw,
+            )
+
+    return sent, outcomes, asyncio.run(go())
+
+
+def test_a_backfill_writes_its_batches_and_reports_each_outcome() -> None:
+    sent, outcomes, loop = _backfill()
+    assert (loop.scheduled, loop.started) == (5, 5)
+    assert {(b["org"], b["namespace"], b["replace"]) for b in sent} == {
+        (ds.ORG, ds.NS_BACKFILL, True)
+    }
+    assert {len(b["entries"]) for b in sent} == {3}
+    uris = sorted(e["source_uri"] for b in sent for e in b["entries"])
+    assert uris == sorted(f"{ds.LARGEST}doc{n}" for n in range(15))  # every call new ones
+    assert sorted(outcomes) == ["429:org", "ConnectError", "ok", "ok", "ok"]
+
+
+def test_a_wrapped_backfill_replaces_its_addresses_and_a_stopped_one_sends_nothing() -> None:
+    sent, _outcomes, _loop = _backfill(addresses=4)
+    uris = [e["source_uri"] for b in sent for e in b["entries"]]
+    assert len(uris) == 15 and set(uris) == {f"{ds.LARGEST}doc{n}" for n in range(4)}
+    stop = asyncio.Event()
+    stop.set()
+    sent, outcomes, loop = _backfill(stop=stop)
+    assert (sent, outcomes) == ([], [])
+    assert (loop.started, loop.skipped) == (0, 5)
+
+
+def test_a_backfill_body_follows_from_the_generator_whatever_order_it_is_drawn_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def by_call(sent: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {b["entries"][0]["source_uri"]: b for b in sent}
+
+    first, _outcomes, _loop = _backfill()
+    drawn = ds.backfill_batch
+
+    def late(rng: random.Random, i: int, *args: Any) -> dict[str, Any]:
+        if i == 0:
+            time.sleep(0.12)  # the first call draws after the two due 0.05 s and 0.1 s in
+        return drawn(rng, i, *args)
+
+    monkeypatch.setattr(ds, "backfill_batch", late)
+    again, _outcomes, _loop = _backfill()
+    assert by_call(again) == by_call(first)

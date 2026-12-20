@@ -74,8 +74,10 @@ INLINE_AUTO_OFF = re.compile(r"^[ \t]{0,3}<!--[ \t]*loom:auto-anchors[ \t]+off[ 
 _TOKEN = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 _REPO_TAG = re.compile(r"repo:[0-9a-f]{10}")
 # A repository reference as `--repo` takes it: an id, a remote URL, host/owner/name,
-# owner/name or a code namespace. Anything else is no reference at all.
-_REPO_REF = re.compile(r"[\w.@:/+~-]{1,256}")
+# owner/name or a code namespace. Anything else is no reference at all. A `%` is a
+# character of one: a reference whose part holds a percent-encoded `@`, `?` or `#`
+# names no id by itself and is resolved by name, as one with an `@` in a part is.
+_REPO_REF = re.compile(r"[\w.@:/+~%-]{1,256}")
 _QUOTES = ('"', "'", "`")
 # A setup block's first line: the start marker, alone or with a note after a space.
 _SETUP_START_LINE = re.compile(rf"{re.escape(SETUP_START)}(?:[ \t][^\n]*)?-->")

@@ -48,7 +48,8 @@ Reads take no lease: they read `FINAL`.
   address under `repo-doc:<id>:`, live or deleted, whatever its tags. It goes by the
   address alone: a source's document that links the repository carries its `repo:<id>`
   tag too, and no repository target holds it. A target names the repository by its
-  `repo:<id>` tag, its 10-hex id or its git remote, and is stored as the id;
+  `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
+  and a name, and is stored as the id;
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
 
@@ -334,7 +335,7 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 ## A restore
 
 Under the Postgres authority every hold write also records its row in Postgres
-`loom.legal_holds` (`134_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
+`loom.legal_holds` (`135_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
 row per `(org, namespace, hold_no)` with the columns of the hold's newest ClickHouse row.
 A place, an update, a release, the erasure's mark and the erasure's scrub each insert the
 ClickHouse row and then upsert the record, which keeps the row with the higher version,

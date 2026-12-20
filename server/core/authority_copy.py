@@ -121,6 +121,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "records": "empty by design",
     "record_fields": "empty by design",
     "knowledge_reports": "empty by design",
+    "corrections": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

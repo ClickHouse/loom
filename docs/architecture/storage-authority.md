@@ -2603,7 +2603,7 @@ ClickHouse (bits: 1 the `loom.documents` row, 2 the retirement of the source's o
 chunk versions), its own copy of the row, a lease and its token
 (`schemas/pg_migrations/002_knowledge_documents.sql`, `004_knowledge_chunk_heads.sql`).
 A head also keeps the time of its first commit, `first_committed_at`
-(`135_knowledge_head_first_commit.sql`): the column's default sets it when the head is
+(`136_knowledge_head_first_commit.sql`): the column's default sets it when the head is
 inserted, by a write or by `loom authority migrate`'s copy, and no commit writes it, so
 it is no earlier than the address's first head in its namespace: a head stored before
 the column reads the time the column was added, and a head `loom authority migrate`

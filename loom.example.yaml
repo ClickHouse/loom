@@ -3738,6 +3738,11 @@ settings:
   # skew. [restart]
   # knowledge_orphan_chunk_min_age_seconds: 3600
 
+  # What a document write does with a credential-shaped value in its text when its
+  # source sets no secret policy: redact masks it, hold seals it apart and leaves a
+  # placeholder that agent reads never serve, refuse stores no such document. [live]
+  # knowledge_secret_policy_default: "redact"
+
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 
   # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused

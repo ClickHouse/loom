@@ -155,6 +155,7 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
         "request_purge_within",
         "DELETE FROM loom.document_parses",
         "DELETE FROM loom.discussion_turns",
+        "DELETE FROM loom.knowledge_held_items",
         "DELETE FROM loom.document_anchors",
         "DELETE FROM loom.dataset_rows",
         "DELETE FROM loom.datasets",

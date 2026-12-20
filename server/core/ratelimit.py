@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.core.errors import error_kind
 from server.settings import settings
@@ -480,6 +480,22 @@ class TokenBucket:
         return (cost - self.tokens) / max(self.rate, 1e-9)
 
 
+# The bucket that refused a call, as a 429 names it in `detail.tier`: a namespace's, a
+# slot's (a draw that names no namespace), the org's, an actor's within a namespace, a
+# credential's subject or an agent's trust domain's share of the org's.
+RateTier = Literal["namespace", "slot", "org", "actor", "subject", "trust_domain"]
+# A shared-table key's first component (`_shared_key`), and the tier each names.
+_KeyPrefix = Literal["ns", "slot", "org", "actor", "subject", "group"]
+_KEY_TIERS: dict[_KeyPrefix, RateTier] = {
+    "ns": "namespace",
+    "slot": "slot",
+    "org": "org",
+    "actor": "actor",
+    "subject": "subject",
+    "group": "trust_domain",
+}
+
+
 @dataclass(frozen=True)
 class CheckResult:
     """Outcome of a rate-limit check, rich enough to populate X-RateLimit-* headers."""
@@ -489,6 +505,7 @@ class CheckResult:
     limit: float  # bucket capacity
     remaining: float  # tokens left after acquire (or before refusal)
     reset_s: float  # seconds until bucket is full again
+    tier: RateTier | None = None  # the bucket that refused; None when allowed
 
 
 def replica_count() -> int:
@@ -527,10 +544,10 @@ def _resize(buckets: dict[tuple[str, ...], TokenBucket]) -> None:
             b.tokens = min(b.tokens, b.capacity)
 
 
-def _shared_key(tier: str, *parts: str, cls: str) -> str:
-    """A bucket's key in the host-shared table: the tier, its parts, then the carved-out
-    traffic class when there is one."""
-    return "\0".join((tier, *parts, cls) if cls else (tier, *parts))
+def _shared_key(prefix: _KeyPrefix, *parts: str, cls: str) -> str:
+    """A bucket's key in the host-shared table: its tier's prefix, its parts, then the
+    carved-out traffic class when there is one."""
+    return "\0".join((prefix, *parts, cls) if cls else (prefix, *parts))
 
 
 def _wants_table(mode: str, workers: int) -> bool:
@@ -960,18 +977,19 @@ class Limiter:
                 group=group if share_of else "",
             )
         self._follow_divisor()
+        buckets: list[tuple[RateTier, TokenBucket]]
         if isinstance(namespace, Slot):
-            buckets = [self._slot_bucket(org or "", namespace, op_class, cls)]
+            buckets = [("slot", self._slot_bucket(org or "", namespace, op_class, cls))]
         else:
-            buckets = [self._ns_bucket(org or "", namespace, op_class, cls)]
+            buckets = [("namespace", self._ns_bucket(org or "", namespace, op_class, cls))]
         if org and org_tier:
-            buckets.append(self._org_bucket(org, op_class, cls))
+            buckets.append(("org", self._org_bucket(org, op_class, cls)))
         if actor and not isinstance(namespace, Slot):
             ab = self._actor_bucket(org or "", namespace, actor, op_class, cls)
             if ab is not None:
-                buckets.append(ab)
+                buckets.append(("actor", ab))
         if share_of:
-            buckets.append(self._group_bucket(share_of, group, op_class, cls))
+            buckets.append(("trust_domain", self._group_bucket(share_of, group, op_class, cls)))
         return self._acquire(buckets)
 
     def check_caller(
@@ -1009,13 +1027,13 @@ class Limiter:
             return self._acquire_shared(store, entries) if entries else None
         self._follow_divisor()
         self._follow_subject_fraction()
-        buckets: list[TokenBucket] = []
+        buckets: list[tuple[RateTier, TokenBucket]] = []
         if org:
-            buckets.append(self._org_bucket(org, op_class, cls))
+            buckets.append(("org", self._org_bucket(org, op_class, cls)))
         if credential:
-            buckets.append(self._subject_bucket(org or "*", credential, op_class, cls))
+            buckets.append(("subject", self._subject_bucket(org or "*", credential, op_class, cls)))
         if share_of:
-            buckets.append(self._group_bucket(share_of, group, op_class, cls))
+            buckets.append(("trust_domain", self._group_bucket(share_of, group, op_class, cls)))
         return self._acquire(buckets) if buckets else None
 
     def refund(self, org: str, op_name: str, *, traffic_class: str = "", group: str = "") -> None:
@@ -1047,16 +1065,20 @@ class Limiter:
                 part.give_back()
 
     @staticmethod
-    def _acquire(buckets: list[TokenBucket]) -> CheckResult:
-        """One token from every bucket, or from none."""
+    def _acquire(tiers: list[tuple[RateTier, TokenBucket]]) -> CheckResult:
+        """One token from every bucket, or from none; a refusal names the tier of the
+        bucket that refused."""
+        buckets = [b for _tier, b in tiers]
 
-        def _result(b: TokenBucket, *, allowed: bool, wait: float) -> CheckResult:
+        def _result(i: int, *, allowed: bool, wait: float) -> CheckResult:
+            b = buckets[i]
             return CheckResult(
                 allowed=allowed,
                 retry_after_s=wait,
                 limit=b.capacity,
                 remaining=b.tokens,
                 reset_s=(b.capacity - b.tokens) / max(b.rate, 1e-9),
+                tier=None if allowed else tiers[i][0],
             )
 
         waits = [b.seconds_until_available() for b in buckets]
@@ -1064,14 +1086,14 @@ class Limiter:
             # The bottleneck is the longest wait; earlier tiers win ties so a
             # namespace-wide throttle reads as such in the headers.
             i = max(range(len(buckets)), key=lambda j: (waits[j], -j))
-            return _result(buckets[i], allowed=False, wait=waits[i])
+            return _result(i, allowed=False, wait=waits[i])
         for b in buckets:
             b.try_acquire()
         i = min(
             range(len(buckets)),
             key=lambda j: (buckets[j].tokens / max(buckets[j].capacity, 1), j),
         )
-        return _result(buckets[i], allowed=True, wait=0.0)
+        return _result(i, allowed=True, wait=0.0)
 
     def _follow_divisor(self) -> None:
         """Resize the live per-process buckets when the replica count moved
@@ -1150,7 +1172,7 @@ class Limiter:
     @staticmethod
     def _acquire_shared(store: SharedBucketStore, entries: list[tuple[str, Limit]]) -> CheckResult:
         res = store.check([(k, lim.capacity, lim.rate) for k, lim in entries])
-        lim = entries[res.binding][1]
+        key, lim = entries[res.binding]
         remaining = res.remaining[res.binding]
         return CheckResult(
             allowed=res.allowed,
@@ -1158,6 +1180,7 @@ class Limiter:
             limit=lim.capacity,
             remaining=remaining,
             reset_s=(lim.capacity - remaining) / max(lim.rate, 1e-9),
+            tier=None if res.allowed else _KEY_TIERS[cast(_KeyPrefix, key.split("\0", 1)[0])],
         )
 
     def set_namespace_limit(self, namespace: str, op_class: str, limit: Limit) -> None:
@@ -1300,7 +1323,7 @@ def admit_route(
         return
     if not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
-        raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait)
+        raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait, tier=rl.tier)
 
 
 def admit_route_org(
@@ -1322,7 +1345,7 @@ def admit_route_org(
         return
     if rl is not None and not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
-        raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait)
+        raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait, tier=rl.tier)
 
 
 @dataclass(slots=True)
@@ -1349,6 +1372,11 @@ class CallerCharge:
     @property
     def retry_after_s(self) -> int:
         return max(1, int(self.result.retry_after_s + 0.99)) if self.result is not None else 1
+
+    @property
+    def tier(self) -> RateTier | None:
+        """The bucket that refused the charge, or None."""
+        return self.result.tier if self.result is not None else None
 
     @property
     def drew_org(self) -> bool:
@@ -1438,6 +1466,8 @@ def charge_route(op_name: str, auth: Any, *, traffic_class: str = "") -> CallerC
     )
     if charge.refused:
         raise RateLimitedError(
-            "rate limit exceeded; retry later", retry_after_s=charge.retry_after_s
+            "rate limit exceeded; retry later",
+            retry_after_s=charge.retry_after_s,
+            tier=charge.tier,
         )
     return charge
