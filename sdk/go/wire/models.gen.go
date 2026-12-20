@@ -17415,9 +17415,11 @@ type OpsIncident struct {
 
 // OpsIncidentSources is a model used by Loom operations.
 type OpsIncidentSources struct {
-	Failing *int64              `json:"failing,omitempty"`
-	Sample  *[]OpsFailingSource `json:"sample,omitempty"`
-	Read    *string             `json:"read,omitempty"`
+	Failing             *int64              `json:"failing,omitempty"`
+	Sample              *[]OpsFailingSource `json:"sample,omitempty"`
+	NoticeWaiting       *int64              `json:"notice_waiting,omitempty"`
+	NoticeWaitingSample *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
+	Read                *string             `json:"read,omitempty"`
 }
 
 // OpsIncidentsInput is the request to ops.incidents.
@@ -17437,6 +17439,16 @@ type OpsIncidentsOutput struct {
 	Requests      string                   `json:"requests"`
 	Sources       *OpsIncidentSources      `json:"sources,omitempty"`
 	Objectives    Optional[[]OpsObjective] `json:"objectives,omitempty"`
+}
+
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting struct {
+	Namespace    string  `json:"namespace"`
+	Name         string  `json:"name"`
+	ChannelID    string  `json:"channel_id"`
+	ChannelName  string  `json:"channel_name"`
+	WaitingSince string  `json:"waiting_since"`
+	Status       *string `json:"status,omitempty"`
 }
 
 // OpsObjective is a model used by Loom operations.

@@ -863,7 +863,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                           |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                        |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
@@ -1054,7 +1054,10 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 ([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
 drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 `suite_draft` kind the regression suites whose draft cases wait for an admin
-([below](#suite-drafts-in-the-worklist)), the `question` kind the questions agents asked
+([below](#suite-drafts-in-the-worklist)), the `channel_pending_notice` kind the Slack
+channels a source follows by name that wait for an admin to post and confirm the
+source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
+`question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
@@ -1066,7 +1069,8 @@ every answer keeps it: conflicts, disputed definitions, memories contradicted by
 changed evidence, changed upstreams, stale document sections, reports, stale
 verifications, reviews, meeting and chat decisions,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
-document drafts, suite drafts, questions, then corrections, so
+document drafts, suite drafts, channels waiting for their notice, questions, then
+corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
@@ -1111,7 +1115,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `duplicate`, `curator_draft` and `suite_draft`, which are listed to an admin.
+`report`, `duplicate`, `curator_draft`, `suite_draft` and `channel_pending_notice`, which
+are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1613,6 +1618,40 @@ A suite leaves the kind when none of its drafts is pending: an admin publishes a
 under each draft's id (`settle_op: knowledge.suites.publish`, `settle_role: admin`) or
 dismisses it. The admin's next read no longer lists it.
 
+#### Channels waiting for their notice in the worklist
+
+The `channel_pending_notice` kind lists the public Slack channels that a Slack source of
+the namespace [follows by name](../guides/slack-channels.md#follow-channels-by-name) and
+that wait for their notice: the source's app is in the channel and its follow item
+matches the channel's name, and nothing of the channel is read until an admin posts the
+source's notice in it and confirms that. The kind is listed to an admin of the namespace
+(`listing_role: admin`), the role that confirms a notice. A writer or a viewer gets the
+kind in `not_listed` with `cause: role`, and learns neither a channel's name nor a count.
+
+Each channel is one entry: `target_kind` is `channel`, `target_key` the Slack source's
+name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_notice`.
+`label` is the channel's name after `#` (its id when the name is not known), and
+`waiting_since` is when the channel began to wait for its notice. That time starts again
+when the channel waits again: at the first sync after a confirmation given for a notice
+that has since changed, or on its return from private or shared. An entry carries no
+message and no member. The entries are ordered by `waiting_since`, oldest first, then by
+source and channel id. `total` counts the channels, not their sources, and is exact: the
+read has no scan cap, so `capped` is never set. The count the curator's scheduled pass
+[stores each day](#stored-findings) is that number of channels, and
+`namespace.findings_history` shows it to an admin only.
+
+A channel leaves the kind when an admin confirms it: `knowledge.source.update` with its
+id in `confirm_channels` and `members_notified: true` (`settle_op:
+knowledge.source.update`, `settle_role: admin`), from the source's details on the
+dashboard or with `loom knowledge source update --namespace <ns> --name <source>
+--confirm-channel <id>`, which prints the notice to post and the command that confirms
+it, pinned to that notice. A confirmation leaves the list at once, before the next sync
+reads the channel. One given for a notice that has changed since does not: the channel
+stays listed, as the source's details show it, until the notice as it now reads is
+confirmed. A channel not to be read leaves it with nothing read: after two syncs once the
+app is removed from the channel, or at once when an exclude pattern of the follow item
+matches its name.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -1709,6 +1748,7 @@ loom worklist --namespace <ns> --kind stale_section        # the document sectio
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
+loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer

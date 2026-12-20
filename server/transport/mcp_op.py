@@ -539,10 +539,17 @@ _READ_ONLY_CONNECTION = (
 
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "confirm_channels": (
+        "A person confirms a channel's notice: in the dashboard (Document sources → the "
+        "source → Channels waiting for their notice) or with `loom knowledge source update "
+        "--namespace <ns> --name <source> --confirm-channel <id>`, which prints the notice to "
+        f"post and the command that confirms it, pinned to that notice. {_NO_WORKAROUND}"
+    ),
     "members_notified": (
-        "A person confirms that channel members were told, in the dashboard or with "
-        "`loom knowledge source update --members-notified`. Show the person the notice the "
-        f"same update answers without members_notified and ask them. {_NO_WORKAROUND}"
+        "A person confirms that channel members were told, in the dashboard or by running "
+        "`loom knowledge source add` (or `update`) `--namespace <ns> --name <source>` with "
+        "the change's flags and `--members-notified`. Show the person the notice the same "
+        f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
@@ -560,10 +567,10 @@ _PERSON_FIELD_INSTEAD = {
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
-        'its documents for good", or with `loom knowledge source remove --name <source> '
-        "--confirm <source> --delete-documents --reason privacy` (the server CLI). The same "
-        "call without delete_documents is served: it retires the source and keeps a "
-        f"namespace source's documents. {_NO_WORKAROUND}"
+        'its documents for good", or with `loom knowledge source remove --namespace <ns> '
+        "--name <source> --confirm <source> --delete-documents --reason privacy` (the server "
+        "CLI). The same call without delete_documents is served: it retires the source and "
+        f"keeps a namespace source's documents. {_NO_WORKAROUND}"
     ),
 }
 

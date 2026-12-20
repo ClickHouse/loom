@@ -294,6 +294,14 @@ def notice_sha256(notice: str) -> str:
     return sha256_text(notice) if notice else ""
 
 
+async def follow_notice_sha256(src: KnowledgeSource, detail: dict[str, Any]) -> str:
+    """The SHA-256 of the notice a confirmation of `src`'s followed channels names now, as
+    `confirm_channels` hashes it, `detail` being its sync state's (`config_of` reads the
+    window there); '' when the notice was not built."""
+    backfill: int = config_of(src, detail)["backfill_days"]
+    return notice_sha256(await follow_notice(src, await _controls(src), backfill))
+
+
 async def _attested_title(org: str, namespace: str, attested: bool) -> str | None:
     """The namespace title a notice names. A write the caller attests is refused, before
     it writes, when the title was not read: its audit row records which notice the
@@ -1257,6 +1265,7 @@ __all__ = [
     "config_of",
     "follow_answer",
     "follow_notice",
+    "follow_notice_sha256",
     "initial_state",
     "listed",
     "notice_for",

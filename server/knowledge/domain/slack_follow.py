@@ -173,6 +173,43 @@ def pending_summary(
     return len(waiting), {"id": cid, "name": name, "since": since}
 
 
+def confirmed_waiting(detail: Mapping[str, Any]) -> bool:
+    """Whether a channel of a sync state's `detail` that waits for its notice was confirmed
+    since it began to wait: only then does the current notice decide what `waiting`
+    answers, so a reader builds the notice only then."""
+    stored = detail.get("slack_channels")
+    entries = stored if isinstance(stored, dict) else {}
+    return any(
+        isinstance(entry := entries.get(cid), dict)
+        and entry.get("follow") == "pending_notice"
+        and _settled(entry, confirmation)
+        for cid, confirmation in confirmations(detail.get("follow_confirmed")).items()
+    )
+
+
+def waiting(
+    detail: Mapping[str, Any], follow: FollowItem, notice_sha256: str
+) -> list[tuple[str, str, str]]:
+    """The followed channels of a sync state's `detail` waiting for their notice that no
+    confirmation of the current notice (`notice_sha256`, '' when it was not built) started,
+    each (since, id, name), in no order: the lister orders them. One confirmed for a notice
+    that changed since still waits, as `pending_summary` counts it, and the next resolution
+    sets it waiting from then. A named channel the source's `follow` patterns no longer
+    match is left out at once, as the next resolution drops it."""
+    stored = detail.get("slack_channels")
+    confirmed = confirmations(detail.get("follow_confirmed"))
+    found = []
+    for cid, raw in (stored if isinstance(stored, dict) else {}).items():
+        if not isinstance(raw, dict) or raw.get("follow") != "pending_notice":
+            continue
+        entry = channel_entry(raw)
+        if entry["name"] and not matches(entry["name"], follow):
+            continue
+        if starting(entry, confirmed.get(cid), notice_sha256) is None:
+            found.append((entry["pending_since"], cid, entry["name"]))
+    return found
+
+
 def resolve(
     candidates: Sequence[Candidate] | None,
     entries: Mapping[str, Mapping[str, str]],
@@ -474,10 +511,12 @@ __all__ = [
     "FollowItem",
     "Resolution",
     "confirmations",
+    "confirmed_waiting",
     "holds_copies",
     "matches",
     "pending_summary",
     "resolve",
     "starting",
     "still_read",
+    "waiting",
 ]

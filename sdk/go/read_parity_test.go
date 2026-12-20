@@ -109,6 +109,9 @@ var parityCalls = map[string]parityCall{
 	"ops.capabilities": typedCall(func(ctx context.Context, c *Client, in OpsCapabilitiesInput) (*OpsCapabilitiesOutput, error) {
 		return c.Ops.Capabilities(ctx, WithInput(in))
 	}),
+	"ops.incidents": typedCall(func(ctx context.Context, c *Client, in OpsIncidentsInput) (*OpsIncidentsOutput, error) {
+		return c.Ops.Incidents(ctx, WithInput(in))
+	}),
 	"search.query": typedCall(func(ctx context.Context, c *Client, in SearchQueryInput) (*SearchQueryOutput, error) {
 		return c.LoomSearch.Query(ctx, in.Query, WithInput(in))
 	}),
