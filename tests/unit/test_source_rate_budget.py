@@ -105,6 +105,16 @@ def test_the_row_holds_the_key_only_when_set() -> None:
     assert store._source(unread).rate_budget == {}
 
 
+def test_an_unread_budget_warns_once_per_source_while_cached(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bad = {"rate_budget": {"declared_rps": -1}}
+    for source_id in ("a", "a", "b"):
+        assert store._rate_budget({"source_id": source_id}, bad) == {}
+    assert caplog.text.count("its stored rate_budget does not read") == 2
+    assert store._rate_budget({"source_id": "a"}, {"rate_budget": TWO}) == TWO
+
+
 def test_beside_another_change_it_is_refused(fake: _Store) -> None:
     _added(fake)
     e = _refused(app.handle_knowledge_source_update(_update(rate_budget=TWO, include=["pdf"])))
