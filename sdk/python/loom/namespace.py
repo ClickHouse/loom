@@ -71,10 +71,12 @@ class NamespaceClient:
         `agent.call("namespace.register", owner_email=...,
         conflict_threshold=None)`. The settings this
         method does not take (consolidation_enabled, daily_cost_cap_usd,
-        requires_approval, join_policy, conversation logging, and the
-        attribution opt-out change with its `dry_run` preview and
-        `preview_sha256` confirmation) go through
-        `agent.call("namespace.register", ...)` the same way.
+        requires_approval, join_policy, conversation logging) go through
+        `agent.call("namespace.register", ...)` the same way. So does the
+        attribution opt-out list: `attribution_opt_out_add` or
+        `attribution_opt_out_remove` sent without `preview_sha256` (or with
+        `dry_run=True`) writes nothing and answers `attribution_preview`,
+        and the same call with its `preview_sha256` writes the list.
 
         `retrieval_defaults` — what an unpinned memory.search on this
         namespace runs ({search_mode, top_k, auto_touch, include_tags,
