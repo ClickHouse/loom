@@ -558,9 +558,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 301 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 303 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `302_erasure_receipts.sql`
+holds erasures from the last time any build before migration `304_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -855,7 +855,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`302_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`304_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1114,6 +1114,28 @@ reaches, so the extra cancellation stays.
 6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user
 or namespaces, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
+
+#### A namespace longer than 128 characters
+
+No call can name a namespace whose name is longer than 128 characters in `namespace`,
+`from_namespace`, `to_namespace` or `target_namespace`
+([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`.
+The table says who each erasure call answers for such a namespace. The org-wide view is
+a platform admin's, or that of an org admin of the erasure's org
+([who may request an erasure](#erasure)).
+
+| Call                                                         | Who it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erasure.request`, scope `namespace` or `session`            | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace. One it hides from that admin (a restricted namespace it holds no grant and claim for, a repository its reach does not cover) answers 404. An admin of that namespace alone is refused.                                                                                                                                                             |
+| `erasure.status` of a `namespace` or `session` erasure       | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace.                                                                                                                                                                                                                                                                                                                                                    |
+| `erasure.status` of a `namespace_list` erasure that names it | As any list erasure ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)): any caller with auth off, and a token of the erasure's org or of every org that carries no per-namespace roles and holds the org-wide view or a `*` namespaces claim that is not delegated, where an org-wide read hides no namespace of the list from it. A token that reads a list by the gate admitting it to each name is admitted to no namespace of that length. |
+| `erasure.list`, a `namespace` erasure                        | Listed with its name to any caller with auth off, and to the org-wide view or a token with no per-namespace roles whose `*` namespaces claim is not delegated, where an org-wide read does not hide the namespace from that caller.                                                                                                                                                                                                                                                 |
+| `erasure.list`, a `session` erasure                          | As the `namespace` erasure above, except that outside the org-wide view a token with the `*` claim sees only the session erasures it requested.                                                                                                                                                                                                                                                                                                                                     |
+| `erasure.list`, a `namespace_list` erasure that names it     | Listed to any caller with auth off, and to the org-wide view from which an org-wide read hides no namespace of the list.                                                                                                                                                                                                                                                                                                                                                            |
+| `erasure.export` of the namespace                            | Served with auth off, and refused to every token.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `erasure.export` of a `namespace_list` that names it         | As any list export: served with auth off and to the org-wide view, without the namespaces an org-wide read hides from the caller.                                                                                                                                                                                                                                                                                                                                                   |
+
+`erasure.status` answers every other caller as for an unknown id.
 
 ### Example
 

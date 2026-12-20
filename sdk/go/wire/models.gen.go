@@ -871,6 +871,13 @@ type CalibrationGetOutput struct {
 	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
+// CardExample is a model used by Loom operations.
+type CardExample struct {
+	Query  string    `json:"query"`
+	Tags   *[]string `json:"tags,omitempty"`
+	Fields *[]string `json:"fields,omitempty"`
+}
+
 // CardLintFinding is a model used by Loom operations.
 type CardLintFinding struct {
 	Rule   string `json:"rule"`
@@ -917,6 +924,9 @@ type CatalogCard struct {
 	Items         *[]CatalogItem              `json:"items,omitempty"`
 	TagsPending   Optional[bool]              `json:"tags_pending,omitempty"`
 	CardLint      Optional[[]CardLintFinding] `json:"card_lint,omitempty"`
+	Examples      *[]CardExample              `json:"examples,omitempty"`
+	Probe         Optional[ProbeView]         `json:"probe,omitempty"`
+	MissingFields *[]string                   `json:"missing_fields,omitempty"`
 }
 
 // CatalogColumn is a model used by Loom operations.
@@ -3140,6 +3150,13 @@ type CodeRepoDocuments struct {
 	Paths             *[]string `json:"paths,omitempty"`
 	LinkTemplate      *string   `json:"link_template,omitempty"`
 	Namespace         *string   `json:"namespace,omitempty"`
+	Collection        *string   `json:"collection,omitempty"`
+	LinkStripPrefix   *string   `json:"link_strip_prefix,omitempty"`
+	LinkExtension     *string   `json:"link_extension,omitempty"`
+	LinkIndexNames    *[]string `json:"link_index_names,omitempty"`
+	PathTagSegments   *int64    `json:"path_tag_segments,omitempty"`
+	Unavailable       *string   `json:"unavailable,omitempty"`
+	Leaving           *bool     `json:"leaving,omitempty"`
 	Count             *int64    `json:"count,omitempty"`
 	Head              *string   `json:"head,omitempty"`
 	LeftOut           *int64    `json:"left_out,omitempty"`
@@ -3344,6 +3361,11 @@ type CodeRepoSetDocumentsInput struct {
 	Enabled           bool                        `json:"enabled"`
 	Paths             *[]string                   `json:"paths,omitempty"`
 	LinkTemplate      *string                     `json:"link_template,omitempty"`
+	Collection        Optional[string]            `json:"collection,omitempty"`
+	LinkStripPrefix   Optional[string]            `json:"link_strip_prefix,omitempty"`
+	LinkExtension     Optional[string]            `json:"link_extension,omitempty"`
+	LinkIndexNames    Optional[[]string]          `json:"link_index_names,omitempty"`
+	PathTagSegments   Optional[int64]             `json:"path_tag_segments,omitempty"`
 	AutoAnchors       Optional[bool]              `json:"auto_anchors,omitempty"`
 	AutoAnchorExclude Optional[[]string]          `json:"auto_anchor_exclude,omitempty"`
 	BodyMarks         Optional[string]            `json:"body_marks,omitempty"`
@@ -3372,6 +3394,16 @@ type CodeRepoSetDocumentsOutput struct {
 	PreviousAutoAnchorExclude *[]string                   `json:"previous_auto_anchor_exclude,omitempty"`
 	BodyMarks                 *string                     `json:"body_marks,omitempty"`
 	PreviousBodyMarks         *string                     `json:"previous_body_marks,omitempty"`
+	Collection                *string                     `json:"collection,omitempty"`
+	PreviousCollection        *string                     `json:"previous_collection,omitempty"`
+	LinkStripPrefix           *string                     `json:"link_strip_prefix,omitempty"`
+	PreviousLinkStripPrefix   *string                     `json:"previous_link_strip_prefix,omitempty"`
+	LinkExtension             *string                     `json:"link_extension,omitempty"`
+	PreviousLinkExtension     *string                     `json:"previous_link_extension,omitempty"`
+	LinkIndexNames            *[]string                   `json:"link_index_names,omitempty"`
+	PreviousLinkIndexNames    *[]string                   `json:"previous_link_index_names,omitempty"`
+	PathTagSegments           *int64                      `json:"path_tag_segments,omitempty"`
+	PreviousPathTagSegments   *int64                      `json:"previous_path_tag_segments,omitempty"`
 	Card                      Optional[SourceCardSummary] `json:"card,omitempty"`
 }
 
@@ -7395,6 +7427,13 @@ type EvidenceEdge struct {
 	CreatedAt   *string  `json:"created_at,omitempty"`
 }
 
+// ExampleResult is a model used by Loom operations.
+type ExampleResult struct {
+	Example int64   `json:"example"`
+	Outcome string  `json:"outcome"`
+	Reason  *string `json:"reason,omitempty"`
+}
+
 // ExperimentRecordInput is the request to experiment.record.
 type ExperimentRecordInput struct {
 	Org          string              `json:"org"`
@@ -11184,6 +11223,7 @@ type KnowledgeSourceUpdateInput struct {
 	ItemDescriptions     Optional[map[string]string]           `json:"item_descriptions,omitempty"`
 	ItemTags             Optional[map[string][]string]         `json:"item_tags,omitempty"`
 	Authority            Optional[string]                      `json:"authority,omitempty"`
+	Examples             Optional[[]CardExample]               `json:"examples,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -12058,6 +12098,19 @@ type LiveCheckItem struct {
 	Subject   *string `json:"subject,omitempty"`
 }
 
+// LiveColumnIn is a model used by Loom operations.
+type LiveColumnIn struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// LiveHeaderChange is a model used by Loom operations.
+type LiveHeaderChange struct {
+	Fields *[]string                   `json:"fields,omitempty"`
+	Before *map[string]json.RawMessage `json:"before,omitempty"`
+	After  *map[string]json.RawMessage `json:"after,omitempty"`
+}
+
 // LiveLimits is a model used by Loom operations.
 type LiveLimits struct {
 	EstimateMaxRows    *int64   `json:"estimate_max_rows,omitempty"`
@@ -12068,6 +12121,45 @@ type LiveLimits struct {
 	MaxSeries          *int64   `json:"max_series,omitempty"`
 	MaxInFlight        *int64   `json:"max_in_flight,omitempty"`
 	PermissionLagS     *float64 `json:"permission_lag_s,omitempty"`
+}
+
+// LiveOpChange is a model used by Loom operations.
+type LiveOpChange struct {
+	ID             string                               `json:"id"`
+	Change         string                               `json:"change"`
+	Fields         *[]string                            `json:"fields,omitempty"`
+	Before         Optional[map[string]json.RawMessage] `json:"before,omitempty"`
+	After          Optional[map[string]json.RawMessage] `json:"after,omitempty"`
+	WidensAudience *bool                                `json:"widens_audience,omitempty"`
+}
+
+// LiveOperationCard is a model used by Loom operations.
+type LiveOperationCard struct {
+	ID          string          `json:"id"`
+	Address     string          `json:"address"`
+	Kind        string          `json:"kind"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
+	Tags        *[]string       `json:"tags,omitempty"`
+	Params      *[]LiveParamIn  `json:"params,omitempty"`
+	Columns     *[]LiveColumnIn `json:"columns,omitempty"`
+	ProbeState  *string         `json:"probe_state,omitempty"`
+}
+
+// LiveParamIn is a model used by Loom operations.
+type LiveParamIn struct {
+	Name        string            `json:"name"`
+	Type        string            `json:"type"`
+	Required    *bool             `json:"required,omitempty"`
+	Min         Optional[float64] `json:"min,omitempty"`
+	Max         Optional[float64] `json:"max,omitempty"`
+	MaxLength   Optional[int64]   `json:"max_length,omitempty"`
+	Pattern     Optional[string]  `json:"pattern,omitempty"`
+	Values      *[]string         `json:"values,omitempty"`
+	MaxRangeS   Optional[float64] `json:"max_range_s,omitempty"`
+	Pair        Optional[string]  `json:"pair,omitempty"`
+	Narrows     *bool             `json:"narrows,omitempty"`
+	Description *string           `json:"description,omitempty"`
 }
 
 // LiveSearchHit is a model used by Loom operations.
@@ -12110,6 +12202,17 @@ type LiveSourceAddInput struct {
 
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = LiveSourceRowHTTPResponse
+
+// LiveSourceApproveInput is the request to live.source.approve.
+type LiveSourceApproveInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Digest    string `json:"digest"`
+}
+
+// LiveSourceApproveOutput is the response from live.source.approve.
+type LiveSourceApproveOutput = LiveSourceRowHTTPResponse
 
 // LiveSourceCheckInput is the request to live.source.check.
 type LiveSourceCheckInput struct {
@@ -12202,6 +12305,7 @@ type LiveSourceRow struct {
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
 	PendingSpec     *string                     `json:"pending_spec,omitempty"`
+	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
 	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
 	Host            Optional[string]            `json:"host,omitempty"`
 	Login           Optional[string]            `json:"login,omitempty"`
@@ -12235,6 +12339,7 @@ type LiveSourceRowHTTPResponse struct {
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
 	PendingSpec     *string                     `json:"pending_spec,omitempty"`
+	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
 	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
 	Host            Optional[string]            `json:"host,omitempty"`
 	Login           Optional[string]            `json:"login,omitempty"`
@@ -12246,6 +12351,31 @@ type LiveSourceRowHTTPResponse struct {
 	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
 	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
 	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+}
+
+// LiveSourceSetSpecInput is the request to live.source.set_spec.
+type LiveSourceSetSpecInput struct {
+	Org       string                     `json:"org"`
+	Namespace string                     `json:"namespace"`
+	Name      string                     `json:"name"`
+	Spec      map[string]json.RawMessage `json:"spec"`
+}
+
+// LiveSourceSetSpecOutput is the response from live.source.set_spec.
+type LiveSourceSetSpecOutput struct {
+	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                      `json:"mirrored,omitempty"`
+	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Name        string                     `json:"name"`
+	Digest      string                     `json:"digest"`
+	State       string                     `json:"state"`
+	Added       *[]string                  `json:"added,omitempty"`
+	Changed     *[]string                  `json:"changed,omitempty"`
+	Removed     *[]string                  `json:"removed,omitempty"`
+	Changes     *[]LiveOpChange            `json:"changes,omitempty"`
+	Header      Optional[LiveHeaderChange] `json:"header,omitempty"`
+	HostsAdded  *[]string                  `json:"hosts_added,omitempty"`
 }
 
 // LostName is a model used by Loom operations.
@@ -17328,9 +17458,11 @@ type OpsIncident struct {
 
 // OpsIncidentSources is a model used by Loom operations.
 type OpsIncidentSources struct {
-	Failing *int64              `json:"failing,omitempty"`
-	Sample  *[]OpsFailingSource `json:"sample,omitempty"`
-	Read    *string             `json:"read,omitempty"`
+	Failing             *int64              `json:"failing,omitempty"`
+	Sample              *[]OpsFailingSource `json:"sample,omitempty"`
+	NoticeWaiting       *int64              `json:"notice_waiting,omitempty"`
+	NoticeWaitingSample *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
+	Read                *string             `json:"read,omitempty"`
 }
 
 // OpsIncidentsInput is the request to ops.incidents.
@@ -17350,6 +17482,16 @@ type OpsIncidentsOutput struct {
 	Requests      string                   `json:"requests"`
 	Sources       *OpsIncidentSources      `json:"sources,omitempty"`
 	Objectives    Optional[[]OpsObjective] `json:"objectives,omitempty"`
+}
+
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting struct {
+	Namespace    string  `json:"namespace"`
+	Name         string  `json:"name"`
+	ChannelID    string  `json:"channel_id"`
+	ChannelName  string  `json:"channel_name"`
+	WaitingSince string  `json:"waiting_since"`
+	Status       *string `json:"status,omitempty"`
 }
 
 // OpsObjective is a model used by Loom operations.
@@ -18271,6 +18413,13 @@ type Principal struct {
 	LastSeen       Optional[string] `json:"last_seen,omitempty"`
 	CanAlreadyPost *bool            `json:"can_already_post,omitempty"`
 	Listed         *bool            `json:"listed,omitempty"`
+}
+
+// ProbeView is a model used by Loom operations.
+type ProbeView struct {
+	RanAt    string           `json:"ran_at"`
+	Failing  bool             `json:"failing"`
+	Examples *[]ExampleResult `json:"examples,omitempty"`
 }
 
 // ProcedureAddInput is the request to procedure.add.
@@ -21608,6 +21757,7 @@ type SourceCardSummary struct {
 	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
 	Authority        *string                       `json:"authority,omitempty"`
 	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
+	Examples         *[]CardExample                `json:"examples,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

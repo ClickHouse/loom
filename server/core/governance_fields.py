@@ -597,6 +597,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary(
         "loom.service_accounts", _BOOK, "created_by", "created_at", "revoked_by", "version"
     ),
+    **_ordinary("loom.service_accounts", _PG_LOOKUP, "created_by_folded"),
     **_ordinary("loom.sso_links", _KEY, "email", "org", "namespace"),
     **_ordinary(
         "loom.sso_links",

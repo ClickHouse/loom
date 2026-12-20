@@ -153,6 +153,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
     catalog_leg,
+    catalog_probe,
     catalog_tags,
     discussion_writes,
     document_removals,
@@ -1130,6 +1131,10 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
+    if turn.full and turn.complete and turn.status == "ok":
+        # Past the turn's lease, read beside the pass: the fields of the copies a whole
+        # listing left.
+        catalog_probe.record_fields(src, read=turn.documents_seen)
     _tally(src, turn, result)
     return turn
 

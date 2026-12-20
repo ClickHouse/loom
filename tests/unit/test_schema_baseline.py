@@ -362,7 +362,9 @@ def test_the_journal_files() -> None:
         "299_slack_follow_gate.sql",
         "300_sql_surface_sources.sql",
         "301_knowledge_source_stats.sql",
-        "302_erasure_receipts.sql",
+        "302_card_examples.sql",
+        "303_repo_documents_collection.sql",
+        "304_erasure_receipts.sql",
     ]
 
 

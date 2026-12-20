@@ -415,6 +415,8 @@ describe("changeLink and commitLine", () => {
     );
     expect(changeLink(mark(), () => "")).toBeNull();
     expect(changeLink(mark({ change_readable: false }), () => template)).toBeNull();
+    // A template that links the documentation site's page links no commit.
+    expect(changeLink(mark(), () => "https://docs.example.com/{doc_path}")).toBeNull();
   });
 
   it("names the commits the change spans only for a caller who reads it", () => {

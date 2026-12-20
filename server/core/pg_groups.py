@@ -107,6 +107,12 @@ def check_group(row: Mapping[str, Any]) -> None:
     group_values(row)
 
 
+def check_collection(row: Mapping[str, Any]) -> None:
+    """ValidationError for a tree row the head cannot store. A governed write's caller runs
+    it before `governed_write`."""
+    collection_values(row)
+
+
 def collection_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A tree row as `collections.collection_row` builds it for ClickHouse, as the head's
     values: every written column, a left-out one at its default."""

@@ -2553,6 +2553,11 @@ export interface CodeRepoSetDocumentsInput {
   enabled: boolean;
   paths?: string[];
   link_template?: string;
+  collection?: string | null;
+  link_strip_prefix?: string | null;
+  link_extension?: string | null;
+  link_index_names?: string[] | null;
+  path_tag_segments?: number | null;
   auto_anchors?: boolean | null;
   auto_anchor_exclude?: string[] | null;
   body_marks?: "demote" | "label" | null;
@@ -2569,6 +2574,7 @@ export interface SourceCardSummary {
   card_lint?: CardLintFinding[] | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   tags_pending?: boolean | null;
+  examples?: CardExample[];
 }
 
 export interface CardLintFinding {
@@ -2576,6 +2582,15 @@ export interface CardLintFinding {
   action: "refuse" | "advise";
   field: string;
   detail: string;
+}
+
+export interface CardExample {
+  /** A question the source answers, at most 200 characters. */
+  query: string;
+  /** Facet tags the question filters by, at most 4, each <prefix>:<value> such as label:bug. */
+  tags?: string[];
+  /** Fields the question relies on, at most 8, each a facet tag's prefix such as label or state. */
+  fields?: string[];
 }
 
 export interface CodeRepoSetDocumentsOutput {
@@ -2593,6 +2608,16 @@ export interface CodeRepoSetDocumentsOutput {
   previous_auto_anchor_exclude?: string[];
   body_marks?: "demote" | "label";
   previous_body_marks?: "demote" | "label";
+  collection?: string;
+  previous_collection?: string;
+  link_strip_prefix?: string;
+  previous_link_strip_prefix?: string;
+  link_extension?: string;
+  previous_link_extension?: string;
+  link_index_names?: string[];
+  previous_link_index_names?: string[];
+  path_tag_segments?: number;
+  previous_path_tag_segments?: number;
   card?: SourceCardSummary | null;
 }
 
@@ -2746,6 +2771,13 @@ export interface CodeRepoDocuments {
   paths?: string[];
   link_template?: string;
   namespace?: string;
+  collection?: string;
+  link_strip_prefix?: string;
+  link_extension?: string;
+  link_index_names?: string[];
+  path_tag_segments?: number;
+  unavailable?: string;
+  leaving?: boolean;
   count?: number;
   head?: string;
   left_out?: number;
@@ -6811,6 +6843,9 @@ export interface CatalogCard {
   items?: CatalogItem[];
   tags_pending?: boolean | null;
   card_lint?: CardLintFinding[] | null;
+  examples?: CardExample[];
+  probe?: ProbeView | null;
+  missing_fields?: string[];
 }
 
 export interface ModeView {
@@ -6865,6 +6900,18 @@ export interface CatalogItem {
   oldest_at?: string | null;
   newest_at?: string | null;
   content_state?: string | null;
+}
+
+export interface ProbeView {
+  ran_at: string; // date-time
+  failing: boolean;
+  examples?: ExampleResult[];
+}
+
+export interface ExampleResult {
+  example: number;
+  outcome: "ok" | "no_hit" | "unknown";
+  reason?: string;
 }
 
 export interface KnowledgeCatalogOutput {
@@ -8839,7 +8886,7 @@ export interface KnowledgeOutlineOutput {
   document_anchors?: AnchorOut[];
   document_marks?: MarkOut[];
   anchor_warnings?: AnchorWarningOut[];
-  scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default";
+  scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default" | "placed";
   repositories?: string[];
   anchors_current?: boolean;
   automatic?: AutomaticOut | null;
@@ -10781,6 +10828,8 @@ export interface KnowledgeSourceUpdateInput {
   item_tags?: Record<string, string[]> | null;
   /** How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. */
   authority?: "primary" | "authoritative" | "corroborating" | "unrated" | null;
+  /** Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. */
+  examples?: CardExample[] | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -12025,6 +12074,38 @@ export interface LiveSourceAddInput {
   required_filters?: Record<string, string> | null;
 }
 
+export interface LiveOperationCard {
+  id: string;
+  address: string;
+  kind: "query" | "get" | "status" | "search";
+  title: string;
+  description: string;
+  tags?: string[];
+  params?: LiveParamIn[];
+  columns?: LiveColumnIn[];
+  probe_state?: "ok" | "failing" | "unknown";
+}
+
+export interface LiveParamIn {
+  name: string;
+  type: "string" | "int" | "float" | "bool" | "datetime" | "duration" | "enum" | "array_string" | "array_int";
+  required?: boolean;
+  min?: number | null;
+  max?: number | null;
+  max_length?: number | null;
+  pattern?: string | null;
+  values?: string[];
+  max_range_s?: number | null;
+  pair?: string | null;
+  narrows?: boolean;
+  description?: string;
+}
+
+export interface LiveColumnIn {
+  name: string;
+  type: string;
+}
+
 export interface LiveCheckItem {
   item: number;
   code: string;
@@ -12050,6 +12131,7 @@ export interface LiveSourceRow {
   cluster_reads?: boolean;
   active_spec?: string;
   pending_spec?: string;
+  operations?: LiveOperationCard[];
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -12061,6 +12143,15 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+}
+
+export interface LiveSourceApproveInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  /** The pending spec's digest, as live.source.set_spec answered it. */
+  digest: string;
 }
 
 export interface LiveSourceCheckInput {
@@ -12107,6 +12198,42 @@ export interface LiveSourceRotateInput {
   credential: string;
   /** Another database user to log in as; default the stored one. */
   login?: string | null;
+}
+
+export interface LiveSourceSetSpecInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
+  spec: Record<string, unknown>;
+}
+
+export interface LiveOpChange {
+  id: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  widens_audience?: boolean;
+}
+
+export interface LiveHeaderChange {
+  fields?: string[];
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
+export interface LiveSourceSetSpecOutput {
+  name: string;
+  digest: string;
+  state: "pending" | "unchanged";
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  changes?: LiveOpChange[];
+  header?: LiveHeaderChange | null;
+  hosts_added?: string[];
 }
 
 export interface MemoryAgentsListInput {
@@ -17801,6 +17928,8 @@ export interface OpsIncident {
 export interface OpsIncidentSources {
   failing?: number;
   sample?: OpsFailingSource[];
+  notice_waiting?: number;
+  notice_waiting_sample?: OpsNoticeWaiting[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -17808,6 +17937,15 @@ export interface OpsFailingSource {
   namespace: string;
   name: string;
   status: string;
+}
+
+export interface OpsNoticeWaiting {
+  namespace: string;
+  name: string;
+  channel_id: string;
+  channel_name: string;
+  waiting_since: string;
+  status?: "source_notice_waiting";
 }
 
 export interface OpsObjective {
@@ -21789,10 +21927,12 @@ export type OpName =
   | "learnings.quality"
   | "learnings.review"
   | "live.source.add"
+  | "live.source.approve"
   | "live.source.check"
   | "live.source.list"
   | "live.source.remove"
   | "live.source.rotate"
+  | "live.source.set_spec"
   | "memory.agents_list"
   | "memory.aggregate"
   | "memory.amend"
@@ -22350,10 +22490,12 @@ export interface OpMap {
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
+  "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
   "live.source.check": { input: LiveSourceCheckInput; output: LiveSourceRow };
   "live.source.list": { input: LiveSourceListInput; output: LiveSourceListOutput };
   "live.source.remove": { input: LiveSourceRemoveInput; output: LiveSourceRemoveOutput };
   "live.source.rotate": { input: LiveSourceRotateInput; output: LiveSourceRow };
+  "live.source.set_spec": { input: LiveSourceSetSpecInput; output: LiveSourceSetSpecOutput };
   "memory.agents_list": { input: MemoryAgentsListInput; output: MemoryAgentsListOutput };
   "memory.aggregate": { input: MemoryAggregateInput; output: MemoryAggregateOutput };
   "memory.amend": { input: MemoryAmendInput; output: MemoryAmendOutput };
@@ -22877,7 +23019,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -22911,10 +23053,12 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000 },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.set_spec", group: "live", method: "sourceSetSpec", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "memory.agents_list", group: "memory", method: "agentsList", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.aggregate", group: "memory", method: "aggregate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "memory.amend", group: "memory", method: "amend", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 170, audit: true, readOnly: false },

@@ -47,6 +47,9 @@ _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadl
 # `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
 # long as the purge lag.
 _tags_pending: list[tuple[int, float]] = []
+# The active sources whose newest card probe flags their card, and when the catalogue
+# leg's pass counted them (Unix seconds), set and reported as the pending tags.
+_cards_probe_failing: list[tuple[int, float]] = []
 # (unit, orgs at or past the near share of a limit, when the pass counted them (Unix
 # seconds)), set by `org_usage_recount` (`server/identity/workers/org_usage_recount.py`) and
 # reported as long as the purge lag.
@@ -272,9 +275,11 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
         callbacks=[_cached_series(_TTLCache(300.0, probe), "slack_follow_lag_s")],
         description="Seconds since the oldest follow-the-store time of the active Slack "
         "sources, by check (walk: slack_changes_reflected_at; recent_replies: "
-        "slack_reply_edits_reflected_at); nothing while source sync is off, nor under the "
-        "Postgres authority outside the process that runs the source sync worker or "
-        "without its fresh reading",
+        "slack_reply_edits_reflected_at), and the seconds the longest waiting followed "
+        "channel has waited for its notice past knowledge_source_pending_notice_incident_days "
+        "(notice_overdue: 0 inside it, no point when none waits); nothing while source sync "
+        "is off, nor under the Postgres authority outside the process that runs the source "
+        "sync worker or without its fresh reading",
         unit="s",
     )
 
@@ -1167,6 +1172,15 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.catalog.cards_probe_failing",
+        callbacks=[_cards_probe_failing_sources],
+        description="Active sources whose card's examples last found nothing or rely on a "
+        "field their last complete listing lacked, as the knowledge_source_governance pass "
+        "last counted them. Reported for an hour after that pass, by its process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
         name="loom.quota.orgs_near",
         callbacks=[_quota_near_orgs],
         description="Orgs holding 80% or more of their memories or documents limit under the "
@@ -1757,6 +1771,16 @@ def set_tags_pending(owners: int) -> None:
         pass
 
 
+def set_cards_probe_failing(sources: int) -> None:
+    """Publish how many active sources the catalogue leg counted with a failing card probe.
+    Never raises."""
+    try:
+        with _worker_failure_lock:
+            _cards_probe_failing[:] = [(int(sources), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_quota_near(counts: Mapping[str, int]) -> None:
     """Publish how many orgs are near a limit in each unit. Never raises."""
     try:
@@ -1798,6 +1822,15 @@ def _tags_pending_owners(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_tags_pending)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+
+
+def _cards_probe_failing_sources(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_cards_probe_failing)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 

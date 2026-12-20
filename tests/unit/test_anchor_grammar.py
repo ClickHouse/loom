@@ -41,6 +41,7 @@ def _parse(
     tags: tuple[str, ...] = (),
     trunk_repo: str = REPO_A,
     frontmatter_repo_id: str = "",
+    placed: bool = False,
 ) -> ParsedDocument:
     return parse_document(
         text=text,
@@ -53,6 +54,7 @@ def _parse(
         rules=AnchorRules(),
         document_flag_off=False,
         previous_sections=[],
+        placed=placed,
     )
 
 
@@ -314,6 +316,19 @@ def test_anchors_without_a_repository_scope_warn_once() -> None:
     assert len(parsed.explicit) == 2
     assert parsed.warnings == [AnchorWarning("no_repository_scope")]
     assert _parse("# T\n", trunk_repo="").warnings == []
+
+
+def test_a_repository_document_in_a_collection_scopes_nothing_and_warns_of_nothing() -> None:
+    """Fails when a repository's own document written into a collection takes its
+    repository from its `repo:` tag, or warns that its anchors have no scope: the
+    code-linked features stay with the repository's code namespace."""
+    text = "---\npaths: [src/a.py]\n---\n# T\n\nCall `charge` here.\n"
+    parsed = _parse(text, tags=(f"repo:{REPO_A}",), trunk_repo="", placed=True)
+    assert parsed.scope == RepoScope((), "placed")
+    assert parsed.warnings == [] and not parsed.auto.allowed and parsed.automatic == []
+    assert repository_scope(
+        trunk_repo=REPO_A, tags=[], frontmatter_repo="", frontmatter_repo_id="", placed=True
+    ) == RepoScope((), "placed")
 
 
 def test_a_loom_repo_value_that_names_nothing_draws_no_text_warning() -> None:

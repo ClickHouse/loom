@@ -38,9 +38,10 @@ def _db() -> str:
 
 
 async def read_surface(ch: Any) -> surface_pg.Surface:
-    """The source views' bodies and the tables' engines, in one catalog read."""
+    """The source views' bodies and the tables' engines and comments, in one catalog
+    read."""
     rows = await ch.query_all(
-        "SELECT name, engine_full, as_select FROM system.tables "
+        "SELECT name, engine_full, as_select, comment FROM system.tables "
         "WHERE database = {db:String} AND name IN {names:Array(String)}",
         params={
             "db": database(),
@@ -53,7 +54,8 @@ async def read_surface(ch: Any) -> surface_pg.Surface:
         return str(found[name]["as_select"]) if name in found else ""
 
     tables = {t: str(found[t]["engine_full"]) for t in surface_pg.TABLES if t in found}
-    return surface_pg.Surface(body(surface_pg.SCOPE), body(surface_pg.RESTRICTED), tables)
+    comments = {t: str(found[t]["comment"]) for t in surface_pg.TABLES if t in found}
+    return surface_pg.Surface(body(surface_pg.SCOPE), body(surface_pg.RESTRICTED), tables, comments)
 
 
 async def replicas(ch: Any) -> tuple[bool, dict[str, str]]:
@@ -81,9 +83,15 @@ async def run(ch: Any, statements: list[str]) -> None:
     await sql_access.run(statements, ch=ch)
 
 
-async def make_tables(ch: Any, name: str, *, replace: bool) -> None:
+async def make_tables(ch: Any, name: str, *, replace: bool, split: surface_pg.Split) -> None:
+    """The three tables, each recording the replica count and the limit its pool was split
+    for."""
     await run(
-        ch, [surface_pg.table_sql(_db(), t, name, replace=replace) for t in surface_pg.TABLES]
+        ch,
+        [
+            surface_pg.table_sql(_db(), t, name, replace=replace, split=split)
+            for t in surface_pg.TABLES
+        ],
     )
 
 

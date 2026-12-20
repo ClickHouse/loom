@@ -153,7 +153,8 @@ async def verify(
     if not entry.binds(item.source_uri):
         return _done(item, FreshUnavailable(reason="no_binding"))
     # Before the registry is read, so a namespace the caller may not read says nothing. A
-    # reach that cannot be read answers `unavailable` whatever its org, as a leg's does.
+    # reach that cannot be read answers `unavailable` whatever its org, as a leg's does:
+    # `LiveReach.admits` answers None for it.
     admitted = (
         await reach.admits(item.namespace) if reach.unreadable or reach.org == item.org else False
     )

@@ -414,12 +414,19 @@ and nothing else, each read is filtered on the caller's name, and its sessions a
 `statement_timeout` 30 s and `transaction_timeout` 60 s
 (`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
 connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
-budget](../operations/postgres.md#connection-budget) counts once for the cell. Each
-replica's pools get an equal share of it, so a burst waits in ClickHouse instead of being
-refused by Postgres. Where `LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas
-build pools of their own from the same tables: they share the limit, and every check below
-runs on them too. `loom migrate` makes the split from the replicas it counts: after setting
-`LOOM_CH_ANALYST_HOST` or changing either compute's number of replicas, run it again.
+budget](../operations/postgres.md#connection-budget) counts once for the cell. Each replica
+builds a pool for each of the three tables, and every pool gets an equal share of the limit,
+so a burst waits in ClickHouse instead of being refused by Postgres. Where
+`LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas build pools of their own
+from the same tables: they share the limit, and every check below runs on them too.
+`loom migrate` sets the role's limit, makes the split from the replicas it counts, and
+records that count and the limit in each table's comment. A limit under three connections
+per replica would leave a pool none, so the setup fails and names the limit to set. After
+setting `LOOM_CH_ANALYST_HOST`, changing the limit or adding replicas to either compute, run
+`loom migrate` again: until then the role and the pools keep the recorded split, and
+`loom doctor` fails when the limit set now differs from the recorded one, or the replicas it
+counts could open more sessions than that limit. When the limit set now is under three
+connections for each of those replicas, it names the limit to set, as the setup would.
 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
@@ -433,12 +440,20 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper
-  (`named_collections_storage.type`), so that every replica holds the same password.
+  (`named_collections_storage.type`), so that every replica holds the same password. A
+  replica logs in with the old password until the collection's change reaches it, so when a
+  replica fails to connect to Postgres, Loom makes the tables again and reads them again,
+  three reads at most, 5 s apart: a replica that cannot reach Postgres fails the setup on
+  the third read.
 - ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
   `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
   the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.
-  Each `loom migrate` writes all of it into the collection again, the DSN's database
-  included, so a Postgres restored under another database name is read from then on.
+  Each `loom migrate` writes every key it has a value for into the collection again, the
+  DSN's database included, so a Postgres restored under another database name is read from
+  then on. A key it no longer has a value for, an `sslmode` the DSN dropped or a CA neither
+  source names, stays in the collection until an admin deletes it, with
+  `ALTER NAMED COLLECTION <database>_sql_surface DELETE sslmode` (or `sslrootcert_pem`),
+  and runs `loom migrate` again, which makes the three tables again from the collection.
 - Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
   `loom sql-access` refuses), which holds the six views and no scope row, and reads each
   view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks

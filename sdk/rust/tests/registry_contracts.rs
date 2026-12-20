@@ -7664,6 +7664,62 @@ fn live_source_check() {
     assert!(encoded.is_object());
 }
 #[test]
+fn live_source_set_spec() {
+    let value: clickhouse_loom::LiveSourceSetSpecInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"spec\":{}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveSourceSetSpecOutput =
+        serde_json::from_str("{\"name\":\"sample\",\"digest\":\"sample\",\"state\":\"pending\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:added"
+    );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:changed"
+    );
+    assert_eq!(
+        encoded["removed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:removed"
+    );
+    assert_eq!(
+        encoded["changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:changes"
+    );
+    assert_eq!(
+        encoded["header"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.source.set_spec:header"
+    );
+    assert_eq!(
+        encoded["hosts_added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:hosts_added"
+    );
+}
+#[test]
+fn live_source_approve() {
+    let value: clickhouse_loom::LiveSourceApproveInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"digest\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveSourceRow = serde_json::from_str("{\"name\":\"sample\",\"source_id\":\"sample\",\"engine\":\"sample\",\"credential_mode\":\"sample\",\"generation\":1,\"check_state\":\"pending\",\"serving\":\"ready\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn help_search() {
     let value: clickhouse_loom::HelpSearchInput =
         serde_json::from_str("{\"query\":\"sample\"}").unwrap();
@@ -11187,14 +11243,7 @@ fn ops_incidents() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.incidents:incidents"
     );
-    assert_eq!(
-        encoded["sources"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"failing\":0,\"sample\":[],\"read\":\"unread\"}"
-        )
-        .unwrap(),
-        "ops.incidents:sources"
-    );
+    assert_eq!(encoded["sources"], serde_json::from_str::<serde_json::Value>("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"read\":\"unread\"}").unwrap(), "ops.incidents:sources");
     assert_eq!(
         encoded["objectives"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -17550,6 +17599,56 @@ fn code_repo_set_documents() {
         encoded["previous_body_marks"],
         serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
         "code.repo.set_documents:previous_body_marks"
+    );
+    assert_eq!(
+        encoded["collection"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:collection"
+    );
+    assert_eq!(
+        encoded["previous_collection"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_collection"
+    );
+    assert_eq!(
+        encoded["link_strip_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:link_strip_prefix"
+    );
+    assert_eq!(
+        encoded["previous_link_strip_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_link_strip_prefix"
+    );
+    assert_eq!(
+        encoded["link_extension"],
+        serde_json::from_str::<serde_json::Value>("\"keep\"").unwrap(),
+        "code.repo.set_documents:link_extension"
+    );
+    assert_eq!(
+        encoded["previous_link_extension"],
+        serde_json::from_str::<serde_json::Value>("\"keep\"").unwrap(),
+        "code.repo.set_documents:previous_link_extension"
+    );
+    assert_eq!(
+        encoded["link_index_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:link_index_names"
+    );
+    assert_eq!(
+        encoded["previous_link_index_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:previous_link_index_names"
+    );
+    assert_eq!(
+        encoded["path_tag_segments"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.repo.set_documents:path_tag_segments"
+    );
+    assert_eq!(
+        encoded["previous_path_tag_segments"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.repo.set_documents:previous_path_tag_segments"
     );
     assert_eq!(
         encoded["card"],

@@ -44,6 +44,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
     base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
     base |= {"item": [], "remove_item": [], "kind_option": []}
+    base |= {"example_json": [], "clear_examples": False}
     return SimpleNamespace(**(base | kw))
 
 
@@ -2180,6 +2181,8 @@ def test_add_tag_over_a_card_that_was_not_read_names_why_and_sends_nothing(
         (["--description", "Holds the handbook", "--item", "file:f1"], "card options go alone"),
         (["--authority", "primary", "--kind-option", "author_tags=true"], "card options go alone"),
         (["--item-description", "nokey"], "--item-description takes KEY=VALUE"),
+        (["--example-json", '"open incidents"'], "--example-json: not a JSON object"),
+        (["--clear-examples", "--example-json", '{"query": "q"}'], "--clear-examples goes"),
     ],
 )
 def test_card_options_given_wrong_are_an_argument_error(
@@ -2205,11 +2208,16 @@ def test_the_card_fields_are_sent_alone_and_as_given(
     assert _run([*UPDATE, "--tag", "team:a", "--tag", "team:a", "--tag", "lang:en"]) == 0
     assert _run([*UPDATE, "--clear-tags"]) == 0
     assert _run([*UPDATE, "--item-description", "channel:C1="]) == 0
+    example = {"query": "open incidents", "tags": ["state:open"], "fields": ["severity"]}
+    assert _run([*UPDATE, "--example-json", json.dumps(example)]) == 0
+    assert _run([*UPDATE, "--clear-examples"]) == 0
     assert _updates(sent) == [
         {"description": "", "authority": "primary"},
         {"tags": ["team:a", "lang:en"]},
         {"tags": []},
         {"item_descriptions": {"channel:C1": ""}},
+        {"examples": [example]},
+        {"examples": []},
     ]
     assert all(s["op"] == "knowledge.source.update" for s in sent)
 

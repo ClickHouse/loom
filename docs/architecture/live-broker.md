@@ -284,11 +284,14 @@ Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
-so a slack thread that may be below the oldest history Slack returns, whose copy the sync
-keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
-nothing. The text is read after the state, in a call of its own: any error its client
+so a slack thread that may be below the oldest history Slack returns, whose copy the
+sync keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
+nothing. The text is read after the state, in a call of its own: an error its client
 answers there, a text past the size bound included, keeps the state read and drops only
-the text. The live plane imports the readers inside its functions.
+the text. A connected account whose standing fails during the text call, or whose
+checkout expires, is no client error and still fails the read: `read_item.read_once`
+answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
+`deadline`. The live plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read first, so a
   namespace the caller may not read says nothing of its sources (`not_permitted`); a
@@ -363,7 +366,9 @@ and stores nothing when a check fails:
    must resolve to public addresses, or, when the operator lists it in
    `live_private_hosts`, to private or loopback ones; a link-local, multicast,
    unspecified or instance-metadata address is refused for every host. The refusal names
-   the host, never the address.
+   the host, never the address. It asks the outbound host check with the source's org,
+   which lists the hosts of the org's sources whose spec is approved too
+   ([approved live hosts](security.md#approved-live-hosts)).
 2. **TLS.** Plain HTTP only to a loopback address.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
@@ -401,6 +406,50 @@ never ran there, and the registration reads `pending` until its spec is approved
 new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
 carry a credential, and a person removes a source.
 
+### Specs and approval
+
+A registration's named operations are its spec (`server/live/domain/spec.py`).
+`live.source.set_spec` parses it with its engine adapter's `parse_spec`: the shape, then
+what no shape states (one body, one `SELECT` or `WITH` statement with no `SETTINGS` or
+`FORMAT` clause, each placeholder a declared parameter of a type it binds and `Nullable`
+for an optional one, bounds within the registration's limits, golden parameters that
+bind), each refusal a field path, the operation's id and a fixed rule, never a value. The
+card text goes through the catalog card lint. The canonical form, card texts by table and
+operations by id, is what the digest (`digests.spec_digest`), the stored rows and the diff
+an admin reads all take. A pending spec is one header row (`operation = ''`, the card
+texts and the operation ids) and one row per operation, each holding its canonical
+definition; `registrations.write_next` stamps them with the version of the registration
+row written beside them, so a spec row always replaces the one its key held. A header of
+another format reads as no spec and no card texts. The approved spec sent again keeps its
+rows active and withdraws another pending spec; it is the pending one itself only where
+its golden item does not stand, after a move to another target.
+
+`live.source.approve` takes the digest, never the text. It reads the pending rows back,
+refuses them unless they still give the digest, parses them again against the
+registration's limits as they are now, and runs the golden check (item 12,
+`checklist.check_spec`) before it takes the namespace's claim. The check first vets the
+host and every replica host as item 1 does (a refusal fails item 1); then each operation's
+statement, bound to its golden parameters, runs as `SELECT * FROM (<statement>) LIMIT 0` on
+one connection to the pinned host, `limits.max_in_flight` at once, each statement bounded at
+10 s and the check at 60 s (`APPROVE_CHECK_S`, below the op's 90 s client timeout), with
+the `log_comment` `{"loom_check": 12, "op": "<id>"}`. The header it answers must equal the
+declared columns. A failure names the operation and a fixed class, `columns_mismatch` with
+the first column that differs or the class of the target's error code
+(`outcomes.upstream_class`), never the target's text. A connection the check cannot make
+fails the item of its cause instead: the host (1) for a refused pin, the login (3) for a
+stored credential that cannot be opened or a failed login. A pass activates the spec's
+rows, retires the prior active spec's, clears `pending_spec`, raises `generation`,
+merges the golden item into the stored items and lists the source's hosts for the org's
+live calls, so the outbound host check admits them without `outbound_hosts_allowlist`
+([approved live hosts](security.md#approved-live-hosts)); `live.source.set_spec` answers
+those it would add in `hosts_added`. It keeps `checked_at` and `check_ok_at`: approval
+stores no item but the golden one, so it never extends serving past the check age.
+`live.source.approve` is kept off MCP, since a person approves a spec. `live.source.list`
+reads the listed registrations' active operations in one statement, each row counted only
+under the digest its key asked for, and shows a caller the operations whose `audience`
+admits it; the answer to an add, rotate, check or approval, which only a namespace admin
+reads, lists every one.
+
 ### Checks and their age
 
 The `live_registration_check` worker passes every 60 s and runs the checklist again, every
@@ -418,7 +467,11 @@ behind the others due. A worker run that turns a registration refused writes a
 `live.source.notice` audit row, and each worker run that reads it refused, when its
 namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
 per registration and UTC day, so a notice a failed read or delivery lost goes out on a
-later run.
+later run. Under `enforce`, a process that has not read the approved live hosts yet runs
+no re-check: item 1 would refuse a host only they list, and the refused state would stand
+until the next run, so the pass checks nothing and `live.source.check` answers
+`BACKEND_UNAVAILABLE` with a 30 s wait
+([approved live hosts](security.md#approved-live-hosts)).
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
 the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a
@@ -452,7 +505,9 @@ The broker adds no table: its rows are audit rows of new event types, which a bu
 before it never reads. The registration tables are written only once every live replica
 runs their migration (`registrations.require_fleet`), so a build before them, whose
 namespace erasure does not know them, never meets a row; `live.source.list` serves before
-that, reading an empty table. After a rollback, a namespace erasure the earlier build runs
+that, reading an empty table. `live.source.set_spec` and `.approve` write
+`loom.live_specs` under the same gate; a build before them serves neither op and lists no
+operations. After a rollback, a namespace erasure the earlier build runs
 leaves the namespace's registrations: request it again once this build serves alone
 ([rolling upgrades](rolling-upgrades.md#the-rules)). The `knowledge_live_search_*` limits
 lost their old upper bounds; raise one past an old bound only after every replica runs

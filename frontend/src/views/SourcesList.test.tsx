@@ -3044,6 +3044,36 @@ describe("a slack source's row", () => {
     expect(li.textContent).not.toMatch(/became private|Slack limited|Behind:/);
   });
 
+  // Fails when channels waiting for their notice go unsaid on the row, or a source with
+  // none waiting shows the note.
+  it("notes how many followed channels wait for their notice", async () => {
+    const following: KnowledgeSource = {
+      ...SLACK,
+      items: [...(SLACK.items ?? []), { type: "follow", include: ["eng-*"], exclude: [] }],
+      follow: {
+        include: ["eng-*"],
+        exclude: [],
+        resolved_at: "2026-12-01T09:00:00+00:00",
+        read: "ok",
+        pending: 3,
+        oldest_pending_since: "2026-12-01T09:00:00+00:00",
+        skipped_count: 0,
+        skipped: [],
+        overlap: [],
+      },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [following] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).getByText("3 waiting")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...following, follow: { ...following.follow!, pending: 0, oldest_pending_since: "" } }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).queryByText(/waiting$/)).toBeNull();
+  });
+
   it("names the first stopped channel, and no raw not_in_channel error beside it", async () => {
     const stopped: KnowledgeSource = {
       ...SLACK,

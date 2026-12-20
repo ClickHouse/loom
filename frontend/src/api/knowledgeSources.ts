@@ -60,6 +60,12 @@ export interface KnowledgeSourceUpdateChanges {
   /** A slack source: a new backfill window in days; a wider one needs `members_notified`,
    *  as its notice changes. */
   backfill_days?: number;
+  /** A slack source: the followed channels whose notice the person posted, at most
+   *  MAX_CONFIRM_CHANNELS, with `members_notified` and nothing else. */
+  confirm_channels?: string[];
+  /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
+   *  changed since is refused `notice_changed`, with the new one. */
+  expected_notice_sha256?: string;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -93,6 +99,8 @@ export interface KnowledgeSourceUpdateResult {
   /** A shared source of a native kind: its options and author-tagged types as stored. */
   kind_options?: KnowledgeSourceKindOptions | null;
   author_tag_types?: string[] | null;
+  /** A confirmation: the channels whose reading it started. */
+  confirmed?: string[];
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
