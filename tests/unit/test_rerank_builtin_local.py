@@ -407,7 +407,7 @@ async def _loaded(alias: str = catalog.DEFAULT_LOCAL_RERANK_MODEL) -> None:
 
 
 # The loops the cases on the order of loop callbacks run on: asyncio's, and uvloop, which a
-# server process runs where it is installed.
+# server process runs when `LOOM_UVICORN_LOOP` is `uvloop` or `auto`.
 _LOOP_KINDS = ["asyncio", "uvloop"]
 
 
@@ -943,35 +943,41 @@ async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
     assert [c.content_excerpt for c in await running] == ["b 2", "a 1"]
 
 
-@pytest.mark.asyncio
-async def test_a_search_arriving_as_the_waiters_slice_ends_leaves_it_the_slot(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_a_search_arriving_as_the_waiters_slice_ends_leaves_it_the_slot(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
 ) -> None:
     """A slice's end cancels the waiter's claim on the slot, so a release before the
     waiter resumes leaves the slot free with nobody woken. A search arriving then gets
     busy, and the waiter takes the slot rather than waiting behind that search too."""
-    await _loaded()
-    # A slice of 0 queues its end on the loop as it starts: the steps below run in the
-    # order they are queued, with no timer.
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    loop = asyncio.get_running_loop()
-    await turns.slot.acquire()  # the holder
-    arrived: list[asyncio.Task[list[float]]] = []
 
-    def release_then_arrive() -> None:
-        # runs after the waiter's slice ended and before the waiter resumes
-        turns.slot.release()
-        arrived.append(asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="o")))
+    async def _case() -> None:
+        await _loaded()
+        # A slice of 0 queues its end on the loop as it starts: the steps below run in the
+        # order they are queued, with no timer.
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        await turns.slot.acquire()  # the holder
+        arrived: list[asyncio.Task[list[float]]] = []
 
-    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1", "w 2"], 5, org="o"))
-    assert turns.seat is not None
-    loop.call_soon(release_then_arrive)
-    assert await waiter == [1.0, 2.0]
-    with pytest.raises(local_rerank.Busy):
-        await arrived[0]
-    assert stub_model.calls == [("q", ["w 1", "w 2"])]
+        def release_then_arrive() -> None:
+            # runs after the waiter's slice ended and before the waiter resumes
+            turns.slot.release()
+            arrived.append(
+                asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="o"))
+            )
+
+        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1", "w 2"], 5, org="o"))
+        assert turns.seat is not None
+        loop.call_soon(release_then_arrive)
+        assert await waiter == [1.0, 2.0]
+        with pytest.raises(local_rerank.Busy):
+            await arrived[0]
+        assert stub_model.calls == [("q", ["w 1", "w 2"])]
+
+    _on_loop(loop_kind, _case)
 
 
 async def _held_with_seat(
@@ -1273,7 +1279,8 @@ def test_a_seat_taken_as_its_waiters_slice_ends_still_leaves_that_waiter_busy(
         waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
         loop.call_soon(arrive)
         with pytest.raises(local_rerank.Busy):
-            await waiter
+            # well before its 5 s deadline, which would answer busy as well
+            await asyncio.wait_for(waiter, 1)
         assert cast(Any, turns.seat).org == "b"
         turns.release()
         assert await arrived[0] == [1.0]
@@ -2007,6 +2014,31 @@ async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
     plan = ("builtin:local", 50, 300, None)
     await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
     assert seen == [timeout_s]
+
+
+@pytest.mark.asyncio
+async def test_code_search_leaves_another_reranker_to_its_stage_s_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only builtin:local takes a timeout from code.search's budget. Another reranker gets
+    none, so what its `deadline_ms` leaves the stage cuts it there, as the request's
+    deadline, and not inside `rerank`, where a timeout counts a provider failure."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    seen: list[float | None] = []
+
+    async def _rerank(*, candidates: list[Any], timeout_s: float | None, **_kw: Any) -> Any:
+        seen.append(timeout_s)
+        return candidates
+
+    monkeypatch.setattr(R, "rerank", _rerank)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
+    budget = SimpleNamespace(left_ms=lambda: 2_600.0, drop=lambda reason: None)
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    plan = code_rerank._rerank_plan("acme", units, {}, prose=False)
+    await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
+    assert seen == [None]
 
 
 @pytest.mark.asyncio
