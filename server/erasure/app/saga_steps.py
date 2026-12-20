@@ -474,7 +474,7 @@ async def _revoke_and_forget_granter(org: str, principal: str) -> int:
     from server.identity.app.grants import forget_granter, revoke_subject
     from server.memory.app.provenance import writer_actor
 
-    revoked = await revoke_subject(org, principal, actor=writer_actor("-"))
+    revoked = await revoke_subject(org, principal, actor=writer_actor("-"), erasure=True)
     await forget_granter(org, principal)
     return revoked
 

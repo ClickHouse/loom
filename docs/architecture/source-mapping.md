@@ -323,8 +323,9 @@ last commit.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
-after it. A reader that listed nothing, any other status and every failure answer
-`unknown`, and a 200 answers `present`.
+after it. A reader that listed nothing, any other status and every failure but a rate
+limit answer `unknown`, and a 200 answers `present`. A rate limit of the page or of the
+sitemap raises `rate_limited`, which ends the turn as at any step.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
 but a page's or a Markdown source's 500 and any of the index's, a connection that fails,
@@ -430,8 +431,9 @@ put sets itself, and any tag after the 32nd.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id
-answers `unknown`: only a complete listing shows absence. Every failure answers
-`unknown`.
+answers `unknown`: only a complete listing shows absence. Every failure but a rate
+limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
+any step.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. A connection
 that fails, any other status that is not 200, a redirect, a compressed answer, an

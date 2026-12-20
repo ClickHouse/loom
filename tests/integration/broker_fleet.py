@@ -7,19 +7,19 @@
 
 Each process is a `multiprocessing` spawn that sets the mode's environment before it
 imports the server's settings, so this module imports no server module at its top. A
-replica runs bot loops as principals `live:bot<i>` (draw, then `GET /call` on a grant and
-report the answer, sleeping the wait on a refusal) and, with `native_sync`, a loop as
-principal `sync`. With `via="draw"` each loop takes the clients' own path instead: a
+replica runs bot loops as principals `live:bot<i>` (draw, then `GET /call` on a grant
+and report the answer, sleeping the wait on a refusal) and, with `native_sync`, a loop
+as principal `sync`. With `via="draw"` each loop takes the clients' own path instead: a
 scope, `upstream_draw.draw` before each call (a refusal waited out inside it) and the
 answer through `upstream_draw.observed`. With `store_up` false the processes never
 connect, as to a store that is down. `workers` more processes each run a source worker's
 turn as principal `sync`: the worker package's `Pacer` paces its `GET /call`s to a
 reservation renewed on the store directly through the server's `TurnBudget`, as holder
-`turn-<j>`, and reports each 429 with the renewal after it. Every process writes its
-grants, with `Grant.at` on the store's clock (a draw's and a worker's call on the
-process's), to a JSON file the parent reads. `in_process` runs one of this module's
-operations in a process of its own, for a test that needs a process to end before the
-next reads.
+`turn-<j>`, and ends its turn at a 429, which the budget learns before the share is
+released. Every process writes its grants, with `Grant.at` on the store's clock (a
+draw's and a worker's call on the process's), to a JSON file the parent reads.
+`in_process` runs one of this module's operations in a process of its own, for a test
+that needs a process to end before the next reads.
 """
 
 from __future__ import annotations
@@ -219,8 +219,9 @@ async def _worker_turn(
     out: dict[str, Any],
 ) -> None:
     """One worker turn: the pacer's steps call the upstream, and each renewal is the
-    server's own (`TurnBudget`): it teaches the budget the 429s met since the last one,
-    then reserves on the store, as the turn's exchanges do."""
+    server's own (`TurnBudget`): it reserves on the store, as the turn's exchanges do. A
+    429 ends the turn, as the upstream's rate limit ends a real one, and the work of its
+    last commit follows: the budget learns the answer, then the share is released."""
     import time
 
     import httpx
@@ -234,23 +235,23 @@ async def _worker_turn(
     pacer = Pacer(now=time.monotonic, sleep=asyncio.sleep)
     deadline = time.monotonic() + (end - time.time())
 
-    async def renew(want: float, answers: list[dict[str, Any]]) -> dict[str, Any]:
-        await budget.observe([KnowledgeSourceWorkerRateLimitAnswer(**one) for one in answers])
+    async def renew(want: float) -> dict[str, Any]:
         return {"budget": (await budget.lease(want)).model_dump()}
 
-    pacer.take(await renew(pacer.want(), []), features=frozenset({FEATURE}))
+    pacer.take(await renew(pacer.want()), features=frozenset({FEATURE}))
     headers = {"X-Test-Principal": f"sync:{holder}", "X-Test-Class": key[3]}
     async with httpx.AsyncClient(timeout=10) as http:
         while (step := await pacer.step(deadline)) is not Step.SPENT:
             if step is Step.RENEW:
-                fields = pacer.fields(renewal=True)
-                answers = fields.get("rate_limit_answers", [])
-                pacer.take(await renew(fields["budget_want_rps"], answers))
+                pacer.take(await renew(pacer.fields(renewal=True)["budget_want_rps"]))
                 continue
             out["grants"].append((f"sync:{holder}", time.time()))
             answer = await http.get(f"{url}/call", headers=headers)
             if answer.status_code == 429:
-                pacer.throttled(observation(answer.status_code, answer.headers))
+                pacer.report(observation(answer.status_code, answer.headers))
+                break
+    answers = pacer.fields(renewal=False).get("rate_limit_answers", [])
+    await budget.observe([KnowledgeSourceWorkerRateLimitAnswer(**one) for one in answers])
     await budget.end()
 
 

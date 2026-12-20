@@ -8087,6 +8087,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
     },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    "collection.settings_set": {
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "dry_run": "",
+    },
     "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
@@ -8094,9 +8099,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "dry_run": "",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
@@ -22791,7 +22799,7 @@ class KnowledgeSourceWorkerAttention(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerBudget(TypedDict, total=False):
-    "The share of the source's upstream budget the turn may spend: the worker sends at"
+    "The share of the source's upstream budget the turn may spend: the worker starts at"
 
     rps: Required[float]
     ends_in_s: Required[float]

@@ -1314,18 +1314,20 @@ host's tool channel alone:
 It runs them for a service account as a process an operator deploys, over `POST /v1/{op}`:
 [a document worker as a service](../guides/document-worker-as-a-service.md).
 
-A turn paces its calls to the upstream to a share of the worker connection's
+A turn paces its reader's steps (a page of the listing, a fetch, a removal or move
+check) to a share of the worker connection's
 [upstream budget](../architecture/upstream-budgets.md#remote-holders), which every turn on
-the connection splits. Every claim lists `budget_reservations` in `server_features`. A
-claim that sends `budget_want_rps` is answered the turn's share in `budget`: `rps`
-calls a second for `ends_in_s` seconds, `paused_for_s` while the upstream asked every
-caller to wait, and `declared` when a namespace admin declared the source's rate. `put`,
-`stored` and `commit` renew the share when they send `budget_want_rps`, and
-`knowledge.source.worker.renew` (experimental) renews it between them, writing nothing
-of the turn. `put`, `commit` and `renew` may report the upstream's rate-limit answers
-the turn met in `rate_limit_answers`, which pause every caller of the connection as the
-upstream asked, and the turn's last commit releases the share. A worker that sends none
-of these fields paces as its readers do.
+the connection splits. It counts a step as one call, and a step that sends more than one
+request sends the rest at the reader's own pace. Every claim lists `budget_reservations`
+in `server_features`. A claim that sends `budget_want_rps` is answered the turn's share
+in `budget`: `rps` calls a second for `ends_in_s` seconds, `paused_for_s` while the
+upstream asked every caller to wait, and `declared` when a namespace admin declared the
+source's rate. `put`, `stored` and `commit` renew the share when they send
+`budget_want_rps`, and `knowledge.source.worker.renew` (experimental) renews it between
+them, writing nothing of the turn. `put`, `commit` and `renew` may report the upstream's
+rate-limit answers the turn met in `rate_limit_answers`, which pause every caller of the
+connection as the upstream asked, and the turn's last commit releases the share. A
+worker that sends none of these fields paces as its readers do.
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with
@@ -1746,7 +1748,7 @@ owner-only changes. A crawl source takes none, since its fetches follow its craw
 options. A source assigned to a worker subject takes it alone or beside `paused`, as
 `declared_rps` and `burst`, with `classes` naming only `default`; it is kept in the
 source's sync state, outside the assignment, and inspect shows it, and its worker paces
-its own requests to it: each turn holds a share of the worker connection's budget,
+its reader's steps to it: each turn holds a share of the worker connection's budget,
 which its exchanges renew ([turns](#turns)).
 
 The op stores `rate_budget` whole, so a call that sends `declared_rps` alone drops a stored

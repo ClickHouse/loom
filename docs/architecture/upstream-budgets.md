@@ -228,8 +228,8 @@ which holds no source credential and paces its own pages (`linear.graphql_undraw
 ## Remote holders
 
 A source assigned to a worker subject is read by its worker, outside every Loom process,
-so its calls cannot draw one at a time: each turn holds a reservation and the worker
-paces its own calls to it (`server/knowledge/app/source_worker_budget.py`, and the
+so its requests cannot draw one at a time: each turn holds a reservation and the worker
+paces its reader's steps to it (`server/knowledge/app/source_worker_budget.py`, and the
 worker package's `loom_source_worker/budget.py`). The budget is the worker connection's.
 Its credential id is `connection:<digest>/<connection id>`, the digest being `share_key`
 of the worker subject and the connection id the one the subject named its connection by
@@ -259,43 +259,65 @@ upstream is the source's kind, and a turn draws the one method class `default`.
   it. `stored` takes none: the field's name holds `limit`, a field `stored` already has,
   which a server without the field reads as a misspelling and refuses. The worker package
   reports a rate limit that ended its turn on the turn's last commit, and never sends the
-  field on `put`.
+  field on `put`, whose size it measured against its channel's bound without it.
 - **The answer.** `budget` holds `rps`, `ends_in_s` and `paused_for_s`, times relative to
   the answer since the worker's clock is not the store's, and `declared`, whether the
-  rate is one a namespace admin declared for the source. A store that does not answer
-  grants `rps` 0 for one second, so the worker waits and asks again. An exchange that
-  sends no budget field reads nothing of the budget, but for the turn's last commit,
+  rate is one a namespace admin declared for the source. A store that does not answer,
+  and one whose writes conflicted past their attempts, grant `rps` 0 for one lease, so
+  the worker waits and asks again no sooner than it renews a granted share. An exchange
+  that sends no budget field reads nothing of the budget, but for the turn's last commit,
   which releases the turn's share with one read of the budget whether or not the worker
   paces: the claim may hold a share no later exchange renewed. A resend of `stored` or
   `commit` under the same idempotency key is answered the first call's answer, share
   included, when the budget may no longer hold that share: a worker takes no share from a
   resend's answer.
 
-The worker spaces its reader's upstream calls `1/rps` apart, never calls past the share's
-end without a renewal, renews at a random 60 to 80% of the share so turns that started
-together do not renew together, and asks for 1.2 times its send rate of the last minute,
-at least one call a second. A share of 0, or one whose next call would fall past its end,
-as at a rate below one call per share, waits for its renewal point rather than renew at
-once. A rate-limit answer pauses its calls for the answer's `Retry-After`, else until the
-next renewal. A reader whose upstream answers no rate limit, the table reader, paces only
-to a declared rate: at the unknown-limit rate a database read would take hours with
-nothing to learn from. The readers keep their own delays, so the slower of the two paces
-a turn.
+The worker paces its reader's steps, not each request. A step is one call of the reader,
+a page of its listing, a fetch, or a removal or move check, and the worker counts it as
+one of the share's `rps` calls a second. It spaces the steps `1/rps` apart, starts none
+past the share's end without a renewal, renews at a random 60 to 80% of the share so
+turns that started together do not renew together, and asks for 1.2 times its step rate
+of the last minute, at least one step a second. A share of 0, or one whose next step
+would fall past its end, as at a rate below one step per share, waits for its renewal
+point rather than renew at once. A reader whose upstream answers no rate limit, the
+table reader, paces only to a declared rate: at the unknown-limit rate a database read
+would take hours with nothing to learn from. The readers keep their own delays, so the
+slower of the two paces a turn.
+
+Most steps send one request. A step that sends more sends the rest at the reader's own
+pace, which the share does not count, so the upstream may see a short run of requests
+faster than the share's rate, a declared one included:
+
+- A reader's first step also reads what it checks once a turn: the sitemap reader's
+  `robots.txt` and sitemap, the table reader's read-only setting and freshness, the
+  mapped reader's tool list.
+- A sitemap fetch may read the page's Markdown source before the page and, once a turn,
+  the Markdown index; a fetch or move check of a page that redirects reads again at the
+  path the redirect names.
+- A removal check that finds a document gone asks again whether the scope answers before
+  it says so: the sitemap reader reads the sitemap, the mapped reader its listing and,
+  failing that, the document it read last.
+
+A step may send none, too: a sitemap page whose entries come from a file already read.
+A rate-limit answer of the upstream ends the turn, at a removal check as at any other
+step, so no step of the turn follows it: the last commit reports the answer, and every
+later share waits as the budget learned from it.
 
 **Bucket arithmetic.** `renew` is in the `source.worker.poll` rate class, as `claim` and
 `stored` are, so renewals never spend the `source.worker.write` bucket a turn's puts and
 commits need. A turn renews at most once every 0.6 × the lease, 3 seconds at the default
-5-second lease, so 0.33 a second at most, and only while no other exchange renewed it. A
-namespace's `source.worker.poll` bucket (2 a second, a burst of 20) holds four turns of
-one namespace (1.33 a second) with room for their claims and `stored` pages, and the
-org's (40 a second, a burst of 200) about 120 renewing turns. Past that a renewal is
-answered 429: the worker calls nothing until the wait has passed and renews again, so
-the turns slow down together and none calls without a share. An operator who runs more
-turns of one namespace raises its `source.worker.poll` limit
+5-second lease, so 0.33 a second at most, and only while no other exchange renewed it;
+the share of 0 a store that does not answer grants lasts a lease too, so an outage of the
+store renews no faster. A namespace's `source.worker.poll` bucket (2 a second, a burst
+of 20) holds four turns of one namespace (1.33 a second) with room for their claims and
+`stored` pages, and the org's (40 a second, a burst of 200) about 120 renewing turns.
+Past that a renewal is answered 429: the worker calls nothing until the wait has passed
+and renews again, so the turns slow down together and none calls without a share. An
+operator who runs more turns of one namespace raises its `source.worker.poll` limit
 (`POST /v1/admin/ratelimit.set`). `tests/unit/test_source_worker_renew_buckets.py` runs
 four and eight turns of one namespace, each paced by the worker package's own pacer,
-against the default limits, at the unknown-limit rate and at a declared rate below one
-call per share.
+against the default limits, at the unknown-limit rate, at a declared rate below one step
+per share and with the budget store down.
 
 ## Declared rates
 
@@ -317,7 +339,7 @@ connection's sources may declare different rates and the faster scope would let 
 slower source's requests past its own rate. A source Loom reads with its own client keeps
 it in its row. A source assigned to a worker keeps it in its sync detail, outside the
 worker-format registration, written under the sources lease, and inspect shows it; each
-turn's reservation carries it, so the worker paces its own requests to it
+turn's reservation carries it, so the worker paces its reader's steps to it
 ([remote holders](#remote-holders)). A crawl source takes none. A stored value that does
 not read back is none: no draw runs at a rate nobody declared.
 
