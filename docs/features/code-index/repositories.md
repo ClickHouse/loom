@@ -1057,13 +1057,21 @@ the reduction of each, the repository's being that of its `repo`, so a repositor
 by its `host/name`. A value with no `:` before its first `/` is a path, as git reads
 it, and holds no login: an `@` in its first part is a character of the owner, so the
 `owner/name` a repository is listed under names it (`acme@corp/api` for
-`https://git.example/acme@corp/api`). A key that holds a `:` or ends in `.git` does not
-name its repository: read again, a `:` separates two parts and the `.git` is dropped,
+`https://git.example/acme@corp/api`). A key that holds a `:` outside a host in brackets,
+or ends in `.git`, does not name its repository: read again, that `:` separates two
+parts and the `.git` is dropped,
 so the key `acme/api:v2` of `git@git.example:acme/api:v2` reads as `api/v2`. The key of
 a value that ends in `.git` twice is such a key too. `code.repos` finds such a repository by the value its `repo` holds, and an
 operation that resolves a repository takes its `repo:<id>` or its code namespace.
 The coding-agent plugins send `host/owner/name`, `owner/name`, the `host/name` of a
-remote whose path has one part, or `repo:<id>`. Where a
+remote whose path has one part, or `repo:<id>`. They read the `repo` of a row they are
+answered by its last two parts split at `:` and `/`, so where the `repo` of a repository
+is itself a remote with a port or a login and a path of one part
+(`https://git.example:8443/api.git`, read as `8443/api`) they read the checkout as one
+this server does not index; a repository `code.repo.add` stored is named `host/name` and
+is found. A configured repository (`LOOM_CODE_REPO`, `code_repo`) written as two parts
+with an `@` in the first and no `:` (`acme@corp/api`) is not asked about: the two parts
+after the `@` are the key of another repository. Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A
 stored value that would be refused is answered as an empty text: `session.brief_get`
