@@ -3594,7 +3594,7 @@ export interface CollectionSettingsSetInput {
   archived_down_rank_factor?: number | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
   attribution_opt_out_add?: string[] | null;
-  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
   /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
   dry_run?: boolean;
@@ -17467,7 +17467,7 @@ export interface NamespaceRegisterInput {
   archived_down_rank_factor?: number | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
   attribution_opt_out_add?: string[] | null;
-  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
   /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
   dry_run?: boolean;

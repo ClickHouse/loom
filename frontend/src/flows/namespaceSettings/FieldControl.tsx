@@ -11,6 +11,7 @@ import {
   type Hold,
   holdsEvery,
   MAX_OPT_OUT_CHANGES,
+  MAX_PREFERRED_NAMESPACES,
   type Preview,
   rereadFailedLine,
   saveFields,
@@ -24,6 +25,9 @@ export interface FieldControlProps {
   subject: SettingsSubject;
   /** The subject's settings as `namespace.get` answered them. */
   info: NamespaceInfo;
+  /** The caller administers the subject. Only an admin reads and changes the attribution
+   *  opt-out list, which `namespace.get` answers anyone else as null. */
+  admin: boolean;
   /** The server does not serve the field, or a save is out. */
   disabled: boolean;
   /** A date or list row: its text, the stored value until it is edited. */
@@ -42,7 +46,8 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
     "From this date on, searches label its hits archived and name what to use instead; its sync goes on. " +
     "Empty the date to clear it.",
   preferred_namespaces:
-    "Comma-separated namespace names, at most 8. Readers see only those they can read; an emptied list clears it.",
+    `Comma-separated namespace names, at most ${MAX_PREFERRED_NAMESPACES}. ` +
+    "Readers see only those they can read; an emptied list clears it.",
 };
 
 /** One row's control, by its kind. */
@@ -111,11 +116,14 @@ function removalLine(step: Step): { line: string; nothing: boolean } {
  * The attribution opt-out list: its people by their masked hints, a box that adds people
  * and a field that removes one by full email, since a hint cannot name a person. Each
  * change is a dry run first, confirmed by its hash; one at a time. Only the server compares
- * a typed email with the list.
+ * a typed email with the list. A caller who does not administer the subject, as the owner
+ * completing a namespace's registration, is told only an admin reads it, its controls locked.
  */
-function OptOutControl({ field, subject, info, disabled, reread, hold }: FieldControlProps) {
+function OptOutControl({ field, subject, info, admin, disabled, reread, hold }: FieldControlProps) {
   const id = useId();
   const entries = info.attribution_opt_out;
+  // The server refuses a change from anyone but an admin.
+  const locked = disabled || !admin;
   const [adding, setAdding] = useState("");
   const [removing, setRemoving] = useState("");
   const [step, setStep] = useState<Step | null>(null);
@@ -130,7 +138,7 @@ function OptOutControl({ field, subject, info, disabled, reread, hold }: FieldCo
     .filter(Boolean);
   const email = removing.trim();
   const tooMany = lines.length > MAX_OPT_OUT_CHANGES;
-  const idle = !disabled && !busy && step === null;
+  const idle = !locked && !busy && step === null;
 
   const dryRun = async (values: SettingValues): Promise<Preview> => {
     const preview = await hold(() => saveFields(subject, values, { dryRun: true }));
@@ -177,7 +185,9 @@ function OptOutControl({ field, subject, info, disabled, reread, hold }: FieldCo
   return (
     <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
       <legend className="mb-1 p-0 text-sm font-medium">{field.label}</legend>
-      {entries === null ? (
+      {!admin ? (
+        <p className="m-0 text-xs text-text-muted">{`Only an admin of the ${subject.kind} reads this list.`}</p>
+      ) : entries === null ? (
         <p className="m-0 text-xs text-text-muted">Loom couldn't read the list.</p>
       ) : entries && entries.length > 0 ? (
         <table className="native-table text-sm">
@@ -213,7 +223,7 @@ function OptOutControl({ field, subject, info, disabled, reread, hold }: FieldCo
           label="Add people"
           value={adding}
           rows={3}
-          disabled={disabled || step !== null}
+          disabled={locked || step !== null}
           aria-describedby={`${id}-add-hint`}
           onChange={setAdding}
         />
@@ -240,7 +250,7 @@ function OptOutControl({ field, subject, info, disabled, reread, hold }: FieldCo
           id={`${id}-remove`}
           label="Email to remove"
           value={removing}
-          disabled={disabled || step !== null}
+          disabled={locked || step !== null}
           aria-describedby={`${id}-remove-hint`}
           onChange={setRemoving}
         />
@@ -268,7 +278,7 @@ function OptOutControl({ field, subject, info, disabled, reread, hold }: FieldCo
           }
           line={shown?.line}
           nothing={shown?.nothing}
-          locked={disabled}
+          locked={locked}
           confirm={(hash) => confirm(step, hash)}
           rerun={async () => setStep({ ...step, preview: await dryRun(step.values) })}
           cancel={() => setStep(null)}

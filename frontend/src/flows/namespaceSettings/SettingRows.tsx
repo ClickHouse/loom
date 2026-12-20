@@ -34,6 +34,7 @@ export function SettingRows({
   tab,
   subject,
   info,
+  admin,
   locked,
   reread,
   hold = unheld,
@@ -41,6 +42,9 @@ export function SettingRows({
   tab: SettingsTab;
   subject: SettingsSubject;
   info: NamespaceInfo;
+  /** The caller administers the subject; false for the owner completing a namespace's
+   *  registration, to whom a row only an admin reads says so, locked. */
+  admin: boolean;
   /** Every control is locked: the caller cannot change the settings, or a save is out. */
   locked: boolean;
   /** Reads the subject's settings again, after a save, and answers them. */
@@ -97,6 +101,7 @@ export function SettingRows({
             field={f}
             subject={subject}
             info={info}
+            admin={admin}
             disabled={locked || busy || !fieldServed(info, f.name)}
             text={drafts[f.name] ?? storedText(f, info)}
             edit={(text) => setDrafts((held) => ({ ...held, [f.name]: text }))}
