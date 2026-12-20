@@ -666,14 +666,26 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse restore it writes the erasure's `waiting` rows of `loom.erasure_hold_waits`
   again as its last step. Every head committed since the point is owed to ClickHouse
   again by then, so of the held documents whose head a delivery still owes it records
-  those whose head was last committed up to the second the erasure completed in. A head
-  keeps the time of its last commit alone, so a document committed after that second
-  gets no row: one first written after the erasure, and also one the erasure kept that
-  was committed again since. A kept one is left out only where the restored ClickHouse
-  lists no row of it, which takes a document first published after the point: one
-  ClickHouse lists is recorded whatever its head's time. A kept document left out this
-  way stays once its hold is released, until an erasure requested after the release
-  reaches it. In the restored table a hold released after the point is in force again,
+  those the erasure covered, read from the head's own times: a head last committed up to
+  the second the erasure completed in; for a user's erasure also a head the user wrote
+  whose text was written up to that second, and another writer's head that names the
+  user since up to that second; for a namespace's also a head first committed in the
+  namespace up to that second whose text was written up to it. A commit that writes no
+  text (a metadata edit, a protection, a retag) changes none of those times, so a
+  document the erasure kept is recorded however often it was committed again since. A
+  document whose text was written after that second gets no row, at an address the
+  erasure kept too: one first written after the erasure, and a text the user wrote after
+  it over their own document or another writer's, whatever name of the user it carries
+  from before. A document that names the user only since after that second gets none,
+  nor does one moved into an erased namespace after its erasure. Such a document stays
+  once its hold is released, until an erasure requested after the release reaches it.
+  Another writer's document that names the user since before is recorded whenever its
+  text was written: the release leg replaces the name and leaves the text. A document
+  the restored ClickHouse lists is recorded whatever its head's times. A head stored
+  before the migration that adds a head's first commit time reads the time that
+  migration ran, so for a namespace erasure completed before then the replay records
+  the heads last committed up to the erasure's second. In the restored table a hold
+  released after the point is in force again,
   so the replay keeps its documents: release it again once the deployment is started,
   and the release leg erases them. A hold placed after the point is not in the restored
   table: the replay keeps no document for it, and erases from the restored store the

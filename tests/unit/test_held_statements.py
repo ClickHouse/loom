@@ -859,18 +859,25 @@ def test_a_users_originals_past_one_filter_run_as_pages_of_their_own(
 @pytest.mark.parametrize(
     ("scope_type", "spellings", "bound_at"), [("user_id", ["Ana"], "$7"), ("namespace", [], "$6")]
 )
-def test_a_bound_on_commit_time_reaches_the_read_of_the_heads_a_delivery_still_owes(
+def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, spellings: list[str], bound_at: str
 ) -> None:
-    """A held scope read with a bound takes as the scope's, of the heads a delivery still
-    owes, those committed before it: the read compares the head's commit time with the
-    bound, its last argument, in UTC, in the column that says which heads are the
-    scope's, and in no condition on its rows, so a head committed from the bound on is
-    answered with the other writers' and its original stays kept. With no bound the read
-    sends the same statement less that comparison."""
+    """A held scope read with a replay's bound takes as the scope's, of the heads a
+    delivery still owes, those its erasure covered. Any scope: a head last committed
+    before the bound. A user's: a head the user wrote whose text was written before it,
+    and, under one negation of the writer test, another writer's head that names the
+    user in a person column since before it, so a text the user wrote from the bound on
+    is not the scope's under a name its head keeps from before. A namespace's: a head
+    first committed before the bound whose text was written before it, with no test of
+    a user. The bound is the last argument, in UTC, compared in the column that says
+    which heads are the scope's and in no condition on the rows, so a head left out is
+    answered with the other writers' and its original stays kept. With no bound the
+    read sends the same statement less that condition."""
     from datetime import UTC, datetime
 
     from server.core import pg
+    from server.erasure.domain.scopes import PERSON_COLUMNS
+    from server.erasure.store import steps_pg
     from server.knowledge.domain.legal_holds import HeldSet
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -901,12 +908,38 @@ def test_a_bound_on_commit_time_reaches_the_read_of_the_heads_a_delivery_still_o
         )
 
     asyncio.run(read())
-    asyncio.run(read(committed_before=datetime(2026, 3, 1, 12, 0, 1)))
+    asyncio.run(read(before=datetime(2026, 3, 1, 12, 0, 1)))
     (plain, plain_args), (bounded, bounded_args) = sent
-    condition = f" AND h.committed_at < {bound_at}"
-    assert "committed_at" not in plain and bounded.count(condition) == 1
+    # The bound as the row's ISO text reads it: the same instant, a UTC timestamp.
+    at = f"({bound_at}::timestamptz AT TIME ZONE 'UTC')"
+    written_before = f"(h.row->>'ingested_at')::timestamp < {at}"
+    if spellings:
+        wrote = "lower(h.user_id) = ANY($6::text[])"
+        named = [
+            f"({steps_pg._pg_named_before(key, set_at, '$6', at)})"
+            for key, set_at in PERSON_COLUMNS.items()
+        ]
+        covered = f"({wrote} AND {written_before}) OR (NOT {wrote} AND ({' OR '.join(named)}))"
+    else:
+        covered = f"(h.first_committed_at < {bound_at} AND {written_before})"
+    condition = f" AND (h.committed_at < {bound_at} OR {covered})"
+    for time in ("committed_at", "ingested_at", "protected_at", "hidden_visible_at"):
+        assert time not in plain
+    assert bounded.count(condition) == 1
     assert bounded.replace(condition, "") == plain
     select, where = bounded.split(" FROM loom.knowledge_heads h WHERE ")
-    assert select.endswith(f"{condition} AS mine") and "committed_at" not in where
+    assert select.endswith(f"{condition} AS mine")
+    for time in ("committed_at", "ingested_at", "protected_at", "hidden_visible_at", bound_at):
+        assert time not in where
+    if spellings:
+        # One name test per person column, each with the time that name was set, all
+        # under the one negation of the writer test; a first commit is not read.
+        assert condition.count("NOT ") == 1 and "first_committed_at" not in bounded
+        others = condition.split(f" OR (NOT {wrote} AND (")[1]
+        for key, set_at in PERSON_COLUMNS.items():
+            assert others.count(f"row->>'{key}'") == 1
+            assert others.count(f"(row->>'{set_at}')::timestamp < {at}") == 1
+    else:
+        assert "user_id" not in bounded and "$7" not in bounded
     assert bounded_args == (*plain_args, datetime(2026, 3, 1, 12, 0, 1, tzinfo=UTC))
     assert len(bounded_args) == int(bound_at[1:])

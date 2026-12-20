@@ -23,6 +23,7 @@ import io
 import json
 import os
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -66,6 +67,8 @@ _PG_TABLES = (
     "memory_refusals",
 )
 _SECRET = "the vault code is 4417"
+# The source a drill's legal hold covers.
+_MATTER = "matter-docs"
 
 
 @pytest.fixture
@@ -1232,6 +1235,337 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     _release(api, "H-2")
     assert await _leg(org, ns) == 0
     assert _newest(_versions(ch_client, org, ns, later)) == _newest(written_later)
+
+
+def _owed_head(
+    org: str,
+    ns: str,
+    uri: str,
+    writer: str,
+    *,
+    ingested: datetime,
+    committed: datetime,
+    first: datetime,
+    **named: Any,
+) -> tuple[Any, ...]:
+    """A head a delivery still owes, tagged with the held source `_MATTER`: who wrote it,
+    when its text was written, its last and its first commit, and the person columns of
+    `named` with their times."""
+    row = {
+        "source_uri": uri,
+        "tags": [f"source:{_MATTER}"],
+        "user_id": writer,
+        "ingested_at": ingested.replace(tzinfo=None).isoformat(),
+        **{
+            k: v.replace(tzinfo=None).isoformat() if isinstance(v, datetime) else v
+            for k, v in named.items()
+        },
+    }
+    return (org, ns, uri, writer, row, committed, first)
+
+
+async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(stores: Any) -> None:
+    """The read of the held heads a delivery still owes, with a replay's bound, on
+    Postgres. A user's scope takes a head the user wrote whose text is older than the
+    bound, whenever it was last committed, and another writer's head that names the user
+    since before the bound, whenever its text was written. It takes no text the user
+    wrote from the bound on, whatever name of the user its head keeps from before or
+    whoever first committed its address, no head that names the user only from the
+    bound on, and no head of another writer that names nobody. A namespace's scope
+    takes a head first committed before the bound whose text is older than it,
+    whenever it was last committed, and a head last committed before the bound whatever
+    its first commit reads; it takes no text written from the bound on and no head first
+    committed in the namespace from the bound on with an older text. With no bound a
+    user's scope takes every head the user wrote or that names them, and a namespace's
+    every head."""
+    from datetime import timedelta
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    org, ns = unique_org("replayread"), f"rr-{uuid.uuid4().hex[:8]}"
+    user, other = f"u-{uuid.uuid4().hex[:6]}@acme.com", "ana@acme.com"
+    name = f"human:{user}"
+    bound = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+    early, late = bound - timedelta(hours=1), bound + timedelta(hours=1)
+    old = {"ingested": early, "committed": early, "first": early}
+    edited = {"ingested": early, "committed": late, "first": early}
+    rewritten = {"ingested": late, "committed": late, "first": early}
+    protected_early = {"protected_by": name, "protected_at": early}
+    # address: the head, then whether a user's and a namespace's bounded read take it.
+    heads = {
+        "kept": (_owed_head(org, ns, "kept", user, **old), True, True),
+        "kept-edited": (_owed_head(org, ns, "kept-edited", user, **edited), True, True),
+        "named-edited": (
+            _owed_head(org, ns, "named-edited", other, **edited, **protected_early),
+            True,
+            True,
+        ),
+        "written-after": (
+            _owed_head(org, ns, "written-after", user, ingested=late, committed=late, first=late),
+            False,
+            False,
+        ),
+        "own-rewritten-named": (
+            _owed_head(org, ns, "own-rewritten-named", user, **rewritten, **protected_early),
+            False,
+            False,
+        ),
+        "others-rewritten-named": (
+            _owed_head(
+                org,
+                ns,
+                "others-rewritten-named",
+                other,
+                **rewritten,
+                hidden_visible_by=name,
+                hidden_visible_at=early,
+            ),
+            True,
+            False,
+        ),
+        "written-over": (_owed_head(org, ns, "written-over", user, **rewritten), False, False),
+        "named-after": (
+            _owed_head(
+                org, ns, "named-after", other, **edited, protected_by=name, protected_at=late
+            ),
+            False,
+            True,
+        ),
+        "names-nobody": (_owed_head(org, ns, "names-nobody", other, **old), False, True),
+        "moved-in": (
+            _owed_head(org, ns, "moved-in", other, ingested=early, committed=late, first=late),
+            False,
+            False,
+        ),
+        # The shape of a head stored before the column: its first commit reads later
+        # than its last.
+        "older-than-the-column": (
+            _owed_head(
+                org, ns, "older-than-the-column", other, ingested=early, committed=early, first=late
+            ),
+            False,
+            True,
+        ),
+    }
+    try:
+        async with pg.transaction() as conn:
+            for head, _, _ in heads.values():
+                await conn.execute(
+                    "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, "
+                    "revision, deleted, user_id, row, committed_at, first_committed_at) "
+                    "VALUES ($1, $2, $3, 1, 1, false, $4, $5::jsonb, $6, $7)",
+                    *head,
+                )
+                await conn.execute(
+                    "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, "
+                    "version, user_id, row, targets, lease_until) "
+                    "VALUES ($1, $2, $3, 1, $4, $5::jsonb, 1, now() + interval '1 hour')",
+                    *head[:5],
+                )
+
+        async def mine(**scope: Any) -> dict[str, bool]:
+            rows = await steps_pg.held_unpublished_heads(
+                org, [ns], [f"source:{_MATTER}"], [], [], **scope
+            )
+            return {str(r["source_uri"]): bool(r["mine"]) for r in rows}
+
+        assert await mine(spellings=[user], before=bound) == {
+            uri: of_user for uri, (_, of_user, _) in heads.items()
+        }
+        assert await mine(before=bound) == {
+            uri: of_namespace for uri, (_, _, of_namespace) in heads.items()
+        }
+        named = {"named-edited", "own-rewritten-named", "others-rewritten-named", "named-after"}
+        assert await mine(spellings=[user]) == {
+            uri: head[3] == user or uri in named for uri, (head, _, _) in heads.items()
+        }
+        assert await mine() == dict.fromkeys(heads, True)
+    finally:
+        # A reconcile republishes every owed row of the database: none of these stays.
+        async with pg.transaction() as conn:
+            for table in ("knowledge_deliveries", "knowledge_heads"):
+                await conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
+
+
+def _hold_the_source(ch_sync: Any, org: str, ns: str) -> None:
+    """Hold H-1 of the namespace over the source `_MATTER`, written into loom.legal_holds
+    as `test_legal_holds._seed` writes one: it covers documents written after it, which a
+    placement's document target cannot name."""
+    from tests.integration.test_legal_holds import COLUMNS
+
+    now, by = datetime.now(UTC).replace(tzinfo=None), "human:ana@acme.com"
+    hold = [org, ns, 1, "active", "Matter 2026-14", [("source", _MATTER, "")], by, now, by, now]
+    ch_sync.insert("loom.legal_holds", [[*hold, time.time_ns()]], column_names=COLUMNS)
+
+
+async def _head_times(org: str, uri: str) -> tuple[str, str, datetime]:
+    """A head's writer, the time its text was written and its last commit."""
+    from server.core import pg
+
+    head = await pg.fetchrow(
+        "SELECT user_id, row->>'ingested_at' AS ingested_at, committed_at "
+        "FROM loom.knowledge_heads WHERE org = $1 AND source_uri = $2",
+        org,
+        uri,
+    )
+    return str(head["user_id"]), str(head["ingested_at"]), head["committed_at"]
+
+
+async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_again_since(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One reconcile after a ClickHouse restore, over a user's erasure in one org and a
+    namespace's in another. In each a hold over a source is older than the restore point
+    and the documents it keeps from the erasure are first written after the point, so the
+    restored ClickHouse lists none of them. An admin's metadata edit commits one kept
+    document again after the erasure completed: the head keeps its writer and the time
+    its text was written. The replay records that document with the one left as it was,
+    and in the user's org another writer's document the user protected, edited the same
+    way; it records no document first written after the erasure completed.
+    `erasure.status` counts the recorded documents under the hold, the release's preview
+    names the erasure with them, and the release leg erases the user's and the
+    namespace's documents from both stores, stands `<erased>` in for the user's name on
+    the other writer's, and leaves the document written after the erasure served."""
+    from server.core import pg
+    from server.memory.workers.embedding import EmbeddingWorkerConfig, run_pass
+    from tests.integration.test_erasure_legal_holds import (
+        _admin,
+        _leg,
+        _protect,
+        _release,
+        _rows,
+    )
+
+    tag = uuid.uuid4().hex[:6]
+    user, tags = f"u-{tag}@acme.com", [f"source:{_MATTER}"]
+    before, kept, edited, named, after = (
+        f"doc://{n}-{tag}.md" for n in ("before", "kept", "edited", "named", "after")
+    )
+
+    def write(api: Any, uri: str, *, held: bool = True) -> None:
+        text = f"Planning notes of {uri}.\n\nThey name the launch date and its owner."
+        api.ok("knowledge.add", source_uri=uri, title=uri, content=text, tags=tags if held else [])
+
+    # Before the point: the hold, and one document it does not cover.
+    drills: dict[str, tuple[Any, Any, dict[str, Any]]] = {}
+    for scope_type in ("user_id", "namespace"):
+        org, ns = unique_org(f"restorekept{scope_type[:4]}"), f"rk-{scope_type[:4]}-{tag}"
+        api = _admin(control_plane_url, mint_test_token, org, ns)
+        writer = (
+            _author(control_plane_url, mint_test_token, org, ns, user)
+            if scope_type == "user_id"
+            else api
+        )
+        write(writer, before, held=False)
+        _hold_the_source(ch_client, org, ns)
+        backup = {
+            t: ch_client.query(
+                f"SELECT * FROM loom.{t} WHERE org = {{o:String}}",
+                settings=_SEQUENTIAL,
+                parameters={"o": org},
+            )
+            for t in (*_CH_TABLES, *_ch_document_tables())
+        }
+        drills[scope_type] = (api, writer, backup)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the erasures, at a second's grain
+
+    erasures: dict[str, tuple[str, set[str]]] = {}
+    for scope_type, (api, writer, _) in drills.items():
+        org, ns = api.org, api.ns
+        held = {kept, edited}
+        write(writer, kept)
+        write(writer, edited)
+        if scope_type == "user_id":
+            write(api, named)
+            await _protect(org, ns, user, [named], monkeypatch)
+            await stores.connect()  # `_protect` left this process's stores closed
+            held.add(named)
+        out = api.ok(
+            "erasure.request",
+            scope_type=scope_type,
+            scope_value=user if scope_type == "user_id" else ns,
+            requester="drill",
+        )
+        assert out["status"] == "completed", out
+        assert out["held_skipped"] == len(held), out
+        assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
+        assert _rows(ch_client, "loom.documents", org, ns, before) == 0
+        erasures[scope_type] = (out["erasure_id"], held)
+    await asyncio.sleep(1.1)  # the commits below are in a later second than the erasures
+
+    for scope_type, (api, writer, _) in drills.items():
+        org = api.org
+        for uri in sorted(erasures[scope_type][1] - {kept}):
+            written = await _head_times(org, uri)
+            api.ok("knowledge.update_metadata", source_uri=uri, tags=[*tags, "team"])
+            committed_again = await _head_times(org, uri)
+            # The edit wrote no text: the same writer and ingest time, a later commit.
+            assert committed_again[:2] == written[:2], uri
+            assert committed_again[2] > written[2], uri
+        write(writer, after)
+
+    # The restore: each org's rows as its backup held them, with no document of the hold.
+    for api, _, backup in drills.values():
+        org, ns = api.org, api.ns
+        for t, rows in backup.items():
+            ch_client.command(
+                f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": org}
+            )
+            if rows.result_rows:
+                ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+        assert _rows(ch_client, "loom.documents", org, ns, before) > 0
+        assert _rows(ch_client, "loom.documents", org, ns, kept) == 0
+        assert _waits(ch_client, org) == set()
+
+    orgs = [api.org for api, _, _ in drills.values()]
+    rc = await _reconcile_clickhouse(point, stores, orgs[0])
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    await run_pass(EmbeddingWorkerConfig(org_filter=orgs[1]))
+
+    for scope_type, (api, _, _) in drills.items():
+        org, ns = api.org, api.ns
+        erasure_id, held = erasures[scope_type]
+        assert _rows(ch_client, "loom.documents", org, ns, before) == 0
+        # The kept documents, the one committed again among them, and not the later one.
+        assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
+        status = api.ok("erasure.status", erasure_id=erasure_id)
+        assert status["held_skipped"] == len(held)
+        assert status["waiting_on_holds"] == [
+            {"hold_id": "H-1", "namespace": ns, "documents": len(held), "turns": 0}
+        ]
+        preview = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)
+        assert [(e["erasure_id"], e["documents"]) for e in preview["would_run"]["erasures"]] == [
+            (erasure_id, len(held))
+        ]
+
+        _release(api, "H-1")
+        assert await _leg(org, ns) == len(held)
+        await stores.connect()  # `_leg` left this process's stores closed
+        assert _waits(ch_client, org) == {(uri, "done") for uri in held}
+        heads = await _protectors(org, "knowledge_heads")
+        for uri in (kept, edited):
+            assert _rows(ch_client, "loom.documents", org, ns, uri) == 0, uri
+            assert uri not in heads, uri
+        if scope_type == "user_id":
+            assert heads[named] == "<erased>"
+            assert _ch_protector(ch_client, org, ns, named) == [("<erased>",)]
+        assert api.live(after)
+        assert _rows(ch_client, "loom.documents", org, ns, after) > 0
+        assert (
+            await pg.fetchval(
+                "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1 AND source_uri = $2 "
+                "AND NOT deleted",
+                org,
+                after,
+            )
+            == 1
+        )
 
 
 async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(

@@ -60,14 +60,18 @@ that cannot be read fail the step before any statement. After a ClickHouse resto
 record of the held documents (`erasure_hold_waits.record`) runs last, whatever the
 restored checkpoint names, and the completed row names it. Every head committed since
 the restore point is owed again by then, so of the held heads a delivery still owes it
-records those last committed up to the second the erasure completed in, the bound of
-the name rewrite. A head keeps the time of its last commit alone, so one committed
-after that second gets no row: a document first written after the erasure, and also a
-document the erasure kept that was committed again since. A kept one is left out only
-where the restored ClickHouse lists no row of it, which takes a document first
-published after the restore point: one ClickHouse lists is recorded whatever its
-head's time. A kept document left out this way stays after its hold is released, until
-an erasure requested after the release reaches it.
+records those the erasure covered, under the bound of the name rewrite, the second
+after the one the erasure completed in (`steps_pg.held_unpublished_heads`): a head
+last committed before the bound; for a user's scope also a head the user wrote whose
+text was written before it, and another writer's head that names the user since
+before it; for a namespace's also a head first committed in its namespace before it
+whose text was written before it. A commit that writes no text carries the writer and
+those times from the row it replaces, so a document the erasure kept is recorded
+however often it was committed again since. A head whose text was written from the
+bound on gets no row, at an address the erasure kept too, nor does a document moved
+into the namespace since: it stays after its hold is released, until an erasure
+requested after the release reaches it. A document the restored ClickHouse lists is
+recorded whatever its head's times.
 
 After a Postgres restore the two Postgres document steps leave out, by address, the
 held documents of the scope that a `waiting` row of the erasure names, and no other
@@ -417,11 +421,11 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # The record of held documents, last and whatever the restored checkpoint
         # names: the wait rows are ClickHouse rows, restored to before the erasure, and
         # the document steps skipped the held documents again. Every head committed
-        # since the point is owed again, so the bound of the name rewrite bounds the
-        # owed heads it records, by the time of each head's last commit, the only one
-        # a head keeps. A head committed later gets no row: a document written after
-        # the erasure, and one the erasure kept that was committed again since, where
-        # the restored ClickHouse lists no row of it.
+        # since the point is owed again, so the bound of the name rewrite keeps the
+        # owed heads it records to those the erasure covered: by a head's last commit,
+        # or by its writer and the times of its text, its names and its first commit,
+        # which a commit that writes no text leaves as they were. A head whose text
+        # was written from the bound on gets no row.
         steps.append(
             (
                 HOLD_WAITS_STEP,
@@ -430,7 +434,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
                     input.scope_type,
                     scope,
                     erasure_id=erasure_id,
-                    committed_before=names_before,
+                    before=names_before,
                 ),
             )
         )

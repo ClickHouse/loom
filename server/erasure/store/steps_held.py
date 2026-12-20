@@ -377,15 +377,15 @@ async def _unpublished(
     spellings: Sequence[str],
     *,
     owners: Mapping[str, str],
-    committed_before: datetime | None = None,
+    before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> Unpublished:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
     row is not published yet and that a hold covers. HELD_DOCUMENTS_SQL reads
     loom.documents, so a new document of a held source is invisible to it until its
     delivery lands. One read answers every writer's, and says which are the scope's
-    (`held_unpublished_heads`): those of `spellings`, and with `committed_before` only
-    the ones committed before it. The two lists are its rows split by that."""
+    (`held_unpublished_heads`): those of `spellings`, and with `before`, a replay's
+    bound, only the ones its erasure covered. The two lists are its rows split by that."""
     if not pg.enabled() or not held_ns:
         return Unpublished([], [])
     from server.erasure.store import steps_pg
@@ -404,7 +404,7 @@ async def _unpublished(
             uris,
             prefixes,
             spellings=[s.lower() for s in spellings],
-            committed_before=committed_before,
+            before=before,
         )
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
@@ -530,7 +530,7 @@ async def held_scope(
     user_id: str = "",
     spellings: Sequence[str] = (),
     holders: tuple[Sequence[str], Mapping[str, str]] | None = None,
-    committed_before: datetime | None = None,
+    before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> HeldScope:
     """The held documents of the scope with a row in it, their keys, chunk versions and
@@ -544,11 +544,11 @@ async def held_scope(
     list a replay's delete of the user's upload records binds (`_held_uploads`). A
     user's scope names the user: TypeError with no `user_id`, as with no spellings.
     `holders`: the scope's `scope_holders`, when the caller already read them.
-    `committed_before`: of the held heads a delivery still owes, only those committed
-    before it are held documents of the scope, for a replay's record after a ClickHouse
-    restore, where every head committed since the restore point is owed again; the
-    documents ClickHouse lists are held whatever it is, and the originals a head
-    committed from it on names stay among the kept ones."""
+    `before`: a replay's bound, for its record after a ClickHouse restore, where every
+    head committed since the restore point is owed again: of the held heads a delivery
+    still owes, only those the erasure covered are held documents of the scope
+    (`held_unpublished_heads`); the documents ClickHouse lists are held whatever it is,
+    and the originals a head left out names stay among the kept ones."""
     user = _user(scope_type)
     if user and not user_id:
         # Without it the user's upload records would be read for no user, and both lists
@@ -568,7 +568,7 @@ async def held_scope(
         held_ns,
         spellings if user else (),
         owners=owners,
-        committed_before=committed_before,
+        before=before,
         ch=ch,
     )
     mine = _in_user_scope(user)

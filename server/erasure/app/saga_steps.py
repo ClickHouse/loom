@@ -1112,14 +1112,15 @@ async def record_held_waits(
     scope: str | Sequence[str],
     *,
     erasure_id: str,
-    committed_before: datetime | None = None,
+    before: datetime | None = None,
 ) -> int:
     """The `erasure_hold_waits.record` step: one wait row per held document of the scope
     that still holds a row in it, with the holds covering it, so the release leg finishes
     the erasure for it once they are released. A `waiting` row is written again above its
-    version, and a `done` row stays done. `committed_before`: a replay's bound, the
-    second after the one its erasure completed in; a held head a delivery still owes is
-    recorded only when committed before it (`held_scope`). The rows written."""
+    version, and a `done` row stays done. `before`: a replay's bound, the second after
+    the one its erasure completed in; a held head a delivery still owes is recorded only
+    when the erasure covered it, by its last commit or by its writer and the times of
+    its text, its names and its first commit (`held_scope`). The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 
@@ -1137,7 +1138,7 @@ async def record_held_waits(
         user_id=user_id,
         spellings=spellings,
         holders=holders,
-        committed_before=committed_before,
+        before=before,
     )
     written = 0
     for ns in held.namespaces:

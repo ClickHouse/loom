@@ -347,15 +347,31 @@ run skips a document, and the record writes its `waiting` row. A replay after a 
 (`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then.
 After a ClickHouse restore it runs the record last, and its completed row names the
 step. Every head committed since the restore point is owed to ClickHouse again by then,
-so of the held heads a delivery still owes the record takes those last committed up to
-the second the erasure completed in. A head keeps the time of its last commit alone
-(`committed_at` of `loom.knowledge_heads`), so a head committed after that second gets
-no row: a document first written after the erasure, and also a document the erasure
-kept that was committed again since. A kept one is left out only where the restored
-ClickHouse lists no row of it, which takes a document first published after the restore
-point: one ClickHouse lists is recorded whatever its head's time. A kept document left
-out this way stays after its hold is released, until an erasure requested after the
-release reaches it. After a Postgres restore it writes no wait row, since ClickHouse has
+so of the held heads a delivery still owes the record takes those the erasure covered,
+read from the head's own times. For any scope that is a head last committed
+(`committed_at` of `loom.knowledge_heads`) up to the second the erasure completed in.
+For a user's scope it is also a head the user wrote whose text was written up to that
+second (`ingested_at` of its row), and another writer's head that names the user in a
+person column (`PERSON_COLUMNS`) with a name set up to that second. For a namespace's
+scope or a list's it is also a head first committed in its namespace up to that second
+(`first_committed_at`, which the head's insert sets and no commit changes) whose text was
+written up to it. A commit that writes no text (a metadata edit, a protection, a retag,
+a recheck, the restore of a deleted document) carries the writer, the text's time and
+each name's time from the row it replaces, so a document the erasure kept is recorded
+however often it was committed again since. A head whose text was written after that
+second gets no row, at an address the erasure kept too, since the head holds only the
+later text: a document first written after the erasure, and a text the user wrote after
+it over their own document or another writer's, whatever name of the user the head
+carries from before. A head that names the user only since after that second gets none,
+and for a namespace a document moved in after the erasure gets none: it keeps the time
+of its text and has a later first commit. Such a document stays after its hold is
+released, until an erasure requested after the release reaches it. Another writer's head
+that names the user since before is recorded whenever its text was written, and the
+release leg stands `<erased>` in for the name and leaves the text. A document the
+restored ClickHouse lists is recorded whatever its head's times. A head stored before
+the `first_committed_at` column reads the time the column was added, so for a namespace
+erasure completed before that time the record takes the heads last committed up to the
+erasure's second. After a Postgres restore it writes no wait row, since ClickHouse has
 them, and reads them to keep the held documents the erasure waits on (the filter by
 address, below). A mirror is a held namespace while its namespace has an active hold,
 and its held documents are the copies its namespace's source targets cover.

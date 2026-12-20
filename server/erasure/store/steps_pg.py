@@ -910,7 +910,7 @@ async def held_unpublished_heads(
     prefixes: Sequence[str],
     *,
     spellings: Sequence[str] = (),
-    committed_before: datetime | None = None,
+    before: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
@@ -918,26 +918,45 @@ async def held_unpublished_heads(
     document committed here whose loom.documents row is not published yet is among them.
     `mine` is true of every head with no `spellings`; with them, of the heads those users
     wrote or that name one of them in `PERSON_COLUMNS`, as a user's document steps
-    reach them; and with `committed_before` (UTC), of those only the heads committed
-    before it. The other heads are answered too, the other writers' and those committed
-    from the bound on: a hold keeps the originals they name whoever uploaded the same
-    bytes, whenever."""
+    reach them. With `before` (UTC), a replay's bound, of those only the heads its
+    erasure covered: a head last committed before it; with `spellings` also a head the
+    user wrote whose text was written before it, and another writer's head that names
+    the user with a name set before it; with none also a head first committed in its
+    namespace before it whose text was written before it. A commit that writes no text
+    carries the writer and those times from the row it replaces, and no commit changes
+    the first one. The other heads are answered too, the other writers' and those the
+    erasure did not cover: a hold keeps the originals they name whoever uploaded the
+    same bytes, whenever."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine = "true"
+    mine, wrote = "true", "lower(h.user_id) = ANY($6::text[])"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
-        mine = f"COALESCE(lower(h.user_id) = ANY($6::text[]) OR {pg_document_person('$6')}, false)"
+        mine = f"COALESCE({wrote} OR {pg_document_person('$6')}, false)"
         args.append([s for s in spellings if not pg.unstorable(s)])
-    if committed_before is not None:
-        # In the column, not a condition on the rows: a head committed from the bound on
-        # is answered as none of the scope's, and the originals it names stay kept.
-        args.append(as_aware_utc(committed_before))
-        mine += f" AND h.committed_at < ${len(args)}"
+    if before is not None:
+        # In the column, not a condition on the rows: a head the erasure did not cover is
+        # answered as none of the scope's, and the originals it names stay kept.
+        args.append(as_aware_utc(before))
+        bound = f"${len(args)}"
+        # The same instant for the row's times, which are ClickHouse's ISO text in UTC.
+        at = f"({bound}::timestamptz AT TIME ZONE 'UTC')"
+        written_before = f"(h.row->>'ingested_at')::timestamp < {at}"
+        if spellings:
+            # The name tests only for another writer's head: a text write keeps the
+            # names of the row it replaces, and the release deletes what the user wrote.
+            named = " OR ".join(
+                f"({_pg_named_before(key, set_at, '$6', at)})"
+                for key, set_at in PERSON_COLUMNS.items()
+            )
+            covered = f"({wrote} AND {written_before}) OR (NOT {wrote} AND ({named}))"
+        else:
+            covered = f"(h.first_committed_at < {bound} AND {written_before})"
+        mine += f" AND (h.committed_at < {bound} OR {covered})"
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
