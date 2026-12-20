@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Discover TypeScript projects for scip-typescript, through the TypeScript
-compiler's own parser, and narrow them for a delta pass as main does.
+compiler's own parser, and narrow them for a delta pass.
 
 Membership is never reimplemented here: `tsconfig_files.mjs` runs one node
 process over every tsconfig of the checkout and returns, per config, the
@@ -13,12 +13,10 @@ cannot read it fails with a message. This module turns the oracle into:
   plus a generated root member listing only its own residual files, if any.
   scip-typescript loads every referenced project in one process and can
   exhaust the heap on such a root, so the harness indexes the members instead.
-* `filter`: the members to reindex. The rule is main's, by directory: a
+* `filter`: the members to reindex. The rule goes by directory: a
   changed path selects the member whose directory holds it, a shared config
-  or lockfile keeps the full set. What to reindex after a change is issue
-  #1961 and not decided here. One addition: a changed source that lies in no
-  member's directory still selects the members whose compiler file list holds
-  it.
+  or lockfile keeps the full set. A changed source that lies in no member's
+  directory selects the members whose compiler file list holds it.
 * `plan`: each project of the members' reference closures runs once; a
   project with references runs through a generated config that extends it
   without them, and the merge is told which members' walks reached each run.
@@ -1528,7 +1526,7 @@ def main(argv: list[str] | None = None) -> int:
                         base_configs[path] = parsed
         projects = select_projects_for_delta(list(args.projects), changed, base_configs, expanded)
         if args.checkout is not None:
-            # main's rule looks only at directories; see `members_listing`
+            # the rule above looks only at directories; see `members_listing`
             listed = members_listing(tree, args.checkout, list(args.projects), changed)
             projects = [p for p in args.projects if p in projects or p in listed]
     # One NUL-terminated path per record: a member directory is a path, so a space, a

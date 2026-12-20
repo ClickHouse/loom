@@ -262,8 +262,7 @@ with a message, because there is no index without it. A delta selects members by
 `select_projects_for_delta`: the member whose directory holds a changed path, every
 member for a shared config or lockfile, and in addition the member whose file
 list holds a changed source that lies in no member's directory. The merge keeps
-a document from the member whose file list holds it. What else a change should
-reindex is issue #1961 and is not decided here.
+a document from the member whose file list holds it.
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is

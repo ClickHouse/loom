@@ -215,6 +215,10 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
+      # The compiler the code index reads TypeScript projects with; without it those
+      # tests skip (`ts_compiler` in tests/unit/conftest.py).
+      - name: Install the TypeScript compiler
+        run: npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}

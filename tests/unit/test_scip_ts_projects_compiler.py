@@ -48,7 +48,7 @@ def _discover(root: Path) -> list[str]:
 
 @pytest.mark.usefixtures("ts_compiler")
 def test_projects_are_found_under_include_and_under_references(tmp_path: Path) -> None:
-    """A root that reaches its sources through `include` (issue #1960) has the
+    """A root that reaches its sources through `include` has the
     member configs beneath it as its projects, as one that references them has."""
     by_include = tmp_path / "include"
     _repo(
@@ -119,8 +119,7 @@ def _merge_runs(root: Path, targets: list[str], known: list[str], tmp: Path) -> 
 def test_a_file_outside_every_directory_is_kept_by_its_owner_and_reindexed_when_it_changes(
     tmp_path: Path,
 ) -> None:
-    """`a` compiles `shared/x.ts`, which lies in no project's directory (issue
-    #1958, case 2). The merge keeps its document from `a` whether or not `b` ran,
+    """`a` compiles `shared/x.ts`, which lies in no project's directory. The merge keeps its document from `a` whether or not `b` ran,
     and a change to it reindexes `a`, which the directory rule alone does not."""
     _repo(
         tmp_path / "repo",
@@ -137,7 +136,7 @@ def test_a_file_outside_every_directory_is_kept_by_its_owner_and_reindexed_when_
     members = _discover(repo)
     assert members == ["a", "b"]
     changed = ["shared/x.ts"]
-    # main's rule looks at directories, and no directory holds the file
+    # the rule looks at directories, and no directory holds the file
     assert _PROJECTS.select_projects_for_delta(members, changed) == []
     changed_list = tmp_path / "changed"
     changed_list.write_bytes(b"shared/x.ts\0")
