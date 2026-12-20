@@ -40,9 +40,10 @@ holds or waiting erasures cannot be read, is written as a new document; the
 retirement after the writes deletes the former one unless a hold keeps it.
 
 The document under the new id keeps what was set on the one it replaces. The read
-before a file's write names the file's former addresses beside its own, and at an
-address that holds no live document the write reads the former document again under
-its claim, stores the sticky columns it then holds (`documents.STICKY_COLUMNS`: its
+before a file's write names the file's former addresses beside its own. The write
+holds the address of the former document it names with its own as one claim, and at an
+address that holds no live document it reads the former document again under that
+claim, stores the sticky columns it then holds (`documents.STICKY_COLUMNS`: its
 protection, its hidden-text choice, its check and anchor switches) as they are stored,
 and names it as the document the row is built from; one that is no longer the leg's
 live document by then gives none. Of several former documents the protected one gives
