@@ -1513,23 +1513,13 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
 async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """namespace.register with every setting filled and applied rather than previewed: the
     filled handler drive sets `dry_run`, which answers the preview before the checks that
-    read the named inboxes. The stub holds no inbox, so the ownership read is the last."""
-    from server.core.errors import ValidationError
+    read the named inboxes. The stub holds no inbox, so the drive ends at the ownership
+    refusal after that read."""
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import handle_namespace_register
 
-    applied = make_input(NamespaceRegisterInput, filled=True).model_copy(
-        update={
-            "dry_run": False,
-            "attribution_opt_out_add": None,
-            "attribution_opt_out_remove": None,
-        }
-    )
-    try:
-        await handle_namespace_register(applied)
-    except ValidationError as e:
-        if "task inbox" not in str(e):
-            raise
+    filled = make_input(NamespaceRegisterInput, filled=True)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
 
 
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
