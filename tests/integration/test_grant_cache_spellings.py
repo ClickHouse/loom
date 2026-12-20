@@ -103,8 +103,8 @@ def _grants(org: str) -> list[tuple[str, str, bool]]:
     and a live one of each of m's rows on a namespace of its own."""
     spellings = ("h@x", "d@x", "r@x", "admin@x", "u@x", _linked(org))
     shared = [(ns, s, ns == "gone") for s in spellings for ns in ("live", "gone")]
-    own = [("m-held", "m@x"), ("m-capped", "m2@x"), ("m-released", "m-old@x")]
-    return [*shared, *((ns, s, False) for ns, s in own)]
+    own = [("m-held", "m@x", False), ("m-capped", "m2@x", False), ("m-released", "m-old@x", False)]
+    return shared + own
 
 
 def _expected(
