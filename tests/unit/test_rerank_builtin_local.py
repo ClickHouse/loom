@@ -1300,6 +1300,55 @@ async def test_a_waiter_woken_by_a_release_keeps_its_turn_from_another_org(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["release", "slice end", "waiter"])
+async def test_a_waiter_displaced_as_the_slot_comes_free_keeps_its_order_holding_nothing(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """A search of another org takes the seat as the running inference ends, so the slot's
+    release, the end of the displaced waiter's slice and the waiter's next step can come in
+    any order. In each, the waiter keeps its order as busy holding nothing, the search that
+    displaced it runs, and a later search takes the slot at once. Release first: the
+    waiter's won acquire is cancelled and hands the slot on (`Semaphore.acquire`). Slice end
+    first: the waiter's acquire is cancelled before the release, which wakes the other.
+    Waiter first: its acquire returns before its slice ends, and it releases the slot to
+    the search that displaced it."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+    turns = local_rerank._turns()
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(loop, "time", clock.monotonic)
+    await turns.slot.acquire()  # the running inference, of org a
+    turns.holder = "a"
+    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+    seat = cast(Any, turns.seat)
+    displacing = asyncio.eager_task_factory(loop, reranker.scores("q", ["d 1"], 30, org="b"))
+    assert seat.displaced and cast(Any, turns.seat).org == "b"
+    # The displacing search queued the end of the waiter's slice; it is moved to a timer
+    # here. Timers that come due together run in the order of their times, after the steps
+    # queued before them.
+    now = loop.time()
+    if first == "release":
+        loop.call_at(now + 1.0, turns.release)
+        seat.slice.reschedule(now + 2.0)
+    elif first == "slice end":
+        seat.slice.reschedule(now + 1.0)
+        loop.call_at(now + 2.0, turns.release)
+    else:
+        seat.slice.reschedule(now + 1.0)
+        turns.release()  # queues the waiter's step ahead of its slice's end
+    clock.advance(3.0)
+    with pytest.raises(local_rerank.Busy):
+        await waiter
+    assert await displacing == [1.0]
+    assert stub_model.calls == [("q", ["d 1"])]
+    assert not turns.slot.locked() and turns.holder is None and turns.seat is None
+    assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 5) == [1.0]
+    assert not turns.slot.locked()
+
+
+@pytest.mark.asyncio
 async def test_a_search_takes_its_turn_under_the_org_it_addresses_in_private_work_too(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
