@@ -12025,6 +12025,38 @@ export interface LiveSourceAddInput {
   required_filters?: Record<string, string> | null;
 }
 
+export interface LiveOperationCard {
+  id: string;
+  address: string;
+  kind: "query" | "get" | "status" | "search";
+  title: string;
+  description: string;
+  tags?: string[];
+  params?: LiveParamIn[];
+  columns?: LiveColumnIn[];
+  probe_state?: "ok" | "failing" | "unknown";
+}
+
+export interface LiveParamIn {
+  name: string;
+  type: "string" | "int" | "float" | "bool" | "datetime" | "duration" | "enum" | "array_string" | "array_int";
+  required?: boolean;
+  min?: number | null;
+  max?: number | null;
+  max_length?: number | null;
+  pattern?: string | null;
+  values?: string[];
+  max_range_s?: number | null;
+  pair?: string | null;
+  narrows?: boolean;
+  description?: string;
+}
+
+export interface LiveColumnIn {
+  name: string;
+  type: string;
+}
+
 export interface LiveCheckItem {
   item: number;
   code: string;
@@ -12050,6 +12082,7 @@ export interface LiveSourceRow {
   cluster_reads?: boolean;
   active_spec?: string;
   pending_spec?: string;
+  operations?: LiveOperationCard[];
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -12061,6 +12094,15 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+}
+
+export interface LiveSourceApproveInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  /** The pending spec's digest, as live.source.set_spec answered it. */
+  digest: string;
 }
 
 export interface LiveSourceCheckInput {
@@ -12107,6 +12149,41 @@ export interface LiveSourceRotateInput {
   credential: string;
   /** Another database user to log in as; default the stored one. */
   login?: string | null;
+}
+
+export interface LiveSourceSetSpecInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
+  spec: Record<string, unknown>;
+}
+
+export interface LiveOpChange {
+  id: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  widens_audience?: boolean;
+}
+
+export interface LiveHeaderChange {
+  fields?: string[];
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
+export interface LiveSourceSetSpecOutput {
+  name: string;
+  digest: string;
+  state: "pending" | "unchanged";
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  changes?: LiveOpChange[];
+  header?: LiveHeaderChange | null;
 }
 
 export interface MemoryAgentsListInput {
@@ -21787,10 +21864,12 @@ export type OpName =
   | "learnings.quality"
   | "learnings.review"
   | "live.source.add"
+  | "live.source.approve"
   | "live.source.check"
   | "live.source.list"
   | "live.source.remove"
   | "live.source.rotate"
+  | "live.source.set_spec"
   | "memory.agents_list"
   | "memory.aggregate"
   | "memory.amend"
@@ -22348,10 +22427,12 @@ export interface OpMap {
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
+  "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
   "live.source.check": { input: LiveSourceCheckInput; output: LiveSourceRow };
   "live.source.list": { input: LiveSourceListInput; output: LiveSourceListOutput };
   "live.source.remove": { input: LiveSourceRemoveInput; output: LiveSourceRemoveOutput };
   "live.source.rotate": { input: LiveSourceRotateInput; output: LiveSourceRow };
+  "live.source.set_spec": { input: LiveSourceSetSpecInput; output: LiveSourceSetSpecOutput };
   "memory.agents_list": { input: MemoryAgentsListInput; output: MemoryAgentsListOutput };
   "memory.aggregate": { input: MemoryAggregateInput; output: MemoryAggregateOutput };
   "memory.amend": { input: MemoryAmendInput; output: MemoryAmendOutput };
@@ -22909,10 +22990,12 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000 },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.set_spec", group: "live", method: "sourceSetSpec", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "memory.agents_list", group: "memory", method: "agentsList", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.aggregate", group: "memory", method: "aggregate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "memory.amend", group: "memory", method: "amend", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 170, audit: true, readOnly: false },

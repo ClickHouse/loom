@@ -7654,6 +7654,57 @@ fn live_source_check() {
     assert!(encoded.is_object());
 }
 #[test]
+fn live_source_set_spec() {
+    let value: clickhouse_loom::LiveSourceSetSpecInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"spec\":{}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveSourceSetSpecOutput =
+        serde_json::from_str("{\"name\":\"sample\",\"digest\":\"sample\",\"state\":\"pending\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:added"
+    );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:changed"
+    );
+    assert_eq!(
+        encoded["removed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:removed"
+    );
+    assert_eq!(
+        encoded["changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:changes"
+    );
+    assert_eq!(
+        encoded["header"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "live.source.set_spec:header"
+    );
+}
+#[test]
+fn live_source_approve() {
+    let value: clickhouse_loom::LiveSourceApproveInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"digest\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveSourceRow = serde_json::from_str("{\"name\":\"sample\",\"source_id\":\"sample\",\"engine\":\"sample\",\"credential_mode\":\"sample\",\"generation\":1,\"check_state\":\"pending\",\"serving\":\"ready\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn help_search() {
     let value: clickhouse_loom::HelpSearchInput =
         serde_json::from_str("{\"query\":\"sample\"}").unwrap();
