@@ -215,6 +215,7 @@ from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
 from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
+from server.knowledge.domain.sources import NAMESPACE_ACCESS  # noqa: E402
 
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
@@ -642,6 +643,7 @@ class Scenario:
         self.archive_import_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
+        self.access_lists_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.lifecycle_across()
@@ -1605,6 +1607,70 @@ class Scenario:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()
 
+    def access_lists_wait_for_the_fleet(self) -> None:
+        """N reports `access_lists: pending` and refuses a mirrored assignment, its
+        preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
+        serves: N-1 reads a copy's access list as unread and drops it on its next
+        rewrite. Nothing is written, so N lists no source of the name. N-1 does not read
+        `access`: the same call stores a source every reader of the namespace reads and
+        names `access` in `ignored_args`, and that source is removed after the check. A
+        base build that carries the gate migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_access_lists_gate.sql")):
+            print("  skip  access=mirrored: N-1 stores access lists")
+            return
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(
+            caps.get("access_lists") == "pending", "N reports access lists pending while N-1 serves"
+        )
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        body = {
+            **scope,
+            "name": "gate-lists",
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-1",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+            "access": "mirrored",
+        }
+        for op in ("knowledge.source.worker_assign_preview", "knowledge.source.worker_assign"):
+            status, detail = self.answer("N", op, body)
+            refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+            self.check(
+                refused == (503, 30, "rollout_incomplete"),
+                f"N refuses {op} with access=mirrored while N-1 serves {refused}",
+            )
+        listed = self.call("N", "knowledge.source.list", scope)
+        self.check(
+            all(s.get("name") != "gate-lists" for s in listed.get("sources") or []),
+            "N lists no source of a refused mirrored assignment",
+        )
+        op = "knowledge.source.worker_assign"
+        try:
+            old = self.call("N-1", op, body)
+        except AssertionError as refusal:
+            if _no_such_op(refusal, op):
+                print(f"  note  N-1 serves no {op}")
+            else:
+                first = str(refusal).partition(chr(10))[0][:200]
+                self.check(False, f"N-1 stores a mirrored assignment namespace-wide ({first})")
+            return
+        try:
+            self.check(
+                "access" in (old.get("ignored_args") or []),
+                "N-1 names access in ignored_args of the assignment it stores namespace-wide",
+            )
+        finally:
+            # The later checks run with no assigned source of the name in the store.
+            self.call(
+                "N-1",
+                "knowledge.source.remove",
+                {**scope, "name": "gate-lists", "confirm": "gate-lists"},
+            )
+
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""
         r = httpx.post(
@@ -2376,6 +2442,7 @@ class Scenario:
             source_id=str(uuid.uuid4()),
             worker_subject="sa:mixed-version-worker",
             registrant="sa:mixed-version",
+            access=NAMESPACE_ACCESS,
             config=assigned_source.AssignedSourceConfig(
                 version=1,
                 reader="pages",

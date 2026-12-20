@@ -622,17 +622,21 @@ Each document a pass removes or defers leaves one `knowledge.document.removed` o
 `knowledge.document.deferred` audit row with the sha256 of its address
 (`address_sha256`), its item time and type, the cause, the source's name and the pass id;
 the purge worker's `knowledge.document.purged` row carries `address_sha256`,
-`purge_cause` and the purge's own pass id. No row holds a title, an address or an
-upstream id. The release leg's `knowledge.delete` row names its documents by their hashes
-in `address_sha256s`, with reason `legal_hold_released` and its pass id, and so do a
+`purge_cause` and the purge's own pass id. The opt-out leg's purge of the versions below
+a rewritten map's head writes the same row with `older_versions: true`, since the map
+stays. No row holds a title, an address or an upstream id. The release leg's
+`knowledge.delete` row names its documents by their hashes in `address_sha256s`, with
+reason `legal_hold_released` and its pass id, and so do a
 source retirement's `knowledge.delete` row and a `knowledge.source.exclude` row
 (`address_sha256s` for the addresses excluded, `released_sha256s` for those let back in).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
 namespace, event type and pass id, and for a removal or a deferral by cause too: one pass
 id covers one `govern_source` call, whose retention, follow-the-store and rule legs each
-remove, and one line names one cause. The client builds the groups from the rows it has
-loaded and reads a pass back when it is expanded; nothing is stored for a group.
+remove, and one line names one cause. Purges of older versions alone are a line apart
+from whole purges, since one erasure id names both. The client builds the groups from the
+rows it has loaded and reads a pass back when it is expanded; nothing is stored for a
+group.
 
 `audit.list` with `document` (an address, or a Drive or Slack link) matches the address's
 forms against these hashes and the clear addresses of person deletes, moves and restores,

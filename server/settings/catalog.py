@@ -1755,6 +1755,31 @@ class CodeSettings(BaseModel):
     # 0 = every pod warms up before it joins, as a single workers pod should; the chart sets
     # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
+    # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+    # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+    # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+    # lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+    code_shard_group: Annotated[str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31})?$")] = ""
+    # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+    # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace no
+    # group lists is in the default group; one listed twice, or a bad group name, is refused
+    # at startup. Restart-only.
+    code_shard_group_namespaces: Annotated[str, JsonObject] = ""
+
+    @field_validator("code_shard_group_namespaces")
+    @classmethod
+    def _check_shard_group_namespaces(cls, value: str) -> str:
+        groups = json.loads(value or "{}")
+        lists = list(groups.values())
+        if not all(isinstance(x, list) and all(isinstance(n, str) and n for n in x) for x in lists):
+            raise ValueError("a shard group lists code namespaces: non-empty strings")
+        listed = [n for names in lists for n in names]
+        if len(listed) != len(set(listed)):
+            raise ValueError("a code namespace is listed twice in the shard groups")
+        if not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", g) for g in groups):
+            raise ValueError("a shard group is 1 to 32 lower-case letters, digits, '.', '_' or '-'")
+        return value
+
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -3122,6 +3147,11 @@ class KnowledgeSettings(BaseModel):
     # goes first.
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
 
+    # ---- knowledge reports ----
+    # Under the Postgres authority, the most reports a list, fold or reported-targets count
+    # reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all.
+    knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+
     # ---- chunking ----
     # Tokens of the serving embedder in one window of a prose document, context included;
     # at most the embedder's limit less 10% (docs/architecture/chunking.md).
@@ -3357,6 +3387,12 @@ class KnowledgeSettings(BaseModel):
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
+    # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+    # access list after the worker read it. A larger permission_lag_bound_s is refused,
+    # and one stored before this was lowered is read as this value.
+    knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
+        default=604_800, ge=60, le=604_800
+    )
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -7457,8 +7493,9 @@ class StorageSettings(BaseModel):
     # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
     # host and port.
     sql_surface_pg_host: str = ""
-    # Password of the SQL surface's Postgres role when an admin made it, because Loom's own
-    # role cannot create roles; Loom then never alters that role. "" = Loom makes the role.
+    # Password of the SQL surface's Postgres role when an admin set it up, because Loom's
+    # own role cannot create roles, or lacks the ADMIN option on the role that exists; Loom
+    # then never alters that role. "" = Loom makes or alters the role itself.
     sql_surface_pg_password: str = ""
     # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
     # the file LOOM_PG_DSN's sslrootcert names.

@@ -1203,6 +1203,22 @@ nothing was written." and exits 2.
   other worker subject only in a shared namespace; every reader of the namespace reads
   its copies (`access_rule` answers `collection_wide`). Any other pairing answers
   `SOURCE_WORKER_NAMESPACE` (422).
+- With `access: mirrored` (`--access mirrored`) each upload carries the access list the
+  worker read upstream, and a copy is read only by the namespace's readers its list
+  admits, while the list is younger than `permission_lag_bound_s`
+  (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
+  least twice the sync interval and at most
+  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`): `access_rule` answers
+  `source_permission_checked`, and a group admits nobody (`groups_not_expanded`). The
+  preview answers the deployment's limits on the bound. A source keeps the access it
+  was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
+  `changed_since` on a mirrored source, which lists every document each turn. Until every
+  process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
+  (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  The source worker reads a list through its mapping's access paths and sends it only on
+  a mirrored turn of a server that stores lists; a document that carries a list is not
+  uploaded to any other server, and the turn counts it `withheld_n1`
+  ([the engine's access lists](../architecture/source-mapping.md#access-lists)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -2314,14 +2330,14 @@ collection it is registered on. Every entry of `knowledge.source.list`,
 `knowledge.source.inspect` and every `knowledge.source.add` answer, a dry run's too,
 states it in `access_rule`, as codes:
 
-| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                         |
-| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
-| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                   |
-| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                               |
-| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
-| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                              |
+| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
+| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
@@ -6867,5 +6883,7 @@ a decision's **More** menu.
   place.
 - [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
   goes instead of a document.
+- [Bring a document corpus from another search system](../guides/bring-a-document-corpus.md)
+  — which source, filter and check serves each part of a move.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and
   document tables from the inside.

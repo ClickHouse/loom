@@ -446,7 +446,7 @@ jobs:
 
   local-model:
     needs: validate-ref
-    name: document windows under the local models' tokenizers
+    name: local models (document windows under their tokenizers, no cache directory)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The local_model cases skip where the local embedder's libraries or a local model's
@@ -477,7 +477,7 @@ jobs:
       - name: pytest the local_model cases
         env:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
-        run: pytest tests/unit/test_windows_fit_embedder.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+        run: pytest tests/unit/test_windows_fit_embedder.py tests/unit/test_local_models.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
   schema-check:
     name: schema.sql in sync with migrations
@@ -1333,6 +1333,10 @@ jobs:
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
+          tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
+          tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
+          tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
+          tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py
@@ -1716,6 +1720,7 @@ jobs:
         run: >-
           pytest -q --durations=20 --junitxml="$REPORT"
           tests/integration/test_pg_authority.py
+          tests/integration/test_control_state_live_ch.py
           tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_worker_boundary_requirements.py
@@ -1991,6 +1996,8 @@ jobs:
           tests/integration/test_pg_records.py
           tests/integration/test_decision_records_pg.py
           tests/integration/test_records_writers_pg.py
+          tests/integration/test_pg_reports_erasure.py
+          tests/integration/test_pg_reports_writes.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py

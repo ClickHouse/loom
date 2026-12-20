@@ -74,6 +74,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
 - [Run a document worker as a service](document-worker-as-a-service.md).
   Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
+- [Bring a document corpus from another search system](bring-a-document-corpus.md).
+  Choose the path for each source, keep each document's link and date, search with the
+  filters the other system had, and check the result before cut-over.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
 - [Upload a meeting transcript](transcript-uploads.md). Convert a speech-to-text

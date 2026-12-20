@@ -708,7 +708,7 @@ Each op declares how its requests are shed as the request pool fills
   `criticality` names the request's class. When a batch or background request is refused
   before the pool is full, its message says the server is shedding that class. Besides
   the SDKs, the source worker waits such a refusal out once, and the dashboard,
-  `loom ingest-transcript` and `loom import-okf` send the call once more after
+  `loom ingest-transcript` and `loom import` send the call once more after
   `retry_after_s`, so a bulk action or an import outlasts a short burst.
 - **The shares are live settings.** A background share below the batch share is refused.
   A share of 0 admits a request of that class only while no other request is in flight.

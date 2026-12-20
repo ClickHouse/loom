@@ -603,10 +603,11 @@ async def write_record(
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. `retire_unless_live` retires the record in that
-    transaction when its writer has no live row of the kind at the key; the decision and
-    kind record ops set it, since they write the record after their row. A send that fails
-    after the commit raises PublicationPending, unless `raise_pending` is False: then the
-    write answers its record and the publish loop sends the job."""
+    transaction when its writer has no live row of the kind at the key, which the output's
+    `_retired` says; the decision and kind record ops set it, since they write the record
+    after their row. A send that fails after the commit raises PublicationPending, unless
+    `raise_pending` is False: then the write answers its record and the publish loop sends
+    the job."""
     schema_id, field_defs, field_map = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -806,8 +807,9 @@ async def _write_in_postgres(
         )
         return pg_records.Written(row, rows, fold.conflict_rows, fold)
 
+    retired = False
     if memory_key:
-        job, written = await pg_records.write(
+        job, written, retired = await pg_records.write(
             build,
             org=input.org,
             namespace=input.namespace,
@@ -826,13 +828,15 @@ async def _write_in_postgres(
     except pg_lease.PublicationPending:
         if raise_pending:
             raise
-    return _write_output(
+    out = _write_output(
         written.made,
         record_id=record_id,
         field_count=len(written.fields),
         memory_key=memory_key,
         key_source=key_source,
     )
+    out._retired = retired
+    return out
 
 
 def _record_row(

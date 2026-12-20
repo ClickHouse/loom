@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -73,7 +73,7 @@ from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
-from server.knowledge.domain.reports import resolution_action_text as report_action_text
+from server.knowledge.domain.reports import DECLINED_SCRUBBED as REPORT_DECLINED_SCRUBBED
 from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.schema_checks import (
     writer_lease_name as schema_check_writer_lease_name,
@@ -860,19 +860,30 @@ async def delete_knowledge_gaps_by_user(
 # the item's text and stays when the item it names is deleted or erased. Only a resolution
 # with no target and no kind is a maintainer's words, and a declined removal request's
 # action holds the decliner's reason, as `reason` does: it keeps its kind, without the words.
-_DECLINED_SCRUBBED = report_action_text("declined", "", "")
 _REPORT_SCRUB = (
     f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
     f" reason = if({REPORT_REASON_BY}, '', reason),"
     f" resolution_action = if({REPORT_REASON_BY}"
     " AND JSONExtractString(resolution_action, 'kind') = 'declined',"
-    f" '{_DECLINED_SCRUBBED}', resolution_action),"
+    f" '{REPORT_DECLINED_SCRUBBED}', resolution_action),"
     " resolution_revision = if("
     f"target_kind = '' AND resolution_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
     f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
     f" actor = if({REPORT_WRITER}, '', actor),"
     f" written_by = if({REPORT_WRITER}, '', written_by)"
 )
+
+
+@asynccontextmanager
+async def _report_fence(org: str, ch: _CHClient | None) -> AsyncIterator[Callable[[bool], None]]:
+    """The reports' write fence, which ClickHouse-only writers write inside. Under the
+    Postgres authority no build writes the ClickHouse table, so none is taken: its rows are
+    the ones the first boot copied, frozen, and `pg_reports.delete` erases the heads."""
+    if pg.enabled():
+        yield lambda _: None
+        return
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        yield uncertain
 
 
 async def delete_knowledge_reports_by_user(
@@ -884,7 +895,7 @@ async def delete_knowledge_reports_by_user(
     and counts in sequence: a replica behind an acknowledged report counts none."""
     params = {"spellings": list(spellings)}
     where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with _report_fence(org, ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(
@@ -908,7 +919,7 @@ async def delete_knowledge_reports_by_namespace(
 ) -> int:
     """Runs inside the reports' write fence, after any write in flight, and counts in
     sequence, as the user step does."""
-    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+    async with _report_fence(org, ch) as uncertain:
         uncertain(True)
         with sequential_reads():
             n = await delete_scoped(

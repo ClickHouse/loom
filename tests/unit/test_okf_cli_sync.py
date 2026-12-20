@@ -1,4 +1,4 @@
-"""`loom import-okf` on a schedule: an unchanged concept or edge is skipped (re-sending
+"""`loom import` on a schedule: an unchanged concept or edge is skipped (re-sending
 it would count as a reinforcement), a changed or new one is written, and `--prune`
 deletes only the rows an earlier import wrote, from a bundle that is a complete export."""
 
@@ -82,6 +82,11 @@ class _FakeLoom:
         # Keys bulk_get answers with another row (`resolved_from`), as for a chunk id whose
         # row is gone.
         self.answered_by_another: set[str] = set()
+        # Raw chunks and session digests memory.export_evidence serves, and whether the
+        # digests go past the one call the server answers.
+        self.chunks: list[dict[str, Any]] = []
+        self.digests: list[dict[str, Any]] = []
+        self.more_digests = False
 
     def put(self, agent: str, key: str, session_id: str = "-", **row: Any) -> None:
         self.version += 1
@@ -140,6 +145,10 @@ class _FakeLoom:
             return {"results": got}
         if op == "memory.verify":
             return {"found": True}
+        if op == "memory.export_evidence" and body["kind"] == "chunks":
+            return {"chunks": self.chunks, "has_more": False}
+        if op == "memory.export_evidence" and body["kind"] == "digests":
+            return {"digests": self.digests, "has_more": self.more_digests}
         if op == "memory.export_evidence":
             return {"edges": self.edges, "has_more": False}
         if op == "memory.set":
@@ -238,13 +247,14 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
     return fake
 
 
-def _export(out: Path, *flags: str) -> dict[str, Any]:
+def _export(out: Path, *flags: str, evidence: bool = False) -> dict[str, Any]:
     """Export namespace `dst` from the fake and return the root index's pointer."""
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export-okf", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
-        + ["--out", str(out), "--no-evidence", "--no-links", *flags]
+        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
+        + ["--out", str(out), "--no-links", *flags]
+        + ([] if evidence else ["--no-evidence"])
     )
     assert int(args.func(args)) == 0
     return okf_lint.generation_pointer(okf_lint.read_bundle(out))
@@ -260,7 +270,7 @@ def _run(
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["import-okf", str(root), "--token", _TOKEN, "--namespace", namespace]
+        ["import", str(root), "--token", _TOKEN, "--namespace", namespace]
         + (["--org", org] if org is not None else [])
         + (["--agent", agent] if agent is not None else [])
         + list(flags)
@@ -697,9 +707,152 @@ def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
 
 def test_prune_refuses_an_export_into_a_reused_directory(tmp_path: Path, loom: _FakeLoom):
     root = _bundle(tmp_path / "b", [_entry("a"), _entry("gone")])
-    _bundle(root, [_entry("a")])  # the file of `gone` stays behind
+    _bundle(root, [_entry("a")])  # written over the older bundle: the file of `gone` stays
     assert _run(root, "--prune", "--no-lint") == 2
     assert loom.calls == []
+
+
+def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # One machine exports into a git checkout, another imports it with --prune.
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    src, dst = _FakeLoom(), _FakeLoom()
+
+    def use(fake: _FakeLoom) -> None:
+        monkeypatch.setattr(cli_okf, "_Client", lambda *_a: fake)
+
+    use(src)
+    seed = [_entry("a"), _entry("gone"), _entry("moved", memory_type="procedural")]
+    assert _run(_bundle(tmp_path / "seed", seed), agent="writer-a") == 0
+    repo = tmp_path / "repo"
+    _export(repo)
+    use(dst)
+    assert _run(repo, "--prune") == 0
+    assert sorted(k for _a, _s, k in dst.rows) == ["a", "gone", "moved"]
+
+    use(src)
+    del src.rows[("writer-a", "-", "gone")]
+    src.rows[("writer-a", "-", "moved")]["memory_type"] = "preference"
+    # a dotfile does not keep the stale index, and stays
+    (repo / "procedural" / ".DS_Store").write_text("")
+    capsys.readouterr()
+    _export(repo, "--dry-run")
+    removals = ["procedural/index.md", "procedural/moved.md", "semantic/gone.md"]
+    assert "".join(f"  remove {rel}\n" for rel in removals) in capsys.readouterr().out
+    assert (repo / "semantic" / "gone.md").exists()
+    pointer = _export(repo)
+    assert "3 removed" in capsys.readouterr().out
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+    assert not (repo / "semantic" / "gone.md").exists()
+    assert [f.name for f in (repo / "procedural").iterdir()] == [".DS_Store"]
+    assert (repo / "preference" / "moved.md").exists()
+
+    use(dst)
+    assert _run(repo, "--prune") == 0
+    assert {k: r["memory_type"] for (_a, _s, k), r in dst.rows.items()} == {
+        "a": "semantic",
+        "moved": "preference",
+    }
+
+
+def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    assert _run(_bundle(tmp_path / "seed", [_entry("a"), _entry("b"), _entry("c")])) == 0
+    # Stored values a file cannot carry as they are: one ending in a newline, one with a
+    # line break a reader gets back as \n, and one with no value (so no hash).
+    shapes = {"b": "b\n", "crlf": "one\r\ntwo", "unset": None}
+    for key, value in shapes.items():
+        hashed = "" if value is None else sha256_value(value)
+        a = loom.rows[("okf-sync", "-", "a")]
+        loom.rows[("okf-sync", "-", key)] = {
+            **a,
+            "memory_key": key,
+            "value": value,
+            "content_sha256": hashed,
+        }
+    repo = tmp_path / "repo"
+    _export(repo)
+    assert all((repo / "semantic" / f"{key}.md").exists() for key in shapes)
+    for key in shapes:
+        del loom.rows[("okf-sync", "-", key)]
+    mine = {
+        "notes.md": "plain notes\n",
+        "semantic/broken.md": "---\nloom: [unclosed\n---\nbody\n",
+        "semantic/other.md": "---\ntype: Fact\ntitle: Other\n---\nbody\n",
+        # valid YAML the concept parser cannot read
+        "semantic/odd.md": "---\nverified: true\nsources: 3\n---\nbody\n",
+        # a concept another namespace's export wrote
+        "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n"
+        "  memory_type: semantic\n---\n",
+        # a date YAML cannot build
+        "semantic/dated.md": "---\ndate: 2024-02-30\n---\nbody\n",
+        # an older export kept in a subfolder, and a copy in a folder of its own
+        "old/semantic/b.md": (repo / "semantic" / "b.md").read_text(),
+        "archive/b.md": (repo / "semantic" / "b.md").read_text(),
+        # concepts written by hand, to import next, one naming the namespace
+        "semantic/named.md": "---\ntype: Fact\nloom:\n  namespace: dst\n  memory_key: named\n"
+        "  memory_type: semantic\n---\nnew rule\n",
+        "semantic/new-rule.md": "---\ntype: Fact\nloom:\n  memory_key: new-rule\n"
+        "  memory_type: semantic\n---\nbody\n",
+        # tags PyYAML refuses with errors other than YAMLError
+        "semantic/maybe.md": "---\nx: !!bool maybe\n---\n",
+        "semantic/soon.md": "---\nx: !!timestamp soon\n---\n",
+        "semantic/blank.md": '---\nx: !!int ""\n---\n',
+        # a new concept made from a copy of an exported one
+        "semantic/copied.md": (repo / "semantic" / "c.md")
+        .read_text()
+        .replace("memory_key: c", "memory_key: copied")
+        .replace("c fails when", "copied fails when"),
+    }
+    for rel, text in mine.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    # Short of every row, a missing file says nothing about its row.
+    assert "complete" not in _export(repo, "--limit", "1")
+    assert (repo / "semantic" / "b.md").exists()
+    pointer = _export(repo)
+    assert not any((repo / "semantic" / f"{key}.md").exists() for key in shapes)
+    assert all((repo / rel).read_text() == text for rel, text in mine.items())
+    assert pointer["corpus_digest"] != okf_lint.bundle_digest(okf_lint.read_bundle(repo))  # mine
+    for rel in mine:
+        (repo / rel).unlink()
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+
+
+def test_a_complete_export_removes_the_evidence_of_rows_that_left(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    assert _run(_bundle(tmp_path / "seed", [_entry("a")])) == 0
+    for sid in ("s1", "s2"):
+        loom.chunks.append(
+            {"session_id": sid, "chunk_index": 0, "content": f"{sid} said a", "memory_keys": ["a"]}
+        )
+        loom.digests.append({"session_id": sid, "summary_text": f"{sid} digest"})
+    repo = tmp_path / "repo"
+    _export(repo, evidence=True)
+    chunk, digest = repo / "evidence" / "s1" / "00000.md", repo / "digests" / "s1.md"
+    assert chunk.exists() and digest.exists()
+    # export writes no index in an evidence directory, so one there is someone else's
+    notes = chunk.parent / "index.md"
+    notes.write_text("my notes\n")
+    del loom.chunks[0], loom.digests[0]
+    # Without evidence, or with digests past the server's one call, those files stay.
+    _export(repo)
+    assert chunk.exists() and digest.exists()
+    loom.more_digests = True
+    _export(repo, evidence=True)
+    assert not chunk.exists() and notes.read_text() == "my notes\n"
+    assert digest.exists()
+    loom.more_digests = False
+    _export(repo, evidence=True)
+    assert not digest.exists()
+    assert (repo / "evidence" / "s2" / "00000.md").exists() and (
+        repo / "digests" / "s2.md"
+    ).exists()
 
 
 def test_prune_needs_an_explicit_agent(tmp_path: Path, loom: _FakeLoom) -> None:

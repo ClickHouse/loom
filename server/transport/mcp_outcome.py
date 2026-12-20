@@ -26,6 +26,7 @@ from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
+from server.transport.next_render import continuation_places, render_nexts
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -138,8 +139,13 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         call.rl_ns,
         caller_session(call.auth, call.mcp_session_id),
         reviewed_only=isinstance(asked, SearchInput) and asked.reviewed_only,
+        reads_by_address=call.reads_by_address(),
     )
-    structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
+    structured = render_nexts(
+        degradations.on_response(_coerce_bigints(answer["structuredContent"])),
+        continuation_places(call.op.name),
+        call.listing,
+    )
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
         answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
@@ -167,8 +173,6 @@ async def _success_response(
     elapsed_ms: int,
     idem: tuple[Scope | None, str | None],
     mentor_hint: tuple[str, str] | None,
-    *,
-    toolset: str | None = None,
 ) -> dict[str, Any]:
     """Phase 9 of `_call_tool` (success path): the wire-safe full result,
     the post-handler rows (budget, audit, idempotency — they keep the full
@@ -218,11 +222,19 @@ async def _success_response(
     # lean shape (hits and content, not ranking) unless the call said
     # explain=true; the ledger and idempotency store above keep the full one.
     # A cut answer is not trimmed: each null of the cut stays where its array or object
-    # was, so what the client reads of the value is what HTTP serves.
+    # was, so what the client reads of the value is what HTTP serves. Each continuation
+    # names a tool this connection lists, or `loom_op`.
     lean_dict = mcp_op_result(
-        op.name, result_dict, arguments, mentor_hint, toolset=toolset, trim=result is handled
+        op.name,
+        result_dict,
+        arguments,
+        mentor_hint,
+        toolset=call.toolset,
+        trim=result is handled,
+        reads_by_address=call.reads_by_address(),
     )
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
+    lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     from server.transport.namespace_resolve import RESOLVED
 
     resolved = RESOLVED.get()

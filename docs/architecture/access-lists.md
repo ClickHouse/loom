@@ -1,0 +1,158 @@
+# Access lists on worker uploads
+
+A source assigned to a worker subject with `access: mirrored` stores each copy with the
+access list the worker read upstream beside the document, and a reader reads a copy only
+while that list admits the reader and is younger than the source's bound. This page
+covers what a list holds, where such a copy lands, how its age is judged, and what waits
+for a rolling upgrade. The assignment itself is described in
+[document sources](document-sources.md#a-source-a-worker-syncs-for-an-agent), and the
+turn a worker runs for it, with the `put` statuses, in
+[a worker subject's turn](document-sources.md#a-worker-subjects-turn).
+
+## What a list holds
+
+An upload's `access` is an object with `emails`, `groups`, `domains`, `anyone` and
+`checked_at`, the time the worker read the list upstream, ISO 8601 with an offset. The
+server stores it as the document's access list (`loom.documents.access_json`), the form
+every mirrored source's copy carries, with `checked_at` written in UTC. A list stored
+without `checked_at`, as a native source writes it, keeps its bytes.
+
+| Wire bound                                                                                             | Answer                                                                   |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| An unknown key, a time without an offset, an entry empty or past its length (320, 256, 253 characters) | 422 `VALIDATION_FAILED`; no error repeats an entry                       |
+| More than 100,000 entries in one field                                                                 | 422 `VALIDATION_FAILED`                                                  |
+| More entries than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES`                                              | `status: access_missing`, `reason: too_many_entries`; nothing written    |
+| `checked_at` more than 5 minutes ahead of the server                                                   | `status: access_missing`, `reason: checked_at`; nothing written          |
+| `checked_at` up to 5 minutes ahead                                                                     | stored as the server's time, so the list is never trusted past its bound |
+
+A group admits nobody until the source's memberships are known: the access rule names
+the limit `groups_not_expanded`. `anyone` admits every signed-in reader, as it does for a
+native mirrored source.
+
+## Where a copy lands
+
+A mirrored assignment's copies live in the namespace's mirror, the namespace Loom keeps
+for the copies only their own lists admit
+([document sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)). The
+copy's address is the source's own (`source-doc:<source id>:<sha256 of the document
+id>`) followed by `#<source id>`, the mark every mirror copy carries, and the copy keeps
+the `source-id:` tag. The first upload that carries a list makes the mirror, under the
+namespace's sources lease and with the turn proved again, so no mirror outlives an
+erasure that removed the source meanwhile. Until then the source holds no copy, and
+`stored` lists nothing.
+
+A namespace source's upload never carries a list: `put` answers 422 with `field: access`
+and `reason: namespace_source`, and stores nothing. A mirrored source's upload without a
+list answers `status: access_missing` with `reason: absent` and stores nothing, so a copy
+is never readable by the whole namespace by omission. The counter
+`loom.knowledge.access.withheld` counts each such upload by reason; no log line names an
+entry, an address or a document id.
+
+A write into a mirror is private work: the request is marked mirrored, so none of its
+diagnostics reaches a shared sink, and its embedding spend is filed under the mirror, as
+a native mirrored source's turn files it.
+
+A copy's actor stays `SYNC_WORKER_ACTOR`. The copy is the sync's, whichever subject the
+source is assigned to, so the actor-scoped reads and the retirement paths that name the
+sync's copies treat it as every other assigned copy. The source's exclusion list names a
+document by its namespace address (`source-doc:<source id>:<hash>`), which a document id
+gives under either access; an assigned source keeps the access it was assigned with.
+`knowledge.source.exclude` refuses a mirrored source: its entries would name, to every
+reader of the namespace, copies only some of them may know of.
+
+## Per-document freshness
+
+A native mirrored source's copies are current while its last listing is younger than
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. A worker lists in turns of its own, so each
+copy carries its own evidence instead: a copy is served while its list's `checked_at` is
+within the source's `permission_lag_bound_s` of the read, and no listing is read for the
+source. A list from a future clock, or one with no `checked_at`, is no evidence.
+
+`permission_lag_bound_s` is set where the source is assigned: at least twice the sync
+interval, so each list is read again before it expires, and at most
+`LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`. Left out, it is
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, raised to twice the sync interval when that is
+longer, and never above the ceiling. A bound stored before the ceiling was lowered is
+read as the ceiling. A mirrored source's turn comes every sync interval and lists
+every document, so each list is read again; an upload whose text, revision and list are
+the copy's writes nothing, and one whose list differs, or whose stored list is past half
+the bound, writes the document row alone with the new list and keeps the chunks.
+
+A read binds the source's mirror only while the registration the request first read is
+still the latest, still mirrored, still decodes, and the caller reads its namespace; a
+check later in the request drops a source whose row was rewritten since. A copy refused
+only for its list's age, which the list otherwise admits the reader to, is counted
+`acl_stale` in the answer's coverage, as a native source's copy under a stale listing is.
+
+## Default deny
+
+What a list does not name is not admitted: an unread list, an empty one, a group whose
+members are unknown. A list that cannot be decoded reads as unread. A copy whose source
+cannot be verified (a row that does not decode, a replaced or removed source, a caller
+without the viewer role on the namespace) is not served, and a failed read of the
+evidence fails the request's mirror leg whole.
+
+## The fleet gate
+
+A build before the gate migration reads a list that carries `checked_at` as unread, and
+its rewrite of a copy would drop the list. So the mirrored write paths wait for every
+live process, in every deployment, to run the migration (`machines.fleet_at` of
+`ACCESS_LISTS_MIGRATION`, an unread fleet counting as behind):
+
+- `knowledge.source.worker_assign` and its preview refuse `access: mirrored` with 503
+  `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, and write nothing.
+- A claim offers no mirrored source, and counts none as waiting, until then.
+- A claim names `access_lists` among its `server_features` once every process stores
+  lists, so a worker can tell a server that stores them. The source worker sends a list
+  only to a server whose claim names the word, and only on a mirrored turn; it uploads
+  no document that carries a list to any other server, and counts it `withheld_n1`
+  ([the engine's access lists](source-mapping.md#access-lists)). A worker release
+  before that sends no list, so each upload of a mirrored source's turn is answered
+  `access_missing`, and its turn ends at the first one, storing nothing.
+- `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
+
+The dashboard offers the mirrored choice only while `ops.capabilities` answers
+`enforced`, and `loom knowledge source assign` exits 1 when the server names `access` in
+`ignored_args`.
+
+## Rolling upgrade
+
+A mirrored assignment exists only once every process stores lists, so no previous build
+serves one. A previous build that rewrites the registry row of a namespace assignment
+writes what it read; a namespace assignment's stored registration holds no bound, so
+the rewrite keeps it whole. The namespace assignments of a previous build keep working
+unchanged beside the new one.
+
+## Removal and retirement
+
+A mirrored assignment's copies are retired as every mirrored source's are: its removal
+queues the retirement under the mirror, and the retirement worker removes the documents
+the source's `source-id:` tag names there. Its entry is cleared only once it is older
+than a sync turn's bound, as a namespace assignment's is: each upload is a request of
+its own, which the turn's lease does not hold, so one in flight at the removal can land
+after the copies are gone and is retired by the next pass. A turn that reports revoked access, observes
+a document gone or meets an erasure's keep-out retires the copies at the mirror, under
+the turn's lease. The copy age scan reads the copies at the mirror, and the namespace's
+erasure erases the mirror with the namespace. Under the Postgres authority the walk of
+the assigned sources reads an index built for both accesses
+(`132_knowledge_sources_assigned_walk.sql`).
+
+## A person's erasure
+
+A speaker erasure neither searches nor changes a mirrored assignment's copies: they are
+kept apart for the readers each copy's list admits, as a mirrored Drive source's files
+are. The preview names such a source among what it could not check, with no count, and
+says so. A worker's upload carries no turns, so its later uploads are stored as sent: an
+upload is kept out only where an erasure removed the same document of the namespace
+whole, read from the namespace's entries under the document's namespace address, as the
+exclusion list names it. Removing the source, or erasing the namespace, removes its
+copies.
+
+## What a reader of the namespace is shown
+
+`knowledge.source.list` and `knowledge.source.inspect` show every reader of the
+namespace a mirrored assignment's schedule (its status, when it last synced and was
+verified, when its next turn is due, when its copies are withheld and deleted) and none
+of its counts: no documents seen, changed, removed or refused, no copies held back, no
+reader counts and no held puts, since each describes documents only some readers may
+know of. A native mirrored source's counts are shown to none either.
