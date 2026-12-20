@@ -1417,9 +1417,10 @@ in.
   and a rename plan runs as sent.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
   (and `hint_code`) out of the result and hands it back as
-  additionalContext. The server limits hints to one per call and each code
-  to once per session; the hook repeats that limit (six per session) and
-  makes no request of its own.
+  additionalContext. The server sends at most one hint per call and, in each
+  namespace the session calls and for each user it names there, at most six
+  by default, each code once. The hook hands on each code once a session and
+  six lines at most, whatever the namespace, and makes no request of its own.
 - **loom-blast-radius.** After Edit/Write/MultiEdit in a loom-indexed repo,
   diffs the file against HEAD, sends its paths, hunk ranges and function names
   only (`diffHeaders`) and asks code.impact (depth 1) what the touched symbols
