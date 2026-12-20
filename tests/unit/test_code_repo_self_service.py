@@ -2026,6 +2026,21 @@ async def test_a_named_add_and_its_branches_sit_beside_a_repository_of_the_same_
 
 
 @pytest.mark.asyncio
+async def test_only_main_and_master_take_the_name_unsuffixed(plane) -> None:
+    """The rule is main's for every repository, named or not: a named repository whose
+    default branch is `trunk` gets `code-api-b-trunk`, and `main` added later `code-api-b`."""
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="team-b/api", branch="trunk", name="api-b")
+    )
+    assert out.namespace == "code-api-b-trunk"
+    plane.ch.heads["code-api-b-trunk"] = "b" * 40
+    main = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-api-b-trunk", branch="main")
+    )
+    assert main.namespace == "code-api-b"
+
+
+@pytest.mark.asyncio
 async def test_the_branches_chosen_at_a_named_add_follow_its_name(plane) -> None:
     out = await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="team-b/api", branch="main", name="api-b", branches=["dev"])
@@ -2046,7 +2061,7 @@ async def test_a_name_that_makes_a_taken_namespace_is_refused(plane) -> None:
     assert len(_page_rows(plane)) == 1
 
 
-@pytest.mark.parametrize("name", ["Api", "api_b", "-api", "api-", "api--b", "api b", "v" * 59])
+@pytest.mark.parametrize("name", ["Api", "api_b", "-api", "api-", "api--b", "api b", "v" * 57])
 def test_a_name_that_is_no_namespace_stem_is_refused_by_the_input(name: str) -> None:
     from pydantic import ValidationError as ModelError
 
@@ -2054,9 +2069,13 @@ def test_a_name_that_is_no_namespace_stem_is_refused_by_the_input(name: str) -> 
         CodeRepoAddInput(org=ORG, repo="acme/widgets", name=name)
 
 
-def test_a_name_is_as_long_as_a_namespace_allows() -> None:
-    widest = CodeRepoAddInput(org=ORG, repo="acme/widgets", name="v" * 58)
-    assert len(reg.namespace_for("acme/widgets", "main", widest.name)) == 63
+def test_the_longest_name_still_leaves_a_branch_its_own_namespace() -> None:
+    """At 57 characters the cut at 63 dropped the hyphen and the branch took the stem's
+    namespace; 56 keeps `code-<name>-` and one character of the branch inside 63."""
+    widest = CodeRepoAddInput(org=ORG, repo="acme/widgets", name="v" * 56)
+    base = reg.namespace_for("acme/widgets", "main", widest.name)
+    branch = reg.namespace_for("acme/widgets", "dev", widest.name)
+    assert (len(base), len(branch)) == (61, 63) and branch != base
 
 
 @pytest.mark.asyncio

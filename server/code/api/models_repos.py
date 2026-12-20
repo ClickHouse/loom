@@ -299,14 +299,14 @@ class CodeRepoAddInput(BaseModel):
     branch: str = ""
     name: str = Field(
         "",
-        # `code-` and the stem fill a namespace's 63 characters.
+        # `code-`, the stem, `-` and one branch character fill a namespace's 63 characters.
         pattern=r"^([a-z0-9]+(-[a-z0-9]+)*)?$",
-        max_length=58,
+        max_length=56,
         description=(
-            "The stem of the index's namespace: `code-<name>`, and `code-<name>-<branch>` "
-            "for each branch of the repository added later, in place of the last segment of "
-            "the repository's path. Lowercase letters, digits and single hyphens between "
-            "them, at most 58 characters. Default '': the repository's own name."
+            "The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, "
+            "`code-<name>-<branch>` for any other, in place of the last segment of the "
+            "repository's path. Lowercase letters, digits and single hyphens between them, "
+            "at most 56 characters. Default '': the repository's own name."
         ),
     )
     # `open`: any org member joins at once; `approval`: a maintainer approves each
