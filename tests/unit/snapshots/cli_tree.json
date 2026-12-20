@@ -70343,7 +70343,7 @@
     },
     {
      "dest": "import",
-     "help": "Write the memories of a folder `loom export` wrote into a namespace.",
+     "help": "Write the memories in a folder from `loom export` into a namespace.",
      "metavar": "import"
     },
     {

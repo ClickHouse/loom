@@ -24,7 +24,7 @@ loom lint ./knowledge                                 # offline check: exit 2 cr
 loom import ./knowledge --namespace <ns> --dry-run    # plan the write-back
 ```
 
-All three take `--server-url`, `--token` and `--org` (default: the token's `org` claim).
+`loom export` and `loom import` take `--server-url`, `--token` and `--org` (default: the token's `org` claim).
 The server and the token come from the flags, the environment, the session `loom login`
 stored or a saved token, in the
 [client commands' order](../../reference/cli.md#where-it-runs); `loom lint` needs none of

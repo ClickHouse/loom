@@ -584,6 +584,11 @@ def _names_command(text: str, commands: Collection[str] = cli.COMMANDS) -> bool:
     )
 
 
+def test_a_python_import_of_the_sdk_names_no_command() -> None:
+    assert not _names_command("    from loom import Agent", {"import"})
+    assert _names_command("run loom import ./knowledge", {"import"})
+
+
 def _joins_with_a_space(node: ast.AST) -> bool:
     """Whether `node` is the call `" ".join(...)`."""
     joined = node.func if isinstance(node, ast.Call) else None

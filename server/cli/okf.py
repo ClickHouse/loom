@@ -1593,7 +1593,7 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
 
     p_imp = sub.add_parser(
         "import",
-        help="Write the memories of a folder `loom export` wrote into a namespace.",
+        help="Write the memories in a folder from `loom export` into a namespace.",
     )
     p_imp.add_argument("path", help="Bundle directory (contains index.md)")
     _common(p_imp)
