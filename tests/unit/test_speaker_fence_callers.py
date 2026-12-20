@@ -100,4 +100,7 @@ async def test_a_move_into_a_namespace_no_entry_names_reads_no_hold(
     monkeypatch.setattr(suppression, "suppressor", no_entries)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     doc = SimpleNamespace(org="o", metadata=json.dumps({"ingested_format": "transcript"}))
-    assert await move._target_suppression(doc, "eng", None) is None  # type: ignore[arg-type]
+    # As the move reads it: the target's suppressor, then its suppression of the document.
+    suppress = await move._target_suppressor(doc, "eng")  # type: ignore[arg-type]
+    assert suppress is not None
+    assert await move._target_suppression(doc, "eng", suppress, None) is None  # type: ignore[arg-type]

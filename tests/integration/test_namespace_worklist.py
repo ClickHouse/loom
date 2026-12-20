@@ -2216,7 +2216,7 @@ def _slack_following(tenant: _Tenant, name: str, waiting: dict[str, str]) -> Non
     server keeps it, and its sync state as a turn leaves it when each channel of `waiting`
     ({id: name}) began to wait for its notice, a minute after the one before: no Slack
     call makes this state, so it is written."""
-    from server.knowledge.domain.slack_follow import pending_summary
+    from server.knowledge.domain.slack_follow import FollowItem, pending_summary
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources as sources_store
 
@@ -2233,7 +2233,7 @@ def _slack_following(tenant: _Tenant, name: str, waiting: dict[str, str]) -> Non
         }
         for n, (cid, label) in enumerate(waiting.items())
     }
-    count, oldest = pending_summary(entries, {}, "")
+    count, oldest = pending_summary(entries, {}, FollowItem.of(follow), "")
     detail = {"slack_channels": entries, "follow_pending_count": count}
     detail |= {"follow_pending_oldest": oldest}
     run(

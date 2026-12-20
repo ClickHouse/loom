@@ -10,6 +10,8 @@ the namespace runs or has run since the write started.
 `vet` is the one vetting of a registration host: item 1 of every engine's checklist and
 `pin` call it, so a host listed in `live_private_hosts` is the only one that may resolve
 to a private or loopback address, and no host ever reaches a link-local or metadata one.
+It is also the one call for which the outbound host check lists the hosts of the org's
+sources whose spec is approved (`server/live/app/egress_hosts.py`).
 
 `serving_state` is the one rule of whether a registration answers: the broker's classify
 step and every listed row read it, so the two never disagree.
@@ -157,7 +159,10 @@ async def vet(org: str, host: str) -> tuple[str, str]:
     address. `host` is spelled as `ascii_host` spells it, as the add input stores every
     host and as `live_private_hosts` lists them."""
     return await vet_host(
-        host, private_listed=host in settings.live_private_host_set(), name_address=False
+        host,
+        private_listed=host in settings.live_private_host_set(),
+        name_address=False,
+        live_org=org,
     )
 
 

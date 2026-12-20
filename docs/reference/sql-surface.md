@@ -431,12 +431,26 @@ connections for each of those replicas, it names the limit to set, as the setup 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
 
-- When Loom's own Postgres role may create roles, it creates the surface's role, or gives it
-  a new password, and sets the role's limit, bounds and grants. Postgres receives the
-  password as a SCRAM verifier, and only the collection holds it, out of `system.query_log`.
-  Otherwise an admin creates the role with the statements `loom migrate` prints and sets
-  `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
-  changes it.
+- When Loom's own Postgres role may set the surface's role up, it creates the role, or gives
+  it a new password, and sets the role's limit, bounds and grants. A superuser may; a role
+  with `CREATEROLE` may create the role, and alter it only with the ADMIN option on it,
+  which Postgres gives the role that creates it. Postgres receives the password as a SCRAM
+  verifier, and only the collection holds it, out of `system.query_log`. Otherwise an admin
+  creates the role, or gives the one that exists a password, with the statements
+  `loom migrate` prints and sets `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then
+  checks that role and never changes it. When Loom's role holds `CREATEROLE` and lacks only
+  the ADMIN option on the role that exists, `loom migrate` first prints
+  `GRANT <role> TO <Loom's role> WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`, the
+  membership Postgres gives a role that creates another. With it Loom's role may alter the
+  surface's role, so that role stays Loom's and each `loom migrate` gives it a new password.
+  `loom doctor` checks the role as Postgres holds it now, so a limit or grant changed in
+  Postgres since the last `loom migrate` fails it. For a role Loom owns, `loom migrate`
+  resets its limit, its bounds and the grants the tables' owner made in schema `loom`:
+  Postgres revokes no grant another role made, and the setup names that role. The setup
+  refuses any other difference, or an admin's role that differs, and closes the surface. The
+  doctor names `loom migrate` only when that run would open the surface; otherwise it asks
+  an admin to fix the role first, and it does so for a sound role too once Loom's own role
+  may no longer set it up.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

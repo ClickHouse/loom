@@ -11,26 +11,18 @@ Runs only under the Postgres authority.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 from dataclasses import dataclass
 
-from server.core import governance_journal, jobs
+from server.core import governance_journal
 from server.core.error_summary import error_summary
 from server.knowledge.app import state_publish, thread_publish
-from server.memory.app import shared_publish
-from server.memory.store import pg_records, pg_shared
+from server.memory.app import record_publish, shared_publish
+from server.memory.store import pg_shared
 from server.settings import settings
 from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
-
-
-async def _send_records(batch: Sequence[jobs.Job]) -> None:
-    """The rows a round of `record.publish` jobs carries, each page in a committed insert
-    of its projection, in the order `pg_records.publish_rows` gives them."""
-    async for table, rows in pg_records.publish_rows(batch, settings.pg_publish_insert_rows):
-        await pg_publish_jobs.insert(table, rows)
 
 
 # The heads whose projection the publish loop fills, in the order each round takes them.
@@ -42,7 +34,7 @@ PUBLISHERS = (
     # Shared copies: loom.shared and the scope='shared' vectors.
     pg_publish_jobs.Publisher(pg_shared.KIND, "loom.shared", send=shared_publish.send),
     # Keyed records: memory_records, then their field rows, then their conflicts.
-    pg_publish_jobs.Publisher(pg_records.KIND, pg_records.RECORDS, send=_send_records),
+    record_publish.PUBLISHER,
 )
 
 

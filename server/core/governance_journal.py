@@ -183,6 +183,22 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
+# Every row and original of a document's versions: what a purge of them deletes.
+_DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.document_blobs",
+    "loom.blob_uploads",
+    "loom.discussion_turns",
+    "loom.document_anchors",
+    "loom.document_parses",
+    "loom.document_links",
+    "loom.document_link_targets",
+    "loom.document_open_marks",
+    "pg:loom.document_catalog",
+    "pg:loom.document_uploaders",
+    "pg:loom.knowledge_deliveries",
+    "pg:loom.knowledge_jobs",
+}
+
 
 def _removal(
     tables: frozenset[str], via: Via = "op", governance: frozenset[str] = frozenset()
@@ -225,6 +241,11 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.move.source": _removal(_DOCUMENT_REMOVAL),
     "knowledge.source.remove": _removal(_SOURCES),
     "knowledge.source_retire": _removal(_SOURCES, "worker"),
+    # The versions below a meeting map's head that still name a person its namespace's
+    # attribution opt-out lists; recorded by address hash for each page of maps. Run by
+    # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
+    # meeting moved in starts after its op answers.
+    "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -362,6 +383,36 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
     ),
+    # Under Postgres a keyed record's head is its open version: the write replaces it, a
+    # retirement deletes it once its writer's row is gone, and a supersede once it is
+    # superseded.
+    "record.write": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "a record write replaces its key's head (its writer's own, for a requirement, "
+            "hypothesis or experiment) with the new version, which serves in its place"
+        ),
+    ),
+    "record.retire": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.records"}),
+        "worker",
+        reason=(
+            "closes the record heads whose writer's row a recorded delete removed, publishing "
+            "each one's closed version in its place, run by the publication of the delete"
+        ),
+    ),
+    "record.supersede": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "closes the record heads of the decisions a `decision.record` supersedes, "
+            "publishing each one's closed version in its place; the new decision serves"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
@@ -455,21 +506,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENT_REMOVAL
-        | {
-            "loom.document_blobs",
-            "loom.blob_uploads",
-            "loom.discussion_turns",
-            "loom.document_anchors",
-            "loom.document_parses",
-            "loom.document_links",
-            "loom.document_link_targets",
-            "loom.document_open_marks",
-            "pg:loom.document_catalog",
-            "pg:loom.document_uploaders",
-            "pg:loom.knowledge_deliveries",
-            "pg:loom.knowledge_jobs",
-        },
+        _DOCUMENT_PURGE,
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),

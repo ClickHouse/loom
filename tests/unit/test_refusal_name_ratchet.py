@@ -131,7 +131,6 @@ BASELINE = {
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/legal_holds.py": 3,
     "server/knowledge/app/protection.py": 2,
-    "server/knowledge/app/query_history_sources.py": 2,
     "server/knowledge/app/schema_checks.py": 3,
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync_recording.py": 2,

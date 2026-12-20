@@ -115,17 +115,6 @@ _NAMED = 10  # not a setting: channels one message names
 _FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
-# The sync-state keys of a follow item, cleared when it is removed.
-_FOLLOW_STATE = {
-    "follow_confirmed": {},
-    "follow_resolved_at": "",
-    "follow_read": "",
-    "follow_skipped": [],
-    "follow_skipped_count": 0,
-    "follow_pending_count": 0,
-    "follow_pending_oldest": {},
-    "follow_lookup_cursor": "",
-}
 # The sources whose lost config was logged by this process, by source id: once each.
 _CONFIG_LOST: TtlCache[str, bool] = TtlCache(math.inf, name="slack.config_lost", maxsize=10_000)
 
@@ -494,8 +483,9 @@ def channels_answer(
     status and last completed walk of its sync entry while that entry is the item's (the
     same `read_from`), else its name and `ok`; then the follow item's channels by state
     and name, a waiting one whose confirmation of the current `notice` ('' when it was not
-    built) starts its reading shown `reading` from it. Without `every_follow`, only the
-    followed channels read: the others are counted in `follow`."""
+    built) starts its reading shown `reading` from it, and one its patterns no longer
+    match left out (`slack_follow.waits`). Without `every_follow`, only the followed
+    channels read: the others are counted in `follow`."""
     entries = _stored_entries(detail)
     cutoff = retention_cutoff(retention_days, utc_now())
     answer = []
@@ -505,8 +495,10 @@ def channels_answer(
         answer.append(
             _channel(item["id"], entry, read_from, backfill_days, cutoff, current=current)
         )
-    if follow_item(src.items) is None:
+    held = follow_item(src.items)
+    if held is None:
         return answer
+    follow = slack_follow.FollowItem.of(held)
     confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
     digest = notice_sha256(notice)
     followed = []
@@ -514,10 +506,11 @@ def channels_answer(
         entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
         if entry["follow"] not in slack_domain.FOLLOW_STATES:
             continue
-        if entry["follow"] == "pending_notice" and (
-            conf := slack_follow.starting(entry, confirmed.get(cid), digest)
-        ):
-            entry |= {"follow": "reading", "read_from": conf.at, "confirmed_at": conf.at}
+        if entry["follow"] == "pending_notice":
+            if not slack_follow.still_matches(entry, follow):
+                continue  # a resolution that lists it drops it, nothing of it read
+            if conf := slack_follow.starting(entry, confirmed.get(cid), digest):
+                entry |= {"follow": "reading", "read_from": conf.at, "confirmed_at": conf.at}
         if not every_follow and entry["follow"] != "reading":
             continue
         read_from = entry["read_from"] if entry["follow"] == "reading" else ""
@@ -643,15 +636,19 @@ def follow_answer(
     src: KnowledgeSource, detail: dict[str, Any], *, notice: str, skipped_names: bool
 ) -> KnowledgeSourceFollow | None:
     """A slack source's follow item and its last resolution as its sync state holds them,
-    the channels waiting for their notice counted as `channels_answer` shows them: one a
-    confirmation of the current `notice` ('' when it was not built) started is read. None
+    the channels waiting for their notice counted as `channels_answer` shows them
+    (`slack_follow.waits`): one a confirmation of the current `notice` ('' when it was not
+    built) started is read, and one the patterns no longer match waits for nothing. None
     without a follow item."""
     item = follow_item(src.items)
     if item is None:
         return None
     entries = {cid: e for cid, e in _stored_entries(detail).items() if isinstance(e, dict)}
     confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
-    waiting, oldest = slack_follow.pending_summary(entries, confirmed, notice_sha256(notice))
+    follow = slack_follow.FollowItem.of(item)
+    waiting, oldest = slack_follow.pending_summary(
+        entries, confirmed, follow, notice_sha256(notice)
+    )
     skipped = detail.get("follow_skipped")
     names = [str(n) for n in skipped] if skipped_names and isinstance(skipped, list) else []
     overlap = sorted(
@@ -1041,7 +1038,7 @@ async def _write(
         if change.backfill_changed:
             keys["slack_config"] = config_copy(updated.config)
         if change.follow_changed and change.follow is None:
-            keys |= _FOLLOW_STATE
+            keys |= slack_follow.cleared_state()
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
         if asked:
             # A full pass when a floor moved down: each channel's walk lists down to it. A
@@ -1115,10 +1112,12 @@ async def _confirm(
             )
         state = await source_ops._read_state(fresh)
         detail = domain.json_object(state.get("detail", ""))
+        item = follow_item(fresh.items)
         # A removed follow item's entries wait for nothing, though no turn dropped them yet.
-        entries = _stored_entries(detail) if follow_item(fresh.items) is not None else {}
+        entries = _stored_entries(detail) if item is not None else {}
+        follow = slack_follow.FollowItem.of(item or {})
         confirmed = slack_follow.confirmations(detail.get("follow_confirmed"))
-        _require_waiting(ids, entries, confirmed, digest)
+        _require_waiting(ids, entries, confirmed, follow, digest)
         now = slack_domain.iso_second(utc_now())
         kept = {
             cid: {"at": c.at, "notice_sha256": c.notice_sha256}
@@ -1127,7 +1126,7 @@ async def _confirm(
         }
         kept |= {cid: {"at": now, "notice_sha256": digest} for cid in ids}
         waiting, oldest = slack_follow.pending_summary(
-            entries, slack_follow.confirmations(kept), digest
+            entries, slack_follow.confirmations(kept), follow, digest
         )
         keys = {
             "follow_confirmed": kept,
@@ -1160,18 +1159,18 @@ def _require_waiting(
     ids: list[str],
     entries: dict[str, Any],
     confirmed: dict[str, slack_follow.Confirmation],
+    follow: slack_follow.FollowItem,
     digest: str,
 ) -> None:
     """BAD_CONFIG `not_pending` naming every one of `ids` that no longer waits for its
-    notice, so a client confirms the others again without them. One confirmed for a
-    notice that changed since (`digest` is the current one's hash) still waits."""
+    notice (`slack_follow.waits`), so a client confirms the others again without them.
+    One confirmed for a notice that changed since (`digest` is the current one's hash)
+    still waits; one the `follow` patterns no longer match does not."""
     stale = []
     for cid in ids:
         raw = entries.get(cid)
         entry = raw if isinstance(raw, dict) else {}
-        if entry.get("follow") != "pending_notice" or slack_follow.starting(
-            entry, confirmed.get(cid), digest
-        ):
+        if not slack_follow.waits(entry, confirmed.get(cid), follow, digest):
             stale.append(
                 {
                     "id": cid,

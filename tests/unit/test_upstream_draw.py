@@ -1,7 +1,8 @@
 """`server.clients.upstream_draw`: a draw outside a scope fails closed, a refusal is waited
 out only while it fits the scope, a step's own deadline and batch, a store that does not
 answer stops every later draw of the scope, the declared and documented rates, the
-principal a scope draws as, what an answer reports, and the credential a budget names.
+principal a scope draws as, what an answer reports and the pause it keeps on the store's
+clock, what each draw and answer counts, and the credential a budget names.
 The budgets live in the unit suite's in-memory store (`upstream_budgets`), whose waits
 move the clock a deadline is read on."""
 
@@ -32,7 +33,7 @@ def reports(monkeypatch: pytest.MonkeyPatch) -> Reports:
 
     async def counted(key, obs, *, declared=None):
         sent.append((key, obs.throttled, declared))
-        await report(key, obs, declared=declared)
+        return await report(key, obs, declared=declared)
 
     monkeypatch.setattr(upstream_budget, "report", counted)
     return sent
@@ -206,17 +207,81 @@ async def test_an_answer_without_a_limit_or_the_same_limit_again_reports_nothing
     assert upstream_budgets.state(KEY).header_rps == pytest.approx(50 / 60)
 
 
-async def test_a_throttled_answer_reports_and_pauses_the_scope(
+async def test_a_throttled_answer_pauses_the_scope_at_the_stores_instant(
     reports: Reports, upstream_budgets: FakeBudgets
 ) -> None:
+    """The scope keeps the pause the store holds, on the store's clock: the instant the
+    budget's surfaces read (`states_for`), never this process's own."""
     documented = Declared(3.0)
-    before = datetime.now(UTC)
     with _scope() as s:
         await upstream_draw.observed(429, {"Retry-After": "30"}, documented=documented)
     assert reports == [(KEY, True, documented)]
+    until = datetime.fromtimestamp(upstream_budgets.now + 30, tz=UTC)
+    assert s.paused_until == until
+    states = await upstream_budget.states_for(ORG, [(CRED, UPSTREAM, "default")])
+    assert [b.paused_until for b in states[(CRED, UPSTREAM)]] == [until]
+
+
+async def test_a_throttle_the_store_did_not_take_pauses_the_scope_on_this_clock(
+    upstream_budgets: FakeBudgets,
+) -> None:
+    upstream_budgets.down = True
+    before = datetime.now(UTC)
+    with _scope() as s:
+        await upstream_draw.observed(429, {"Retry-After": "30"})
     assert s.paused_until is not None
     assert 29 <= (s.paused_until - before).total_seconds() <= 31
-    assert upstream_budgets.paused(KEY) == pytest.approx(30, abs=1)
+
+
+@pytest.fixture
+def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """Each draw outcome and each answer the scope's clients count, in order."""
+    seen: list[tuple[str, ...]] = []
+
+    def draw(*, kind: str, method_class: str, principal_class: str, outcome: str) -> None:
+        seen.append(("draw", kind, method_class, principal_class, outcome))
+
+    def answer(*, kind: str, method_class: str, throttled: bool, unparsed: int) -> None:
+        seen.append(("answer", kind, method_class, str(throttled), str(unparsed)))
+
+    monkeypatch.setattr(upstream_draw, "record_upstream_draw", draw)
+    monkeypatch.setattr(upstream_draw, "record_upstream_answer", answer)
+    return seen
+
+
+async def test_each_draw_counts_its_outcome(
+    counted: list[tuple[str, ...]], upstream_budgets: FakeBudgets, budget_waits: list[float]
+) -> None:
+    with _scope(deadline=time.monotonic() + 5):
+        await upstream_draw.draw()
+        _pause(upstream_budgets, KEY, 0.4)
+        await upstream_draw.draw()
+        _pause(upstream_budgets, KEY, 30)
+        with pytest.raises(BudgetDenied):
+            await upstream_draw.draw()
+    upstream_budgets.down = True
+    with _scope(), pytest.raises(upstream_budget.Unavailable):
+        await upstream_draw.draw("search")
+    outcomes = [(c[2], c[3], c[4]) for c in counted]
+    assert outcomes == [
+        ("default", "sync", "granted"),
+        ("default", "sync", "waited"),
+        ("default", "sync", "refused"),
+        ("search", "sync", "unavailable"),
+    ]
+    assert {c[1] for c in counted} == {UPSTREAM}
+
+
+async def test_each_answer_counts_a_throttle_and_its_unreadable_headers(
+    counted: list[tuple[str, ...]], upstream_budgets: FakeBudgets
+) -> None:
+    with _scope():
+        await upstream_draw.observed(429, {"Retry-After": "30"}, "search")
+        await upstream_draw.observed(200, {"X-RateLimit-Limit": "many"})
+    assert counted == [
+        ("answer", UPSTREAM, "search", "True", "0"),
+        ("answer", UPSTREAM, "default", "False", "1"),
+    ]
 
 
 async def test_an_answer_outside_a_scope_reports_nothing(reports: Reports) -> None:

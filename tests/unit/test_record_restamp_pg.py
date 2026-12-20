@@ -54,6 +54,19 @@ def _row(rid: str, version: int, status: str = "active") -> dict[str, Any]:
     }
 
 
+def _head(rid: str, version: int) -> dict[str, Any]:
+    """The key's head as the head read returns it."""
+    return {
+        "record_id": rid,
+        "version": version,
+        "schema_name": "decision",
+        "memory_key": KEY,
+        "identity_agent": "agent-1",
+        "user_id": "-",
+        "session_id": "-",
+    }
+
+
 class _Conn:
     """One transaction's connection: each statement goes through the guard, as asyncpg's
     query logger sends it, and is logged; the head and the pending versions are given."""
@@ -80,6 +93,8 @@ class _Conn:
         self._seen(sql)
         if "jsonb_array_elements" in sql:
             return [{"rid": r, "version": v} for r, v in self.pending.items()]
+        if "FROM loom.records" in sql and self.head is not None:
+            return [_head(*self.head)]
         return []
 
 

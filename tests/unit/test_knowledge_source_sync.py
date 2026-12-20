@@ -32,6 +32,7 @@ from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
+    catalog_stats,
     catalog_tags,
     extractors,
     legal_holds,
@@ -308,6 +309,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {}
 
     monkeypatch.setattr(catalog_tags.catalog_store, "read_card_tags", _no_cards)
+
+    async def _stats_fleet_behind() -> bool:
+        return False
+
+    # A mirrored turn ends with its catalogue refresh, which writes once every replica runs
+    # the stats table's migration: this world has no stats table, so the refresh waits.
+    monkeypatch.setattr(catalog_stats, "require_stats_fleet", _stats_fleet_behind)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:

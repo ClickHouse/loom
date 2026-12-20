@@ -682,6 +682,22 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 
+def test_loom_search_records_no_miss_when_exclude_archived_left_the_hits_out(
+    misses: list[dict[str, Any]],
+) -> None:
+    """Fails when a `search.query` whose knowledge hits were all archived and left out
+    by `lifecycle: exclude_archived` records a gap, which `knowledge.search` does not."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import handler
+
+    q = SearchInput(org="o", namespace="ns", query="what is arr", lifecycle="exclude_archived")
+    left_out = Coverage(complete=True, trimmed={"archived": 2}, summary="")
+    handler._record_gap_miss(q, dict(_EMPTY), left_out, "")
+    assert misses == []
+    handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")  # nothing archived: a gap
+    assert [c["op"] for c in misses] == ["search.query"]
+
+
 def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(
     misses: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

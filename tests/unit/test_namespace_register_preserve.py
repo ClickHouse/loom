@@ -366,3 +366,14 @@ def test_registration_cannot_turn_typed_contact_into_verified_email() -> None:
     carried = h.registry_row(inp, stored, NOW)
     assert carried["contact_email"] == stored["contact_email"]
     assert carried["password_hash"] == "hash"
+
+
+def test_a_register_that_sends_no_opt_out_change_carries_the_stored_list() -> None:
+    """Only a confirmed opt-out change writes the list: every other register, the
+    dashboard's settings form and `loom namespace set` among them, carries it whole."""
+    stored = (
+        '[{"added_at":"2026-11-03T14:00:00.000+00:00","added_by":"","hint":"a•••@example.com"}]'
+    )
+    assert _row(_existing(attribution_opt_out=stored))["attribution_opt_out"] == stored
+    assert _row(_existing(attribution_opt_out=stored), tags=["x"])["attribution_opt_out"] == stored
+    assert _row(None)["attribution_opt_out"] == "[]"

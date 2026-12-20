@@ -6,6 +6,7 @@ import {
   acceptAbsentOnly,
   acceptAbsentTitle,
   accessRuleWords,
+  burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
   copiesWords,
@@ -40,6 +41,8 @@ import {
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  rpsOf,
+  rpsWords,
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -1807,5 +1810,30 @@ describe("turnTimesLine", () => {
     expect(turnTimesLine("recording", {})).toBe("");
     expect(turnTimesLine("gdrive", { turn: 0, marker: 0, section: 0, pending: 0 })).toBe("");
     expect(turnTimesLine("recording", undefined)).toBe("");
+  });
+});
+
+describe("a rate in requests a second", () => {
+  it("prints two significant digits", () => {
+    expect(rpsWords(0.8333)).toBe("0.83 req/s");
+    expect(rpsWords(5)).toBe("5 req/s");
+  });
+
+  it("reads a field: empty is none, anything the server refuses is NaN", () => {
+    expect(rpsOf(" ")).toBeNull();
+    expect(rpsOf("0.5")).toBe(0.5);
+    expect(rpsOf("0.01")).toBe(0.01);
+    for (const bad of ["0", "-1", "0.001", "fast", "10001"]) expect(rpsOf(bad)).toBeNaN();
+    expect(rpsOf("0.5", 1)).toBeNaN();
+  });
+});
+
+describe("the largest burst a declared rate takes", () => {
+  it("is 100 seconds of requests at the lowest rate, read to a millionth", () => {
+    expect(burstMax([])).toBe(0);
+    expect(burstMax([0.01])).toBe(1);
+    expect(burstMax([2, 0.5])).toBe(50);
+    // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
+    expect(burstMax([0.29])).toBe(29);
   });
 });

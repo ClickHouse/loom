@@ -26,7 +26,8 @@ from server.live.domain.spec import SpecRefusal
 Checklist = Callable[..., Awaitable[tuple[list[CheckResult], str, str]]]
 # (raw, *, namespace, source_name, limits, now, cluster_reads) -> the spec or its refusals
 SpecParser = Callable[..., Spec | list[SpecRefusal]]
-# (row, spec, *, deadline, principal) -> the golden check's result
+# (row, spec, *, deadline, principal) -> the golden check's result, which vets every host
+# of the row first: an approval lists them all for the org's live calls
 SpecCheck = Callable[..., Awaitable[CheckResult]]
 
 
