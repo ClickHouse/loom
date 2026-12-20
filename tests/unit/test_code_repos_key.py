@@ -214,10 +214,11 @@ _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
 
 # Each swept value whose key is read as another key, and that key: a key that holds a
 # `:` outside a host in brackets is read as a remote or split at it, one that ends in
-# `.git` loses the suffix, and one with white space at an end loses that white space. The pattern that drops `.git`
-# in any letter case reads a dotless `\u0131` as an `i`, so a key that ends in
-# `.g\u0131t` loses a suffix too. Its key names no entry: such a repository is named by
-# the value its entry holds, by its `repo:<id>` or by its code namespace.
+# `.git` loses the suffix, and one with white space at an end loses that white space.
+# The pattern that drops `.git` in any letter case reads a dotless `\u0131` as an `i`,
+# so a key that ends in `.g\u0131t` loses a suffix too. Its key names no entry: such a
+# repository is named by the value its entry holds, by its `repo:<id>` or by its code
+# namespace.
 READ_AGAIN = {
     "acme:team/api:v2": "api/v2",
     "https://git.example/acme:team/api:v2": "api/v2",

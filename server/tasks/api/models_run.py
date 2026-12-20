@@ -1203,7 +1203,7 @@ class ActiveRun(BaseModel):
     # The principal whose run it is: the first to begin it.
     actor: str
     # The repository as owner/name; "" when none was reported or the name holds an `@`, a
-    # `?`, a `#` or a `\`.
+    # `?` or a `#`, written or percent-encoded, or a `\`.
     repo: str
     # The repository's 10-hex id; "" when the reference named none Loom can identify.
     repo_id: str

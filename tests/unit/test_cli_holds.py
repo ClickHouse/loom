@@ -1088,8 +1088,18 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
         "https://git.example/acme/api.git#made-up",
         "https://ci:made-up@git.example/api.git",
         "git@git.example:acme/api:v2",
+        "/srv/git/acme/api.git",
+        "git.example/acme/api\\1234",
     ],
-    ids=["slash-in-user-info", "query", "fragment", "one-part-path", "colon-in-name"],
+    ids=[
+        "slash-in-user-info",
+        "query",
+        "fragment",
+        "one-part-path",
+        "colon-in-name",
+        "path-on-the-machine",
+        "backslash",
+    ],
 )
 @pytest.mark.parametrize(
     ("command", "flag"),
@@ -1105,10 +1115,11 @@ def test_a_repository_option_that_names_no_repository_ends_the_command_before_a_
     wired: Any, capsys: pytest.CaptureFixture[str], command: list[str], flag: str, typed: str
 ) -> None:
     """Fails when a repository option whose value names no host/owner/name and holds
-    `://`, an `@`, a `?` or a `#`, or whose value holds an `@` and a reduction the
-    server reads as another repository, is sent, or when the command does not exit 2
-    with the one line that names the option and the forms a hold takes and holds none
-    of the value. A value that names a repository beside it is not sent either."""
+    `://`, an `@`, a `?`, a `#` or a `\\`, or is a path on the machine, or whose value
+    holds an `@` and a reduction the server reads as another repository, is sent, or
+    when the command does not exit 2 with the one line that names the option and the
+    forms a hold takes and holds none of the value. A value that names a repository
+    beside it is not sent either."""
     wire = wired()
     assert _run(capsys, *command, flag, NAMED, flag, typed) == (2, "", NOT_NAMED.format(flag=flag))
     assert wire.calls == []

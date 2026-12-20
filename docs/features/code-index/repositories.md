@@ -1013,9 +1013,9 @@ alone, so a value whose host and path the server would read as another repositor
 `:` left in a part, as for `git.example:acme/api:v2`) or as none (a host and
 path whose name is `.git` alone, as for `git.example/acme/.git.git`) is sent and
 printed as read, without the user info of its URL. A value that names no
-`host/owner/name` and holds `://`, an `@`, a `?` or a `#`, or that would be sent as read
-and holds an `@`, is sent nowhere and printed nowhere: the command exits 2 before any
-request, with a line
+`host/owner/name` and holds `://`, an `@`, a `?`, a `#` or a `\`, or is a path on the
+machine, or that would be sent as read and holds an `@`, is sent nowhere and printed
+nowhere: the command exits 2 before any request, with a line
 that holds none of the value and names the option and the forms a hold takes (a
 `repo:<id>`, an id, a `host/owner/name` with no `@`, `?` or `#`, or a URL of a host, an
 owner and a name with none of them after the host). The legal hold operations refuse
@@ -1071,7 +1071,9 @@ is itself a remote with a port or a login and a path of one part
 this server does not index; a repository `code.repo.add` stored is named `host/name` and
 is found. A configured repository (`LOOM_CODE_REPO`, `code_repo`) written as two parts
 with an `@` in the first and no `:` (`acme@corp/api`) is not asked about: the two parts
-after the `@` are the key of another repository. Where a
+after the `@` are the key of another repository. An origin written that way
+(`login@host/name`) is asked about by the two parts after the `@`, its `host/name`.
+Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A
 stored value that would be refused is answered as an empty text: `session.brief_get`

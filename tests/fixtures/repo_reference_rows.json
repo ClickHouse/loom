@@ -79,7 +79,7 @@
     ["first.last@corp.example@git.example:acme/api.git", "git.example/acme/api"],
     ["https:///made-up@git.example/acme/api", "git.example/acme/api"],
     ["git@git.example:1234/api.git", "git.example/1234/api"],
-    ["git@git.example:1234/sub/api.git", "git.example/1234/sub"],
+    ["git@git.example:1234/team/api.git", "git.example/1234/team"],
     ["first.last@corp.example@git.example:1234/api.git", "git.example/1234/api"],
     ["git@[2001:db8::1]:1234/api.git", "[2001:db8::1]/1234/api"],
     ["git@git.example:acme/api:80/x", "git.example/acme/api:80"],

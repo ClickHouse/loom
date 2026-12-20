@@ -212,14 +212,9 @@ and one part and has no id. An
 entry with no id keeps no Markdown files as documents, the documents of a synced source
 on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
 is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
-repository Loom does not index: name it `owner/name` or `host/owner/name`. Before an
-upgrade from a build that derives the id of an entry over a path from the folders of
-the path, give each such entry whose `repo` names no id one of the two names: its
-documents then move to the id of the name. While the two builds serve side by side,
-each writes the Markdown documents of an entry over a path under the id it derives and
-retires the copies under the other, and a synced source's documents take the tag of
-the build that writes or rewrites them, until every replica runs the upgraded build
-([rolling upgrades](../architecture/rolling-upgrades.md)).
+repository Loom does not index: name it `owner/name` or `host/owner/name`
+([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
+such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.

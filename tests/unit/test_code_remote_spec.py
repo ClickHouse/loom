@@ -180,7 +180,7 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     "remote",
     [
         "git@git.example:1234/api.git",
-        "git@git.example:1234/sub/api.git",
+        "git@git.example:1234/team/api.git",
         "git@git.example:acme/api.git",
         "git@git.example:/srv/git/api.git",
     ],
@@ -197,14 +197,14 @@ def test_each_owner_of_a_login_at_host_remote_has_its_own_tag() -> None:
     alone, a first part of digits included, do not each name their own host/owner/name
     and their own tag."""
     remotes = (
-        "git@git.example:1234/sub/api.git",
-        "git@git.example:5678/sub/api.git",
-        "git@git.example:sub/api.git",
+        "git@git.example:1234/team/api.git",
+        "git@git.example:5678/team/api.git",
+        "git@git.example:team/api.git",
     )
     assert [host_owner_name(remote) for remote in remotes] == [
-        "git.example/1234/sub",
-        "git.example/5678/sub",
-        "git.example/sub/api",
+        "git.example/1234/team",
+        "git.example/5678/team",
+        "git.example/team/api",
     ]
     assert len({repo_tag(remote) for remote in remotes}) == 3
 
@@ -353,7 +353,7 @@ def test_entries_over_paths_whose_first_folders_hold_an_at_sign_have_the_ids_of_
         ("acme/api", "ssh://git@git.example:2222/acme/api.git"),
         ("acme/api", "git@git.example:acme/api.git"),
         ("acme/api", "helper::https://git.example/acme/api.git"),
-        ("other/name", "https://git.example/acme/api.git"),
+        ("corp/team", "https://git.example/acme/api.git"),
     ],
 )
 def test_an_entry_over_a_url_or_login_at_host_has_the_id_of_its_remote(

@@ -1234,6 +1234,8 @@ session's first lines print no part of that remote, and the code index is asked 
 name from it. A configured repository (`code_repo`) with no identity is not asked about
 either, and neither is one written as two parts with an `@` in the first and no `:`
 (`acme@corp/api`): the two parts after the `@` are the key of another repository.
+An origin written that way (`login@host/name`) is asked about by the two parts after
+the `@`, its `host/name`.
 `LOOM_REPO_REMOTE` set to an address of the repository
 that has an identity tags the checkout by it, and for a checkout whose only remote is a
 path on the machine the configured repository (`LOOM_CODE_REPO`, `code_repo`) names its

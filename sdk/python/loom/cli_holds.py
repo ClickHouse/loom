@@ -656,10 +656,10 @@ def _repository(value: str) -> str | None:
     repository id from the value it is sent alone, so that reduction goes only where
     the server reads in it the host/owner/name it reads in the value
     (`_checkout.canonical_remote`). Where it reads another repository in the reduction
-    (a `:` left in a part) or none (a name of `.git` alone, which
-    it cuts), the value goes as read. None for a value that names no repository
-    (`_checkout.unnamed`), and for one that would go as read and holds an `@`, since
-    what stands before it can be a login."""
+    (a `:` left in a part) or none (a name of `.git` alone, which it cuts), the value
+    goes as read. None for a value that names no repository (`_checkout.unnamed`), and
+    for one that would go as read and holds an `@`, since what stands before it can be
+    a login."""
     if _checkout.unnamed(value):
         return None
     named = _checkout.repo_reference(value)
