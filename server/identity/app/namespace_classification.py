@@ -15,9 +15,10 @@ Two inputs, restricted wins:
   restricted by the operator.
 
 **This IS an authorization input**, unlike `namespace_visibility`, and it
-fails CLOSED: one statement per org, cached for `_TTL_S`; on a ClickHouse
-error the last good snapshot for that org is served; with no snapshot the
-lookup raises `ClassificationUnavailable`, and the authorization gate denies.
+fails CLOSED: one decision statement per org (`ch.decision_reads`), cached for
+`_TTL_S`; on a ClickHouse error the last good snapshot for that org is served;
+with no snapshot the lookup raises `ClassificationUnavailable`, which carries the
+failure's kind (`caller_text`), and the authorization gate denies.
 A read that spans orgs fills the snapshots of all of them from one statement
 (`restricted_sets`), under the same rule.
 A stale snapshot can only delay a *new* restriction by `_TTL_S`; it can never
@@ -137,7 +138,7 @@ async def restricted_set(org: str) -> frozenset[str]:
     if hit is not None and hit[0] > now:
         return hit[1]
 
-    from server.core.ch import get_client
+    from server.core.ch import decision_reads, get_client
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -147,15 +148,18 @@ async def restricted_set(org: str) -> frozenset[str]:
         _closed[org] = frozenset()
         return frozenset()
     try:
-        rows = await client.query_all(
-            """
-            SELECT namespace, classification = 'restricted' AS restricted,
-                   join_policy = 'closed' AS closed
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND (classification = 'restricted' OR join_policy = 'closed')
-            """,
-            params={"org": org},
-        )
+        # A decision statement: its answer decides who reads a restricted namespace.
+        with decision_reads():
+            rows = await client.query_all(
+                """
+                SELECT namespace, classification = 'restricted' AS restricted,
+                       join_policy = 'closed' AS closed
+                FROM loom.namespaces FINAL
+                WHERE org = {org:String}
+                  AND (classification = 'restricted' OR join_policy = 'closed')
+                """,
+                params={"org": org},
+            )
     except Exception as e:
         if hit is not None:
             log.warning(
@@ -171,7 +175,7 @@ async def restricted_set(org: str) -> frozenset[str]:
             log_value(org),
             log_value(e),
         )
-        raise ClassificationUnavailable(str(e)) from e
+        raise ClassificationUnavailable(caller_text(e)) from e
 
     return _keep(org, rows)
 
@@ -211,7 +215,7 @@ async def restricted_sets(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
     if not cold:
         return out
 
-    from server.core.ch import get_client
+    from server.core.ch import decision_reads, get_client
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -222,15 +226,16 @@ async def restricted_sets(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
         return out
     in_orgs, params = one_of("org", cold, "orgs")
     try:
-        rows = await client.query_all(
-            f"""
-            SELECT org, namespace, classification = 'restricted' AS restricted,
-                   join_policy = 'closed' AS closed
-            FROM loom.namespaces FINAL
-            WHERE {in_orgs} AND (classification = 'restricted' OR join_policy = 'closed')
-            """,
-            params=params,
-        )
+        with decision_reads():  # a decision statement, as in `restricted_set`
+            rows = await client.query_all(
+                f"""
+                SELECT org, namespace, classification = 'restricted' AS restricted,
+                       join_policy = 'closed' AS closed
+                FROM loom.namespaces FINAL
+                WHERE {in_orgs} AND (classification = 'restricted' OR join_policy = 'closed')
+                """,
+                params=params,
+            )
     except Exception as e:  # whatever failed: the last snapshots answer, or the read refuses
         stale = {org: _cache[org][1] for org in cold if org in _cache}
         if len(stale) < len(cold):

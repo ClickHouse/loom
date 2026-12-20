@@ -3299,7 +3299,8 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census, the org
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
-snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
+snapshot and the keyed and outright revocation reads, the grant load, the reads of the
+restricted or closed directory rows of one org and of several, a mirror's per-row
 permission check and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read and the keyed revision lookup of a memory
