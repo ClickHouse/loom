@@ -308,8 +308,9 @@ def test_hypothesis_record_writes_row_record_and_edges_in_order(world: _World) -
 def test_the_record_is_closed_after_its_write_when_the_writers_row_went_first(
     world: _World,
 ) -> None:
-    """ClickHouse alone: the record write asks for no check, and a closing statement after
-    it retires the record if the writer's row was deleted before the record landed."""
+    """ClickHouse alone: the record write's `retire_unless_live` has no effect, and a
+    closing statement after it retires the record if the writer's row was deleted before the
+    record landed."""
     _hypothesis()
     assert world.flags == [(True, False)]  # read only under Postgres
     assert world.closings == [[KEY]]
