@@ -26,7 +26,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from importlib.util import find_spec
 from pathlib import Path
@@ -385,13 +384,14 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
-# Set by a termination signal. Python drops an exception raised where none can
+# The termination signals that came. Python drops an exception raised where none can
 # propagate (a destructor, a garbage collection), so `_check_stop` looks here too.
-_TERMINATED = threading.Event()
+# A list, not an event: a handler can run inside another, where a lock is not free.
+_TERMINATED: list[int] = []
 
 
 def _interrupted(signum: int, frame: object) -> None:
-    _TERMINATED.set()
+    _TERMINATED.append(signum)
     raise KeyboardInterrupt
 
 
@@ -712,7 +712,7 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
 def _check_stop(
     data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> None:
-    if _TERMINATED.is_set():  # a termination signal whose exception Python dropped
+    if _TERMINATED:  # a termination signal whose exception Python dropped
         raise KeyboardInterrupt
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.

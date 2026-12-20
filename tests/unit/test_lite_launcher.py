@@ -383,7 +383,7 @@ def test_a_termination_signal_python_dropped_stops_lite_at_its_next_look(
 
     (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=Signalled)
     assert code == 0 and len(shown) == 1 and server.terminated and extractor.terminated
-    assert not (data / "lite.json").exists() and not lite._TERMINATED.is_set()
+    assert not (data / "lite.json").exists() and lite._TERMINATED == []
 
 
 def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
