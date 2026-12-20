@@ -52,8 +52,10 @@ async def search_repo_decisions(
         # Kept whole here: the merge elides them as the home search elides its own.
         explain=True,
         tags=mem_input.tags,
-        # The scoped repository's decisions pass the same review check and date window as
-        # the home rows.
+        tags_every=mem_input.tags_every,
+        exclude_tags=mem_input.exclude_tags,
+        # The scoped repository's decisions pass the same tag filter, review check and
+        # date window as the home rows.
         reviewed_only=mem_input.reviewed_only,
         since=mem_input.since,
         until=mem_input.until,

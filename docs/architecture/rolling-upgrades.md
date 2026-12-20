@@ -466,7 +466,7 @@ in ClickHouse as before.
     them too; run that erasure again once N serves. `tests/unit/test_namespace_guide.py`
     checks the refusal; the mixed-version gate does not. The gate counts the
     deployment's processes (`loom.instances` of its kind): an older process outside it
-    on the same ClickHouse, such as a branch server, is not counted.
+    that beats into the same `loom.instances`, such as a branch server, is not counted.
 
 25. **Platform-admin bots** (`loom.machine_identities.platform_admin`, migration
     `076_machine_platform_admin.sql`): the column's `UInt8 DEFAULT 0` reads 0 for every
@@ -474,7 +474,8 @@ in ClickHouse as before.
     issued by N, and its SSO account routes lack the human-only check. Both OAuth admin
     exchanges and `loom mint-token --platform-admin` therefore refuse until a fresh,
     nonempty fleet view shows every replica at migration 76 or later, including processes
-    outside the deployment on the same ClickHouse. Neither path uses the kind-filtered
+    outside the deployment that beat into the same `loom.instances`. Neither path uses the
+    kind-filtered
     replica cache. OAuth answers 503
     `temporarily_unavailable`; the CLI refreshes the fleet before minting and prints no
     token when it is unreadable or contains an older replica. Register and use such bots
@@ -883,7 +884,7 @@ in ClickHouse as before.
     goes, write an inactive row whose new columns read empty. So `knowledge.source.add`
     and `knowledge.source.update` answer 503 `OVERLOADED` (`retry_after_s` 30) for a
     source they would store with `kind` empty while any live process of any deployment
-    on the ClickHouse service (`loom.instances`, `read_live(all_deployments=True)`)
+    that beats into the same `loom.instances` (`read_live(all_deployments=True)`)
     reports a schema version below 96, or none has been read. N reads `source_kind`
     first and `kind` when it is empty, and `items_json` first and `config_json` when it
     holds no item, so a row N-1 rewrote reads as it wrote it. N-1's `sync_now` without
@@ -1410,8 +1411,8 @@ in ClickHouse as before.
     and never writes it active: its only rewrite retires the row, which leaves
     `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
     `knowledge.source.worker_assign` answers 503 `OVERLOADED` (`retry_after_s` 30) while
-    any live process of any deployment on the ClickHouse service reports a schema
-    version below the migration, or no heartbeat has been read; the gate reads the
+    any live process of any deployment that beats into the same `loom.instances`
+    reports a schema version below the migration, or no heartbeat has been read; the gate reads the
     number from one constant, which `tests/unit/test_assigned_source.py` holds to the
     migration's file name. The gate covers the roll forward only. N-1's
     `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
@@ -1504,7 +1505,8 @@ in ClickHouse as before.
     (rule 12), and a namespace erasure it runs has no step for `loom.skills`. So
     `skill.save` answers 503 `OVERLOADED` with `retry_after_s: 30` until a fresh,
     nonempty fleet view shows every live replica at migration 128 or later, processes
-    outside the deployment on the same ClickHouse included (`machines.fleet_at`): no
+    outside the deployment that beat into the same `loom.instances` included
+    (`machines.fleet_at`): no
     skill is written while an N-1 replica could erase its namespace. `loom skill save`
     asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
     N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
@@ -6653,15 +6655,15 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
      487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
-     their field rows' copies (rule 553), `shared_copy` and `shared_unpartition`, which copy
-     each shared copy's newest `loom.shared` row into its Postgres head, then rebuild
-     `loom.shared` without its partition key, and `table_copied:instances`, which copies
-     every process's heartbeat row, stopped and old ones too, before the first beat and
-     keeps the KeeperMap. A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
-     N's first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     their field rows' copies (rule 553), `table_copied:instances`, which copies every
+     process's heartbeat row, stopped and old ones too, before the first beat and keeps the
+     KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
+     copy's newest `loom.shared` row into its Postgres head, then rebuild `loom.shared`
+     without its partition key. A step may be added only by a release whose upgrade is a
+     full stop: a process of the build before it would run sagas while the step copies. N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
+     record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -11601,7 +11603,58 @@ in ClickHouse as before.
      `tests/unit/test_records_boot.py` and `tests/integration/test_records_writers_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-554. **In `login@host:path` the digits after the `:` are a part of the path** (no
+554. **`search.query` takes `tags_every` and `exclude_tags`, and `knowledge.search` takes
+     `exclude_tags`** (no migration; nothing stored). N sends both fields of a
+     `search.query` to its memory leg, the scoped repository's decisions, its knowledge
+     leg and its search at another time, `exclude_tags` alone to the scoped repository's
+     documents, and applies `exclude_tags` in every leg of `knowledge.search` and in its
+     search with `known_as_of`. N-1 answers as though the new fields were not sent and
+     names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
+     raise their not-applied error (`APPLIED_FIELDS`); the Java and .NET SDKs return the
+     rows as served. A `search.query` page call reaches the memory page `memory.search`
+     parked (rule 523). This rule assumes rule 523 and this one ship in the same release,
+     so N-1 neither reads nor writes a page's `tag_filter` key. An N call sends the page
+     its tag filter: a page N-1 parked carries no key, so under `exclude_tags`, or
+     `tags_every` over two tags or more, `memory.search` refuses it and the memory section
+     reads `unavailable` while the other sections answer. An N-1 call drops the fields and
+     reads any page as parked, so a page N parked under them serves the rows its first
+     page's filter kept, while the knowledge leg leaves no tag out. Between a build with
+     rule 523 and not this one and N, that N-1 call sends the page any one of its `tags`
+     and nothing left out. When it sends `tags`, that filter is not the one N parked under
+     `exclude_tags`, or under `tags_every` over two tags or more, so the call is refused
+     and its memory section reads `unavailable`. Under `tags_every` with one tag and no
+     excluded tag, N parks any one of that tag, the same filter, and the page is served.
+     One that sends no `tags` reads the page as parked. A `knowledge.search` cursor's
+     digest holds `exclude_tags` only when the request sets it, so N-1 refuses with
+     `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
+     the same request, while a request without it pages across both. N drops a blank tag
+     from `tags` and `exclude_tags` where it reads a `memory.search`,
+     `memory.search_trace`, `knowledge.search` or `search.query` request. So
+     `knowledge.search` with `tags: [""]` answers no document on N-1, which filters by the
+     blank tag, and answers unfiltered on N; N-1 refuses it beside `live_sources` and
+     records no gap for it, and a cursor one build issued for it the other refuses. A
+     `memory.search` with `tags: [""]` runs its hard filter without the blank tag on both
+     builds, but on N-1 it records no gap, skips the records and term legs, and in the
+     `related` mode admits only rows sharing a named entity; on N it runs as without
+     tags. A `search.query` with `tags: [""]` asks no live source and records no gap on
+     N-1, and on N runs as without tags. After a rollback N-1 ignores the fields again.
+     `tests/unit/test_loom_search_tag_filters.py`,
+     `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+555. **`search.query`'s window reaches the scoped repository's documents** (no migration;
+     nothing stored). Under a code scope N searches the repository's documents with the
+     request's `since` and `until`, so its knowledge section serves only the documents
+     dated inside the window, a repository file by its last commit. N-1 searches them
+     without the window and merges those dated outside it into the knowledge section. No
+     field changes, so no `ignored_args` names the difference and no SDK raises: during
+     the rollout a windowed call answers as the build that serves it does, and a `page`
+     call, whose knowledge leg runs again, can answer otherwise than its first page. A
+     rollback restores N-1's answer. `tests/unit/test_search_date_window.py` and
+     `tests/integration/test_repo_documents.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+556. **In `login@host:path` the digits after the `:` are a part of the path** (no
      migration, no stored form): N reduces a remote or a reference written
      `login@host:path`, with no scheme and no `:` in its login, without reading a port,
      so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as
@@ -11662,7 +11715,7 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-555. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
+557. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
      to the host, owner and name git reads** (no migration, no stored form): N reads
      three forms of a remote or a reference as git reads them. A host written in
      brackets is one part of the reduction, with the `:` it holds:
@@ -11716,7 +11769,7 @@ in ClickHouse as before.
      side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
-556. **A path on the machine names no repository** (no migration, no stored form): N
+558. **A path on the machine names no repository** (no migration, no stored form): N
      derives no `host/owner/name`, no id and no name from a repository reference that
      is a path on the machine, or whose reduction holds a `\` in a part. A path on the
      machine starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`,
@@ -11766,7 +11819,7 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-557. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
+559. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
      stored form): N derives no `host/owner/name`, no id and no name from a repository
      reference whose reduction holds `%40`, `%3F` or `%23`, with hex digits in either
      case, in any part, the first three or one past them: the escape is ruled as the
@@ -11821,7 +11874,7 @@ in ClickHouse as before.
      N's side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
-558. **A registry entry over a path on the machine has the id of its name** (no
+560. **A registry entry over a path on the machine has the id of its name** (no
      migration, no stored form): N derives the id, the `repo:<id>` tag and the
      `host/owner/name` of a registry entry whose remote is a path on the machine (a path
      or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine

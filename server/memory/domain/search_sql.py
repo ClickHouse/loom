@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.listed_names import quoted_name
-from server.core.tag_sql import TagFilter, tag_where
+from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
@@ -33,16 +33,11 @@ def hard_tag_filter(q: Any) -> TagFilter | None:
     written. None = no hard filter. One reading of the request for every
     candidate-producing leg, so the predicate cannot be honoured by the fact leg and
     forgotten by another."""
-    tags = () if getattr(q, "tags_soft", False) else _tag_list(getattr(q, "tags", None))
-    exclude = _tag_list(getattr(q, "exclude_tags", None))
-    if not tags and not exclude:
-        return None
-    every = bool(getattr(q, "tags_every", False))
-    return TagFilter(tags, "exact_all" if every else "exact_any", exclude)
-
-
-def _tag_list(tags: Any) -> tuple[str, ...]:
-    return tuple(str(t) for t in (tags or []) if t)
+    return exact_tag_filter(
+        None if getattr(q, "tags_soft", False) else getattr(q, "tags", None),
+        every=bool(getattr(q, "tags_every", False)),
+        exclude=getattr(q, "exclude_tags", None),
+    )
 
 
 def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:

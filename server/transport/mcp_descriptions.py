@@ -2922,6 +2922,17 @@ def coding_search_description(core_text: str) -> str:
     )
 
 
+def every_tag_to_document_search(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `tags_every`: documents
+    carrying every tag come from knowledge.search, as those by date, folder, format or
+    block type do."""
+    return text.replace(
+        "format or block type: knowledge.search",
+        "format, block type or every tag: knowledge.search",
+        1,
+    )
+
+
 # Descriptions for the assistant toolset, where the tools these replace point at
 # `loom_search`, `loom_op` or code tools the connection does not carry. Each names only
 # tools the assistant listing has, and says what a citation takes from the result.

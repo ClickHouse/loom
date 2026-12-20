@@ -77,10 +77,14 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         await narrow_to(tracker.org, list(tracker.namespaces))
     if prepared and tracker is None:
         sections.discard("tracker")
-    # A live hit is undated: under a window, tags or a later page the live sources are
-    # not asked, nor under `reviewed_only`.
+    # A live hit is undated and carries no tag: under a window, required or excluded tags
+    # or a later page the live sources are not asked, nor under `reviewed_only`.
     if input.live and not (
-        input.reviewed_only or date_window.asked(input) or input.page.strip() or input.tags
+        input.reviewed_only
+        or date_window.asked(input)
+        or input.page.strip()
+        or input.tags
+        or input.exclude_tags
     ):
         sections.add("live")
     # The knowledge plane records no review by another person: under `reviewed_only` its
@@ -150,7 +154,9 @@ def _knowledge_input(
         namespace=input.namespace,
         query=input.query,
         top_k=input.top_k,
-        tags=[t for t in input.tags if t],
+        tags=list(input.tags),
+        tags_every=input.tags_every,
+        exclude_tags=list(input.exclude_tags),
         namespace_scope=namespace_scope,
         include_turns=input.include_turns,
         since=input.since,

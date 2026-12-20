@@ -198,6 +198,7 @@ async def test_a_cursor_from_other_filters_is_refused(monkeypatch: pytest.Monkey
         {"query": "lighthouse keeper"},
         {"tags": ["a"]},
         {"tags_every": True},
+        {"exclude_tags": ["c"]},
         {"since_seconds": 601},
         {"since": "2024-03-01T00:00:00+00:00"},
         {"until": "2024-03-30T00:00:00+00:00"},

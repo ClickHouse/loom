@@ -957,6 +957,7 @@ class KnowledgeClient:
         top_k: int = 5,
         uri_prefix: builtins.list[str] | None = None,
         tags_every: bool = False,
+        exclude_tags: builtins.list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["relevance", "recent"] = "relevance",
@@ -973,6 +974,8 @@ class KnowledgeClient:
         source_uri starts with one of the prefixes (a
         primary-key range, not a post-filter). `tags` keeps the chunks carrying
         any one of them, exact case; `tags_every=True` needs every one.
+        `exclude_tags` leaves out the chunks carrying any one of them, exact case,
+        and raises `NotAppliedError` when the server that answered does not know it.
         `since_seconds` reads the time Loom wrote a chunk; `since` and `until`
         keep the documents dated inside them, both inclusive (a datetime with a
         zone, or ISO 8601 text with an offset): a document's date is its
@@ -1006,6 +1009,7 @@ class KnowledgeClient:
             top_k=top_k,
             uri_prefix=uri_prefix,
             tags_every=tags_every,
+            exclude_tags=exclude_tags,
             since=since,
             until=until,
             order=order,
@@ -1029,6 +1033,7 @@ class KnowledgeClient:
         top_k: int = 5,
         uri_prefix: builtins.list[str] | None = None,
         tags_every: bool = False,
+        exclude_tags: builtins.list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["relevance", "recent"] = "recent",
@@ -1062,6 +1067,8 @@ class KnowledgeClient:
             payload["uri_prefix"] = list(uri_prefix)
         if tags_every:
             payload["tags_every"] = True
+        if exclude_tags:
+            payload["exclude_tags"] = list(exclude_tags)
         payload.update(_date_range(since, until))
         if order != "relevance":
             payload["order"] = order

@@ -369,7 +369,9 @@ async def last_write(org: str, namespace: str, *, wait_s: float) -> LastWrite:
 async def wait_projections(org: str, namespace: str, *, wait_s: float) -> None:
     """Return once the projections of (org, namespace) in flight in any process when this
     is called have ended, or after `wait_s`. Unlike `last_write`, it waits on one a walk
-    here gave up on too, and marks none as waited out."""
+    here gave up on too, and marks none as waited out. With no time left it reads nothing."""
+    if wait_s <= 0:
+        return
     deadline = time.monotonic() + wait_s
     snap = await graph_projections.snapshot(org, namespace, stale_s=STALE_PENDING_S)
     await _polled(org, namespace, snap, deadline)
