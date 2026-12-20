@@ -1008,37 +1008,37 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
   memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
   inference at a time over at most the first 30 candidates, on its share of the CPUs (the
-  CPUs divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
-  finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
-  section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
-  in `degraded`, which counts no provider failure. Once an inference of the alias has
-  finished in the process, a search scores only the run of first candidates that the rate
-  of the last one says ends within what is left of its rerank timeout when it takes the
-  slot, keeps the rest after them in fused order, and names `partly_reranked` with the
-  count in `degraded`. An inference that runs slower than that rate, as on denser text,
-  stops short of the timeout and keeps the scores it has, named the same way. A search
-  that finds the slot free scores at least its first candidate, so the rate stays
-  current; one that finds the slot taken and fits none, before its wait or after it,
-  keeps its order as `busy`, since an inference ending past its deadline would hold the
-  slot from the next search. Before its wait the time left counts from when the running
-  inference should end at its alias's last rate, so a search that would fit were the
-  running inference faster can still keep its order; waiting on that chance, it would
-  keep other searches from the wait. A search whose rerank timeout ends before the
-  running inference should end keeps its order at once too, even when its own alias has
-  no rate yet: with both aliases served, the first search of one can answer `busy` while
-  the other's inference runs. A search of another org than the running inference's keeps
-  its order before its wait too when that inference should end later than 500 ms before
-  its `search.query` section deadline, which only the search's own waits on providers or
-  live sources move: waiting on that chance, it would keep out the next search of the
-  inference's org, which cannot take the wait from it. The wait goes to another org than
-  the running inference's when one asks: a search of another org takes it from a waiting
-  search of the inference's org (a `search.query` section waiting for its other section's
-  inference included), and the search it displaced keeps its fused order as `busy` at
-  once. So one org's steady stream of reranked searches keeps another org's searches
-  waiting for one inference at most; a wait held by a third org is kept, so with
-  three orgs reranking at once one can still keep its order as `busy`. In `code.search`
-  the head fits the rerank timeout or what `deadline_ms` leaves the stage, whichever ends
-  first, and that deadline cuts the rerank as it cuts any stage, named in
+  CPUs divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search
+  that finds both taken and may not take the wait (below), whose rerank timeout passes
+  while it waits, or whose `search.query` section deadline comes within 500 ms meanwhile,
+  keeps its fused order and names `busy` in `degraded`, which counts no provider failure.
+  Once an inference of the alias has finished in the process, a search scores only the
+  run of first candidates that the rate of the last one says ends within what is left of
+  its rerank timeout when it takes the slot, keeps the rest after them in fused order,
+  and names `partly_reranked` with the count in `degraded`. An inference that runs slower
+  than that rate, as on denser text, stops short of the timeout and keeps the scores it
+  has, named the same way. A search that finds the slot free scores at least its first
+  candidate, so the rate stays current; one that finds the slot taken and fits none,
+  before its wait or after it, keeps its order as `busy`, since an inference ending past
+  its deadline would hold the slot from the next search. Before its wait the time left
+  counts from when the running inference should end at its alias's last rate, so a search
+  that would fit were the running inference faster can still keep its order; waiting on
+  that chance, it would keep other searches from the wait. A search whose rerank timeout
+  ends before the running inference should end keeps its order at once too, even when its
+  own alias has no rate yet: with both aliases served, the first search of one can answer
+  `busy` while the other's inference runs. A search of another org than the running
+  inference's keeps its order before its wait too when that inference should end later
+  than 500 ms before its `search.query` section deadline, which only the search's own
+  waits on providers or live sources move: waiting on that chance, it would keep out the
+  next search of the inference's org, which cannot take the wait from it. The wait goes
+  to another org than the running inference's when one asks: a search of another org
+  takes it from a waiting search of the inference's org (a `search.query` section waiting
+  for its other section's inference included), and the search it displaced keeps its
+  fused order as `busy` at once. So one org's steady stream of reranked searches keeps
+  another org's searches waiting for one inference at most; a wait held by a third org is
+  kept, so with three orgs reranking at once one can still keep its order as `busy`. In
+  `code.search` the head fits the rerank timeout or what `deadline_ms` leaves the stage,
+  whichever ends first, and that deadline cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
   a token every character or two, and code is denser than prose too. The aliases share a
   tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs

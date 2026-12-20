@@ -12,7 +12,7 @@ import threading
 import time
 import types
 import weakref
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -428,6 +428,21 @@ async def _loaded(alias: str = catalog.DEFAULT_LOCAL_RERANK_MODEL) -> None:
         pass
     assert reranker._loading is not None
     await asyncio.wait([reranker._loading])
+
+
+# The loops the cases on the order of loop callbacks run on: asyncio's, and uvloop, which a
+# server process runs where it is installed.
+_LOOP_KINDS = ["asyncio", "uvloop"]
+
+
+def _on_loop(kind: str, case: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    """Run `case` on a new event loop of `kind` (`_LOOP_KINDS`); skipped for uvloop where it
+    is not installed."""
+    factory: Callable[[], asyncio.AbstractEventLoop] = asyncio.new_event_loop
+    if kind == "uvloop":
+        factory = pytest.importorskip("uvloop").new_event_loop
+    with asyncio.Runner(loop_factory=factory) as runner:
+        runner.run(case())
 
 
 async def _until(condition: Any) -> None:
@@ -1255,65 +1270,78 @@ async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_
     assert await waiting == [1.0]
 
 
-@pytest.mark.asyncio
-async def test_a_seat_taken_as_its_waiters_slice_ends_still_leaves_that_waiter_busy(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_a_seat_taken_as_its_waiters_slice_ends_still_leaves_that_waiter_busy(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
 ) -> None:
     """A search of another org arriving after the seated waiter's slice ended, before the
     waiter resumes, takes the seat: the waiter reads that it lost it as it resumes and
     keeps its order as busy, and the newcomer runs once the slot is free."""
-    await _loaded()
-    # A slice of 0 queues its end on the loop as it starts: the steps below run in the
-    # order they are queued, with no timer.
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    loop = asyncio.get_running_loop()
-    await turns.slot.acquire()
-    turns.holder = "a"
-    arrived: list[asyncio.Task[list[float]]] = []
 
-    def arrive() -> None:
-        # runs after the waiter's slice ended and before the waiter resumes
-        arrived.append(asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="b")))
+    async def _case() -> None:
+        await _loaded()
+        # A slice of 0 queues its end on the loop as it starts: the steps below run in the
+        # order they are queued, with no timer.
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        await turns.slot.acquire()
+        turns.holder = "a"
+        arrived: list[asyncio.Task[list[float]]] = []
 
-    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
-    loop.call_soon(arrive)
-    with pytest.raises(local_rerank.Busy):
-        await waiter
-    assert cast(Any, turns.seat).org == "b"
-    turns.release()
-    assert await arrived[0] == [1.0]
-    assert stub_model.calls == [("q", ["n 1"])]
+        def arrive() -> None:
+            # runs after the waiter's slice ended and before the waiter resumes
+            arrived.append(
+                asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="b"))
+            )
+
+        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
+        loop.call_soon(arrive)
+        with pytest.raises(local_rerank.Busy):
+            await waiter
+        assert cast(Any, turns.seat).org == "b"
+        turns.release()
+        assert await arrived[0] == [1.0]
+        assert stub_model.calls == [("q", ["n 1"])]
+
+    _on_loop(loop_kind, _case)
 
 
-@pytest.mark.asyncio
-async def test_a_waiter_woken_by_a_release_keeps_its_turn_from_another_org(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_a_waiter_woken_by_a_release_keeps_its_turn_from_another_org(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
 ) -> None:
     """A seat is taken only while an inference holds the slot: from a release until the
     waiter it woke runs, the slot is that waiter's and no org holds it, so a search of
     another org arriving then keeps its order as busy and the waiter runs."""
-    await _loaded()
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    loop = asyncio.get_running_loop()
-    await turns.slot.acquire()
-    turns.holder = "a"
-    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
-    turns.release()  # wakes the waiter, which has not run since
-    arrived = asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="b"))
-    assert await waiter == [1.0]
-    with pytest.raises(local_rerank.Busy):
-        await arrived
-    assert stub_model.calls == [("q", ["w 1"])]
+
+    async def _case() -> None:
+        await _loaded()
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        await turns.slot.acquire()
+        turns.holder = "a"
+        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
+        turns.release()  # wakes the waiter, which has not run since
+        arrived = asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="b"))
+        assert await waiter == [1.0]
+        with pytest.raises(local_rerank.Busy):
+            await arrived
+        assert stub_model.calls == [("q", ["w 1"])]
+
+    _on_loop(loop_kind, _case)
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
 @pytest.mark.parametrize("release", ["with the displacement", "after it"])
-async def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, release: str
+def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    release: str,
+    loop_kind: str,
 ) -> None:
     """A search of another org can take the seat in the loop turn the running inference
     ends. Taking it queues the end of the displaced waiter's slice, so the waiter is
@@ -1321,61 +1349,69 @@ async def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
     which its cancelled acquire hands on (`Semaphore.acquire`); with the release queued
     after, the release passes it by. Either way it keeps its order as busy holding nothing,
     the displacing search runs, the slot ends free, and a later search takes it at once."""
-    await _loaded()
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    loop = asyncio.get_running_loop()
-    await turns.slot.acquire()  # the running inference, of org a
-    turns.holder = "a"
-    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
-    displacing: list[asyncio.Task[list[float]]] = []
 
-    def displace() -> None:
-        search = reranker.scores("q", ["d 1"], 30, org="b")
-        displacing.append(asyncio.eager_task_factory(loop, search))
-        if release == "with the displacement":
-            turns.release()
-        else:
-            loop.call_soon(turns.release)
+    async def _case() -> None:
+        await _loaded()
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        await turns.slot.acquire()  # the running inference, of org a
+        turns.holder = "a"
+        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+        displacing: list[asyncio.Task[list[float]]] = []
 
-    loop.call_soon(displace)
-    with pytest.raises(local_rerank.Busy):
-        await waiter
-    assert await displacing[0] == [1.0]
-    assert stub_model.calls == [("q", ["d 1"])]
-    assert not turns.slot.locked() and turns.holder is None and turns.seat is None
-    assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 5) == [1.0]
-    assert not turns.slot.locked()
+        def displace() -> None:
+            search = reranker.scores("q", ["d 1"], 30, org="b")
+            displacing.append(asyncio.eager_task_factory(loop, search))
+            if release == "with the displacement":
+                turns.release()
+            else:
+                loop.call_soon(turns.release)
+
+        loop.call_soon(displace)
+        with pytest.raises(local_rerank.Busy):
+            await waiter
+        assert await displacing[0] == [1.0]
+        assert stub_model.calls == [("q", ["d 1"])]
+        assert not turns.slot.locked() and turns.holder is None and turns.seat is None
+        assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 5) == [1.0]
+        assert not turns.slot.locked()
+
+    _on_loop(loop_kind, _case)
 
 
-@pytest.mark.asyncio
-async def test_a_release_queued_before_another_orgs_search_leaves_the_waiter_its_turn(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_a_release_queued_before_another_orgs_search_leaves_the_waiter_its_turn(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
 ) -> None:
     """A release queued ahead of another org's search clears the holder before that search
     runs, so it takes no seat: it keeps its order as busy, and the waiter the release woke
     runs."""
-    await _loaded()
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    loop = asyncio.get_running_loop()
-    await turns.slot.acquire()  # the running inference, of org a
-    turns.holder = "a"
-    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
-    arrived: list[asyncio.Task[list[float]]] = []
-    loop.call_soon(turns.release)
-    loop.call_soon(
-        lambda: arrived.append(
-            asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 30, org="b"))
+
+    async def _case() -> None:
+        await _loaded()
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        await turns.slot.acquire()  # the running inference, of org a
+        turns.holder = "a"
+        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+        arrived: list[asyncio.Task[list[float]]] = []
+        loop.call_soon(turns.release)
+        loop.call_soon(
+            lambda: arrived.append(
+                asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 30, org="b"))
+            )
         )
-    )
-    assert await waiter == [1.0]
-    with pytest.raises(local_rerank.Busy):
-        await arrived[0]
-    assert stub_model.calls == [("q", ["w 1"])]
-    assert not turns.slot.locked() and turns.seat is None
+        assert await waiter == [1.0]
+        with pytest.raises(local_rerank.Busy):
+            await arrived[0]
+        assert stub_model.calls == [("q", ["w 1"])]
+        assert not turns.slot.locked() and turns.seat is None
+
+    _on_loop(loop_kind, _case)
 
 
 @pytest.mark.asyncio
