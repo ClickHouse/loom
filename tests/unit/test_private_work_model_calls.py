@@ -308,6 +308,7 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
     from tests.unit.test_search_sections import _plan
 
     outcomes: list[str] = []
+    private: list[bool] = []  # whether the section ran under private work
 
     class _Embeds:
         name = "memory"
@@ -316,6 +317,7 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
             return None
 
         async def run(self, plan: sections.SearchPlan) -> sections.SectionResult:
+            private.append(codes_only())
             try:
                 await FakeNGramEmbedder(dim=8).embed(plan.query)
                 outcomes.append("embedded")
@@ -335,6 +337,7 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
     )
     await fanout.search_sections(plan, NO_DEADLINE)
     assert outcomes == ["refused"]
+    assert private == [marked]
 
 
 @pytest.fixture
@@ -567,6 +570,21 @@ def plain_http_chat(
 
 
 @pytest.fixture
+def judged_private(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether each model call's `customer.require()`, which every model client calls
+    before it sends, ran under private work."""
+    require = customer.require
+
+    async def noted() -> customer.Customer:
+        judged.append(codes_only())
+        return await require()
+
+    judged: list[bool] = []
+    monkeypatch.setattr(customer, "require", noted)
+    return judged
+
+
+@pytest.fixture
 def marked_ask(
     ask: SimpleNamespace,  # noqa: F811
     plain_http_chat: list[httpx.Request],
@@ -619,26 +637,29 @@ def marked_ask(
 
 
 async def test_a_marked_memory_ask_of_a_switched_off_org_is_refused(
-    marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request]
+    marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request], judged_private: list[bool]
 ) -> None:
     switch_off(OFF)
     with pytest.raises(customer.ModelCallsDisabled) as off:
         await marked_ask.run(OFF)
     assert (off.value.status_code, off.value.code) == (403, "MODEL_CALLS_DISABLED")
     assert plain_http_chat == []
+    assert judged_private == [True]
 
 
 async def test_a_marked_memory_ask_carrying_a_mirrors_passage_is_held_from_an_insecure_model(
-    marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request]
+    marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request], judged_private: list[bool]
 ) -> None:
     marked_ask.passages = [_hit("open", stored_in=MIRROR)]
     with pytest.raises(ModelEndpointInsecure) as held:
         await marked_ask.run(ORG)
     assert held.value.status_code == 503
     assert plain_http_chat == []
+    assert judged_private == [True]
     marked_ask.passages = [_hit("open")]
     await marked_ask.run(ORG)
     assert plain_http_chat
+    assert set(judged_private) == {True}  # every call it made
 
 
 @pytest.fixture
@@ -687,22 +708,25 @@ def marked_synthesis(plain_http_chat: list[httpx.Request], monkeypatch: pytest.M
 
 
 async def test_a_marked_synthesis_of_a_switched_off_org_is_refused(
-    marked_synthesis: Any, plain_http_chat: list[httpx.Request]
+    marked_synthesis: Any, plain_http_chat: list[httpx.Request], judged_private: list[bool]
 ) -> None:
     switch_off(OFF)
     with pytest.raises(customer.ModelCallsDisabled):
         await marked_synthesis(OFF, None)
     assert plain_http_chat == []
+    assert judged_private == [True]
 
 
 async def test_a_marked_synthesis_of_a_mirrors_chunk_is_held_from_an_insecure_model(
-    marked_synthesis: Any, plain_http_chat: list[httpx.Request]
+    marked_synthesis: Any, plain_http_chat: list[httpx.Request], judged_private: list[bool]
 ) -> None:
     with pytest.raises(ModelEndpointInsecure):
         await marked_synthesis(ORG, None, (MIRROR, "stored"))
     assert plain_http_chat == []
+    assert judged_private == [True]
     await marked_synthesis(ORG, None)
     assert plain_http_chat
+    assert set(judged_private) == {True}  # every call it made
 
 
 @pytest.fixture
@@ -748,23 +772,28 @@ def mirrored_answer(
 async def test_a_mirrored_assistant_answer_of_a_switched_off_org_is_refused_while_it_streams(
     mirrored_answer: Any,
     sent: list[httpx.Request],  # noqa: F811
+    judged_private: list[bool],
 ) -> None:
     """The org's switch turned off after the answer was admitted."""
     switch_off(OFF)
     with pytest.raises(customer.ModelCallsDisabled):
         await mirrored_answer(OFF, "our deployment policy")
     assert sent == []
+    assert judged_private == [True]
 
 
 async def test_a_mirrored_assistant_answer_reading_mirrors_is_held_from_an_insecure_model(
     mirrored_answer: Any,
     sent: list[httpx.Request],  # noqa: F811
+    judged_private: list[bool],
 ) -> None:
     with pytest.raises(ModelEndpointInsecure):
         await mirrored_answer(ORG, "our deployment policy", reads_mirrors=True)
     assert sent == []
+    assert judged_private == [True]
     await mirrored_answer(ORG, "our deployment policy")
     assert len(sent) == 1
+    assert set(judged_private) == {True}  # every call it made
 
 
 @pytest.fixture
