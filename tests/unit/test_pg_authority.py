@@ -10356,8 +10356,8 @@ def _gap_publication(
     """Fakes for an absorb over `gap`: the `unpublished` seqs owe ClickHouse the targets
     `owes` maps them to, by default their memory row, audit row and search document, until
     the help pass numbered `lands_on_help` (None: never) publishes the ones it is asked for;
-    ClickHouse holds `vector()` for each key measured (when given). Returns the seqs each
-    help pass was asked for."""
+    `published_vectors` returns `vector()` for each key measured (when given). Returns the
+    seqs each help pass was asked for."""
     from server.memory.app import pg_delivery
     from server.memory.store import embeddings
 
@@ -10512,8 +10512,8 @@ def _staging(
 def _clickhouse_reads(
     monkeypatch: pytest.MonkeyPatch, vector: list[float] | None
 ) -> list[list[str]]:
-    """ClickHouse holding `vector` as each key's live vector (None: no live vector). Returns
-    the keys each read asked for."""
+    """`published_vectors` returning `vector` for each key (None: a placeholder hash, which
+    tells no text apart). Returns the keys each read asked for."""
     from server.memory.store import embeddings
 
     asked: list[list[str]] = []
