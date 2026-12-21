@@ -166,8 +166,9 @@ root filesystem that takes a derived image or a writable directory
 ([local reranker](../operations/deployment.md#providers)). Searches keep their fused
 order until it lands. While a model loads, or when the process's one inference and its
 one wait leave a search no turn in time, it keeps its fused order and says so in
-`degraded` ([local reranker turns](../operations/deployment.md#providers)). The query an
-inference reads is cut to its first 2,000 characters.
+`degraded`
+([local reranker turns](../architecture/llm-architecture.md#local-reranker-turns)).
+The query an inference reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`
