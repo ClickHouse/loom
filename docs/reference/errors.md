@@ -397,7 +397,7 @@ HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503
 
 #### `ALREADY_PINNED`
 
-Raised in `server/code/app/repo_admin.py`.
+Raised in `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`.
 
 #### `AMBIGUOUS_KEY`
 
@@ -569,7 +569,7 @@ Raised in `server/memory/app/session_brief.py`.
 
 #### `BUSY`
 
-Raised in `server/code/app/repo_admin.py`.
+Raised in `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`.
 
 #### `CATEGORY_NOT_FOUND`
 
