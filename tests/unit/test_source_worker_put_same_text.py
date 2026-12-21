@@ -7,6 +7,8 @@ whole. The registry, the lease table and the documents are in memory."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
 from typing import Any
 
@@ -270,12 +272,20 @@ def test_two_uploads_of_one_document_at_two_revisions_leave_one_live_version(
     written: list[tuple[int, str, str]] = []
     reading = most = 0
     read = documents_repo.get_one
+    # Each upload's read of the copy waits until all eight are reading it: the uploads are
+    # screened in threads, so they reach their reads in any order. They go on in the order
+    # sent, so the versions they take from the clock rise in that order.
+    sent: contextvars.ContextVar[int] = contextvars.ContextVar("sent")
+    all_reading = asyncio.Event()
+    let_go = [asyncio.Event() for _ in range(8)]
 
     async def get_one(*args: Any, **kwargs: Any) -> Any:
         nonlocal reading, most
         reading += 1
         most = max(most, reading)
-        await asyncio.sleep(0)  # the other uploads reach their read of the copy
+        if reading == 8:
+            all_reading.set()
+        await let_go[sent.get()].wait()
         reading -= 1
         return await read(*args, **kwargs)
 
@@ -297,16 +307,21 @@ def test_two_uploads_of_one_document_at_two_revisions_leave_one_live_version(
     ]
     scope = {"org": ops.ORG, "namespace": ops.HOME, "name": "notes", "claim": claim}
 
+    async def put(n: int, upload: dict[str, Any]) -> Any:
+        sent.set(n)
+        return await turns.handle_knowledge_source_worker_put(
+            KnowledgeSourceWorkerPutInput(**scope, **upload)
+        )
+
     async def send() -> list[Any]:
         with acting_as(ops._worker()):
-            return await asyncio.gather(
-                *(
-                    turns.handle_knowledge_source_worker_put(
-                        KnowledgeSourceWorkerPutInput(**scope, **upload)
-                    )
-                    for upload in uploads
-                )
-            )
+            answers = asyncio.gather(*(put(n, upload) for n, upload in enumerate(uploads)))
+            # Bounded: an upload that never reads the copy fails the sentinel below.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(all_reading.wait(), timeout=10)
+            for each in let_go:
+                each.set()
+            return await answers
 
     assert [answer.status for answer in asyncio.run(send())] == ["unchanged"] * 8
     assert most == 8  # the sentinel: every upload read the copy before one wrote
