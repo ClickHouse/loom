@@ -8,10 +8,12 @@ import dataclasses
 import email.message
 import errno
 import hashlib
+import http.client
 import io
 import json
 import logging
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,7 @@ from server.core import hosts
 from server.core.errors import EgressRefused
 from server.embedding import local_models
 from server.embedding.local_models import (
+    EMBEDDERS,
     PINNED,
     PINNED_RERANKERS,
     RERANKERS,
@@ -43,6 +46,7 @@ from server.settings.catalog import (
 )
 from tests.unit.clock_fake import ManualClock
 from tests.unit.no_egress import no_sockets
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 _REPO = Path(__file__).resolve().parents[2]
 _BODY = {"model.onnx": b"weights", "tokenizer.json": b"{}"}
@@ -249,6 +253,16 @@ def _fails_with(monkeypatch: pytest.MonkeyPatch, cause: BaseException) -> None:
     monkeypatch.setattr(local_models._OPENER, "open", unreachable)
 
 
+def _cut_short_by(monkeypatch: pytest.MonkeyPatch, cause: BaseException) -> None:
+    """Every request is answered and the read of its response raises `cause`."""
+
+    class CutShort(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            raise cause
+
+    monkeypatch.setattr(local_models._OPENER, "open", lambda url, timeout: CutShort())
+
+
 def _main_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """`main` without fastembed: no listing check, and a fetched model is not run."""
     monkeypatch.setattr(local_models, "check_listing", lambda: None)
@@ -280,6 +294,8 @@ def loopback_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
         urllib.error.URLError("[Errno -3] Temporary failure in name resolution"),
         TimeoutError("timed out"),
         _status(404),
+        # The request was sent and no response came: the library raises it unwrapped.
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
     ],
     ids=lambda cause: type(cause).__name__,
 )
@@ -339,6 +355,78 @@ def test_a_failed_download_is_logged_once_per_model_and_error_type(
     assert _logged(caplog) == [first, _line("local:toy", where, "TimeoutError: timed out")]
 
 
+@pytest.mark.parametrize(
+    "cause",
+    [
+        ConnectionResetError(errno.ECONNRESET, os.strerror(errno.ECONNRESET)),
+        http.client.IncompleteRead(b"", 7),
+        ssl.SSLError(1, "[SSL] record layer failure"),
+    ],
+    ids=lambda cause: type(cause).__name__,
+)
+def test_a_response_cut_short_names_the_directory_and_fetch_returns_1(
+    toy: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    cause: Exception,
+) -> None:
+    """A connection lost after the request was sent is no `URLError`: the read raises the
+    reset, the short response or the TLS error as it is."""
+    _main_runs_nothing(monkeypatch)
+    _cut_short_by(monkeypatch, cause)
+    where = tmp_path / "toy" / "r1"
+    line = _line("local:toy", where, f"{type(cause).__name__}: {cause}")
+    with caplog.at_level(logging.ERROR, logger=local_models.log.name):
+        assert local_models.main(["fetch", "toy"]) == 1
+        assert _logged(caplog) == [line]
+        with pytest.raises(type(cause)) as raised:
+            local_models.model_dir("toy")
+    assert raised.value is cause and _logged(caplog) == [line]
+    assert list(where.iterdir()) == []
+
+
+def test_each_model_and_family_logs_its_own_line_for_the_same_error_type(
+    toy: list[str],
+    toy_reranker: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The line is kept once per family and alias, not per error type alone: one model's
+    failure does not silence another's line, nor an embedder's a reranker's of its name."""
+    monkeypatch.setitem(PINNED, "toy-2", _TOY)
+    _fails_with(monkeypatch, urllib.error.URLError("no route to host"))
+    with caplog.at_level(logging.ERROR, logger=local_models.log.name):
+        for _ in range(2):
+            for alias, family in (("toy", EMBEDDERS), ("toy-2", EMBEDDERS), ("toy", RERANKERS)):
+                with pytest.raises(urllib.error.URLError):
+                    local_models.model_dir(alias, family)
+    cause = "URLError: <urlopen error no route to host>"
+    assert _logged(caplog) == [
+        _line("local:toy", tmp_path / "toy" / "r1", cause),
+        _line("local:toy-2", tmp_path / "toy-2" / "r1", cause),
+        _line("builtin:local:toy", tmp_path / "rerank" / "toy" / "r2", cause),
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_failure_where_diagnostics_are_not_public_leaves_the_line_to_a_public_one(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: NotPublic
+) -> None:
+    """Under private work or a mirror-marked request the handlers drop the line: a key
+    kept there would silence the line of every later failure."""
+    lines = unfiltered_lines(monkeypatch, local_models.log)
+    _fails_with(monkeypatch, urllib.error.URLError("no route to host"))
+    with not_public(kind), pytest.raises(urllib.error.URLError):
+        local_models.model_dir("toy")
+    assert lines == []
+    with pytest.raises(urllib.error.URLError):
+        local_models.model_dir("toy")
+    where = tmp_path / "toy" / "r1"
+    assert lines == [_line("local:toy", where, "URLError: <urlopen error no route to host>")]
+
+
 _TEMPORARY_FILE = tempfile.NamedTemporaryFile  # the library's, while a test replaces it
 
 
@@ -387,7 +475,7 @@ def test_a_failed_write_keeps_its_own_error_and_logs_no_copy_step(
         with pytest.raises(OSError) as raised:
             local_models.main(["fetch", "toy"])
         assert raised.value.errno == error
-    assert not isinstance(raised.value, urllib.error.URLError | TimeoutError)
+    assert not isinstance(raised.value, local_models._DOWNLOAD_ERRORS)
     assert _logged(caplog) == []
     assert list((tmp_path / "toy" / "r1").iterdir()) == []
 
@@ -403,6 +491,37 @@ def test_a_directory_that_cannot_be_made_keeps_its_own_error_and_logs_no_copy_st
         with pytest.raises(FileExistsError):
             local_models.model_dir("toy", RERANKERS)
     assert _logged(caplog) == []
+
+
+@pytest.mark.parametrize("step", ["directory", "hash"])
+def test_a_timeout_that_is_no_download_propagates_from_fetch_with_no_line(
+    toy: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+) -> None:
+    """A model directory on a mount that timed out raises the type a stalled download
+    does. No line was logged for it, so a return of 1 would print nothing at all."""
+    _main_runs_nothing(monkeypatch)
+    where = tmp_path / "toy" / "r1"
+    timed_out = TimeoutError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+
+    def raises(*args: object, **named: object) -> None:
+        raise timed_out
+
+    if step == "hash":
+        local_models.model_dir("toy")  # its files are on the disk: a load hashes them
+        monkeypatch.setattr(local_models, "_sha256", raises)
+    else:
+        make = Path.mkdir
+        monkeypatch.setattr(
+            Path, "mkdir", lambda self, *a, **k: raises() if self == where else make(self, *a, **k)
+        )
+    with caplog.at_level(logging.ERROR, logger=local_models.log.name):
+        with pytest.raises(TimeoutError) as raised:
+            local_models.main(["fetch", "toy"])
+    assert raised.value is timed_out and _logged(caplog) == []
 
 
 def test_fetch_returns_1_for_a_failed_download_and_raises_nothing(

@@ -17,8 +17,10 @@ that has it (docs/operations/run-with-no-network.md).
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
+import ssl
 import sys
 import tempfile
 import time
@@ -30,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from server.core import gcra, hosts
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import EgressRefused
 from server.settings import settings
 from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS, url_host
@@ -308,18 +311,37 @@ def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
     return root / alias / family.pins[alias].revision
 
 
-# The (family label, alias, error type) of each failed download already logged. A load is
-# tried again at every embed and after each reranker cool-down; the set holds at most the
-# pinned aliases times the three error types `_checked` catches.
+# What a request that fails or a response cut short raises: a refused or unanswered
+# connection and an HTTP status (`URLError`), a timeout, a reset after the request was
+# sent, a response that ends early, a TLS error in a read, and the outbound host check's
+# refusal. A full or unwritable disk raises another `OSError`, which is not among them.
+_DOWNLOAD_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+    ssl.SSLError,
+    EgressRefused,
+)
+
+# The key of each failed download already logged (`_logged_key`): a load is tried again
+# at every embed and after each reranker cool-down. One entry per pinned alias and the
+# download's error type.
 _DOWNLOAD_FAILED_LOGGED: set[tuple[str, str, str]] = set()
+
+
+def _logged_key(family: Family, alias: str, cause: BaseException) -> tuple[str, str, str]:
+    return (family.label, alias, type(cause).__name__)
 
 
 def _note_download_failed(family: Family, alias: str, where: Path, cause: Exception) -> None:
     """One error line, once per family, alias and error type, for a missing file whose
     download failed: it names the directory a machine with no network copies in. With no
-    logging configured, as in the fetch command, it goes to stderr."""
-    key = (family.label, alias, type(cause).__name__)
-    if key in _DOWNLOAD_FAILED_LOGGED:
+    logging configured, as in the fetch command, it goes to stderr. Where diagnostics are
+    not public the handlers drop the line (`public_log`), so its key is not kept either:
+    the next public failure logs it."""
+    key = _logged_key(family, alias, cause)
+    if not public_diagnostics() or key in _DOWNLOAD_FAILED_LOGGED:
         return
     _DOWNLOAD_FAILED_LOGGED.add(key)
     log.error(
@@ -346,12 +368,13 @@ def _checked(
     for name in names:
         path = where / name
         if not path.exists():
-            # Only the request's failures get the line: `_fetch` also makes the directory
-            # and writes the file, and a full or unwritable disk keeps its own error.
-            # Raised unchanged: the reranker's unready note tests for `EgressRefused`.
+            # Only the request's failures get the line, told by their type: `_fetch` also
+            # makes the directory and writes the file, and a full or unwritable disk keeps
+            # its own error. Raised unchanged: the reranker's unready note tests for
+            # `EgressRefused`.
             try:
                 _fetch(_source(alias, family), model, name, path, staging)
-            except (urllib.error.URLError, TimeoutError, EgressRefused) as e:
+            except _DOWNLOAD_ERRORS as e:
                 _note_download_failed(family, alias, where, e)
                 raise
         elif _sha256(path) != model.files[name]:
@@ -436,7 +459,8 @@ def main(argv: list[str], *, staging: Path | None = None) -> int:
     """`fetch <alias>...` (embedders) or `fetch-reranker <alias>...` (rerankers): check every
     alias's pins against fastembed, then fetch, check and load each model named, check its
     pinned input limit against its files and run it once, as the image build does. Returns
-    1 when a download failed, after the line that names the directory (`_checked`)."""
+    1 when a download failed, after the line that names the directory (`_checked`); any
+    other failure is raised."""
     if len(argv) < 2 or argv[0] not in _CHECKS:
         print(
             "usage: python -m server.embedding.local_models fetch|fetch-reranker <alias>...",
@@ -451,8 +475,13 @@ def main(argv: list[str], *, staging: Path | None = None) -> int:
             return 2
         try:
             where = model_dir(alias, family, staging=staging)
-        except (urllib.error.URLError, TimeoutError, EgressRefused):
-            return 1  # `_checked` logged the line: a traceback under it would bury it
+        except _DOWNLOAD_ERRORS as e:
+            # 1 only under the line `_checked` logged for this failure, which a traceback
+            # would bury. An error of the same type from a step that is no download (a
+            # directory on a mount that timed out) logged nothing: it keeps its traceback.
+            if _logged_key(family, alias, e) not in _DOWNLOAD_FAILED_LOGGED:
+                raise
+            return 1
         check_input_limit(alias, where, family)
         runs(alias, where)
         print(where)

@@ -1,16 +1,17 @@
 # Run with no network
 
 Loom runs where nothing may leave the machine: an air-gapped host, a CI job with the
-network off, a laptop under a policy that asks for proof. It embeds with a local model on
-the CPU, and its LLM is the fake client, which sends nothing. This page gives what to
-put on the disk while the machine still has a network, the settings that refuse every
-send to a host you did not list, how to confirm them, and the senders those settings do
+network off, a laptop under a policy that asks for proof. Under the settings below, and
+with no model setup saved in the dashboard, it embeds with a local model on the CPU, and
+its LLM is the fake client, which sends nothing. This page gives what to put on the disk
+while the machine still has a network, the settings that refuse the server's outbound
+calls to hosts you did not list, how to confirm them, and the senders those settings do
 not cover.
 
 ## What it gives
 
-- **A start that asks no host.** With the local model's files on the disk, a start
-  checks them by their sha256 and makes no request.
+- **A start that fetches no model file.** With the local model's files on the disk, a
+  start checks them by their sha256 and requests none of them.
 - **A setting that refuses.** `LOOM_OUTBOUND_HOSTS_MODE=enforce` with
   `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` makes the
   [outbound host check](../architecture/security.md#the-allowlist-alone) refuse every
@@ -31,12 +32,13 @@ Every install of Loom Lite downloads:
 | Command                                           | Downloads                                                                                                                                                             |
 | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `npx @clickhouse/loom-lite`                       | the launcher, which on its first run downloads uv; uv then installs Python 3.13 and the `clickhouse-loom-lite` package with its dependencies under `~/.loom/runtimes` |
-| `uvx --python 3.13 clickhouse-loom-lite`          | the package with its dependencies, and Python 3.13 when the machine has none                                                                                          |
+| `uvx --python 3.13 clickhouse-loom-lite`          | the package with its dependencies                                                                                                                                     |
 | `pipx install --python 3.13 clickhouse-loom-lite` | the package with its dependencies                                                                                                                                     |
 
 Run the install while the machine has the network. With no network, start the command it
 installed: `clickhouse-loom-lite` after `pipx install`, or the launcher's
-`~/.loom/runtimes/<platform>/<version>/bin/clickhouse-loom-lite`.
+`~/.loom/runtimes/<platform>/<version>/bin/clickhouse-loom-lite`. This page gives no
+start with no network for `uvx`.
 
 ### The model directory
 
@@ -95,10 +97,16 @@ LOOM_LLM_PROVIDER=fake
 
 | Line                                    | What it does                                                                                                                                                                                  |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_OUTBOUND_HOSTS_MODE=enforce`      | A send to a host that is not listed is refused before any byte is sent (`EGRESS_REFUSED`), and logged, counted and recorded.                                                                  |
+| `LOOM_OUTBOUND_HOSTS_MODE=enforce`      | A send the check covers, to a host that is not listed, is refused before any byte is sent (`EGRESS_REFUSED`), and logged, counted and recorded.                                               |
 | `LOOM_OUTBOUND_HOSTS_IMPLICIT=false`    | Only `LOOM_OUTBOUND_HOSTS_ALLOWLIST` and loopback are listed: no endpoint setting's host is, a default's included. `enforce` then loads with an empty allowlist.                              |
 | `LOOM_ADOPTION_TELEMETRY_ENABLED=false` | No [adoption report](../features/observability/telemetry.md#self-hosted-adoption) is built. Left on, each pass of its worker sends nothing and Health counts the collector's host as refused. |
 | `LOOM_LLM_PROVIDER=fake`                | The LLM is the fake client, which sends nothing, and Health lists `fake_llm`. Left unset, the provider is inferred from the model's name, then from a provider key present.                   |
+
+**A saved model setup wins over these lines.** A setup saved in **Settings → Models &
+keys** sets the LLM and the embedder it names over the environment's at every start, and
+its calls to a hosted provider are then refused (`EGRESS_REFUSED`). Choose **Use
+environment configuration** there first, which restores the startup settings
+([use the dashboard](../getting-started/models-and-keys.md#recommended-use-the-dashboard)).
 
 Where the lines go:
 
@@ -108,8 +116,9 @@ Where the lines go:
 | From source          | the environment, or `.env` in the working directory                                                                             |
 | The standalone stack | `~/.loom/.env`, then `docker compose --project-directory "$HOME/.loom" up -d --force-recreate loom`, which recreates the server |
 
-Loom Lite and the stack's `.env` already embed with the local model. A server from
-source embeds with a fake embedder until `LOOM_EMBEDDING_MODEL=local` is set
+Loom Lite's defaults and the stack's `.env` already name the local model as the
+embedder (`LOOM_EMBEDDING_MODEL=local`). A server from source embeds with a fake
+embedder until that line is set
 ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
 
 **Hosts to list.** On Loom Lite the document extractor is on loopback, so the allowlist
@@ -121,9 +130,12 @@ LOOM_OUTBOUND_HOSTS_ALLOWLIST=extractor
 ```
 
 On the Helm chart with `extractor.enabled`, the entry is the host of the
-`LOOM_DOCUMENT_EXTRACTOR_URL` the chart sets, the release's extractor Service. ClickHouse
-is outside the check on both and needs no entry. With `LOOM_CODE_GIT_PROXY_URL` set, the
-proxy's host needs an entry of its own while the listing is off
+`LOOM_DOCUMENT_EXTRACTOR_URL` the chart sets, the release's extractor Service. With
+`transcriber.enabled` the chart also sets `LOOM_DOCUMENT_EXTRACTORS_JSON` to the
+release's transcriber Service, a second host that needs an entry. ClickHouse is outside
+the check on the stack and on the chart and needs no entry. With
+`LOOM_CODE_GIT_PROXY_URL` set, the proxy's host needs an entry of its own while the
+listing is off
 ([git through a forward proxy](code-index-operations.md#git-through-a-forward-proxy)).
 
 **Startup settings, not stored ones.** Both outbound lines go in the environment or the
@@ -160,7 +172,9 @@ gives both, and what to do before a rollback.
      -H 'Content-Type: application/json' -d '{}' | jq .egress
    ```
 
-3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`.
+3. Read Health. `fake_llm` is `true` and the problems include `fake_llm`. `false` means
+   the line is not in this process's startup settings, or a saved model setup applies
+   over it ([settings](#settings)).
 
    ```bash
    curl -s http://127.0.0.1:7777/v1/health | jq '{fake_llm, problems: [.problems[].code]}'
@@ -187,14 +201,21 @@ down, the cause in the brackets is the failed request (`URLError`).
 
 ## Senders outside the check
 
-The check covers the outbound calls of a server process. These are left to network
-rules outside the process, as [outbound hosts](../architecture/security.md#outbound-hosts)
-says, with the cases of repository jobs and forward proxies:
+The check covers the outbound calls of a server process.
+[Outbound hosts](../architecture/security.md#outbound-hosts) lists what it leaves to
+network rules outside the process, and says why for each:
 
 - ClickHouse and Postgres;
 - the SMTP relay and the telemetry exporter;
 - DNS lookups;
 - the cloud SDKs' own credential providers;
+- repository code a build runs without the sandbox, and the host a listed remote
+  redirects a git job to on a host without the sandbox;
+- a forward proxy the process's environment names;
+- an address a resolver or a hosts file maps `localhost` to.
+
+Two more senders are not a server process:
+
 - Loom Lite's supervisor, whose own requests go to its server on loopback and, for Ask
   AI on a local model server, to the one `LOOM_LOCAL_LLM_BASE_URL` names: loopback by
   default, another host when the setting names one;
@@ -205,10 +226,12 @@ Network rules still apply to them: a container network with no route out, a fire
 or the chart's [per-component egress rules](kubernetes.md#per-component-egress).
 
 With sign-in off, as on Loom Lite and the standalone stack's default, any process on the
-machine can change these settings through `/v1/admin/settings.set`, and a stored value
-wins over the startup one until it is reset. The settings history
-(`loom settings history outbound_hosts_mode`, or `/v1/admin/settings.history`) lists
-each change with who made it and the value before and after
+machine can change the three outbound settings (`outbound_hosts_mode`,
+`outbound_hosts_implicit` and `outbound_hosts_allowlist`) through
+`/v1/admin/settings.set`, and a stored value wins over the startup one until it is reset.
+The settings history (`loom settings history outbound_hosts_mode`, or
+`/v1/admin/settings.history`) shows each change with the value before and after, not
+which process made it: with sign-in off every caller is recorded under one subject
 ([runtime settings](runtime-settings.md#see-and-undo-past-changes)).
 
 ## Related
