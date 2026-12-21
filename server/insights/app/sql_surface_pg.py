@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import ipaddress
 import logging
 from collections.abc import AsyncIterator
@@ -268,9 +267,8 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     rolls back and the role is refused, as it is before any statement when `_refusal` says
     an admin acts first. A try that gives up a lock wait, or that fails as DDL commits while
     it waits (an internal error such as `tuple concurrently updated`, or a relation the DDL
-    dropped), is rolled back and run again, reading the relations to revoke on again: five
-    tries in all (`pg.retry_lock_waits`, which raises a corruption error at once); the last
-    error closes the surface."""
+    dropped), is rolled back and run again, five tries in all (`pg.retry_lock_waits`); the
+    last error closes the surface."""
     import asyncpg
 
     if settings.sql_surface_pg_password:
@@ -554,9 +552,12 @@ async def _role_now(conn: Any, deployment: str, limit: int) -> str:
         return refusal
     left = surface_pg.beyond(role, state)
     if left:
-        spec = functools.partial(surface_pg.role_spec_sql, role, limit, version)
+
+        def statements(targets: list[str]) -> list[str]:
+            return surface_pg.role_spec_sql(role, limit, version, targets)
+
         try:
-            left = surface_pg.beyond(role, await store.role_tried(conn, role, spec))
+            left = surface_pg.beyond(role, await store.role_tried(conn, role, statements))
         except asyncpg.PostgresError as e:
             # The next `loom migrate` fails on it too, and closes the surface.
             return f"the Postgres role {role} was not checked: {error_line(e, 300)}"

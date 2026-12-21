@@ -102,8 +102,8 @@ FROM me, unnest(ARRAY[
 WHERE a IS NOT NULL
 """
 # The relations of schema loom, as `c`, that the setup's revokes from the role $1 run on:
-# the surface's views ($2), and each relation whose ACL, or a column's, names the role as
-# grantee or grantor.
+# the surface's views ($2), and each relation whose ACL, or a live column's, names the role
+# as grantee or grantor. Postgres 16 keeps a dropped column's ACL, which no revoke clears.
 _TARGETED = """
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'loom' AND c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S') AND (
@@ -111,7 +111,7 @@ WHERE n.nspname = 'loom' AND c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S') AND (
   OR EXISTS (SELECT FROM aclexplode(c.relacl) a
              WHERE (SELECT oid FROM pg_roles WHERE rolname = $1) IN (a.grantee, a.grantor))
   OR EXISTS (SELECT FROM pg_attribute t, aclexplode(t.attacl) a
-             WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL
+             WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL AND NOT t.attisdropped
                AND (SELECT oid FROM pg_roles WHERE rolname = $1) IN (a.grantee, a.grantor)))
 """
 # Each of them as a revoke names it.
@@ -327,12 +327,11 @@ async def role_after(
     statements: Callable[[list[str]], list[str]],
     keep: Callable[[surface_pg.RoleState], bool],
 ) -> surface_pg.RoleState:
-    """The role as `statements(targets)`, sent in one transaction, leave it, `targets`
-    being `revoke_targets` as the transaction reads it first: a try again after DDL
-    committed reads them again. The transaction commits when `keep` holds of that state
-    and rolls back otherwise, so no other session sees them. A password goes as its SCRAM
-    verifier. Until then it holds the catalog rows they change, which DDL on those objects
-    takes too, so each statement waits for a lock at most as long as
+    """The role as `statements(targets)` leave it, sent in one transaction that first
+    reads `targets` (`revoke_targets`). The transaction commits when `keep` holds of that
+    state and rolls back otherwise, so no other session sees them. A password goes as its
+    SCRAM verifier. Until then it holds the catalog rows they change, which DDL on those
+    objects takes too, so each statement waits for a lock at most as long as
     `surface_pg.lock_wait_ms` derives from deadlock_timeout and fails past it: DDL it would
     otherwise deadlock with goes on."""
     wait_ms = surface_pg.lock_wait_ms(int(await conn.fetchval(_DEADLOCK_TIMEOUT_MS)))

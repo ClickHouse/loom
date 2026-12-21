@@ -154,20 +154,13 @@ def lock_wait_ms(deadlock_timeout_ms: int) -> int:
 
 
 def role_access_sql(role: str, version_num: int, targets: Sequence[str]) -> list[str]:
-    """The role's bounds, its USAGE on schema loom and its SELECT on the three views.
-
-    The revokes run on schema loom and on `targets`, its relations as a revoke names them
-    (`TABLE loom.x`, `SEQUENCE loom.s`): the three views and each relation whose ACL, or a
-    column's, names the role. A revoke rewrites its object's catalog row, which DDL on the
-    object waits for and every session's cache of it drops, so one on every relation of
-    schema loom would touch each journal partition. On a relation that names the role
-    nowhere a revoke takes nothing: its CASCADE reaches only grants on the same relation.
-
-    The revokes take back only what the owner of schema loom and of its relations granted,
-    grant options and a relation's columns too: Postgres runs a revoke by the owner, a
-    member of it or a superuser as the owner, and leaves every other grantor's grant.
-    CASCADE also takes each grant made through an option the owner gave the role: without
-    it Postgres refuses the revoke."""
+    """The role's bounds, its USAGE on schema loom and its SELECT on the three views. The
+    revokes run on schema loom and on `targets` (`TABLE loom.x`, `SEQUENCE loom.s`), as
+    `revoke_targets` reads them. They take back only what the owner of schema loom and of
+    its relations granted, grant options and a relation's columns too: Postgres runs a
+    revoke by the owner, a member of it or a superuser as the owner, and leaves every other
+    grantor's grant. CASCADE also takes each grant made through an option the owner gave
+    the role: without it Postgres refuses the revoke."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [

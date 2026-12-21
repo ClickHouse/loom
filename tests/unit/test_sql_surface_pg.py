@@ -801,7 +801,6 @@ async def test_each_try_revokes_on_the_relations_its_transaction_reads(
     conn = postgres["conn"]
     first = conn.sent[1]
     assert conn.undone == [_LOCK_WAIT, first, *surface_pg.role_spec_sql(ROLE, 32, 170000, gone)][:6]
-    assert conn.undone[-1] == f"REVOKE ALL ON TABLE loom.dropped FROM {ROLE} CASCADE"
     assert conn.sent == _tried(first)
     assert naps == [1]
 
