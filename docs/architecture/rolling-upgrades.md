@@ -13001,11 +13001,12 @@ in ClickHouse as before.
      refresh, a source's standing item generation is the one its last refresh wrote,
      whichever build's governance leader ran it, and each build rewrites the other's,
      since their item digests differ. N-1 lists N's rows as plain items: the followed
-     channels one by one, and a waiting channel among them, by name to a namespace admin
-     who may read the source's listing (`access.admin_reads_listing`, never for a
-     connected source) where the source is mirrored (no count row admits another reader)
-     or reads private channels (N marks such a channel's row private), and in full where
-     the source is shown to every reader of the namespace, who may read it anyway. N
+     channels one by one, and a waiting channel among them: in full to a platform admin
+     and by name to a namespace admin who may read the source's listing
+     (`access.admin_reads_listing`, never for a connected source) where the source is
+     mirrored (no count row admits another reader) or reads private channels (N marks
+     such a channel's row private), and in full to every reader where the source is shown
+     to every reader of the namespace and reads no private channels. N
      reading a generation N-1 wrote finds no followed or waiting channel, so the card
      has no `pending_notice` and no follow line until N's next refresh of the source, at
      most one refresh period (`catalog_stats.REFRESH_AFTER_S`) after the leader runs N.
