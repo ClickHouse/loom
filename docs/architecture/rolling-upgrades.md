@@ -12791,6 +12791,7 @@ in ClickHouse as before.
      rollback leaves the table: N-1 reads none of it, and once N serves again the
      reconcile pass repairs what N-1 changed meanwhile.
      `tests/unit/test_ontology_refs_reconcile.py` checks the gate and the repair; the
+     mixed-version gate does not check this rule.
 
 589. **`code.repo.add` keeps the brackets of a host written in brackets** (no
      migration; the stored form is a registry entry's name and remote): N stores the
@@ -12859,7 +12860,6 @@ in ClickHouse as before.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`
      and `tests/unit/test_code_repo_remote_branches.py` check N's side, and
      `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
-
      mixed-version gate does not check this rule.
 
 ## What checks them
