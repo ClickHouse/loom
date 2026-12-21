@@ -226,3 +226,15 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
     assert len(claims) == 1  # the branch's only
     indexed.assert_not_called()
     insert.assert_not_awaited()
+
+
+def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -> None:
+    """The gate waits for the build that takes the branch claim, which ships with the
+    column: its number follows the migration through a renumber."""
+    from pathlib import Path
+
+    from server.code.domain.index.repos import CODE_REPO_NAME_STEM_MIGRATION
+
+    journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    files = sorted(journal.glob("*_code_repo_name_stem.sql"))
+    assert [int(f.name[:3]) for f in files] == [CODE_REPO_NAME_STEM_MIGRATION]

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,6 +17,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
+    from server.auth import machines
     from server.code.app.index import repo_registry as reg
     from server.code.app.index import sandbox
     from server.core.ch import get_client
@@ -34,6 +36,8 @@ async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
         return None
 
     monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
+    # Every serving build runs this change's migration, unless a test says otherwise.
+    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
     monkeypatch.setattr(grants_repo, "insert_row", insert_grant)
     reg.reset_for_tests()
     # A test's own database has no sender process: under the Postgres authority a write
@@ -265,3 +269,79 @@ async def test_a_registry_read_that_fails_under_the_claim_refuses_the_add(
         )
     assert again.value.to_detail()["code"] == "REPO_EXISTS"
     assert await reg.active_count(org) == 1
+
+
+async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_claim(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older build takes only the namespace claim, so while one serves, a named add here
+    and a plain add there could register one branch twice: the named add is refused."""
+    from server.auth import machines
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.core.errors import OverloadedError
+
+    org = as_platform_admin
+    # The older handler: no name, past its duplicate check, paused before it registers.
+    reached, go = _pause_register_of(monkeypatch, "")
+    older = asyncio.create_task(
+        repo_admin.handle_code_repo_add(CodeRepoAddInput(org=org, repo="team-a/api", branch="main"))
+    )
+    await asyncio.wait_for(reached.wait(), 30)
+    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    with pytest.raises(OverloadedError) as refused:
+        await repo_admin.handle_code_repo_add(
+            CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
+        )
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    go.set()
+    assert (await older).namespace == "code-api"
+    assert await reg.active_count(org) == 1
+    # An add without a name works as before during the rollout.
+    other = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-b/web", branch="main")
+    )
+    assert other.namespace == "code-web"
+    # With every build at this version the named add is let through.
+    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
+    named = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-b/api", branch="main", name="api-b")
+    )
+    assert named.namespace == "code-api-b"
+
+
+async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import machines
+    from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.core.errors import OverloadedError
+
+    org = as_platform_admin
+    plain = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+    )
+    named = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-b/api", branch="main", name="api-b")
+    )
+    for ns in (plain.namespace, named.namespace):
+        await CodeRepo().set_state(org, ns, "git_head", "b" * 40)
+    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    with pytest.raises(OverloadedError) as refused:
+        await repo_admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
+        )
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    # An entry without a stem adds its branches as before.
+    ok = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=org, namespace=plain.namespace, branch="dev")
+    )
+    assert ok.namespace == "code-api-dev"
+    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
+    later = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
+    )
+    assert later.namespace == "code-api-b-dev"

@@ -44,7 +44,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Final
 
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -409,6 +409,12 @@ def reset_for_tests() -> None:
     _registry_repos, _registry_namespaces, _page_namespaces = [], frozenset(), frozenset()
     _registry_loaded = False
     _skipped_logged.clear()
+
+
+# The ClickHouse migration (`312_code_repo_name_stem.sql`) whose build takes the branch claim of
+# an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
+# as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
+CODE_REPO_NAME_STEM_MIGRATION: Final = 312
 
 
 class RegistryUnread(BackendUnavailableError):

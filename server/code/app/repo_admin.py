@@ -197,6 +197,16 @@ def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
     )
 
 
+async def _require_branch_claim_fleet() -> None:
+    """A name for the namespace, or a stem a branch inherits, is stored only once every
+    live process takes the branch claim: an older build takes the namespace claim alone, so
+    a plain add there and a named one here could register one branch twice. 503
+    `rollout_incomplete` until then, and nothing is written."""
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), code_repos.CODE_REPO_NAME_STEM_MIGRATION)
+
+
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     """The account-claim name of one repository branch: the repository as `_indexed` reads
     it. A colon is no part of a namespace, so no namespace's claim is the same."""
@@ -546,6 +556,8 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_sandbox()
     _require_same_org(input.org)
     _require_git_proxy_admin(input.git_proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
+    if input.name:
+        await _require_branch_claim_fleet()
     try:
         repo, git_remote, provider = reg.normalize_remote(input.repo)
     except ValueError as e:
@@ -1117,6 +1129,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "fetch a branch of it",
             code="INDEXED_ELSEWHERE",
         )
+    if src.name_stem:
+        await _require_branch_claim_fleet()
     await _require_sandbox()
     # The branch inherits the entry's git proxy identity: as for naming one in an add.
     _require_git_proxy_admin(

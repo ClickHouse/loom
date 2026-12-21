@@ -226,6 +226,13 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_self_service_max_repos", 3)
     monkeypatch.setattr(settings, "jwt_secret", "unit-test-secret")
     reg.reset_for_tests()
+    # Every serving build runs the migration that takes the branch claim.
+    from server.auth import machines
+
+    async def _fleet(_ch: Any, _migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", _fleet)
 
     async def _remote_ok(repo: str, branch: str, token: str, **_: Any) -> str:
         if token == "no-access":
