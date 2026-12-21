@@ -1067,6 +1067,94 @@ async def test_a_postgres_restore_replay_rewrites_a_users_name_on_a_head_its_era
     _release(api, "H-1")
 
 
+def _census_time(ch_sync: Any, org: str) -> datetime:
+    """When the census of the org's one erasure ran, to the second."""
+    ((verified,),) = ch_sync.query(
+        "SELECT toUnixTimestamp(verified_at) FROM loom.erasure_requests FINAL"
+        " WHERE org = {o:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org},
+    ).result_rows
+    return datetime.fromtimestamp(int(verified), UTC).replace(tzinfo=None)
+
+
+async def test_a_name_rewrite_keeps_the_name_on_a_held_document_clickhouse_still_names_the_user_on(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`loom erasure-re-verify --completed-since --resume` and the replay of a user
+    erasure after a Postgres restore keep the user's name on a held document of another
+    writer that ClickHouse still names the user on, in the head, the owed row and
+    ClickHouse, where the completed erasure holds no `waiting` row at its address: both
+    stores name the same person on a document a hold in force covers. Each puts
+    `<erased>` in the user's place on the document no hold covers. Once the hold is
+    released the re-verify counts the document in both stores and rewrites it. Both
+    stores are put back to before the erasure, so each names the user with a name set
+    before its census, and the owed row is parked until the last rewrite ran, so no
+    delivery worker takes it before."""
+    import argparse
+
+    from server.cli import hygiene
+    from tests.integration.test_erasure_legal_holds import _place, _release
+
+    api, ns, user, plain, owed = await _protected_with_an_owed_row(
+        control_plane_url, mint_test_token, stores, monkeypatch, "heldnamed"
+    )
+    org = api.org
+    name, erased = f"human:{user}", "<erased>"
+    versions = _ch_copy(ch_client, org, ("documents",))
+    copy, again = await _copy_authority_rows(org), await _copy_authority_rows(org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    assert _ch_protector(ch_client, org, ns, owed) == [(erased,)]
+    _ch_put_back(ch_client, org, versions)
+    await _put_back(org, copy)
+    named = ({plain: name, owed: name}, {owed: name})
+    assert await _stored_protectors(org) == named
+    assert _ch_protector(ch_client, org, ns, owed) == [(name,)]
+    assert _place(api, owed) == "H-1"
+    assert _waits(ch_client, org) == set()  # the completed erasure waits on no document
+
+    kept = ({plain: erased, owed: name}, {owed: name})
+    args = argparse.Namespace(
+        org=org,
+        id=None,
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="drill",
+        purge=False,
+        completed_since=_census_time(ch_client, org),
+    )
+    capsys.readouterr()
+    assert await hygiene._re_verify_run(stores, args) == 0
+    assert "; left 0\n" in capsys.readouterr().out
+    assert await _stored_protectors(org) == kept
+    assert _ch_protector(ch_client, org, ns, plain) == [(erased,)]
+    assert _ch_protector(ch_client, org, ns, owed) == [(name,)]
+
+    await _put_back(org, again)
+    assert await _stored_protectors(org) == named  # the restore brought the names back
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert await _stored_protectors(org) == kept
+    assert _ch_protector(ch_client, org, ns, owed) == [(name,)]
+    assert _waits(ch_client, org) == set()
+
+    _release(api, "H-1")
+    assert await hygiene._re_verify_run(stores, args) == 0
+    assert await _stored_protectors(org) == ({plain: erased, owed: erased}, {owed: erased})
+    assert _ch_protector(ch_client, org, ns, owed) == [(erased,)]
+    await _publish_owed(org)  # no parked row is left behind
+
+
 def _ch_document_tables() -> tuple[str, ...]:
     """The ClickHouse tables one org's documents, legal holds and wait rows live in:
     every table that lists a document's address, as a restore puts them all back."""

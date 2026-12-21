@@ -413,7 +413,11 @@ second (`ingested_at` of its row), and another writer's head that names the user
 person column (`PERSON_COLUMNS`) with a name set up to that second. For a namespace's
 scope or a list's it is also a head first committed in its namespace up to that second
 (`first_committed_at`, which the head's insert sets and no commit changes) whose text was
-written up to it. A commit that stores no text (a metadata edit without `reindex`, a
+written up to it. The three rules compare times two clocks stamp, a head's commit times
+by Postgres and the erasure's completion and a row's text and name times by the servers,
+and assume the two agree within the second: with the Postgres clock behind, the step
+records a head committed after the erasure, and with it ahead, it leaves out a
+namespace's kept head. A commit that stores no text (a metadata edit without `reindex`, a
 protection, a retag, a recheck, the restore of a deleted document) carries the writer,
 the text's time and the time of each name it does not set from the row it replaces, so
 a kept document the user wrote, or any of a namespace's, is recorded however often such
@@ -428,20 +432,27 @@ none: it keeps the time of its text and has a later first commit. Such a documen
 after its hold is released, until an erasure requested after the release reaches it.
 Another writer's head that names the user since before is recorded whenever its text
 was written, and the release leg stands `<erased>` in for the name and leaves the text.
-A document the restored ClickHouse lists is recorded whatever its head's times. A head
+The cases with no row are for addresses the restored ClickHouse does not list. A
+document it lists is recorded whatever its head's times, and the release then erases at
+that address what the release of the scope erases there, a text written after the
+erasure included. A head
 stored before the `first_committed_at` column reads the time the column was added, and
 a head `loom authority migrate` copied reads the time of its copy, so for a namespace
 erasure completed before that time the step takes the heads last committed up to the
 erasure's second. After a Postgres restore it writes no wait row, since ClickHouse has
 them, and reads them to keep the held documents the erasure waits on (the filter by
-address, below). A mirror is a held namespace while its namespace has an active hold,
+address, below), so a held head the record left out after a ClickHouse restore is not
+among them. A mirror is a held namespace while its namespace has an active hold,
 and its held documents are the copies its namespace's source targets cover.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
 that name the user as publisher, protector or hidden-passage reviewer. A held document of
-another writer that names the user keeps the name until its hold is released, and the
-release blanks it. The code ingest pass copies no setting to the document a file gets
+another writer that names the user keeps the name, in both stores, while its hold is in
+force. Where a run of the erasure recorded a wait for it, the release blanks the name.
+Where the erasure holds no wait for it, `loom erasure-re-verify --completed-since` with
+`--resume`, run after the release, counts it and rewrites the name
+([erasure](../operations/maintenance.md#erasure)). The code ingest pass copies no setting to the document a file gets
 under a new repository id from a repository's document that was under legal hold when
 the pass read the namespace's holds, or from one whose erasure a released hold still
 owes (a `waiting` row of `loom.erasure_hold_waits`), so a name the hold keeps stays at
@@ -478,12 +489,20 @@ The Postgres statements of a user's name rewrite, in the replay after a Postgres
 and in `loom erasure-re-verify --completed-since`, and of that replay's two document
 steps leave held documents out by address (`HeldScope.by_address`), however many they
 are. The filter keeps the held addresses of the scope that a `waiting` row of the
-erasure names, and no other: an erasure records a wait for each held document it skips,
-so a held address with no such row holds no document the erasure kept, and the
-statement takes the head there as it takes a document outside the holds.
-`held_by_address` reads those rows by the erasure's id (`hold_waits.waiting_addresses`),
-for every held address of the scope, and wait rows that cannot be read fail the caller
-as unreadable holds do. Such an `exclude` filter carries no key and no chunk version,
+erasure names: a run of the erasure records a wait for each held document its steps
+skip. For the name rewrite it also keeps the held addresses where a version ClickHouse
+stores still names the user with a name set before the rewrite's bound, with a row of
+the erasure or without (`held_documents_naming_before`: one statement, the predicate of
+the count of named versions with the hold condition that count negates). ClickHouse's
+side of the rewrite leaves out every held document, so a held document keeps the name
+in both stores or in neither. At every other held address the statement takes the head
+as it takes a document outside the holds: an address the erasure erased with no hold on
+it, one whose row reads `done`, and one no run of the erasure recorded a row for, a held
+head the record after a ClickHouse restore left out among them. The two document steps
+delete the restored head there, and the name rewrite puts `<erased>` in it.
+`held_by_address` reads the rows by the erasure's id (`hold_waits.waiting_addresses`),
+for every held address of the scope, and wait rows or versions that cannot be read fail
+the caller as unreadable holds do. Such an `exclude` filter carries no key and no chunk version,
 so it adds no predicate to a ClickHouse statement on documents. Of the two ClickHouse
 reads those document steps send, the read of the scope's document ids for the deletion
 evidence leaves the filter's addresses out (`documents_in_clickhouse`: in the statement

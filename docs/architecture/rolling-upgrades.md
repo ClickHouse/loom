@@ -12303,12 +12303,13 @@ in ClickHouse as before.
      `document_people.scrub` after the erasure's Postgres steps, whatever the restored
      ledger row marks. `<erased>` stands in for a name set up to the second the erasure
      completed in, in the restored heads and owed rows but those of a held document
-     the erasure waits on (one it skipped keeps the name until its release), and a name
-     set after that second stays. N's
+     the erasure waits on (one it skipped keeps the name until its release) or that
+     ClickHouse still names the user on, and a name set after that second stays. N's
      `loom erasure-re-verify --completed-since` counts, for a user erasure under the
      Postgres authority, the heads and owed rows that name the user with a name set
-     before the erasure's census, beside ClickHouse's versions, and with `--resume`
-     rewrites them when either store counts one. A deployment whose Postgres restore an
+     before the erasure's census, less those of the same held documents, beside
+     ClickHouse's versions, and with `--resume` rewrites them when either store counts
+     one. A deployment whose Postgres restore an
      N-1 build reconciled runs
      `loom erasure-re-verify --completed-since <a time before the restore point> --resume`
      once it runs N, while the ledger keeps the erasure: the command counts those rows

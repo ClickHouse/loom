@@ -28,7 +28,13 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, hold_waits, steps_memory, steps_pg
+from server.erasure.store import (
+    census,
+    hold_waits,
+    steps_living_documents,
+    steps_memory,
+    steps_pg,
+)
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
@@ -417,6 +423,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "00000000-0000-0000-0000-000000000001",
         [("legal", "doc://held")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A name rewrite after a completed erasure keeps the held heads this read answers.
+    "held documents naming a user": lambda c: steps_living_documents.held_documents_naming_before(
+        "acme",
+        ["ada"],
+        before=datetime(2026, 1, 1),
+        holders=(["legal"], {}),
         ch=c,  # type: ignore[arg-type]
     ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),

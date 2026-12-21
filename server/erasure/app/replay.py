@@ -89,16 +89,20 @@ since before the bound (the release rewrites the name alone). A text stored agai
 unchanged takes the time of that write (a metadata edit with `reindex`, an unguarded
 write of the same text), so its head gets none either, nor does a document moved into
 the namespace since. A head left out stays after its hold is released, until an
-erasure requested after the release reaches it. A document the restored ClickHouse
-lists is recorded whatever its head's times.
+erasure requested after the release reaches it. Those are addresses the restored
+ClickHouse does not list: a document it lists is recorded whatever its head's times,
+and the release erases at its address what the release of the scope erases there.
 
 After a Postgres restore the two Postgres document steps leave out, by address, the
 held documents of the scope that a `waiting` row of the erasure names, and no other
-(`held_by_address`): the erasure records a wait for each held document it skips, and
-ClickHouse, which was not restored, holds the rows. A held address with no such row
-holds no document the erasure kept, so its restored head goes, as one outside the
-holds does. The deletion evidence `pg_knowledge.delete` writes names no version of a
-document the filter keeps: its read of ClickHouse leaves the filter's addresses out
+(`held_by_address`): a run of the erasure records a wait for each held document its
+steps skip, and ClickHouse, which was not restored, holds the rows. The restored head
+at a held address with no such row goes, as one outside the holds does: an address the
+erasure erased with no hold on it, one whose row reads `done`, and one no run recorded
+a row for. The name rewrite also leaves out a held document that a version ClickHouse
+stores still names the user on before its bound. The deletion evidence
+`pg_knowledge.delete` writes names no version of a document the filter keeps: its
+read of ClickHouse leaves the filter's addresses out
 (`steps_pg.documents_in_clickhouse`) and names the versions ClickHouse holds at every
 other address of the scope. Under that filter a user's `pg_document_catalog.delete`
 erases no original in ClickHouse, and keeps the user's upload records of the originals
@@ -317,13 +321,21 @@ async def _scrub_restored_names(
     """The Postgres side of a user erasure's name rewrite, for its replay after a Postgres
     restore: the filter by address of the user's held documents, read once for the
     erasure `erasure_id`, then ERASED in place of a name set before `before` in the heads
-    and owed rows it does not leave out (`scrub_pg_document_people_beside_holds`).
-    ClickHouse is sent no rewrite: its versions were not restored. HoldsUnreadable,
-    before any statement of the rewrite, when the holds or the wait rows cannot be read.
-    The values rewritten."""
+    and owed rows it does not leave out (`scrub_pg_document_people_beside_holds`). The
+    filter keeps the held documents the erasure waits on and those a version ClickHouse
+    stores still names the user on with a name set before `before`: ClickHouse is sent
+    no rewrite, its versions were not restored, so a held head keeps the name its
+    ClickHouse versions keep. HoldsUnreadable, before any statement of the rewrite,
+    when the holds, the wait rows or the named versions cannot be read. The values
+    rewritten."""
     spellings = await folded_spellings(org, user_id)
     held = await held_by_address(
-        org, "user_id", user_id, erasure_id=erasure_id, spellings=spellings
+        org,
+        "user_id",
+        user_id,
+        erasure_id=erasure_id,
+        spellings=spellings,
+        names_before=before,
     )
     return await scrub_pg_document_people_beside_holds(org, spellings, held, before=before)
 

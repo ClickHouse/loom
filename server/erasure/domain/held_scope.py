@@ -187,9 +187,10 @@ class HeldScope:
             namespaces=self.namespaces,
         )
 
-    def by_address(self, waited: Collection[tuple[str, str]]) -> DocFilter:
+    def by_address(self, kept: Collection[tuple[str, str]]) -> DocFilter:
         """The `exclude` filter, by address alone, of the held documents at the
-        addresses `waited` (the ones an erasure waits on), however many they are, for a
+        addresses `kept` (the ones an erasure waits on and, for a name rewrite, the ones
+        ClickHouse still names the user on), however many they are, for a
         Postgres statement: it binds the addresses as two arrays of any length. The
         filter holds no key, chunk version or erasable original, so a ClickHouse
         statement on documents takes no predicate from it, and one on originals leaves
@@ -197,11 +198,11 @@ class HeldScope:
         addresses out itself (`steps_pg.documents_in_clickhouse`). It carries the held
         originals the user's upload records name, read with the held scope, so the
         delete of a user's upload records under it keeps those of every held original,
-        of a document waited on or not, and takes every other. It is marked
+        of a document kept by address or not, and takes every other. It is marked
         `by_address`: a user's catalog step under it erases no original."""
         return DocFilter(
             mode="exclude",
-            docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in waited),
+            docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in kept),
             namespaces=self.namespaces,
             held_blobs=self.held_uploads,
             by_address=True,

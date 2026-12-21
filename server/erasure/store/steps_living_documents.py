@@ -43,12 +43,12 @@ written before its census.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from server.code.domain.index import repo_documents
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -76,6 +76,7 @@ from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_check import CURSOR_NS, LINKS_CURSOR
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
+from server.knowledge.domain.legal_holds import held_params
 from server.knowledge.domain.marks import Part
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
@@ -772,6 +773,37 @@ async def count_document_people_before(
             params,
         )
     return int((row or {}).get("n") or 0)
+
+
+async def held_documents_naming_before(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime,
+    holders: tuple[Sequence[str], Mapping[str, str]],
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The addresses of the documents a legal hold keeps with a stored version that
+    names the user in one of `PERSON_COLUMNS` set before `before`: the versions
+    `count_document_people_before` leaves out, read with its predicate and the hold
+    condition it negates, in one statement. `holders`: the user's `scope_holders`. A
+    decision read: its answer says which heads a name rewrite keeps."""
+    held_ns, owners = holders
+    params = {
+        "org": org,
+        "spellings": list(spellings),
+        "cut": before,
+        **held_params(org, held_ns, owners=owners),
+    }
+    with _count_deadline("user"), sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace, source_uri FROM {DOCUMENTS}"
+            f" WHERE org = {{org:String}} AND namespace IN {{held_ns:Array(String)}}"
+            f" AND ({' OR '.join(_people(before).values())})"
+            f" AND {steps_held.held_rows_sql('doc')}",
+            params,
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 def _document(table: str, key: tuple[str, ...]) -> tuple[str, str]:

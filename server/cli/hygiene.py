@@ -953,16 +953,18 @@ async def _document_people_left(
 ) -> int:
     """For a user saga, the document versions of any writer that name the user, before
     its census, as the person who published them from a draft, protected them or chose
-    their hidden passages (`PERSON_COLUMNS`). An erasure run by a build with no rewrite
-    for them leaves such versions, and under the Postgres authority the heads and owed
-    rows can name the user so too. They are counted, and with `resume` rewritten under
-    the saga's `document_people.scrub`, the heads and owed rows first, as the step does:
-    a head still naming the user would carry the name into the next version written from
-    it. Then, on every `resume`, the saga's copy step takes the user's namespaces out of
-    a `loom authority migrate` pre-copy. ClickHouse's count leaves out every document a
-    hold covers, and its rewrite runs through `beside_holds`. The Postgres count and
-    rewrite leave out, by address, the held documents this saga waits on
-    (`held_by_address`, read once for the count, the rewrite and the recount). The line's
+    their hidden passages (`PERSON_COLUMNS`), and under the Postgres authority the heads
+    and owed rows that name the user so. They are counted, and with `resume` rewritten
+    under the saga's `document_people.scrub`, the heads and owed rows first, as the step
+    does: a head still naming the user would carry the name into the next version
+    written from it. Then, on every `resume`, the saga's copy step takes the user's
+    namespaces out of a `loom authority migrate` pre-copy. ClickHouse's count leaves
+    out every document a hold covers, and its rewrite runs through `beside_holds`. The
+    Postgres count and rewrite leave out, by address, the held documents this saga waits
+    on and those a version ClickHouse stores still names the user on with a name set
+    before the census (`held_by_address`, read once for the count, the rewrite and the
+    recount), so a held document both stores name the user on keeps the name in both,
+    and a run after its hold is released counts and rewrites it. The line's
     `rewrote` adds ClickHouse's versions and the values rewritten in Postgres, one per
     person column of a head or owed row, so it can be larger than the count. How many are
     left; 0 for a namespace, whose documents are erased whole."""
@@ -981,7 +983,13 @@ async def _document_people_left(
         return 0
     org, user = str(row["org"]), _held_user(scope_type, scope)
     held = await held_by_address(
-        org, "user_id", user, erasure_id=str(row["id"]), spellings=spellings, ch=ch
+        org,
+        "user_id",
+        user,
+        erasure_id=str(row["id"]),
+        spellings=spellings,
+        names_before=cut,
+        ch=ch,
     )
 
     async def count() -> int:

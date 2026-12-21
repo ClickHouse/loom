@@ -756,6 +756,83 @@ def test_a_held_address_is_left_out_by_address_only_where_the_erasure_waits_on_i
     assert reads == [("o", ERASURE, [HELD, SECOND], client)]
 
 
+def _name_reads(monkeypatch: pytest.MonkeyPatch, named: Any = ()) -> list[tuple[Any, ...]]:
+    """The reads `held_by_address` makes of the held documents ClickHouse still names the
+    user on: (org, spellings, bound, holders, client). Each answers the addresses
+    `named`, or raises `named` when it is an error."""
+    from server.erasure.store import steps_living_documents as living
+
+    reads: list[tuple[Any, ...]] = []
+
+    async def held_documents_naming_before(
+        org: str, spellings: Any, *, before: Any, holders: Any, ch: Any = None
+    ) -> set[tuple[str, str]]:
+        reads.append((org, list(spellings), before, holders, ch))
+        if isinstance(named, Exception):
+            raise named
+        return set(named)
+
+    monkeypatch.setattr(living, "held_documents_naming_before", held_documents_naming_before)
+    return reads
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize(
+    ("waiting", "named", "kept"),
+    [
+        ({}, [HELD], (HELD,)),
+        ({ERASURE: [SECOND]}, [HELD], (HELD, SECOND)),
+        ({ERASURE: [SECOND]}, [], (SECOND,)),
+        ({ANOTHER_ERASURE: [HELD, SECOND]}, [], ()),
+    ],
+    ids=["named-with-no-row", "one-named-one-waited-on", "a-row-alone", "neither"],
+)
+def test_a_name_rewrite_also_leaves_out_a_held_address_clickhouse_still_names_the_user_on(
+    scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch, waiting: Any, named: Any, kept: Any
+) -> None:
+    """For a name rewrite, which gives its bound, the filter by address leaves out the
+    held addresses a `waiting` row of the erasure names and those where a version
+    ClickHouse stores still names the user with a name set before the bound, with a row
+    of the erasure or without. The named versions are read once, under the caller's
+    spellings and bound and the holders the first read gave, through the caller's
+    client. A caller that gives no bound, as a replay's two delete steps do, reads
+    none and keeps the waited addresses alone."""
+    from server.erasure.store import steps_pg
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    _wait_reads(monkeypatch, waiting)
+    reads = _name_reads(monkeypatch, named)
+    scope["held"] = TWO_HELD
+    client = object()
+    held = asyncio.run(_held_by_address(["u", "U@x"], names_before=CUT, ch=client))
+    assert held == DocFilter(mode="exclude", docs=kept, namespaces=("legal",), by_address=True)
+    assert reads == [("o", ["u", "U@x"], CUT, (["legal"], {}), client)]
+
+    reads.clear()
+    waited = tuple(a for a in (HELD, SECOND) if a in waiting.get(ERASURE, ()))
+    held = asyncio.run(_held_by_address(["u", "U@x"], ch=client))
+    assert held == DocFilter(mode="exclude", docs=waited, namespaces=("legal",), by_address=True)
+    assert reads == []
+
+
+@pytest.mark.legal_holds
+def test_unread_named_versions_fail_the_read_of_the_held_addresses(
+    scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Versions that cannot be read fail the read of a name rewrite's filter with
+    `HoldsUnreadable`, before any statement runs under it: one of them may still name
+    the user on a held document."""
+    from server.erasure.store import steps_pg
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    _wait_reads(monkeypatch)
+    _name_reads(monkeypatch, TimeoutError("the count's deadline passed"))
+    scope["held"] = HELD_SCOPE
+    with pytest.raises(HoldsUnreadable) as e:
+        asyncio.run(_held_by_address(["u"], names_before=CUT))
+    assert str(e.value) == "TimeoutError"
+
+
 @pytest.mark.legal_holds
 def test_unread_wait_rows_fail_the_read_of_the_held_addresses(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch

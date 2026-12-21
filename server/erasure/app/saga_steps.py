@@ -847,6 +847,7 @@ async def held_by_address(
     *,
     erasure_id: str,
     spellings: Sequence[str] | None = None,
+    names_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> DocFilter | None:
     """The filter that leaves a scope's held documents out of a Postgres statement, by
@@ -856,13 +857,17 @@ async def held_by_address(
     out the same documents. None with no held namespace, and without the Postgres
     authority, where no such statement runs and no hold is read. It keeps the held
     addresses of the scope (`held_scope`) that a `waiting` row of the erasure names
-    (`hold_waits.waiting_addresses`, one read), and no other: the erasure records a wait
-    for each held document it skips, so a held address with no such row holds no
-    document it kept, and the head there is left to the statement, as a document
-    outside the holds. The filter also carries, of the originals the held documents of
-    the scope's held namespaces name, those the user's own upload records name, read
-    with the held scope, whose upload records a user's catalog step keeps.
-    HoldsUnreadable when the holds or the wait rows cannot be read.
+    (`hold_waits.waiting_addresses`, one read): the documents a run of the erasure
+    skipped beside a hold and recorded. With `names_before`, a name rewrite's bound, it
+    also keeps the held addresses where a version ClickHouse stores still names the
+    user with a name set before it (`held_documents_naming_before`, one read), whether
+    a row names them or not: ClickHouse's side of the rewrite leaves out every held
+    document, so the rewrite touches such a document in neither store. The head at any
+    other held address is left to the statement, as a document outside the holds. The
+    filter also carries, of the originals the held documents of the scope's held
+    namespaces name, those the user's own upload records name, read with the held
+    scope, whose upload records a user's catalog step keeps.
+    HoldsUnreadable when the holds, the wait rows or the named versions cannot be read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
     if not pg.enabled():
@@ -884,10 +889,14 @@ async def held_by_address(
     )
     addresses = [(ns, uri) for ns, uri, _ in held.docs]
     try:
-        waited = await wait_store.waiting_addresses(org, erasure_id, addresses, ch=ch)
-    except Exception as e:  # an unread wait row may be the erasure's: its head stays held
+        kept = await wait_store.waiting_addresses(org, erasure_id, addresses, ch=ch)
+        if names_before is not None:
+            kept |= await living_steps.held_documents_naming_before(
+                org, spellings or (), before=names_before, holders=holders, ch=ch
+            )
+    except Exception as e:  # an unread wait row or version may be one the filter keeps
         raise HoldsUnreadable(type(e).__name__) from e
-    return held.by_address(waited)
+    return held.by_address(kept)
 
 
 async def scrub_pg_document_people_beside_holds(

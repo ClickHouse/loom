@@ -498,6 +498,68 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
     }
 
 
+# bo's documents that name ana as their protector: in team, under H-1, docs://held and
+# docs://held-later, protected before and after the cut, and docs://held-erased, whose
+# name is rewritten; docs://free, under no hold; and in open, which has no hold,
+# docs://held.
+_NAMING = """
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, version, ingested_at, user_id, protected_by, protected_at)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://held', 'Held', 1, '2026-12-01 10:00:00', 'bo',
+   'human:ana', '2026-12-01 11:00:00'),
+  ('acme', 'team', 'docs://held-later', 'Later', 1, '2026-12-01 10:00:00', 'bo',
+   'human:ana', '2026-12-05 11:00:00'),
+  ('acme', 'team', 'docs://held-erased', 'Erased', 1, '2026-12-01 10:00:00', 'bo',
+   '<erased>', '2026-12-01 11:00:00'),
+  ('acme', 'team', 'docs://free', 'Free', 1, '2026-12-01 10:00:00', 'bo',
+   'human:ana', '2026-12-01 11:00:00'),
+  ('acme', 'open', 'docs://held', 'Open', 1, '2026-12-01 10:00:00', 'bo',
+   'human:ana', '2026-12-01 11:00:00')
+"""
+_NAMING_HOLD = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'team', 1, 'active', 'M',
+        [('document', 'docs://held', ''), ('document', 'docs://held-later', ''),
+         ('document', 'docs://held-erased', '')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_the_held_documents_that_still_name_a_user_are_the_versions_the_count_leaves_out(
+    tmp_path: Path,
+) -> None:
+    """The read a name rewrite keeps held heads by answers the held documents with a
+    stored version that names the user with a name set before the bound, and no other:
+    not one named since, one whose name is rewritten, one no hold covers or one of a
+    namespace with no hold. The count of the versions naming the user before the bound
+    reads every other such version, so the two share no document."""
+    from datetime import datetime
+
+    from server.erasure.store import steps_held
+    from server.erasure.store import steps_living_documents as living
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, "legal_holds", "knowledge_mirrors")),
+    )
+    for rows in (_NAMING, _NAMING_HOLD):
+        asyncio.run(ch.execute(rows))
+    cut = datetime(2026, 12, 3)
+    holders = asyncio.run(steps_held.scope_holders(ORG, "user_id", "ana", ch=ch))  # type: ignore[arg-type]
+    assert holders == (["team"], {})
+    named = asyncio.run(
+        living.held_documents_naming_before(ORG, ["ana"], before=cut, holders=holders, ch=ch)  # type: ignore[arg-type]
+    )
+    assert named == {("team", "docs://held")}
+    counted = asyncio.run(living.count_document_people_before(ORG, ["ana"], verified_at=cut, ch=ch))  # type: ignore[arg-type]
+    assert counted == 2  # team's docs://free and open's docs://held
+
+
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
 def test_a_namespace_erasure_keeps_the_records_of_an_original_a_held_head_names(
     tmp_path: Path,

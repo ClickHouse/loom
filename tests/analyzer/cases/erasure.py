@@ -544,7 +544,8 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held
     namespaces, an include filter's page or release), the census and the re-verify counts
-    with the held rows left out, and a release runner's document residue."""
+    with the held rows left out, for a user the held documents that still name them,
+    and a release runner's document residue."""
     from server.erasure.store import census as erasure_census
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_held
@@ -593,6 +594,9 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await living.count_drafts_before(ORG, kind, scope, spellings=spellings, verified_at=cut, ch=ch)
     if user:
         await living.count_document_people_before(ORG, spellings, verified_at=cut, ch=ch)
+        await living.held_documents_naming_before(
+            ORG, spellings, before=cut, holders=holders, ch=ch
+        )
     await erasure_census.document_residue(ORG, kind, scope, keys, spellings=spellings, ch=ch)
 
 

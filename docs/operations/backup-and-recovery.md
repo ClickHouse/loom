@@ -716,8 +716,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   none, nor does one moved into an erased namespace after its erasure. Such a document
   stays once its hold is released, until an erasure requested after the release reaches
   it. Another writer's document that names the user since before is recorded whenever
-  its text was written: the release leg replaces the name and leaves the text. A
-  document the restored ClickHouse lists is recorded whatever its head's times. A head
+  its text was written: the release leg replaces the name and leaves the text. The
+  cases with no row are for addresses the restored ClickHouse does not list. A document
+  it lists is recorded whatever its head's times, and the release then erases at that
+  address what the release of the scope erases there, a text written after the erasure
+  included. A head
   stored before the migration that adds a head's first commit time reads the time that
   migration ran, and a head `loom authority migrate` copied reads the time of its copy,
   so for a namespace erasure completed before then the replay records the heads last
@@ -725,11 +728,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   keeps the documents of a hold placed after the point and erases those of a hold
   released after it.
   After a Postgres restore the replay reads the holds
-  ClickHouse has, and its Postgres document steps leave out, by address, the held
+  ClickHouse has, and its two Postgres document steps leave out, by address, the held
   documents of the erasure's scope that the erasure waits on (a `waiting` row of the
-  erasure names their address), and no other: a held address with no such row holds no
-  document the erasure kept, so its restored head is deleted, and ClickHouse's rows at
-  that address stay as they are. The deletion evidence names no version of a document
+  erasure names their address), and no other. At a held address with no such row (one
+  the erasure erased with no hold on it, one whose row reads `done`, one no run of the
+  erasure recorded a row for) the restored head is deleted, and ClickHouse's rows at
+  that address stay as they are. Its rewrite of the user's name also leaves out a held
+  document that ClickHouse still names the user on with a name set up to the second the
+  erasure completed in, so a held head keeps the name its ClickHouse versions keep. The
+  deletion evidence names no version of a document
   the replay keeps. Its restored ledger row reads completed once every step ran; until
   then, after a ClickHouse restore, it reads `failed` with "replay after a restore
   pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
