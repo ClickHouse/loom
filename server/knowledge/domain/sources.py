@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
@@ -71,10 +72,8 @@ MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
 
 # Zoom recording registrations use numeric meeting ids.
-RECORDING_ID_RE = {
-    "zoom": re.compile(r"[0-9]{9,12}"),
-}
-MAX_RECORDING_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
+RECORDING_ID_RE = recording_scope.ID_RE
+MAX_RECORDING_IDS = recording_scope.MAX_IDS
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
 LISTING_TITLE_RE = re.compile(
@@ -574,27 +573,7 @@ def _notion_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _recording_config(config: dict[str, Any]) -> dict[str, Any]:
-    unknown = sorted(set(config) - {"provider", "ids"})
-    if unknown:
-        raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
-    provider = config.get("provider")
-    if not isinstance(provider, str) or provider not in RECORDING_ID_RE:
-        raise BadConfigError("config.provider: one of " + ", ".join(RECORDING_ID_RE))
-    id_re = RECORDING_ID_RE[provider]
-    raw_ids = config.get("ids")
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise BadConfigError(f"config.ids: a list of 1 to {MAX_RECORDING_IDS} ids")
-    ids: list[str] = []
-    for raw in raw_ids:
-        # A meeting id may come as a JSON number; a bool is no id.
-        value = str(raw) if isinstance(raw, int) and not isinstance(raw, bool) else raw
-        if not isinstance(value, str) or not id_re.fullmatch(value):
-            raise BadConfigError(f"config.ids: {shown(raw)} is not a meeting id (digits)")
-        if value not in ids:
-            ids.append(value)
-    if len(ids) > MAX_RECORDING_IDS:
-        raise BadConfigError(f"config.ids: at most {MAX_RECORDING_IDS} ids")
-    return {"provider": provider, "ids": ids}
+    return recording_scope.stored(recording_scope.parse(config)[0])
 
 
 def parse_items(
@@ -1155,8 +1134,15 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     if not served(src):
         return None
     if src.kind == "recording":
-        return src.config
+        # A scope a build without it would read as an id list is stored with `kind` empty.
+        return src.config if recording_scope.is_id_list(src.config) else None
     return config_from_items(src.kind, src.items, include_in(src.config))
+
+
+def answered_config(src: KnowledgeSource) -> dict[str, Any]:
+    """The `config` an op answers of `src`: a recording source's whole config, every other
+    source's id-list config, else {}."""
+    return src.config if src.kind == "recording" else (id_list_config(src) or {})
 
 
 def stored_config(src: KnowledgeSource) -> dict[str, Any]:
@@ -1302,6 +1288,18 @@ SYNC_FIELDS: dict[str, type] = {
     "rolling_since": str,
     "max_derived_age_s": int,
     "purged_unrederived": int,
+    # A recording source read by scope's walk: the days and users its current listing
+    # covers and has listed, when it last listed a user's window to its end, the windows
+    # a turn walked again for an expired page token, and the users the store does not
+    # know. The cursor itself (`window_cursor`, answered as `window_phase` and
+    # `window_end`), `users_gone` and `config_sha256` are the worker's.
+    "days_listed": int,
+    "days_total": int,
+    "users_walked": int,
+    "users_total": int,
+    "window_advanced_at": str,
+    "page_token_expired": int,
+    "users_not_found": int,
 }
 
 
@@ -1330,6 +1328,7 @@ def sync_of(detail: str) -> dict[str, Any]:
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     """`sync_of` of a stored sync state already decoded."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    shown.update(recording_scope.window_shown(state.get("window_cursor")))
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:

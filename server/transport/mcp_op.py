@@ -612,6 +612,13 @@ _PERSON_FIELD_INSTEAD = {
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"
     ),
+    "participants_notified": (
+        "A person confirms that the people whose meetings a recording source reads were told, "
+        "by running `loom knowledge source update --namespace <ns> --name <source> --config "
+        "<file> --participants-notified` (or `add` with the same flags). Send the call without "
+        "participants_notified: its notice_required refusal carries the notice in "
+        f"detail.notice. Show the person that notice and ask them. {_NO_WORKAROUND}"
+    ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
         "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "

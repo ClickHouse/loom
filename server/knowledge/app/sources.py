@@ -71,6 +71,7 @@ from server.core.errors import (
     SourceReplacedError,
     SourceRetiringError,
     ValidationError,
+    caller_text,
 )
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
@@ -131,6 +132,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_notices,
     source_probes,
     source_publication,
     source_titles,
@@ -138,7 +140,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.domain import kinds, rate_budget, rolling
+from server.knowledge.domain import kinds, rate_budget, recording_scope, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
@@ -490,6 +492,7 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         ],
         participants=found.participants,
         missing_scope=found.missing_scope,
+        users=found.users,
     )
 
 
@@ -1267,7 +1270,7 @@ async def handle_knowledge_source_list(
                 paused=registration.paused or bool(assignment and assignment.paused),
                 **(assigned or {"items": items}),
                 include=_answered_include(s) if details else [],
-                config=(domain.id_list_config(s) or {}) if details else {},
+                config=domain.answered_config(s) if details else {},
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
                 sync=_shown_sync(
@@ -1515,7 +1518,7 @@ async def handle_knowledge_source_inspect(
             paused=registration.paused or bool(assignment and assignment.paused),
             **(assigned or {"items": items}),
             include=_answered_include(src) if details else [],
-            config=(domain.id_list_config(src) or {}) if details else {},
+            config=domain.answered_config(src) if details else {},
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_shown_sync(
@@ -1886,10 +1889,11 @@ async def _add_shared(
     mine = _mined_on_add(input, kind, options)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
-    # Before any Slack request: the notice is what the person must post first.
+    # Before any store request: the notice is what the person must give first.
     await slack_sources.require_attested(
         input, kind, backfill, items, retention_days=_retention_days(controls)
     )
+    notice = await _recording_add_notice(input, kind)
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
     await _require_source_namespace(input.org, input.namespace)
@@ -1947,7 +1951,7 @@ async def _add_shared(
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
-    shown = await slack_sources.add_answer(
+    shown = {"notice": notice} | await slack_sources.add_answer(
         input, src, probe, initial, backfill, retention_days=_retention_days(controls)
     )
     out = KnowledgeSourceAddOutput(
@@ -1956,7 +1960,7 @@ async def _add_shared(
         namespace=input.namespace,
         items=src.items,
         include=_answered_include(src),
-        config=domain.id_list_config(src) or {},
+        config=domain.answered_config(src),
         probe=probe,
         dry_run=input.dry_run,
         access_rule=_access_rule(src, items_shown=True),
@@ -2039,6 +2043,35 @@ async def _mirror_for_add(src: KnowledgeSource) -> str:
         await _require_no_erasure(src.org, src.namespace)
 
     return await mirrors.ensure_mirror(src.org, src.namespace, still_current=still_current)
+
+
+async def _recording_add_notice(input: KnowledgeSourceAddInput, kind: str) -> str:
+    """The participant notice of a recording add read by scope; NOTICE_REQUIRED with it,
+    before any store request, for an add that writes without the statement. '' for any
+    other add."""
+    if kind != "recording" or input.config is None:
+        return ""
+    rs, notified = recording_scope.parse(input.config)
+    return await _recording_notice(input.org, input.namespace, rs, notified, dry_run=input.dry_run)
+
+
+async def _recording_notice(
+    org: str, namespace: str, rs: recording_scope.RecordingScope, notified: bool, *, dry_run: bool
+) -> str:
+    """The notice a recording scope needs, refused when a write is not attested; '' for an
+    ids scope."""
+    notice = await source_notices.recording_notice(
+        org, namespace, rs, attested=notified and not dry_run
+    )
+    if rs.scope != "ids":
+        source_notices.require_notified(
+            notice,
+            attested=notified,
+            dry_run=dry_run,
+            message=source_notices.NOTICE_REQUIRED,
+            reason="notice_required",
+        )
+    return notice
 
 
 def _retention_days(controls: tuple[controls_domain.Controls, str] | None) -> int:
@@ -2377,6 +2410,13 @@ async def _check(
         return KnowledgeSourceCheckOutput(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
+    except BadConfigError as e:  # a recording scope's user the store no longer knows
+        return KnowledgeSourceCheckOutput(
+            name=src.name,
+            reachable=False,
+            summary=f"refused: {caller_text(e)}",
+            checked_at=checked_at,
+        )
     plus = "+" if found.more else ""
     answer = _probe_answer(found, len(checked), _probed_of(src))
     if src.kind == "slack":
@@ -2384,6 +2424,11 @@ async def _check(
 
         # Reachable whatever the channels' states: each is answered with its own.
         summary = check_summary(found)
+    elif found.users is not None:
+        summary = (
+            f"reads the meetings of {found.users} people; {found.documents}{plus} documents "
+            "in the newest month of the first of them"
+        )
     else:
         summary = f"{found.documents}{plus} documents listed"
     return KnowledgeSourceCheckOutput(
@@ -2399,6 +2444,7 @@ async def _check(
         channels=answer.channels,
         participants=answer.participants,
         missing_scope=answer.missing_scope,
+        users=answer.users,
     )
 
 
@@ -2547,6 +2593,7 @@ async def _update(
         from server.knowledge.app import slack_sources
 
         return await slack_sources.update(src, input)
+    config = await _config_change(src, input) if input.config is not None else None
     sent = sent_options(input.kind_options)
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
     if sent:
@@ -2571,6 +2618,7 @@ async def _update(
         or repo is not None
         or input.recording_links is not None
         or input.kind_options is not None
+        or input.config is not None
     )
     if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
@@ -2583,16 +2631,49 @@ async def _update(
         and input.mine_decisions in (None, src.mine_decisions)
         and repo in (None, src.repo)
         and options == src.kind_options
+        and config is None
     ):
         return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
-    updated, change = await _commit_update(src, input, plan, repo, links, sent)
+    updated, change = await _commit_update(
+        src, input, plan, repo, links, sent, config.config if config is not None else None
+    )
+    probe = plan.probe if plan is not None else KnowledgeSourceProbe()
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         added=change.added,
         removed=change.removed,
-        probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
+        probe=config.probe if config is not None else probe,
+        notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
     )
+
+
+class _ConfigChange(NamedTuple):
+    config: dict[str, Any]  # as stored
+    probe: KnowledgeSourceProbe
+    notice: str  # '' unless the change widens the scope
+
+
+async def _config_change(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> _ConfigChange | None:
+    """A recording source's replacement config, parsed as add parses one; None when it
+    stores what the source holds. Before anything is stored it waits for the fleet,
+    needs the notice when it reads more people or days than the source does, and is
+    probed with the source's credential."""
+    assert input.config is not None
+    config = domain.parse_config(src.kind, input.config)
+    if config == src.config:
+        return None
+    after, notified = recording_scope.parse(input.config)
+    await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
+    notice = ""
+    if after.scope != "ids" and recording_scope.widens(
+        recording_scope.stored_or_none(src.config), after
+    ):
+        notice = await _recording_notice(input.org, input.namespace, after, notified, dry_run=False)
+    probe, _ = await _probe_items(src.kind, [], config, _stored_credential(src))
+    return _ConfigChange(config, probe, notice)
 
 
 _SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
@@ -2753,7 +2834,7 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
     return {
         "items": src.items,
         "include": _answered_include(src),
-        "config": domain.id_list_config(src) or {},
+        "config": domain.answered_config(src),
         "repo": src.repo,
         **options_shown(src),
         "recording_links": recording_links,
@@ -2849,10 +2930,12 @@ async def _commit_update(
     repo: str | None,
     links: _LinksAsked,
     sent: Mapping[str, Any],
+    config: dict[str, Any] | None = None,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
-    its items as `plan` changes them, and its switches, the `sent` kind options among them.
-    Returns the source as written and the items added and removed."""
+    its items as `plan` changes them, a recording source's `config` when given, and its
+    switches, the `sent` kind options among them. Returns the source as written and the
+    items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -2868,7 +2951,7 @@ async def _commit_update(
             )
         _require_native(fresh)
         # The switch alone ran no probe: it is set on the source as it is now.
-        if plan is not None and _moved(fresh, src):
+        if (plan is not None or config is not None) and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
         # After every refusal, so a refused update leaves the links switch as it was.
         if links.write:
@@ -2887,8 +2970,15 @@ async def _commit_update(
             # Set on the options as they are now, as a switch is.
             options = kinds.parse_kind_options(fresh.kind, sent, prior=fresh.kind_options)
             updated = dataclasses.replace(updated, kind_options=options)
-        # The probe can name an added folder as a drive the source already holds.
-        if updated.items != fresh.items or (plan is not None and plan.include is not None):
+        if config is not None:
+            updated = dataclasses.replace(updated, config=config)
+        # The probe can name an added folder as a drive the source already holds. A changed
+        # recording config starts a full listing of its own (`recording_discovery`).
+        if (
+            updated.items != fresh.items
+            or updated.config != fresh.config
+            or (plan is not None and plan.include is not None)
+        ):
             from server.knowledge.app.source_push import retire
 
             await retire(fresh)
@@ -2921,6 +3011,10 @@ async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSourc
         raise BadConfigError(
             "members_notified, read_again, confirm_channels, expected_notice_sha256, "
             "optout_reaction and backfill_days: options of a slack source"
+        )
+    if input.config is not None and src.kind != "recording":
+        raise BadConfigError(
+            "config: only a recording source's config can be replaced", reason="config"
         )
     worker = domain.is_worker_source(src)
     if sent_options(input.kind_options) and not kinds.takes_options(
@@ -4396,6 +4490,14 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         subject["kind_options"] = options
     if response["kind"] == "recording":
         subject["recording_links"] = input.recording_links
+        # The people a scope reads by count and digest, never an id or an email; and the
+        # attestation by the hash of the notice it was given for.
+        subject["config"] = recording_scope.audit_config(response["config"])
+        if response["notice"]:
+            subject["participants_notified"] = bool(
+                (input.config or {}).get("participants_notified")
+            )
+            subject["notice_sha256"] = source_notices.notice_sha256(response["notice"])
     if response["kind"] == "slack":
         # The attestation, and which notice it was given for: the server's text for these
         # options, by its hash. Never the text or a person's name.
@@ -4437,6 +4539,11 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         attested["members_notified"] = input.members_notified
         if input.members_notified:
             attested["notice_sha256"] = sha256_text(response["notice"])
+    if input.config is not None:
+        attested["config"] = recording_scope.audit_config(response["config"])
+        if response.get("notice"):
+            attested["participants_notified"] = True
+            attested["notice_sha256"] = source_notices.notice_sha256(response["notice"])
     if input.read_again:
         attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
     if confirmed := response.get("confirmed"):

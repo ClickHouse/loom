@@ -453,8 +453,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
     assigned_only |= {"profile_changed", "fields"}
-    # Derived from the setting when shown, never stored; empty with no revoked token.
-    derived = {"revoked_purge_at"}
+    # Derived from the setting when shown, never stored; empty with no revoked token. A
+    # recording source read by scope shows its window from its stored cursor.
+    derived = {"revoked_purge_at", "window_phase", "window_end"}
     # Counted by the list from the source's held values, never stored.
     counted = {"held_now"}
     shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted
@@ -4842,3 +4843,173 @@ def test_a_links_change_the_update_refuses_under_the_lease_is_not_written(
     with pytest.raises(ErasureRunningError):
         asyncio.run(app.handle_knowledge_source_update(body))
     assert links["writes"] == [] and _stored(fake, "weekly").mine_decisions is True
+
+
+# ------------------------------------------------------------------ a recording source read by scope
+
+PEOPLE = ["ada@example.com", "grace@example.com", "u-alan"]
+BY_SCOPE = {"provider": "zoom", "scope": "users", "users": PEOPLE, "backfill_days": 90}
+
+
+@pytest.fixture
+def scoped(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The namespace title a notice names, and the fleet's gate: whether every process
+    reads a scope, and each migration it was asked about."""
+    from server.auth import machines
+    from server.knowledge.app import source_notices
+
+    state: dict[str, Any] = {"ready": True, "asked": []}
+
+    async def _title(org: str, namespace: str) -> str:
+        return "Engineering"
+
+    async def _fleet_at(ch: Any, migration: int) -> bool:
+        state["asked"].append(migration)
+        return bool(state["ready"])
+
+    monkeypatch.setattr(source_notices, "namespace_title", _title)
+    monkeypatch.setattr(machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    return state
+
+
+def _scope_notice(config: dict[str, Any] = BY_SCOPE) -> str:
+    from server.knowledge.domain import recording_scope
+
+    scope = recording_scope.parse(config)[0]
+    return recording_scope.notice_text(scope, namespace_title="Engineering")
+
+
+def _add_calls(config: dict[str, Any] = BY_SCOPE, **kw: Any) -> KnowledgeSourceAddInput:
+    return _add(name="calls", kind="recording", config=config, **kw)
+
+
+def test_a_scoped_add_without_the_statement_is_refused_with_its_notice(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_calls()))
+    detail = refused.value.to_detail()
+    assert detail["reason"] == "notice_required" and detail["notice"] == _scope_notice()
+    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    # A dry run answers the notice without refusing, and stores nothing.
+    dry = asyncio.run(app.handle_knowledge_source_add(_add_calls(dry_run=True)))
+    assert dry.notice == _scope_notice() and (ORG, NS, "calls") not in fake.rows
+
+
+def test_a_scoped_add_with_the_statement_is_stored_out_of_an_older_build_s_reach(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    assert out.notice == _scope_notice() and out.config == BY_SCOPE
+    src = fake.rows[(ORG, NS, "calls")]
+    assert src.config == BY_SCOPE and domain.id_list_config(src) is None
+    assert recording_scope.RECORDING_SCOPE_MIGRATION in scoped["asked"]
+    op = OPERATIONS_BY_NAME["knowledge.source.add"]
+    body = _add_calls(BY_SCOPE | {"participants_notified": True})
+    subject = op.audit_subject(body, out.model_dump())  # type: ignore[misc]
+    assert subject["notice_sha256"] == source_notices_sha(out.notice)
+    assert subject["participants_notified"] is True
+    assert subject["config"]["users"]["count"] == 3
+    assert not any(p in json.dumps(subject) for p in PEOPLE)
+    # An id list is stored as the exact list an older build reads.
+    ids = asyncio.run(
+        app.handle_knowledge_source_add(
+            _add(
+                name="weekly", kind="recording", config={"provider": "zoom", "ids": ["84512345678"]}
+            )
+        )
+    )
+    assert ids.notice == "" and domain.id_list_config(fake.rows[(ORG, NS, "weekly")]) is not None
+
+
+def source_notices_sha(notice: str) -> str:
+    from server.knowledge.app import source_notices
+
+    return source_notices.notice_sha256(notice)
+
+
+def test_a_scoped_add_waits_for_the_fleet_before_any_probe(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    scoped["ready"] = False
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+        )
+    assert refused.value.to_detail()["retry_after_s"] == 30
+    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    # An id list needs no fleet.
+    asyncio.run(
+        app.handle_knowledge_source_add(
+            _add(
+                name="weekly", kind="recording", config={"provider": "zoom", "ids": ["84512345678"]}
+            )
+        )
+    )
+    assert (ORG, NS, "weekly") in fake.rows
+
+
+@pytest.mark.parametrize("field", [{"backfill_days": 30}, {"members_notified": True}])
+def test_a_recording_add_takes_its_window_and_statement_in_config(
+    fake: _Store, scoped: dict[str, Any], field: dict[str, Any]
+) -> None:
+    with pytest.raises(BadConfigError, match="backfill_days and participants_notified in config"):
+        asyncio.run(app.handle_knowledge_source_add(_add_calls(**field)))
+
+
+def _update_calls(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="calls", **kw)
+
+
+def test_a_widening_update_needs_the_statement_and_a_narrowing_one_does_not(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    wider = BY_SCOPE | {"users": [*PEOPLE, "linus@example.com"]}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=wider)))
+    assert refused.value.to_detail()["notice"] == _scope_notice(wider)
+    assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
+    narrower = BY_SCOPE | {"users": PEOPLE[:2]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=narrower)))
+    assert out.notice == "" and fake.rows[(ORG, NS, "calls")].config == narrower
+    attested = wider | {"participants_notified": True}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert out.notice == _scope_notice(wider) and fake.rows[(ORG, NS, "calls")].config == wider
+
+
+def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update(config={"folder_ids": [FOLDER]})))
+    assert refused.value.to_detail()["reason"] == "config"
+
+
+def test_a_scoped_check_says_how_many_people_it_reads(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+
+    async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=4, sample=["Weekly sync"], users=3)
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    checked = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+        )
+    )
+    assert checked.users == 3
+    assert (
+        checked.summary
+        == "reads the meetings of 3 people; 4 documents in the newest month of the first of them"
+    )

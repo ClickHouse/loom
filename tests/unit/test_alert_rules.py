@@ -150,6 +150,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             index_cache_probe=dict,
             slack_follow_probe=dict,
             requalify_probe=dict,
+            recording_stall_probe=dict,
         )
         yield meter.made
     finally:

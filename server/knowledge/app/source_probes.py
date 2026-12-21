@@ -15,10 +15,13 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
+from server.core.errors import BadConfigError
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
@@ -31,8 +34,13 @@ from server.settings import settings
 
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
-# Concurrent conversations.info calls of one slack probe.
+# Concurrent conversations.info calls of one slack probe, and user lookups of a recording
+# probe.
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
+# The users a recording probe looks up, the first named.
+PROBE_USERS = 20  # not a setting: three rounds of lookups within the probe's time bound
+# The documents a probe counts, at most.
+PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -69,6 +77,9 @@ class Probe:
     # the token reads past meetings' participants, else `unavailable` with the scope.
     participants: Literal["", "available", "unavailable"] = ""
     missing_scope: str = ""
+    # Recording read by scope: the people whose meetings it reads, exclusions removed;
+    # None otherwise.
+    users: int | None = None
 
 
 class SourceUnreachable(Exception):
@@ -318,8 +329,13 @@ async def _probe_recording(
     if not isinstance(credential, str):
         raise CredentialRefused("a recording source requires its shared credential")
     try:
-        session = await source_sync_recording.open_session(config["provider"], credential)
-        found, lost = await source_sync_recording.list_recordings(session, config["ids"])
+        # A stored provider this build no longer reads is refused by name before any request.
+        session = await source_sync_recording.open_session(str(config.get("provider")), credential)
+        rs = recording_scope.parse(config)[0]
+        if rs.scope == "ids":
+            found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
+        else:
+            found, lost = await _probe_users(session.token, rs), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
@@ -330,13 +346,57 @@ async def _probe_recording(
     titles = [r["name"] for r in found[:SAMPLE_TITLES]]
     # From the token's scopes: no request reads a participant.
     people = source_sync_recording.participants_state(session)
+    read = [u for u in rs.users if u not in rs.exclude_users]
     return Probe(
-        documents=min(len(found), 1000),
+        documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
-        more=len(found) > 1000,
+        more=len(found) > PROBE_DOCUMENTS,
         participants=people.state,
         missing_scope=people.missing_scope,
+        users=len(read) if rs.scope != "ids" else None,
     )
+
+
+async def _probe_users(token: str, rs: recording_scope.RecordingScope) -> list[dict[str, Any]]:
+    """A users scope's probe: the store looks up each of the first PROBE_USERS users named,
+    _PROBE_AT_ONCE at a time, and lists the newest window of the first one read. A user the
+    store does not know refuses BAD_CONFIG `unknown_user` with its index, never its value."""
+    from server.clients import recording
+    from server.knowledge.app.recording_discovery import listing_entry
+
+    gate = asyncio.Semaphore(_PROBE_AT_ONCE)
+
+    async def known(user: str) -> bool:
+        async with gate:
+            return await recording.get_user(token, user) is not None
+
+    named = rs.users[:PROBE_USERS]
+    try:
+        with upstream_draw.step(batch=len(named)):
+            async with asyncio.TaskGroup() as group:
+                lookups = [group.create_task(known(u)) for u in named]
+    except ExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    if (unknown := next((i for i, t in enumerate(lookups) if not t.result()), None)) is not None:
+        raise BadConfigError(
+            f"config.users[{unknown}] is not a user of this account",
+            reason="unknown_user",
+            index=unknown,
+        )
+    read = [u for u in rs.users if u not in rs.exclude_users]
+    if not read:
+        return []
+    window = recording_scope.plan_windows(datetime.now(UTC), rs.backfill_days)[0]
+    pages = -(-PROBE_DOCUMENTS // recording_scope.LISTING_PAGE) + 1
+    try:
+        listing = await recording.user_recordings(
+            token, read[0], start=window[0], end=window[1], max_pages=pages
+        )
+    except recording.UserGone:
+        return []  # a user past the ones looked up: each sync pass counts it
+    except recording.PageTokenExpired:
+        raise SourceUnreachable("the store refused a page token; retry") from None
+    return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
 
 
 def _slack_refusal(e: Exception) -> Exception:

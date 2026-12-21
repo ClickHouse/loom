@@ -62,6 +62,10 @@ class HybridSearchQuery:
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
     dated: DateRange | None = None
+    # The source kinds whose documents `dated` compares by their creation time (a meeting's
+    # start), each other document by `dated_at`, as is a document of these kinds that
+    # records no creation time; empty compares every document by `dated_at`.
+    created_kinds: tuple[str, ...] = ()
     # Only chunks of documents created inside the range (`source_created_at` in the
     # document's metadata), and those that record no creation time, which the render
     # leaves out and counts once the caller's access admitted them; None = any time.
@@ -576,12 +580,21 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         params["since"] = cutoff
     # The source's date, under its own parameter names: `since` above is the write time,
     # and a request may send both.
-    if q.dated is not None and q.dated.since is not None:
-        where.append("dated_at >= {dated_since:DateTime}")
-        params["dated_since"] = q.dated.since
-    if q.dated is not None and q.dated.until is not None:
-        where.append("dated_at <= {dated_until:DateTime}")
-        params["dated_until"] = q.dated.until
+    bounds = [
+        (side, op, bound)
+        for side, op in (("since", ">="), ("until", "<="))
+        if q.dated is not None and (bound := getattr(q.dated, side)) is not None
+    ]
+    dated = "dated_at"
+    if bounds and q.created_kinds:
+        dated = (
+            "if(JSONExtractString(doc_metadata, 'source_kind') IN {created_kinds:Array(String)} "
+            f"AND {_CREATED} IS NOT NULL, {_CREATED}, dated_at)"
+        )
+        params["created_kinds"] = list(q.created_kinds)
+    for side, op, bound in bounds:
+        where.append(f"{dated} {op} {{dated_{side}:DateTime}}")
+        params[f"dated_{side}"] = bound
     terms, bound = _source_filters(q)
     where, params = where + terms, params | bound
     if q.session_ids:

@@ -318,6 +318,19 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         assert bound["exclude_tags"] == ["wip"]
 
 
+def test_a_date_range_reads_the_created_date_of_the_kinds_dated_by_it() -> None:
+    where, params = _common_where(_q(dated=RANGE, created_kinds=("recording",)))
+    dated = [term for term in where if "dated_since" in term or "dated_until" in term]
+    assert len(dated) == 2
+    assert all("source_kind') IN {created_kinds:Array(String)}" in term for term in dated)
+    assert all("source_created_at" in term and "dated_at)" in term for term in dated)
+    assert params["created_kinds"] == ["recording"]
+    # Without a range the kinds bind nothing: no term reads a date.
+    where, params = _common_where(_q(created_kinds=("recording",)))
+    assert not any("created_kinds" in term for term in where)
+    assert "created_kinds" not in params
+
+
 def test_a_search_without_the_filters_carries_none_of_their_terms() -> None:
     where, params = _common_where(_q(tags=["billing"]))
     assert "hasAny(tags, {tags:Array(String)})" in where
@@ -394,17 +407,18 @@ def test_a_creation_range_keeps_the_documents_created_inside_it() -> None:
 
 
 def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
-    """A cursor of a search that names sources, kinds or the creation date digests them,
-    and one of a search that sends none digests as a build without the fields: fails when
-    a later page reads past a position cut for another selection, or every cursor of a
-    plain search stops holding."""
+    """A cursor of a search that names sources, kinds or a date digests them, an unset
+    date with a bound digests the kinds it compares by creation, and one of a search that
+    sends none digests as a build without the fields: fails when a later page reads past a
+    position cut for another selection, or every cursor of a plain search stops holding."""
     base = {"org": "o", "namespace": "ns", "query": "deploy", "order": "recent"}
 
     def digest(**fields: Any) -> str:
         return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, **fields))
 
     plain = digest()
-    assert digest(sources=[], kinds=[], date="modified") == plain
+    assert digest(sources=[], kinds=[]) == plain
+    since = "2026-11-01T00:00:00Z"
     assert (
         len(
             {
@@ -413,9 +427,12 @@ def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
                 digest(sources=["runbooks"]),
                 digest(kinds=["web"]),
                 digest(date="created"),
+                digest(date="modified"),
+                digest(since=since),
+                digest(since=since, date="modified"),
             }
         )
-        == 5
+        == 8
     )
 
 
@@ -434,6 +451,17 @@ def test_a_cursor_holds_to_the_short_words_a_search_by_date_matched() -> None:
     assert len({digest("UI"), digest("QA"), digest("")}) == 3
     worded = KnowledgeSearchInput(**base, query="UI deploy notes")
     assert knowledge_search.query_words(worded) == knowledge_bm25.tokenize(worded.query)
+
+
+def test_an_unset_date_compares_a_meeting_by_its_start_and_the_rest_by_their_change() -> None:
+    """With a bound and no date, the dated arm reads the creation of the kinds dated by it,
+    bound by parameter, and the change of every other document; `modified` keeps the
+    change alone, and no kind name is in the statement's text."""
+    base = {"org": "o", "namespace": "ns", "query": "deploy", "since": "2026-11-01T00:00:00Z"}
+    unset = knowledge_search._created_kinds(KnowledgeSearchInput(**base))
+    assert unset == ("recording",)
+    assert knowledge_search._created_kinds(KnowledgeSearchInput(**base, date="modified")) == ()
+    assert knowledge_search._created_kinds(KnowledgeSearchInput(**base | {"since": None})) == ()
 
 
 async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_their_legs(

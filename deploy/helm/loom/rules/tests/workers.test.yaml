@@ -296,6 +296,34 @@ tests:
               summary: "A Slack source is behind: Slack's deletions and edits are not followed within 26 hours, or a followed channel waits for its notice past the incident bound"
               description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more Slack sources than one pass turns: about 5 typical sources per Slack app token and 80 in all at the defaults; split a token's sources over more Slack apps, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources per token). Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslackfollowbehind
+  - name: a recording source 1.9 full-listing intervals behind stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_recording_window_stall_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 1.9x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomRecordingDiscoveryStalled
+        exp_alerts: []
+  - name: a recording source 2.5 full-listing intervals behind for 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_recording_window_stall_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 2.5x60
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomRecordingDiscoveryStalled
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoomRecordingDiscoveryStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A recording source has advanced no listing window for two full-listing intervals"
+              description: "knowledge.source.list names it: window_advanced_at in its sync block is older than twice knowledge_source_sync_full_interval_seconds. Read its status and error: rate_limited (the upstream budget of the source's store account and app), upstream_budget_unavailable, page_token_expired, credential_invalid, or a pass too short for its users (raise knowledge_source_sync_max_pass_seconds)."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrecordingdiscoverystalled
   - name: an audio job waits past an hour while no transcriber route answers
     interval: 1m
     input_series:

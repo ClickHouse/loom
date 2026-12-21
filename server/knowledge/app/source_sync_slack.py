@@ -98,6 +98,7 @@ from server.knowledge.app import (
     private_sync,
     slack_sources,
     source_gate,
+    source_notices,
     source_revocation,
     source_sync_mirror,
 )
@@ -1453,7 +1454,7 @@ async def _notice_sha256(t: _Turn) -> str:
     notice = await slack_sources.follow_notice(
         t.src, t.gate.controls, int(t.config["backfill_days"])
     )
-    return slack_sources.notice_sha256(notice)
+    return source_notices.notice_sha256(notice)
 
 
 # ---- stopped and dropped channels -------------------------------------------------------

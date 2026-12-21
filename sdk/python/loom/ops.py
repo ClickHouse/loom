@@ -8306,6 +8306,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
         "repo": "",
+        "config": "",
         "members_notified": "",
         "read_again": "",
         "backfill_days": "",
@@ -18181,7 +18182,7 @@ class DocSetSpec(TypedDict, total=False):
     kinds: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -22559,7 +22560,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
@@ -22616,7 +22617,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
@@ -23018,6 +23019,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    users: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceChannel(TypedDict, total=False):
@@ -23079,6 +23081,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
+    users: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -23361,10 +23364,15 @@ class KnowledgeSourceSync(TypedDict, total=False):
     slack_old_reply_edits_reflected_at: NotRequired[str]
     revoked_since: NotRequired[str]
     revoked_purge_at: NotRequired[str]
-    rolling_since: NotRequired[str]
-    rederived_total: NotRequired[int]
-    max_derived_age_s: NotRequired[int]
-    purged_unrederived: NotRequired[int]
+    window_phase: NotRequired[Optional[Literal["backfill", "full", "incremental"]]]
+    days_listed: NotRequired[Optional[int]]
+    days_total: NotRequired[Optional[int]]
+    users_walked: NotRequired[Optional[int]]
+    users_total: NotRequired[Optional[int]]
+    window_end: NotRequired[Optional[str]]
+    window_advanced_at: NotRequired[Optional[str]]
+    page_token_expired: NotRequired[Optional[int]]
+    users_not_found: NotRequired[Optional[int]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -24106,6 +24114,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    config: NotRequired[Optional[dict[str, Any]]]
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
@@ -24177,6 +24186,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     remove_links: NotRequired[list[str]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
+    config: NotRequired[Optional[dict[str, Any]]]
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
@@ -37896,7 +37906,7 @@ class SearchQueryInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
@@ -37948,7 +37958,7 @@ class SearchQueryBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    date: NotRequired[Literal["modified", "created"]]
+    date: NotRequired[Optional[Literal["modified", "created"]]]
     sources: NotRequired[list[str]]
     kinds: NotRequired[list[str]]
     order: NotRequired[Optional[Literal["relevance", "recent"]]]

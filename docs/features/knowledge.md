@@ -3720,7 +3720,7 @@ namespace, but no state, bound, breaker or outcomes, so those cells read "—".
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
 transcribes. The store's listing does not say whether a recording has a transcript, so
 each recording not stored yet costs one check. A recording without a finished transcript is
-counted `unconverted` under `no_transcript`, not as an error: until a day after the
+counted `unconverted` under `no_transcript`, not as an error: until two days after the
 meeting it is checked again whenever a listing has it, at none of the pass bound, so
 its transcript is written once the store has one; after that it is given up on, like a
 refused file, and checked once more on each periodic full listing and on a full sync
@@ -3753,7 +3753,7 @@ meeting's topic and start (`Weekly sync · 2026-11-03 14:00 UTC`, or
 `ingested_format` `transcript`, its source date the meeting's start, and its revision
 the instance's start: a stored transcript is not fetched again, so it keeps the title it
 was written with. `knowledge.list` answers a transcript's `topic` beside its title, and
-the Documents page shows it in front of a title written before topics. An incremental listing reaches a day behind the stamp, since the store
+the Documents page shows it in front of a title written before topics. An incremental listing reaches two days behind the stamp, since the store
 finishes a transcript some time after the meeting; the periodic full listing finds a
 later one. A full listing (and probe) reads the instances that started in the last 30
 days, so the old instances of a long recurring meeting cost no check; documents written
@@ -3762,6 +3762,76 @@ the sync pass `failed` with its status (`meeting <id>: http_404` or `http_403`) 
 nothing, while the other ids' recordings are written. A probe of such an id fails: `add`
 and `rotate` answer `SOURCE_UNREACHABLE` naming it, and `check` answers
 `reachable: false` with that summary.
+
+**People to read.** A `config.scope` of `users` reads every finished transcript of named
+people, not of named meetings. Every recording option goes in `config`, none in
+`kind_options`:
+
+```json
+{
+  "provider": "zoom",
+  "scope": "users",
+  "users": ["ada@example.com", "grace@example.com"],
+  "exclude_users": ["notetaker@example.com"],
+  "backfill_days": 90,
+  "participants_notified": true
+}
+```
+
+- `users`: up to 500 store user ids or emails. `exclude_users`: up to 500 left out of the
+  walk. `backfill_days`: how many days back the source reads, 1 to 3,650, default 30.
+  An `ids` scope (the default, `{"provider": "zoom", "ids": [...]}`) reads its last 30
+  days and takes none of these keys.
+- **The notice.** Such a source copies the meetings of the people it names, so an add,
+  and an update that reads more people, takes an exclusion back or reads more days,
+  needs `participants_notified: true`, a person's statement that those people were told.
+  Without it the op answers `BAD_CONFIG` reason `notice_required` with the notice in
+  `detail.notice`; a dry run answers it in `notice`. The audit row keeps the statement
+  and the notice's SHA-256, and `users` and `exclude_users` only as a count and a
+  digest. Over MCP the statement is refused: a person gives it.
+- **During an upgrade** such a config is written only once every Loom process runs a
+  build that reads it; until then `add` and `update` answer `OVERLOADED` with
+  `retry_after_s` 30.
+- `knowledge.source.update` replaces the stored config with `config`, probed first; a
+  changed config lists every window again at the next sync.
+
+The source lists in windows of at most 30 days, newest first: each window for every
+person before the next older one, so the newest meetings of everyone come first. It
+records where it is after each person's window, at most every 30 seconds and at each
+window's end, and the next turn goes on from there after a rate limit or a pass that ran
+out of time. Once the first full listing is done, each turn lists from two days before
+the last listing that finished to today, and the periodic full listing walks every
+window again. A person the store answers as unknown is counted in `users_not_found`;
+their stored copies stay, and they are asked about again at the next full listing. A
+page token the store answers as expired starts that person's window again, up to three
+times, after which the turn ends `page_token_expired`. Every recording source on the
+same store account and app shares one [upstream budget](../architecture/upstream-budgets.md).
+
+`knowledge.source.list` and `inspect` answer the progress in the sync block:
+`window_phase` (`backfill` until the first full listing is done, then `full` or
+`incremental`), `days_listed` of `days_total`, `users_walked` of `users_total`,
+`window_end`, `window_advanced_at` (when a window was last listed to its end; the alert
+[`LoomRecordingDiscoveryStalled`](../operations/alerts.md#loomrecordingdiscoverystalled)
+reads it), `page_token_expired` and `users_not_found`. The probe looks up the first 20
+people, refusing `BAD_CONFIG` reason `unknown_user` with `detail.index` for one the
+store does not know, then lists the newest month of the first person: `documents`
+counts that month and `users` how many people the source reads.
+
+A recording copy's source date is the meeting's start, and its last change the time its
+transcript was finished. A search with `since` or `until` and no `date` compares each
+document's own kind of date: a meeting's start for a recording copy, the last change for
+every other document; `date: "modified"` compares the last change of every document, and
+`date: "created"` when each was created at its source. The Library's **Dates by** control
+offers the same three as Default, Modified and Created.
+
+```bash
+loom knowledge source add --namespace eng --name team-calls --config team.json \
+  --credential-file zoom.json --participants-notified
+```
+
+Without `--participants-notified`, or with `--dry-run`, the command prints the notice to
+give and the command that adds the source with the flag, and writes nothing.
+`update --config FILE` replaces the config the same way.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a

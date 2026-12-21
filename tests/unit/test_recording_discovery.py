@@ -1,0 +1,460 @@
+"""A `recording` source read by scope: its sync turns walk month windows of named users,
+newest first and window-major, survive refused page tokens and rate limits at the last
+listed user, count users the store no longer knows, and record their progress; and the
+stall gauge reads that progress. Over the in-memory registry and documents of
+test_knowledge_source_sync and a meeting store answered by a mock transport
+(tests/fixtures/recording_store.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from server.clients import recording
+from server.core.secrets_at_rest import seal
+from server.knowledge.app import recording_discovery, source_sync
+from server.knowledge.domain import recording_scope
+from server.knowledge.domain.sources import KnowledgeSource
+from tests.fixtures.recording_store import RecordingStore
+from tests.unit.test_knowledge_source_sync import (  # noqa: F401
+    NS,
+    ORG,
+    _detail,
+    _World,
+    world,
+)
+from tests.unit.upstream_budget_fake import FakeBudgets
+
+NAME = "team-calls"
+SOURCE_ID = "id-team-calls"
+USERS = ["ada@example.com", "grace@example.com", "alan@example.com"]
+ZOOM_KEY = json.dumps({"account_id": "acc", "client_id": "zc", "client_secret": "zs"})
+# The users in the order a walk reads them, and their keys.
+WALK = recording_scope.walk_order(SOURCE_ID, USERS, frozenset())
+ORDER = [user for _, user in WALK]
+KEYS = [key for key, _ in WALK]
+
+
+def _scoped(**config: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name=NAME,
+        kind="recording",
+        source_id=SOURCE_ID,
+        config={"provider": "zoom", "scope": "users", "users": USERS, "backfill_days": 90} | config,
+        credential_enc=seal("knowledge_sources.credential", ZOOM_KEY),
+    )
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _written(world: _World) -> list[str]:  # noqa: F811
+    return sorted(d["metadata"]["ingested_from"] for d in world.docs.values())
+
+
+def _cursor(world: _World) -> recording_scope.WindowCursor:  # noqa: F811
+    cursor = recording_scope.decoded(_detail(world, NAME)["window_cursor"])
+    assert cursor is not None
+    return cursor
+
+
+@pytest.fixture
+def store(world: _World, monkeypatch: pytest.MonkeyPatch) -> RecordingStore:  # noqa: F811
+    s = RecordingStore()
+    for n, email in enumerate(USERS):
+        s.add_user(f"u-{n}", email)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(s.answer))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    return s
+
+
+def _cut_after(monkeypatch: pytest.MonkeyPatch, listings: int, store: RecordingStore) -> None:
+    """The pass bound is reached once the store answered `listings` recordings listings."""
+    real = source_sync.Pass.cut_by
+
+    def cut_by(self: source_sync.Pass) -> str:
+        return source_sync.CUT_TIME if len(store.listings()) >= listings else real(self)
+
+    monkeypatch.setattr(source_sync.Pass, "cut_by", cut_by)
+
+
+# the walk
+
+
+def test_a_first_full_listing_walks_month_windows_newest_first_for_every_user(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """Every completed transcript of the three users in 90 days is written; each
+    listing spans at most 30 days, every user is listed in a window before the next older
+    one, and no window reaches past the backfill."""
+    world.sources = [_scoped()]
+    for n, email in enumerate(USERS):
+        for days in (2 + n, 40 + n, 70 + n, 120):
+            store.add_meeting(email, store.meeting(f"m-{n}-{days}", _days_ago(days)))
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == sorted(
+        f"m-{n}-{d}" for n in range(3) for d in (2 + n, 40 + n, 70 + n)
+    )
+    listed = store.listings()
+    spans = [(date.fromisoformat(a), date.fromisoformat(b)) for _, a, b, _ in listed]
+    assert all((b - a).days + 1 <= recording_scope.WINDOW_DAYS for a, b in spans)
+    windows = list(dict.fromkeys(spans))
+    assert windows == sorted(windows, reverse=True) and len(windows) == 3
+    assert [user for user, *_ in listed] == ORDER * 3
+    today = datetime.now(UTC).date()
+    assert (windows[0][1], windows[-1][0]) == (today, today - timedelta(days=89))
+    detail = _detail(world, NAME)
+    assert (detail["status"], detail["days_listed"], detail["days_total"]) == ("ok", 0, 90)
+    assert recording_scope.window_shown(detail["window_cursor"])["window_phase"] == "incremental"
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A quiet incremental turn of three users sends one token exchange and one
+    listing per user (tests/unit/source_quiet_turns.py), and one new meeting adds only its
+    transcript download under a credential without a participant scope."""
+    from tests.unit.source_quiet_turns import by_name
+
+    world.sources = [_scoped()]
+    store.add_meeting(ORDER[0], store.meeting("m-old", _days_ago(10)))
+    asyncio.run(source_sync.run_sync())
+    store.requests.clear()
+    world.upserts.clear()
+    quiet = asyncio.run(source_sync.run_sync())
+    assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, [])
+    assert len(store.requests) == by_name("recording_users").requests == 4
+    store.add_meeting(ORDER[1], store.meeting("m-new", _days_ago(0.1)))
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.requests) == 5 and store.downloads() == [
+        "https://files.zoom.us/rec/download/m-new"
+    ]
+
+
+def test_excluded_users_are_never_listed_and_a_meeting_of_two_users_is_written_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    world.sources = [_scoped(exclude_users=[ORDER[2]], backfill_days=30)]
+    shared = store.meeting("m-shared", _days_ago(3))
+    store.add_meeting(ORDER[0], shared)
+    store.add_meeting(ORDER[1], shared)
+    store.add_meeting(ORDER[2], store.meeting("m-excluded", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-shared"] and len(world.upserts) == 1
+    assert {user for user, *_ in store.listings()} == {ORDER[0], ORDER[1]}
+    assert _detail(world, NAME)["users_total"] == 2
+
+
+# refusals
+
+
+def test_a_refused_page_token_walks_the_window_again_and_writes_each_meeting_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """The window is walked again from its first page in the same turn; no state
+    holds a page token the store issued."""
+    store.page_size = 1
+    world.sources = [_scoped(backfill_days=30)]
+    for k in range(3):
+        store.add_meeting(ORDER[1], store.meeting(f"m-{k}", _days_ago(3 + k)))
+    store.expire[ORDER[1]] = 1
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-0", "m-1", "m-2"] and len(world.upserts) == 3
+    detail = _detail(world, NAME)
+    assert (detail["status"], detail["page_token_expired"]) == ("ok", 1)
+    held = json.dumps(world.states)
+    assert store.tokens and not any(token in held for token in store.tokens)
+
+
+def test_four_refused_page_tokens_end_the_turn_at_the_last_listed_user(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    store.page_size = 1
+    world.sources = [_scoped(backfill_days=30)]
+    for k in range(2):
+        store.add_meeting(ORDER[1], store.meeting(f"m-{k}", _days_ago(3 + k)))
+    store.expire[ORDER[1]] = recording_scope.PAGE_RESTARTS + 1
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, NAME)
+    assert detail["status"] == "page_token_expired"
+    assert detail["error"] == recording_discovery.PAGE_TOKEN_TEXT
+    assert detail["page_token_expired"] == recording_scope.PAGE_RESTARTS
+    assert (_cursor(world).window, _cursor(world).user_key) == (0, KEYS[0])
+    assert _written(world) == []
+
+
+def test_a_rate_limit_ends_the_turn_at_the_last_listed_user_and_the_next_turn_resumes_there(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    upstream_budgets: FakeBudgets,
+) -> None:
+    """A 429 on the third user of the second window keeps the position after the
+    second user of that window, writes and retires nothing more, and the next turn first
+    lists the third user of the second window."""
+    world.sources = [_scoped()]
+    for n, email in enumerate(USERS):
+        store.add_meeting(email, store.meeting(f"m-{n}", _days_ago(35)))
+    second_window = (datetime.now(UTC).date() - timedelta(days=59)).isoformat()
+    store.rate_limited.add((ORDER[2], second_window))
+    first = asyncio.run(source_sync.run_sync())
+    detail = _detail(world, NAME)
+    assert detail["status"] == "rate_limited" and first.removed == 0
+    assert (_cursor(world).window, _cursor(world).user_key) == (1, KEYS[1])
+    assert _written(world) == sorted(f"m-{USERS.index(user)}" for user in ORDER[:2])
+    paused = datetime.fromisoformat(detail["paused_until"]).timestamp()
+    assert paused == pytest.approx(upstream_budgets.now + store.retry_after_s, abs=2)
+    store.rate_limited.clear()
+    store.requests.clear()
+    upstream_budgets.now += store.retry_after_s + 1
+    asyncio.run(source_sync.run_sync())
+    assert store.listings()[0][:2] == (ORDER[2], second_window)
+    assert _detail(world, NAME)["status"] == "ok"
+    assert _written(world) == ["m-0", "m-1", "m-2"]
+
+
+def test_a_user_the_store_no_longer_knows_is_counted_once_and_keeps_their_copies(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A 404 on a user's listing counts them in `users_not_found` once a full listing, by
+    key, asks for them in no later window, and their stored copies stay; the next full
+    listing asks once more."""
+    world.sources = [_scoped(backfill_days=30)]
+    for email in USERS:
+        store.add_meeting(email, store.meeting(f"m-{email.split('@')[0]}", _days_ago(3)))
+    asyncio.run(source_sync.run_sync())
+    before = _written(world)
+    store.gone.add(ORDER[1])
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = _detail(world, NAME)
+    assert (detail["status"], detail["users_not_found"]) == ("ok", 1)
+    assert detail["users_gone"] == [KEYS[1]]
+    assert not any("@" in key for key in detail["users_gone"])
+    assert [user for user, *_ in store.listings()].count(ORDER[1]) == 1
+    assert _written(world) == before
+    # Incremental turns ask nothing of the user and still count them.
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert ORDER[1] not in [user for user, *_ in store.listings()]
+    assert _detail(world, NAME)["users_not_found"] == 1
+    # The next full listing asks once more.
+    store.gone.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert _detail(world, NAME)["users_not_found"] == 0
+
+
+def test_a_user_gone_in_the_first_window_is_not_asked_in_the_later_ones(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    world.sources = [_scoped()]
+    store.gone.add(ORDER[1])
+    asyncio.run(source_sync.run_sync())
+    assert [user for user, *_ in store.listings()] == [ORDER[0], ORDER[1], ORDER[2]] + [
+        ORDER[0],
+        ORDER[2],
+    ] * 2
+    assert _detail(world, NAME)["users_not_found"] == 1
+
+
+# progress and position
+
+
+def test_a_turn_cut_by_the_pass_bound_records_its_progress_and_the_next_goes_on(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.sources = [_scoped()]
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 4, store)  # the first window, then the first user of the second
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, NAME)
+    shown = recording_scope.window_shown(detail["window_cursor"])
+    assert shown["window_phase"] == "backfill"
+    assert (detail["days_listed"], detail["days_total"]) == (30, 90)
+    assert (detail["users_walked"], detail["users_total"]) == (1, 3)
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert store.listings()[0][0] == ORDER[1]
+
+
+def test_a_changed_config_starts_a_full_listing_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    world.sources = [_scoped(backfill_days=30)]
+    asyncio.run(source_sync.run_sync())
+    assert _cursor(world).phase == "incremental"
+    world.sources = [_scoped(backfill_days=60)]
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == 2 * len(USERS)  # two windows of the new backfill
+    detail = _detail(world, NAME)
+    assert detail["config_sha256"] == recording_scope.config_sha256(
+        recording_scope.parse(_scoped(backfill_days=60).config)[0]
+    )
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == len(USERS)  # incremental again
+
+
+def test_a_source_paused_past_a_window_lists_in_full(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    world.sources = [_scoped()]
+    asyncio.run(source_sync.run_sync())
+    old = datetime.now(UTC) - timedelta(days=40)
+    cursor = recording_scope.WindowCursor("incremental", old, 0, "", old)
+    state = world.states[NAME]
+    detail = json.loads(state["detail"]) | {"window_cursor": cursor.encoded()}
+    world.states[NAME] = {**state, "detail": json.dumps(detail)}
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == 3 * len(USERS)
+
+
+def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_end(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """130 users listed one second apart in one window: four saves by the throttle and one
+    at the window's end."""
+    users = [f"person{n}@example.com" for n in range(130)]
+    for n, email in enumerate(users):
+        store.add_user(f"p-{n}", email)
+    world.sources = [_scoped(users=users, backfill_days=30)]
+    clock = {"t": 0.0}
+
+    def monotonic() -> float:
+        clock["t"] += 1.0
+        return clock["t"]
+
+    saves: list[dict[str, Any]] = []
+    real = recording_discovery.source_ops.save_sync_detail
+
+    async def save(src: KnowledgeSource, changes: dict[str, Any]) -> bool:
+        saves.append(changes)
+        return await real(src, changes)
+
+    monkeypatch.setattr(recording_discovery, "_monotonic", monotonic)
+    monkeypatch.setattr(recording_discovery.source_ops, "save_sync_detail", save)
+    asyncio.run(source_sync.run_sync())
+    assert 2 <= len(saves) <= 130 // 30 + 1
+    assert not any("@" in json.dumps(s) for s in saves)
+
+
+# the stall gauge
+
+
+def test_the_stall_gauge_reads_the_longest_time_since_a_window_advanced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.observability import otel_probes
+
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    rows = [
+        ("2026-12-14T12:00:00+00:00",),  # one interval
+        ("2026-12-12T12:00:00+00:00",),  # three intervals
+        ("not a time",),
+        ("2026-12-01T00:00:00",),  # a naive time is skipped
+    ]
+    series = otel_probes._recording_stall_series
+    assert series(rows, now, interval_s=86400.0) == [(3.0, {})]
+    assert series([("",)], now, interval_s=86400.0) == []
+
+    class _Client:
+        sql = ""
+
+        def query(self, sql: str) -> Any:
+            _Client.sql = sql
+            return type("R", (), {"result_rows": rows[:1]})()
+
+    monkeypatch.setattr(otel_probes, "_probe_client", _Client)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_full_interval_seconds", 43200)
+    assert otel_probes._probe_recording_stall(now) == {"recording_window_stall": [(2.0, {})]}
+    # An id list's config names no scope, so its rows are not read.
+    assert "source_kind = 'recording'" in _Client.sql and "NOT IN ('', 'ids')" in _Client.sql
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", False)
+    _Client.sql = ""
+    assert otel_probes._probe_recording_stall(now) == {"recording_window_stall": []}
+    assert _Client.sql == ""
+
+
+# the probe
+
+
+def test_the_probe_counts_the_people_read_and_lists_the_newest_month_of_the_first(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    draw_scope: Any,
+) -> None:
+    from server.knowledge.app import source_probes
+
+    store.add_meeting(USERS[0], store.meeting("m-new", _days_ago(2), topic="Weekly sync"))
+    store.add_meeting(USERS[0], store.meeting("m-old", _days_ago(45)))
+    store.add_meeting(USERS[1], store.meeting("m-other", _days_ago(3)))
+    config = recording_scope.stored(_scope_of(exclude_users=[USERS[2]]))
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert (found.users, found.documents, found.more) == (2, 1, False)
+    assert [user for user, *_ in store.listings()] == [USERS[0]]
+
+
+def test_the_probe_looks_up_twenty_people_eight_at_once_and_names_an_unknown_one_by_index(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    draw_scope: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import BadConfigError
+    from server.knowledge.app import source_probes
+
+    people = [f"person{n}@example.com" for n in range(25)]
+    for n, email in enumerate(people):
+        if n != 4:
+            store.add_user(f"p-{n}", email)
+    flight = {"now": 0, "most": 0}
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        flight["now"] += 1
+        flight["most"] = max(flight["most"], flight["now"])
+        try:
+            await asyncio.sleep(0.001)
+            return store.answer(request)
+        finally:
+            flight["now"] -= 1
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    config = recording_scope.stored(_scope_of(users=people))
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["index"]) == ("unknown_user", 4)
+    assert "person4" not in detail["message"]
+    lookups = [r for r in store.requests if r.url.path.count("/") == 3 and "/users/" in r.url.path]
+    assert len(lookups) == source_probes.PROBE_USERS
+    assert 1 < flight["most"] <= 8
+
+
+def _scope_of(**config: Any) -> recording_scope.RecordingScope:
+    return recording_scope.parse(_scoped(**config).config)[0]
