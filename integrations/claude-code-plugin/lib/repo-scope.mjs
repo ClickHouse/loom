@@ -88,18 +88,28 @@ const HOST_IN_BRACKETS = /^(?:(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\
  *  of a remote by its brackets wherever they stand, and the server takes no
  *  such remote (`parse_remote` in server/code/domain/index/remote.py), so it
  *  is the remote of no index entry. In a value with no scheme git reads the
- *  text in the first brackets as the host, a login inside them too, and all
- *  that follows them as the path: brackets that hold an `@`, or that an `@`
- *  follows, are not the host of the `login@host:path` this module reads. Each
- *  pattern is anchored at the start of the value or reads it once, and each
- *  repeated run ends at a character it cannot hold (`::` or `@`). */
+ *  host in the brackets that follow the first `@[`, or in brackets the value
+ *  starts with, a login inside them too, and the path after the next colon.
+ *  So brackets at the start of such a value that hold an `@`, or that an `@`
+ *  follows, are not the host of the `login@host:path` this module reads, and
+ *  neither are brackets that no `:` follows. git reads such a value as
+ *  written, so one from which `readReference` removed a character names no
+ *  host here either. Whether the value has a scheme is read from what the
+ *  pattern matched before the brackets, and not from a `://` later in the
+ *  value. Each pattern is anchored at the start of the value or reads it
+ *  once, and each repeated run ends at a character it cannot hold (`::` or
+ *  `@`). */
 export function bracketOutsideHost(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (!BRACKET.test(remote)) return false;
   const read = readReference(remote);
   const host = read.match(HOST_IN_BRACKETS);
   if (!host) return true;
-  if (!read.includes("://") && (host[1].includes("@") || read.slice(host[0].length).includes("@"))) return true;
+  const scheme = host[0].slice(0, -host[1].length).endsWith("://");
+  const after = read.slice(host[0].length);
+  if (!scheme && (read !== remote || !after.startsWith(":") || host[1].includes("@") || after.includes("@"))) {
+    return true;
+  }
   return BRACKET.test(remote.replace(host[1], ""));
 }
 
@@ -126,7 +136,7 @@ export function remoteAt(remoteUrl) {
   const url = readReference(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive, and one in
   // brackets ends at its `]`.
-  const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?(\[[^\]/?#@\s]*\]|[^:/@\s]{2,}):([^\s]+)$/);
+  const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?(\[[^\]/?#@\s]*\]|[^:/@\s[\]]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";
   let at = scp ? scp[2] : "";
   if (!scp) {

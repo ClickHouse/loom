@@ -819,6 +819,16 @@ test("a remote with a square bracket outside the brackets of its host names no h
     "[2001:db8::1]:git@git.example:acme/api.git",
     "[2001:db8::1]:2222:git@git.example:acme/api.git",
     "[git@git.example]:acme/api.git",
+    // The same with `://` after the host or later in the path: the value
+    // starts with no scheme.
+    "[v1.made-up]:git@git.example://acme/api.git",
+    "[git@git.example]://acme/api.git",
+    "[2001:db8::1]:git@git.example:acme://api.git",
+    "[git@git.example]:acme://api.git",
+    // With no scheme, brackets that no `:` follows, and brackets after a
+    // character the reader removes: git reads the value as written.
+    "[2001:db8::1]/acme/api.git",
+    "git.example:acme@\u200b[2001:db8::1]:acme/api.git",
   ]) {
     assert.equal(remoteAt(url), "", url);
     assert.deepEqual(await lookup(url), [[], 0, false, false], url);
