@@ -11,7 +11,7 @@ the request's budget. A wait inside that bounds itself by what is left reads `le
 which counts every cut, and ends first, so the task answers with what it has: the
 knowledge section's wait for its sources' states (`coverage_sources.beside`) reads it
 once, and the local reranker's wait for its inference slot again as it waits, since a
-moving cut can move out meanwhile. Work that cannot be cut short once started, a
+moving cut can move out meanwhile. Work its caller cannot cancel once started, a
 search's local inference, is fitted, stopped and judged by the soonest fixed cut alone
 (`fixed_at`), whether the search waited for the slot or found it free: a moving one may
 yet leave it the time. The tasks started inside a cut carry it in their context;
