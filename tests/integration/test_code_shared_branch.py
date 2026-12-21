@@ -103,7 +103,9 @@ def _share(monkeypatch: pytest.MonkeyPatch, *cfgs: Any) -> None:
     )
 
 
-async def _build_full(repo: Any, cfg: Any, sha: str) -> None:
+async def _build_full(
+    repo: Any, cfg: Any, sha: str, embedder: Any = "served", embed_reuse_from: str = ""
+) -> None:
     """A full build as `loom code backfill` runs one: every file in tree order, the edges-only
     second pass against the finished name table, then the watermark and the stamps."""
     from server.code.app.index import gitrepo
@@ -125,7 +127,8 @@ async def _build_full(repo: Any, cfg: Any, sha: str) -> None:
                 source=await gitrepo.show_file(cfg.git_dir, sha, path),
                 commit_sha=sha,
                 embedding_model=model,
-                embedder=get_embedder(),
+                embedder=get_embedder() if embedder == "served" else embedder,
+                embed_reuse_from=embed_reuse_from,
                 edges_only=edges_only,
             )
     await repo.set_state(cfg.org, cfg.namespace, "git_head", sha)
@@ -329,3 +332,87 @@ async def test_a_pinned_branch_goes_on_indexing_under_its_own_name(
     }
     assert now and not (now & kept), "the edited file's chunks have new ids; the old are retired"
     await _same_as_full(repo, main, full)
+
+
+def _failing_embedder() -> Any:
+    """The served embedder with every call failing."""
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
+
+    class Failing(FakeNGramEmbedder):
+        async def embed(self, text: str) -> list[float]:
+            raise RuntimeError("the embedder is down")
+
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("the embedder is down")
+
+    return Failing(dim=settings.embedding_dim)
+
+
+async def _embedded_in_the_store(repo: Any) -> int:
+    row = await repo._ch.query_one(
+        "SELECT count() AS n FROM loom.code_chunks FINAL WHERE namespace = {s:String} "
+        "AND embedding_dim > 0 AND tombstoned_at IS NULL",
+        {"s": STORE},
+    )
+    return int(row["n"])
+
+
+@pytest.mark.parametrize("embedder", ["none", "failing"])
+async def test_a_chunk_without_a_vector_does_not_replace_an_embedded_store_row(
+    env, monkeypatch: pytest.MonkeyPatch, embedder: Any
+) -> None:
+    """A second shared branch indexes a file the store holds embedded, and comes out without a
+    vector: the store keeps the vector, the first branch still finds it, and nothing the
+    freeing keeps is lost."""
+    from server.code.app.index import store_sweep
+
+    repo, entries, work = env
+    main, feat = entries["main"], entries["feat"]
+    _share(monkeypatch, main, feat)
+    main_sha = _commit(work, _MAIN)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _FEAT)
+    await _build_full(repo, main, main_sha)
+    embedded = await _embedded_in_the_store(repo)
+    assert embedded > 0
+
+    await _build_full(
+        repo, feat, feat_sha, embedder=None if embedder == "none" else _failing_embedder()
+    )
+
+    assert await _embedded_in_the_store(repo) >= embedded
+    seen = await repo.chunk_query_all(
+        main.org,
+        main.namespace,
+        "SELECT path FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND embedding_dim > 0 AND tombstoned_at IS NULL AND path = 'src/a.py'",
+        {"org": main.org, "ns": main.namespace},
+    )
+    assert seen, "the first branch still holds the vector"
+    assert await store_sweep.free_store(main.org, STORE) == 0
+
+
+async def test_a_shared_branch_is_the_source_of_the_vectors_of_another_index(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`embed_reuse_from` names a shared branch: its vectors are read through its member
+    rows, and a branch indexed with an embedder that fails still gets them."""
+    repo, entries, work = env
+    main, full = entries["main"], entries["full"]
+    _share(monkeypatch, main)
+    main_sha = _commit(work, _MAIN)
+    await _build_full(repo, main, main_sha)
+
+    await _build_full(
+        repo, full, main_sha, embedder=_failing_embedder(), embed_reuse_from=main.namespace
+    )
+
+    embedded = await repo.chunk_query_all(
+        full.org,
+        full.namespace,
+        "SELECT path FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND embedding_dim > 0 AND tombstoned_at IS NULL",
+        {"org": full.org, "ns": full.namespace},
+    )
+    assert {r["path"] for r in embedded} == set(_MAIN)

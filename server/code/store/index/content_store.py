@@ -268,4 +268,46 @@ async def write_chunk_rows(
     members = [_member_row(r) for r in (*new, *moved, *gone)]
     if members:
         await repo.insert_rows("code_chunk_members", members)
-    await repo.insert_rows("code_chunks", [{**r, "namespace": src.store} for r in new])
+    kept = await _with_the_stores_vectors(repo, org, src.store, new)
+    await repo.insert_rows("code_chunks", [{**r, "namespace": src.store} for r in kept])
+
+
+async def _with_the_stores_vectors(
+    repo: Any, org: str, store: str, new: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """`new`, where a chunk that came out without a vector (no embedder, a failed call) is the
+    store's own row of the chunk again, under the new version, when the store holds it embedded:
+    the row is written, as the freeing needs, and no branch loses the vector it names. A chunk
+    left unembedded on purpose is written as it is: the branch's rules decide, and where two
+    branches differ the last writer does. One read a file, and only when there is a stub."""
+    from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+    from server.core.vectors.code_tables import code_vector_table
+
+    stubs: dict[str, list[dict[str, Any]]] = {}
+    for r in new:
+        if not r["embedding_dim"] and not str(r["embed_last_error"]).startswith(
+            UNEMBEDDED_BY_DESIGN
+        ):
+            stubs.setdefault(str(r["embedding_model"]), []).append(r)
+    held: dict[tuple[str, str], dict[str, Any]] = {}
+    for model, rows in stubs.items():
+        found = await repo._ch.query_all(
+            f"SELECT * FROM {code_vector_table(model)} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {store:String} AND embedding_model = {model:String}"
+            " AND chunk_id IN {ids:Array(UUID)} AND embedding_dim > 0 AND tombstoned_at IS NULL",
+            {
+                "org": org,
+                "store": store,
+                "model": model,
+                "ids": sorted({str(r["chunk_id"]) for r in rows}),
+            },
+        )
+        held |= {(model, str(f["chunk_id"])): f for f in found}
+    return [
+        {**held[key], "version": r["version"]}
+        if (key := (str(r["embedding_model"]), str(r["chunk_id"]))) in held
+        and not r["embedding_dim"]
+        and not str(r["embed_last_error"]).startswith(UNEMBEDDED_BY_DESIGN)
+        else r
+        for r in new
+    ]
