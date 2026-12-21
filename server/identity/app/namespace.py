@@ -587,9 +587,9 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
             "direct admin grant of your own there; with this token you would lose access",
             reason="restrict_would_lock_out",
         ) from refused
-    # Decided here and not by the gate, which notes what it admits: a stored answer of
-    # the call records this check too, for an owner completing the registration, whom
-    # `require_admin_of_existing` asked no admin check.
+    # Decided here and not by the gate, which notes what it admits. An owner completing
+    # the registration passed no admin check in `require_admin_of_existing`, so without
+    # this note the call's stored answer would record none.
     note_admitted(person, input.org, input.namespace, Role.ADMIN)
     return trust.actor_for(person.subject, is_service_account=False)
 

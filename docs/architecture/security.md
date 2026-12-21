@@ -867,9 +867,9 @@ retry of `tracker.source.remove` that is not served its stored answer answers
 `NOT_A_SOURCE` once the removal landed, and a client reads that as done; a retry of
 `tracker.source.set_mapping` writes the same mapping again.
 `namespace.register` records at admin the check that admits turning a namespace
-restricted, also for an owner completing the registration, whom it asks no other admin
-check: a repeat by a caller the restricted gate does not admit at admin there has the
-call run, and the handler refuses the update.
+restricted. For the owner a first write named, who completes the registration without
+the admin check, it is the only one the call makes. A repeat by a caller the restricted
+gate does not admit at admin there has the call run, and the handler refuses the update.
 
 The answer of a row-scoped op also records the namespace its handler admitted the caller
 on as the one that holds the row, and a repeat of the key is served it only once
