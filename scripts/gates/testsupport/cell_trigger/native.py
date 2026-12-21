@@ -282,15 +282,18 @@ def pg_page_sql():
         "source_class",
         "request_id",
     )
+
     # A head and a journal row store the row without the fields their typed columns hold:
     # each is compared with those columns laid over it, as Loom's readers serve it.
-    typed = ",".join(f"'{k}',{{0}}.{k}" for k in c if k != "seq")
+    def typed(alias):
+        return ",".join(f"'{k}',{alias}.{k}" for k in c if k != "seq")
+
     fields = (
         [f"c.{k} AS c_{k}" for k in c]
-        + [f"(c.row||jsonb_build_object({typed.format('c')}))::text AS head"]
+        + [f"(c.row||jsonb_build_object({typed('c')}))::text AS head"]
         + [f"r.{k} AS r_{k}" for k in r]
         + [
-            f"((r.payload->'row')||jsonb_build_object({typed.format('r')}))::text AS revision",
+            f"((r.payload->'row')||jsonb_build_object({typed('r')}))::text AS revision",
             "(r.payload->'audit')::text AS audit",
             "d.targets",
             "d.attempts",

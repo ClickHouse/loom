@@ -12,10 +12,9 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.unit.test_migrations_additive import SOURCE_DIRS
 
-# Where a statement can name a table: the server and the operator tools.
-_SOURCES = ("server", "scripts", "bench", "dev")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _definitions(tree: ast.Module) -> list[tuple[int, int, str]]:
@@ -32,9 +31,9 @@ def _definitions(tree: ast.Module) -> list[tuple[int, int, str]]:
 
 
 def _naming() -> set[tuple[str, str]]:
-    """Each file and top-level definition of `_SOURCES` with a string naming the table."""
+    """Each file and top-level definition of `SOURCE_DIRS` with a string naming the table."""
     found = set()
-    for path in sorted(p for d in _SOURCES for p in (ROOT / d).rglob("*.py")):
+    for path in sorted(p for d in SOURCE_DIRS for p in (ROOT / d).rglob("*.py")):
         text = path.read_text()
         if "memory_revisions" not in text:
             continue

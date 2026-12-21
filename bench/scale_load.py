@@ -309,10 +309,10 @@ def load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
 
 async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
     """Each key's newest version (`loom.memory_versions`) into memory_current, per (org,
-    namespace), numbered 1..n by version, as the authority mover numbers the heads it
-    copies; then the namespace's journal floor at the highest of them and its newest
-    version's time, since Postgres keeps none of the older versions, and the scope
-    generations."""
+    namespace), numbered 1..n in the order the authority mover numbers the heads it copies
+    (`authority_mover.SEQ_ORDER`); then the namespace's journal floor at the highest of them
+    and its newest version's time, since Postgres keeps none of the older versions, and the
+    scope generations."""
     import asyncpg
 
     from server.memory.store.pg_memory import encode_row, slim_row
@@ -351,7 +351,9 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
                 "SELECT * FROM (SELECT * EXCEPT (value_preview, value_len) "
                 "FROM loom.memory_versions WHERE org = {o:String} AND namespace = {n:String} "
                 "ORDER BY version DESC LIMIT 1 BY agent, user_id, session_id, memory_key) "
-                "ORDER BY version",
+                # The mover's `SEQ_ORDER`, with the id as text: ClickHouse sorts a UUID by
+                # its second half first, Postgres by its bytes.
+                "ORDER BY version, toString(memory_id), agent, user_id, session_id, memory_key",
                 {"o": org, "n": namespace},
             ):
                 seq += 1
@@ -753,15 +755,20 @@ def _pg_run[T](env: dict[str, str], fn: Callable[[Any], Awaitable[T]]) -> T:
 def pg_sizes(env: dict[str, str]) -> dict[str, Any]:
     async def go(pg: Any) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for t in ("memory_current", "memory_deliveries"):
+        for t in ("memory_current", "memory_journal", "memory_deliveries"):
+            # The journal keeps its rows and indexes in its hourly partitions: the sizes
+            # are its partitions' (relkind 'r'), or the table's own when not partitioned.
             heap, toast, idx = await pg.fetchrow(
-                "SELECT pg_relation_size(c.oid), "
-                "coalesce(pg_total_relation_size(c.reltoastrelid), 0), pg_indexes_size(c.oid) "
-                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'loom' AND c.relname = $1",
-                t,
+                "SELECT coalesce(sum(pg_relation_size(c.oid)), 0)::bigint, "
+                "coalesce(sum(pg_total_relation_size(c.reltoastrelid)), 0)::bigint, "
+                "coalesce(sum(pg_indexes_size(c.oid)), 0)::bigint "
+                "FROM pg_class c WHERE c.relkind = 'r' AND c.oid IN "
+                "(SELECT $1::regclass UNION SELECT relid FROM pg_partition_tree($1::regclass))",
+                f"loom.{t}",
             )
-            rows = await pg.fetchval(f"SELECT count(*) FROM loom.{t}")
+            # A partition drop's carry-forward copies a journal row under its seq: one each.
+            counted = "DISTINCT (org, namespace, seq)" if t == "memory_journal" else "*"
+            rows = await pg.fetchval(f"SELECT count({counted}) FROM loom.{t}")
             out[t] = {
                 "rows": rows,
                 "heap": heap,
