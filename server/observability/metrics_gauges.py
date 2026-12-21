@@ -42,10 +42,10 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
-# The age of the oldest open audio or video job waiting for its transcript, whether a media
-# route answered, and when they were read (Unix seconds), set by the knowledge_transcribe
-# pass (`server/knowledge/workers/transcribe.py`).
-_stt_queue_age: list[tuple[float, bool, float]] = []
+# By format (audio, video): the age of the oldest open job of the format waiting for its
+# transcript, whether a route declared the format, and when they were read (Unix seconds),
+# set by the knowledge_transcribe pass (`server/knowledge/workers/transcribe.py`).
+_stt_queue_age: dict[str, tuple[float, bool, float]] = {}
 # A process reports the age for this long after its pass read it: one whose worker stopped
 # or moved to another process stops reporting a stale age.
 _STT_QUEUE_AGE_FRESH_S = 600.0  # not a setting: ten of the pass's readings
@@ -1171,11 +1171,11 @@ def _register_worker_gauges(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.knowledge.stt.queue_age_seconds",
         callbacks=[_stt_queue_age_reading],
-        description="Seconds since the oldest audio or video job still waiting for its "
-        "transcript was queued, as the knowledge_transcribe pass last read it, aged since, by "
-        "route: up when a route of the deployment declared audio or video at that reading, "
-        "down when none did or none could be read. 0 with none; mirrors left out. Reported "
-        "for ten minutes after that reading, by its process.",
+        description="Seconds since the oldest job of an audio or video format still waiting "
+        "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
+        "since, by format (audio, video) and route: up when a route the format can go to "
+        "declared it at that reading, down when none did or none could be read. 0 with none; "
+        "mirrors left out. Reported for ten minutes after that reading, by its process.",
         unit="s",
     )
 
@@ -1780,12 +1780,12 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
-def set_stt_queue_age(age_s: float, *, route_up: bool) -> None:
-    """Publish the age of the oldest open audio or video job waiting for its transcript, with
-    whether a media route answered. Never raises."""
+def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool) -> None:
+    """Publish the age of the oldest open job of `fmt` (audio or video) waiting for its
+    transcript, with whether a route declared the format. Never raises."""
     try:
         with _worker_failure_lock:
-            _stt_queue_age[:] = [(float(age_s), bool(route_up), time.time())]
+            _stt_queue_age[str(fmt)] = (float(age_s), bool(route_up), time.time())
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1849,14 +1849,14 @@ def _stt_queue_age_reading(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
     with _worker_failure_lock:
-        items = list(_stt_queue_age)
+        items = list(_stt_queue_age.items())
     now = time.time()
     return [
         Observation(
             age + max(0.0, now - at) if age > 0 else 0.0,
-            attributes={"route": "up" if up else "down"},
+            attributes={"format": fmt, "route": "up" if up else "down"},
         )
-        for age, up, at in items
+        for fmt, (age, up, at) in items
         if now - at <= _STT_QUEUE_AGE_FRESH_S
     ]
 

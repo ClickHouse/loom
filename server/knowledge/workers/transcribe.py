@@ -7,17 +7,17 @@ deployment's `knowledge_stt_jobs_in_flight` for each (`app_media.take_slots`) an
 at once, each under its own lease, filling a freed slot from the queue again. Nothing runs
 until every live replica transcribes (`media.MEDIA_MIGRATION`), which each fill reads
 first, so jobs wait rather than run once a replica that does not transcribe appears. A
-deployment that routes no audio or video reads nothing: no such job is queued there.
+deployment that routes no audio or video starts nothing: no such job is queued there.
 
-Every AGE_EVERY_S, gated or not, a pass reads the age of the lane's oldest open job and
-whether a route answers for audio or video, which the queue-age gauge reports
-(`LoomTranscriberQueueOld` fires on an old job while no route answers).
+Every AGE_EVERY_S, gated or unrouted too, a pass reads for audio and video each the age of
+the lane's oldest open job of the format and whether a route declares the format, which the
+queue-age gauge reports (`LoomTranscriberQueueOld` fires on an old job of a format no route
+declares): jobs queued before their route was removed wait, and page.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -83,20 +83,13 @@ def _may_fill(running: int, began: float) -> bool:
     )
 
 
-async def _route_up() -> bool:
-    """Whether a route of the deployment declares audio or video now; one whose
-    capabilities cannot be read is down. Capabilities are cached per route."""
-    for fmt in MEDIA_FORMATS:
-        with contextlib.suppress(extractors.ExtractorUnavailable, TimeoutError):
-            if await extractors.media_route(fmt) is not None:
-                return True
-    return False
-
-
 async def _read_queue_age() -> None:
-    """The queue-age gauge's reading, at most once an AGE_EVERY_S: the age of the lane's
-    oldest open job, mirrors left out, and whether a route answers. A store that cannot
-    answer sets nothing: the gauge goes stale rather than wrong."""
+    """The queue-age gauge's reading, at most once an AGE_EVERY_S: for audio and video each,
+    the age of the lane's oldest open job of the format, mirrors left out, and whether a
+    service the format can go to declares it (`extractors.available_formats`: its own route,
+    else each media type's that names it, each read within CAPABILITIES_READ_S; one not
+    read is down). A reading that fails sets nothing: the gauge goes stale rather than
+    wrong."""
     global _aged_at
     now = time.monotonic()
     if _aged_at is not None and now - _aged_at < AGE_EVERY_S:
@@ -104,11 +97,14 @@ async def _read_queue_age() -> None:
     _aged_at = now
     try:
         oldest = await ingest_jobs.oldest_open(Lane.TRANSCRIBE)
-    except app_media.STORE_ERRORS as e:
+        declared = await extractors.available_formats(MEDIA_FORMATS)
+    except Exception as e:  # noqa: BLE001 — the queue-age gauge must not cut running calls
         pass_context.note_failure(e, "transcribe.queue_age")
         return
-    age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
-    metrics_gauges.set_stt_queue_age(age, route_up=await _route_up())
+    at = naive_utc_now()
+    for fmt in MEDIA_FORMATS:
+        age = max(0.0, (at - oldest[fmt]).total_seconds()) if fmt in oldest else 0.0
+        metrics_gauges.set_stt_queue_age(fmt, age, route_up=fmt in declared)
 
 
 async def _run_one(slot: leases.Lease, job: dict[str, Any]) -> str | None:
@@ -155,6 +151,7 @@ async def _fill(running: dict[asyncio.Task[str | None], str]) -> int | None:
 async def run_pass() -> TranscribeResult:
     with record_pass("knowledge_transcribe") as rec:
         if not extractors.transcribes():
+            await _read_queue_age()  # jobs queued before the routes were removed wait
             rec.outcome = {"unrouted": 1}
             pass_context.mark_idle()
             return TranscribeResult(started=0, ended=0, gated=False)

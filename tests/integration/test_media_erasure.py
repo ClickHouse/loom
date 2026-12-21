@@ -1,10 +1,10 @@
 """An erasure stops a running transcription and its receipt counts it, on the server's
 ClickHouse. A job runs in this process, as the transcribe worker runs it, on a slot of the
 deployment, its call held open by a stub transcriber; the server under test runs the
-erasure. Its step `media_jobs.cut` counts the scope's open audio and video jobs, those of
-the namespace's mirrors too, before the step that deletes them; the running call reads its
-job gone within the watch's interval and closes its stream, books nothing and frees its
-slot. An erasure of another namespace leaves the call alone, and a receipt marked for a
+erasure. Its step `media_jobs.cut` counts the scope's audio and video jobs that wait for or
+run their transcription, those of the namespace's mirrors too, before the step that deletes
+them; the running call reads its job gone within the watch's interval and closes its
+stream, books nothing and frees its slot. An erasure of another namespace leaves the call alone, and a receipt marked for a
 mirror withholds its steps. The queue-age reading leaves mirrors out."""
 
 from __future__ import annotations
@@ -237,6 +237,7 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     transcriber: Stub,
     ch: Any,
 ) -> None:
+    from server.knowledge.app import ingest_jobs
     from server.knowledge.app import media as app_media
     from server.knowledge.store import ingestions
 
@@ -246,6 +247,11 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
         up = await _upload(c, org, ns)
     job = await _queue(org, ns, up)
     run = await _start(job, transcriber)
+    # A job whose transcript is stored waits for its parse: it holds no call, and is not
+    # counted. Due hours ahead, so no worker takes it first.
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=6)
+    read = {**_job_row(org, ns, up), "transcript_sha256": "b" * 64, "next_attempt_at": later}
+    await ingest_jobs.submit(read)
 
     out = await _erase(control_plane_url, token, org, "namespace", ns)
     ended = time.monotonic()
@@ -256,6 +262,7 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     (cut_at,) = transcriber.cut
     assert cut_at <= ended + 1.0
     assert await ingestions.get_ingestion(org, ns, job["ingestion_id"]) is None
+    assert await ingestions.get_ingestion(org, ns, read["ingestion_id"]) is None
     assert await _slot_free(run.slot)
 
     at, rows = _step(out["steps"], CUT)
@@ -377,6 +384,6 @@ async def test_the_queue_age_leaves_a_mirrors_older_job_out(ch: Any) -> None:
     public = {**_job_row(org, "calls", up), "created_at": newer}
     for row in (mirrored, public):
         await ingest_jobs.submit(row)
-    oldest = await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
+    oldest = (await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)).get("audio")
     # Other tests' open jobs may be older still; never the mirror's.
     assert oldest is not None and oldest <= newer and oldest != older

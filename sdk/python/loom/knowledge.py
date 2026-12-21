@@ -691,18 +691,19 @@ class KnowledgeClient:
             status = await self.ingest_status(ingestion_id)
             if not status.get("found") or status.get("state") in INGEST_DONE:
                 return status
-            if time.monotonic() >= deadline:
+            left = deadline - time.monotonic()
+            if left <= 0:
                 raise TimeoutError(
                     f"ingestion {ingestion_id} is still {status.get('state')} "
                     f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
                     "the server, and knowledge.ingest_status follows it"
                 )
-            if status.get("stage") == "transcribe":
-                await asyncio.sleep(pause)
-                pause = min(pause * 2, max(max_poll_s, poll_s))
-            else:
+            transcribing = status.get("stage") == "transcribe"
+            if not transcribing:
                 pause = poll_s
-                await asyncio.sleep(poll_s)
+            await asyncio.sleep(min(pause, left))  # the last read lands on the deadline
+            if transcribing:
+                pause = min(pause * 2, max(max_poll_s, poll_s))
 
     async def ingest_file(
         self,
@@ -751,11 +752,12 @@ class KnowledgeClient:
         # Sent only where it applies: the server names it ignored on any other format.
         if options and media:
             ingest_args["transcription"] = {**(ingest_args.get("transcription") or {}), **options}
-        job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         if not wait:
-            return job
+            return await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
+        # Sized before the job is queued: a formats read that fails queues nothing.
         if timeout_s is None:
             timeout_s = await self._media_wait(up["format"]) if media else DOCUMENT_WAIT_S
+        job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         return await self.wait_for_ingest(job["ingestion_id"], timeout_s=timeout_s)
 
     async def _media_wait(self, fmt: str) -> float:

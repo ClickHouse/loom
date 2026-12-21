@@ -1593,7 +1593,8 @@ export interface KnowledgeIngestStatus {
   source_uri: string;
   /** pending, processing, ready, partial, failed or cancelled. */
   state: string;
-  /** parse, embed or publish while processing. */
+  /** transcribe, parse, embed or publish while processing; an audio or video job also
+   *  carries transcribe while it is queued or waits for its transcription. */
   stage: string;
   error_code: string;
   error_message: string;

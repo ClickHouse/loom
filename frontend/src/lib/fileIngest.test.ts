@@ -24,6 +24,7 @@ import {
   LOST_LABEL,
   lostLabels,
   titleFromName,
+  transcribedLine,
   WAIT_CODES,
 } from "./fileIngest";
 import { absoluteTime } from "./format";
@@ -261,6 +262,14 @@ describe("ingestStep", () => {
     );
     expect(lostLabels(["slides"])).toBe("slides");
     expect(lostLabels([])).toBe("");
+  });
+
+  it("gives every view of a transcribed end one line", () => {
+    expect(transcribedLine({ coverage: null })).toBe("transcribed");
+    expect(transcribedLine({ coverage: { lost: [] } })).toBe("transcribed");
+    expect(transcribedLine({ coverage: { lost: ["visual"] } })).toBe(
+      "transcribed; not in the transcript: the video's picture (audio only)",
+    );
   });
 });
 

@@ -29,7 +29,7 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, steps_memory
+from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
@@ -43,12 +43,14 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
     held_items,
+    ingestions,
     source_controls,
     source_governance,
     source_retirements,
     transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -564,9 +566,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["team"], ["k1"], limit=10
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
-    "open media jobs of an erased namespace": lambda c: steps_memory.open_media_jobs(
+    "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
         ["team", "acl-" + "0" * 24],
+        lane=Lane.TRANSCRIBE,
         ch=c,  # type: ignore[arg-type]
     ),
 }

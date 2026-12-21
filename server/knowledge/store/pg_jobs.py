@@ -496,15 +496,32 @@ async def running_in_lane(
     return int(n or 0)
 
 
-async def oldest_open(lane: Lane) -> datetime | None:
-    """When the oldest unexpired open job of `lane` across every org was queued (naive
-    UTC); None with none. Mirrors are left out: a figure read here leaves the mirror. The
-    transcribe lane's are read on `knowledge_jobs_transcribe_open`."""
-    oldest = await pg.fetchval(
-        f"SELECT min(created_at) FROM loom.knowledge_jobs WHERE {_lane_open(lane)}"
-        f" AND {_LIVE} AND {NOT_RESERVED_PG}"
+async def open_in_lane(org: str, namespaces: Sequence[str], *, lane: Lane) -> int:
+    """How many of the namespaces' unexpired jobs of `lane` are open; the transcribe lane's
+    are read on `knowledge_jobs_transcribe_open`."""
+    names = [n for n in namespaces if _storable(org, n)]
+    if not names:
+        return 0  # no row holds what Postgres cannot store
+    n = await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_jobs WHERE org = $1 AND namespace = ANY($2::text[])"
+        f" AND {_lane_open(lane)} AND {_LIVE}",
+        org,
+        names,
     )
-    return None if oldest is None else to_naive_utc(oldest)
+    return int(n or 0)
+
+
+async def oldest_open(lane: Lane) -> dict[str, datetime]:
+    """When the oldest unexpired open job of `lane` of each format across every org was
+    queued (naive UTC); a format with none is absent. Mirrors are left out: a figure read
+    here leaves the mirror. The transcribe lane's are read on
+    `knowledge_jobs_transcribe_open`."""
+    rows = await pg.fetch(
+        "SELECT coalesce(row->>'format', '') AS format, min(created_at) AS oldest"
+        f" FROM loom.knowledge_jobs WHERE {_lane_open(lane)} AND {_LIVE} AND {NOT_RESERVED_PG}"
+        " GROUP BY 1"
+    )
+    return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
 
 
 async def expire(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:

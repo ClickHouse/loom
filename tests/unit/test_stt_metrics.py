@@ -1,13 +1,15 @@
 """The transcribe stage reports itself without a file's name or text: each run's end is
 counted once in loom.knowledge.stt.jobs by state and backend, an answered call's seconds in
-loom.knowledge.stt.audio_seconds, and the age of the oldest open job, with whether a
-route answers, in loom.knowledge.stt.queue_age_seconds, which LoomTranscriberQueueOld
-reads. Work in a mirror records none of them. Over the in-memory stores and the stub
-transcriber of `test_media_ingest`."""
+loom.knowledge.stt.audio_seconds, and for audio and video each the age of the oldest open
+job, with whether a route of the format answers, in loom.knowledge.stt.queue_age_seconds,
+which LoomTranscriberQueueOld reads. Work in a mirror records none of them. Over the
+in-memory stores and the stub transcriber of `test_media_ingest`."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -123,12 +125,31 @@ def test_a_run_tried_again_counts_retried(
     assert _ends(counted) == [{"state": "retried", "backend": "local"}]
 
 
+class _Span:
+    def __init__(self, attributes: dict[str, Any]) -> None:
+        self.attributes = dict(attributes)
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        self.attributes[key] = value
+
+
 def test_an_erased_or_cancelled_run_counts_cut(
     world: World,  # noqa: F811
     stt: Transcriber,  # noqa: F811
     counted: Counted,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a call an erasure or a cancel stopped leaves its span without an
+    outcome, or counts as another end."""
+    spans: list[_Span] = []
+
+    @contextlib.contextmanager
+    def traced(name: str, **attributes: Any) -> Iterator[_Span]:
+        assert name == "knowledge.transcribe"
+        spans.append(_Span(attributes))
+        yield spans[-1]
+
+    monkeypatch.setattr(ingest_run, "traced", traced)
     monkeypatch.setattr(ingest_run, "WATCH_S", 0.01)
     erased_id = _queued(world)
 
@@ -150,6 +171,7 @@ def test_an_erased_or_cancelled_run_counts_cut(
         ("job", {"state": "cut", "backend": "local"}),
         ("job", {"state": "cut", "backend": "local"}),
     ]
+    assert [span.attributes.get("outcome") for span in spans] == ["cut", "cut"]
 
 
 # ---- what the instruments carry --------------------------------------------------------
@@ -205,7 +227,7 @@ class _Meter:
 @pytest.fixture
 def age_gauge(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The queue-age gauge's callback as the meter registers it, from no reading."""
-    monkeypatch.setattr(metrics_gauges, "_stt_queue_age", [])
+    monkeypatch.setattr(metrics_gauges, "_stt_queue_age", {})
     monkeypatch.setattr(transcribe, "_aged_at", None)
     meter = _Meter()
     metrics_gauges._register_worker_gauges(meter)
@@ -224,57 +246,100 @@ def test_the_age_ages_since_its_reading_and_goes_stale_after_ten_minutes(
 ) -> None:
     now = [1_000_000.0]
     monkeypatch.setattr(metrics_gauges.time, "time", lambda: now[0])
-    metrics_gauges.set_stt_queue_age(3_700.0, route_up=False)
-    assert _read(age_gauge) == [(3_700.0, {"route": "down"})]
+    metrics_gauges.set_stt_queue_age("audio", 3_700.0, route_up=False)
+    assert _read(age_gauge) == [(3_700.0, {"format": "audio", "route": "down"})]
     now[0] += 60
-    assert _read(age_gauge) == [(3_760.0, {"route": "down"})]
+    assert _read(age_gauge) == [(3_760.0, {"format": "audio", "route": "down"})]
     now[0] += 541
     assert _read(age_gauge) == []
     # An empty queue stays at 0, whatever time passes.
-    metrics_gauges.set_stt_queue_age(0.0, route_up=True)
+    metrics_gauges.set_stt_queue_age("video", 0.0, route_up=True)
     now[0] += 300
-    assert _read(age_gauge) == [(0.0, {"route": "up"})]
+    assert _read(age_gauge) == [(0.0, {"format": "video", "route": "up"})]
 
 
-def test_a_pass_reads_the_age_with_whether_a_route_answers(
-    age_gauge: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an unreadable route counts as up, the reading runs at every pass, or a
-    store that cannot answer sets a figure."""
+def _stub_reading(
+    monkeypatch: pytest.MonkeyPatch, oldest: dict[str, Any], declared: dict[str, Any]
+) -> list[Lane]:
+    """The stores and the routes a reading asks, as given; the lanes it read."""
     reads: list[Lane] = []
-    oldest = naive_utc_now() - timedelta(hours=1)
 
-    async def oldest_open(lane: Lane) -> Any:
+    async def oldest_open(lane: Lane) -> dict[str, Any]:
         reads.append(lane)
         return oldest
 
-    route: dict[str, Any] = {"audio": extractors.ExtractorUnavailable("down"), "video": None}
-
-    async def media_route(fmt: str, media_type: str = "") -> Any:
-        answer = route[fmt]
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+    async def available_formats(formats: Any, **_: Any) -> dict[str, str]:
+        assert tuple(formats) == ("audio", "video")
+        return {f: url for f, url in declared.items() if f in formats and url}
 
     monkeypatch.setattr(ingest_jobs, "oldest_open", oldest_open)
-    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(extractors, "available_formats", available_formats)
+    return reads
+
+
+def test_a_pass_reads_each_formats_age_with_whether_its_own_route_answers(
+    age_gauge: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one format's live route makes another's old jobs read up, the reading
+    runs at every pass, or a format with no open job reads an age."""
+    hour_ago = naive_utc_now() - timedelta(hours=1)
+    declared = {"audio": "http://stt", "video": ""}
+    reads = _stub_reading(monkeypatch, {"audio": hour_ago, "video": hour_ago}, declared)
     asyncio.run(transcribe._read_queue_age())
-    ((age, attributes),) = _read(age_gauge)
-    assert attributes == {"route": "down"} and 3_600 <= age < 3_700
+    by = {a["format"]: (age, a["route"]) for age, a in _read(age_gauge)}
+    assert by["audio"][1] == "up" and by["video"][1] == "down"
+    assert all(3_600 <= age < 3_700 for age, _ in by.values())
     assert reads == [Lane.TRANSCRIBE]
     # Within AGE_EVERY_S, a pass reads nothing.
-    route["audio"] = object()
+    declared["video"] = "http://stt"
     asyncio.run(transcribe._read_queue_age())
-    assert len(reads) == 1 and _read(age_gauge)[0][1] == {"route": "down"}
+    assert len(reads) == 1
     transcribe._aged_at = None
+    _stub_reading(monkeypatch, {"audio": hour_ago}, declared)
     asyncio.run(transcribe._read_queue_age())
-    assert _read(age_gauge)[0][1] == {"route": "up"}
+    by = {a["format"]: (age, a["route"]) for age, a in _read(age_gauge)}
+    assert by["video"] == (0.0, "up") and by["audio"][1] == "up"
+
+
+@pytest.mark.parametrize(
+    "error", [BackendUnavailableError("down", operation="query"), RuntimeError("defect")]
+)
+def test_a_reading_that_fails_sets_nothing_and_raises_nothing(
+    age_gauge: Any, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """The reading runs inside the pass that holds the running calls: no failure of it may
+    end the pass, which would cut them. The gauge goes stale instead."""
 
     async def unanswered(lane: Lane) -> Any:
-        raise BackendUnavailableError("down", operation="query")
+        raise error
 
     monkeypatch.setattr(ingest_jobs, "oldest_open", unanswered)
-    monkeypatch.setattr(metrics_gauges, "_stt_queue_age", [])
-    transcribe._aged_at = None
     asyncio.run(transcribe._read_queue_age())
     assert _read(age_gauge) == []
+
+
+def test_a_route_set_by_media_type_alone_reads_up(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    age_gauge: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+) -> None:
+    """A deployment that routes audio by its media type alone transcribes it (a job goes by
+    its content type): its route reads up. One that cannot be read reads down."""
+    settings_override(
+        document_extractors_json='{"audio/mpeg": "http://stt", "video": "http://gone"}'
+    )
+    hour_ago = naive_utc_now() - timedelta(hours=1)
+    monkeypatch.setattr(
+        ingest_jobs, "oldest_open", lambda lane: _answer({"audio": hour_ago, "video": hour_ago})
+    )
+    asyncio.run(transcribe._read_queue_age())
+    assert {a["format"]: a["route"] for _, a in _read(age_gauge)} == {
+        "audio": "up",
+        "video": "down",
+    }
+
+
+async def _answer(value: Any) -> Any:
+    return value

@@ -1063,21 +1063,26 @@ every mirror it had, in the step that deletes jobs in the store that holds them 
 Postgres authority, else `documents.tombstone`), and a user erasure deletes the user's. A running call reads its job
 within 15 s, finds it gone and closes its stream, so the transcriber stops the job and frees its slot; the run stores
 no transcript and books no call. Before those steps, right after the sources' retirement, so no turn queues another,
-the namespace step `media_jobs.cut` counts the scope's open audio and video jobs: its `rows_affected`, on the
-receipt's `steps` and on the `erasure.completed` audit row, is how many transcriptions the erasure cut or kept from
-starting. A mirror-marked receipt shows it to a platform admin only. The step changes nothing, so a saga a build
-without it resumes skips it, and that receipt has no `media_jobs.cut` row, which reads as not counted. A job row a
-run saves back after the delete is residue of the job store's census key (`loom.knowledge_ingestions`, or
-`pg:loom.knowledge_jobs` under the Postgres authority), which runs the deleting step again.
+the namespace step `media_jobs.cut` counts the scope's audio and video jobs that wait for or run their transcription
+(not one whose transcript is stored and waits for its parse): its `rows_affected`, on the receipt's `steps` and on the
+`erasure.completed` audit row, is how many transcriptions the erasure cut or kept from starting. A mirror-marked
+receipt withholds its steps from every reader, platform admins included; a platform admin reads the mirror's erased
+jobs in the census. The step changes nothing, so a saga a build without it resumes skips it, and that receipt has no
+`media_jobs.cut` row, which reads as not counted. A saga such a build started and this one resumes past a step that
+deletes jobs records no count either, as the count would read none. A job row a run saves back after the delete is
+residue of the job store's census key (`loom.knowledge_ingestions`, or `pg:loom.knowledge_jobs` under the Postgres
+authority), which runs the deleting step again.
 
 The stage reports itself without a file's name or text. `loom.knowledge.stt.jobs` counts each run's end by `state`
 (`transcribed`, `waiting`, `retried`, `failed` or `cut`) and the route's `backend`, and
-`loom.knowledge.stt.audio_seconds` the seconds each answered call measured. The span `knowledge.transcribe` covers
-the call, with its backend, model, seconds and outcome. Every minute, behind the rollout gate too, the pass reads
-the age of the oldest open job waiting for its transcript and whether a route declares audio or video
-(`loom.knowledge.stt.queue_age_seconds`, `route` up or down); `LoomTranscriberQueueOld` fires when it passes an
-hour with the route down. A job in a mirror records none of them, and the age leaves mirrors out
-([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+`loom.knowledge.stt.audio_seconds` the seconds each answered call measured. The span `knowledge.transcribe` covers the
+call, with its backend, model, seconds and outcome (`cut` for a call an erasure or a cancel stopped). Every minute,
+behind the rollout gate and with no audio or video route set too, the pass reads for audio and video each the age of
+the oldest open job of the format waiting for its transcript and whether a route the format can go to declares it: its
+own route, else each media type's route that names it, each read within 5 s and, once unread, not read again for a
+minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or down). `LoomTranscriberQueueOld` fires
+when a format's age passes an hour with its route down. A job in a mirror records none of them, and the age leaves
+mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 

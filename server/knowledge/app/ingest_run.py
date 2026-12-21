@@ -1762,6 +1762,10 @@ async def _media_call(
             if e.answered:
                 await app_media.ledger_row(job, route, float(max_s), started, outcome=e.code)
             raise
+        except (JobGone, JobFailed) as e:
+            if span is not None and _cut(e):
+                span.set_attribute("outcome", "cut")
+            raise
         seconds = float(artifact.coverage.total)
         if span is not None:
             span.set_attribute("seconds", seconds)
@@ -1812,9 +1816,14 @@ async def _hand_on(
 
 
 # The transcribe stage's ends as `loom.knowledge.stt.jobs` counts them, by the state a
-# failure left the job in (`_after_failure`, `_retry_or_fail`): back to pending, or an insert
-# that may yet land, runs again; a cancel cut the call.
-_STT_FAILED = {"pending": "retried", "processing": "retried", "cancelled": "cut"}
+# failure left the job in (`_after_failure`, `_retry_or_fail`): back to pending runs again;
+# a cancel cut the call.
+_STT_FAILED = {"pending": "retried", "cancelled": "cut"}
+
+
+def _cut(e: Exception) -> bool:
+    """Whether `e` ended a call cut by an erasure that deleted its job, or by a cancel."""
+    return isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled")
 
 
 @dataclass

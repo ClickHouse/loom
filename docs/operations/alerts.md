@@ -317,21 +317,24 @@ Causes and remedies:
 
 ## LoomTranscriberQueueOld
 
-The oldest audio or video job waiting for its transcript was queued more than an hour ago,
-and no route of the deployment declares audio or video, for 10 minutes (gauge
-`loom.knowledge.stt.queue_age_seconds`, `route="down"`). The `knowledge_transcribe` pass
-reads both every minute, behind the rollout gate too. Jobs in a mirror are left out. A job
-that waits is never dropped: it runs once a transcriber answers. A namespace past its daily
-audio quota or its spend share waits on purpose, with the route up, and pages no one.
+The oldest job of an audio or video format waiting for its transcript was queued more than
+an hour ago, and no route the format can go to declares it, for 10 minutes (gauge
+`loom.knowledge.stt.queue_age_seconds`, `route="down"`; the alert's `format` label names
+the format). The `knowledge_transcribe` pass reads both every minute for each format,
+behind the rollout gate too, and also when no audio or video route is set, so jobs queued
+before their route was removed page. Jobs in a mirror are left out. A job that waits is
+never dropped: it runs once a transcriber answers. A namespace past its daily audio quota
+or its spend share waits on purpose, with the route up, and pages no one.
 
 First steps:
 
-- The routes: the keys `audio` and `video` of `document_extractors_json` name the
-  transcriber, and each must declare its format in `/v1/capabilities`.
+- The route: the format's key (`audio` or `video`) of `document_extractors_json`, or the
+  keys of its media types (`audio/mpeg`), name the transcriber, and it must declare the
+  format in `/v1/capabilities`.
 - The transcriber's readiness: its pod or process, its `/healthz`, and the server's token
   for it.
-- `knowledge.formats` answers `audio` and `video` with `available` null while their route
-  cannot be read, and false while it does not declare them.
+- `knowledge.formats` answers the format with `available` null while its route cannot be
+  read, and false while it does not declare it.
 - `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
   try in `next_attempt_at`.
 

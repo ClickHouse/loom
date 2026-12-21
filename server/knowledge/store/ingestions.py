@@ -20,7 +20,7 @@ from typing import Any
 
 from server.core import governance_journal, org_registry
 from server.core.cell_ch import WHOLE_SETTINGS
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import decision_reads, query_tag, sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.core.naming import not_reserved_sql
@@ -440,17 +440,34 @@ async def running_in_lane(
     return int(row["n"]) if row else 0
 
 
-async def oldest_open(lane: Lane, *, ch: _CHClient | None = None) -> datetime | None:
-    """When the oldest unexpired open job of `lane` across every org was queued (naive
-    UTC); None with none. Mirrors are left out: a figure read here leaves the mirror. A scan
-    of the open jobs, as `due` reads them."""
+async def open_in_lane(
+    org: str, namespaces: Sequence[str], *, lane: Lane, ch: _CHClient | None = None
+) -> int:
+    """How many of the namespaces' unexpired jobs of `lane` are open. Read sequentially
+    consistent with decision settings, as the erasure census reads: a job a run saved
+    moments ago on another replica counts."""
     ch = ch or _default_client()
-    row = await ch.query_one(
-        f"SELECT count() AS n, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
+    with sequential_reads(), decision_reads():
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}",
+            params={"org": org, "ns": list(namespaces)},
+        )
+    return int(row["n"]) if row else 0
+
+
+async def oldest_open(lane: Lane, *, ch: _CHClient | None = None) -> dict[str, datetime]:
+    """When the oldest unexpired open job of `lane` of each format across every org was
+    queued (naive UTC); a format with none is absent. Mirrors are left out: a figure read
+    here leaves the mirror. A scan of the open jobs, as `due` reads them."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT format, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND {not_reserved_sql()}"
+        f" AND {not_reserved_sql()} GROUP BY format"
     )
-    return to_naive_utc(row["oldest"]) if row and int(row["n"]) else None
+    return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
 
 
 async def upload_ended(

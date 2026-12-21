@@ -189,6 +189,14 @@ export function isMediaJob(status: Pick<KnowledgeIngestStatus, "format">): boole
   return MEDIA_FORMATS.has(status.format);
 }
 
+/** A transcribed job's end in words: "transcribed", and what the transcript does not carry.
+ *  A transcript is partial for that alone, such as a video's picture: the recording was
+ *  read whole. */
+export function transcribedLine(status: Pick<KnowledgeIngestStatus, "coverage">): string {
+  const lost = status.coverage?.lost ?? [];
+  return lost.length > 0 ? `transcribed; not in the transcript: ${lostLabels(lost)}` : "transcribed";
+}
+
 /** One line on where a job is, for a person watching it. */
 export function ingestStep(
   status: Pick<
@@ -221,13 +229,8 @@ export function ingestStep(
       return status.stage === "embed" ? "Embedding…" : status.stage === "publish" ? "Publishing…" : "Extracting…";
     case "ready":
     case "partial": {
-      // A transcript is partial for what it does not carry, such as a video's picture:
-      // the recording was read whole.
-      if (isMediaJob(status)) {
-        const lost = status.coverage?.lost ?? [];
-        const missing = lost.length > 0 ? `; not in the transcript: ${lostLabels(lost)}` : "";
-        return `Ready: revision ${status.revision}, ${chunks(status.chunks)}, transcribed${missing}`;
-      }
+      if (isMediaJob(status))
+        return `Ready: revision ${status.revision}, ${chunks(status.chunks)}, ${transcribedLine(status)}`;
       if (status.state === "ready") return `Ready: revision ${status.revision}, ${chunks(status.chunks)}`;
       return `Published part of it: revision ${status.revision}, ${chunks(status.chunks)}`;
     }

@@ -677,7 +677,7 @@ describe("AddDocumentDialog", () => {
       await waitFor(() => expect(onAdded).toHaveBeenCalled());
       const said = vi.mocked(toast).mock.calls.at(-1);
       expect(said).toEqual([
-        "Added demo.mp4: revision 1, transcribed. Not in the transcript: the video's picture (audio only).",
+        "Added demo.mp4: revision 1, transcribed; not in the transcript: the video's picture (audio only).",
         "ok",
       ]);
       expect(said?.[0]).not.toMatch(/partial|could not be read|visual/);
@@ -688,7 +688,7 @@ describe("AddDocumentDialog", () => {
       const { onAdded } = await send("standup.m4a", "audio/mp4");
       await waitFor(() => expect(onAdded).toHaveBeenCalled());
       expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
-        "Added standup.m4a: revision 1, transcribed. Not in the transcript: word confidence.",
+        "Added standup.m4a: revision 1, transcribed; not in the transcript: word confidence.",
         "ok",
       ]);
     });

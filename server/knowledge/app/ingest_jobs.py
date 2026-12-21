@@ -134,9 +134,18 @@ async def running_in_lane(
     )
 
 
-async def oldest_open(lane: Lane) -> datetime | None:
-    """When the oldest open job of `lane` was queued, across every org with mirrors left out
-    (naive UTC; None with none), from the store that holds the jobs."""
+async def open_transcriptions(org: str, namespaces: Sequence[str]) -> int:
+    """How many of the namespaces' audio and video jobs wait for or run their transcription
+    (the transcribe lane's open jobs), from the store that holds the jobs."""
+    if pg.enabled():
+        return await pg_jobs.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
+    return await ingestions.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
+
+
+async def oldest_open(lane: Lane) -> dict[str, datetime]:
+    """When the oldest open job of `lane` of each format was queued, across every org with
+    mirrors left out (naive UTC; a format with none absent), from the store that holds the
+    jobs."""
     if pg.enabled():
         return await pg_jobs.oldest_open(lane)
     return await ingestions.oldest_open(lane)

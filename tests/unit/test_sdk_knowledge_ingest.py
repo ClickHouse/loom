@@ -19,7 +19,7 @@ class _Server:
     """A scripted server: what each route was sent, and jobs that end in
     `state` after `running` polls in `stage`. An upload answers `fmt` as its format
     when given, an ingest names `ignored` in `ignored_args`, and knowledge.formats
-    answers `max_media_seconds` for audio and video."""
+    answers `max_media_seconds` for audio and video, or `formats_status` when not 200."""
 
     def __init__(
         self,
@@ -32,10 +32,11 @@ class _Server:
         stage: str = "parse",
         ignored: list[str] | None = None,
         max_media_seconds: float | None = 7_200,
+        formats_status: int = 200,
     ):
         self.state, self.running, self.refused = state, running, refused
         self.fmt, self.stage, self.ignored = fmt, stage, ignored or []
-        self.max_media_seconds = max_media_seconds
+        self.max_media_seconds, self.formats_status = max_media_seconds, formats_status
         self.requests: list[httpx.Request] = []
         monkeypatch.setattr(
             httpx,
@@ -66,6 +67,8 @@ class _Server:
             return httpx.Response(
                 200, json={"found": True, "state": state, "stage": stage, "revision": 2}
             )
+        if op == "knowledge.formats" and self.formats_status != 200:
+            return httpx.Response(self.formats_status, json={"detail": {"code": "FORBIDDEN"}})
         if op == "knowledge.formats":
             bound = {"max_media_seconds": self.max_media_seconds}
             formats = [
@@ -255,6 +258,27 @@ async def test_wait_for_ingest_doubles_its_pause_while_the_job_transcribes(
     assert SLEPT == [0.5, 0.5, 0.5]
 
 
+async def test_wait_for_ingest_never_sleeps_past_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the last pause runs its whole length past `timeout_s`."""
+    import types
+
+    clock = [0.0]
+
+    async def _sleep(delay: float) -> None:
+        SLEPT.append(delay)
+        clock[0] += delay
+
+    monkeypatch.setattr("loom.knowledge.time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("loom.knowledge.asyncio.sleep", _sleep)
+    _Server(monkeypatch, running=10**6, stage="transcribe")
+    async with _agent() as a:
+        with pytest.raises(TimeoutError):
+            await a.knowledge.wait_for_ingest("job-1", timeout_s=10)
+    assert SLEPT == [1.0, 2.0, 4.0, 3.0] and clock[0] == 10.0
+
+
 async def test_wait_for_ingest_returns_at_once_for_a_job_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -385,6 +409,22 @@ async def test_ingest_file_sizes_its_wait_by_the_format(
     assert seen == [waited, 5]
     listings = server.sent("knowledge.formats")
     assert listings == ([] if fmt == "pdf" else [{"org": "acme", "namespace": "support"}])
+
+
+async def test_ingest_file_queues_nothing_when_its_wait_cannot_be_sized(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the formats listing is read after the job is queued: a read that fails
+    would then lose the job's id, and a retry would pay for a second transcription."""
+    from loom.errors import LoomError
+
+    call = tmp_path / "standup.m4a"
+    call.write_bytes(b"\x00\x00\x00\x20ftypM4A ")
+    server = _Server(monkeypatch, fmt="audio", formats_status=403)
+    async with _agent() as a:
+        with pytest.raises(LoomError):
+            await a.knowledge.ingest_file(call)
+    assert server.sent("knowledge.ingest") == []
 
 
 def test_the_sync_agent_ingests_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
