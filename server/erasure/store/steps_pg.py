@@ -49,10 +49,12 @@ record's rows to ClickHouse, and before `records.tombstone`, which then finds ev
 such a send landed.
 
 `pg_reports.delete` erases the knowledge reports (`loom.knowledge_reports`) after the
-ClickHouse step `knowledge_reports.delete` and before `pg_learnings.delete`, in pages under
-the org's report lock (see ERASE_PAGE_BYTES). `pg_corrections.delete` erases the corrections
-(`loom.corrections`) after the ClickHouse step `corrections.delete`, in the same pages
-under the org's corrections lock.
+ClickHouse step `knowledge_reports.delete`, in pages under the org's report lock (see
+ERASE_PAGE_BYTES). It runs before `pg_learnings.delete`, which in a user's scope takes the
+curator drafts whose report the reports' table no longer holds (`_orphan_drafts`): the other
+way round, a draft answering a report the user filed would find it still held and stay.
+`pg_corrections.delete` erases the corrections (`loom.corrections`) after the ClickHouse
+step `corrections.delete`, in the same pages under the org's corrections lock.
 
 `pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
@@ -1945,21 +1947,34 @@ async def _delete_namespace_pages(
 # spellings) -> the rows deleted or cleared.
 _UserErase = Callable[[Any, str, Sequence[Mapping[str, Any]], set[str]], Awaitable[int]]
 
-# A user's page reads its rows through the GIN index on `person_keys` alone, planned with
-# the user's keys. A generic plan's fixed estimate for `&&` cannot tell a user named on a
-# hundred rows from one named on most of the org, and for a user named on a few percent of
-# the table a custom plan scans the table, or with the table scan off the org's primary-key
-# range, under the LIMIT: a cost that grows with the table or the org rather than with the
-# user's rows. The index read grows with the user's rows, those earlier pages cleared
-# included until a vacuum drops them. The scans are back on for the page's writes, which
-# find their rows by primary key; each setting ends with the page's transaction.
-_GIN_ONLY = (
+# A user's page reads its rows through a bitmap read of the GIN index on `person_keys`,
+# planned with the user's keys: the settings turn off the table scan and every index scan
+# but the bitmap one, an index-only scan included. A generic plan's fixed estimate for `&&`
+# cannot tell a user named on a hundred rows from one named on most of the org, and for a
+# user named on a few percent of the table a custom plan scans the table, or with the table
+# scan off the org's primary-key range, under the LIMIT: a cost that grows with the table or
+# the org rather than with the user's rows. The bitmap read grows with the user's rows,
+# those earlier pages cleared included until a vacuum drops them. The scans are back on for
+# the page's writes, which find their rows by primary key; each setting ends with the page's
+# transaction. The residue census and the count of a user's later writes
+# (`pg_written_after`) count a user's rows by a name they hold under the same settings
+# (`_count_named`), through a bitmap read of `person_keys` or of the index on who wrote them
+# (`_BY_ACTOR`).
+_BITMAP_READ = (
     "SELECT set_config('plan_cache_mode', 'force_custom_plan', true), "
     "set_config('enable_seqscan', 'off', true), set_config('enable_indexscan', 'off', true)"
 )
 _SCANS_BACK = (
     "SELECT set_config('enable_seqscan', 'on', true), set_config('enable_indexscan', 'on', true)"
 )
+
+
+async def _count_named(conn: Any, sql: str, *args: Any) -> int:
+    """`sql`, a count of a user's rows found by a name they hold, through a bitmap read of
+    an index (`_BITMAP_READ`), in a transaction of its own that ends the settings."""
+    async with conn.transaction():
+        await conn.execute(_BITMAP_READ)
+        return int(await conn.fetchval(sql, *args) or 0)
 
 
 async def _delete_user_pages(
@@ -1978,7 +1993,7 @@ async def _delete_user_pages(
         while True:
             async with conn.transaction():
                 await _lock_alone(conn, lock_key, org)
-                await conn.execute(_GIN_ONLY)
+                await conn.execute(_BITMAP_READ)
                 read = await conn.fetch(page, org, keys, limit)
                 await conn.execute(_SCANS_BACK)
                 kept = _cut(read)
@@ -2425,7 +2440,7 @@ async def _orphan_drafts(
     conn: Any, org: str, since: datetime | None = None
 ) -> AsyncIterator[list[tuple[str, UUID]]]:
     """Each page of the org's curator drafts that hold their text and answer a
-    missing-knowledge report ClickHouse no longer holds (`predicates.ORPHAN_LEARNINGS`),
+    missing-knowledge report the reports' Postgres table no longer holds (`_held_reports`),
     or only those proposed or decided after `since`, read with no transaction open."""
     bound = [] if since is None else [since]
     after: list[Any] = []
@@ -2514,6 +2529,62 @@ async def delete_pg_grants_by_user(org: str, user_id: str) -> int:
         deleted = await pg_grants.delete_subject(w, org, subject)
         await _mark_step(w.conn, org)
     return deleted
+
+
+# A person's email alias rows (`server.auth.alias_rows`) that may name one of the
+# lower-cased spellings `$2` holds: as their person or address, both stored lower-cased, or as
+# who entered them, wider in bytes than in characters, which `lower` under the "C" collation
+# may not fold, read too (`folded_or_wide`).
+_ALIASES_OF = (
+    "org = $1 AND (person = ANY($2::text[]) OR address = ANY($2::text[])"
+    f" OR {pg_registry.folded_or_wide('entered_by', 'ANY($2::text[])')})"
+)
+# The (person, address) keys `$2` and `$3` list.
+_ALIAS_KEYS = "org = $1 AND (person, address) IN (SELECT * FROM unnest($2::text[], $3::text[]))"
+
+
+async def delete_pg_person_aliases_by_user(
+    org: str, spellings: Sequence[str], addresses: Sequence[str]
+) -> int:
+    """The user's email alias rows out of the head, in every state: those whose person is
+    one of the user's `spellings`, and those holding one of the user's `addresses`, those
+    the claim check counts as theirs (`alias_rows.addresses_of`), so another person's alias
+    at an email the user typed and no provider vouched for stays. The user's name comes off
+    the other rows they entered as an org admin, one version above each, so the row keeps
+    the date of its last writer. Both lower-cased (`folded_spellings`). The caller holds the
+    org's alias lease. Returns the rows deleted and rewritten."""
+    if pg.unstorable(org):
+        return 0
+    names = [s for s in spellings if not pg.unstorable(s)]
+    wanted, held = set(names), set(addresses)
+    gone: list[tuple[str, str]] = []
+    entered: list[tuple[str, str]] = []
+    async with pg.transaction() as conn:
+        rows = await conn.fetch(
+            "SELECT person, address, entered_by FROM loom.person_aliases"
+            f" WHERE {_ALIASES_OF} FOR UPDATE",
+            org,
+            names,
+        )
+        for r in rows:
+            key = (str(r["person"]), str(r["address"]))
+            if key[0] in wanted or key[1] in held:
+                gone.append(key)
+            elif str(r["entered_by"]).lower() in wanted:
+                entered.append(key)
+        for statement, keys in (
+            (f"DELETE FROM loom.person_aliases WHERE {_ALIAS_KEYS}", gone),
+            (
+                "UPDATE loom.person_aliases SET entered_by = '', version = version + 1"
+                f" WHERE {_ALIAS_KEYS}",
+                entered,
+            ),
+        ):
+            if keys:
+                persons, addrs = zip(*keys, strict=True)
+                await conn.execute(statement, org, list(persons), list(addrs))
+        await _mark_step(conn, org)
+    return len(gone) + len(entered)
 
 
 async def mark_pg_step(org: str) -> None:
@@ -3445,6 +3516,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the domain and issuer that vouched for it; no memory content, and deleted with the "
         "org."
     ),
+    "loom.person_aliases": (
+        "a person's extra email addresses, each with its state, origin, who entered it and "
+        "when it was proved; no memory content. A user erasure deletes the user's rows and "
+        "blanks the user as who entered another person's (`pg_person_aliases.delete`), and "
+        "they are deleted with the org."
+    ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
         "no tenant data."
@@ -3855,12 +3932,32 @@ _BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
 # through `person_keys`: '<org>/<name>' for each, lower-cased
 # (`server.erasure.domain.person_keys`).
 _BY_PERSON = frozenset({_REPORTS, _CORRECTIONS})
-# The steps that own them, which need the user's spellings to count a user's rows.
-SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON))
+# The steps that own them, which need the user's spellings to count a user's rows, and the
+# alias step, which finds the rows by them.
+SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON)) | {
+    "pg_person_aliases.delete"
+}
 
 
 def _label_actors(spellings: Sequence[str]) -> list[str]:
     return [a for a in label_actors(spellings) if not pg.unstorable(a)]
+
+
+def _names_held(org: str, spellings: Sequence[str]) -> dict[str, tuple[str, list[str]]]:
+    """Each table a user step reaches by a name its rows hold rather than by user_id, with
+    the condition that finds the user's rows by the names bound as $2 and those names: who
+    wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`). A table for which
+    no name can be stored is left out."""
+    actors = _label_actors(spellings)
+    keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
+    out: dict[str, tuple[str, list[str]]] = {}
+    if actors:
+        for table, column in _BY_ACTOR.items():
+            out[table] = (f"{column} = ANY($2::text[])", actors)
+    if keys:
+        for table in _BY_PERSON:
+            out[table] = ("person_keys && $2::text[]", keys)
+    return out
 
 
 # The Postgres heads the in-use check reads in place of their ClickHouse mirrors'
@@ -4061,19 +4158,14 @@ async def _session_states(org: str, scope_value: str) -> int:
 async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> dict[str, int]:
     """A user scope's rows that no user id finds, as the user's steps take them: the org's
     curator drafts whose report is gone, whatever the user id (a candidate has no user
-    column), and the rows that name the user under any spelling (`_BY_PERSON`)."""
+    column), and the rows written by the user (`_BY_ACTOR`) or that name the user
+    (`_BY_PERSON`) under any spelling (`_names_held`)."""
     out = {
         "pg:loom.learning_candidates": sum([len(page) async for page in _orphan_drafts(conn, org)])
     }
-    keys = person_keys(org, names)
-    if keys:
-        for table in _BY_PERSON:
-            n = await conn.fetchval(
-                f"SELECT count(*) FROM {table} WHERE org = $1 AND person_keys && $2::text[]",
-                org,
-                keys,
-            )
-            out["pg:" + table] = int(n)
+    for table, (held, bound) in _names_held(org, names).items():
+        sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
+        out["pg:" + table] = await _count_named(conn, sql, org, bound)
     return out
 
 
@@ -4093,10 +4185,10 @@ async def pg_residue(
     brief names one of them and the questions addressed to one of them or posted by their
     token (the user id alone when there are none), as `pg_tasks.delete` matches them. Its
     knowledge reports and corrections are those whose `person_keys` hold one of its
-    spellings (`_BY_PERSON`), whatever the user id. The rows of `held_documents`, which a
-    legal hold keeps, are not residue, nor are the originals' rows of `held_namespaces`. A
-    session scope counts its thread head, its message heads and its extraction jobs
-    (`PG_SESSION`)."""
+    spellings (`_BY_PERSON`), and its schema checks those written under one (`_BY_ACTOR`),
+    whatever the user id. The rows of `held_documents`, which a legal hold keeps, are not
+    residue, nor are the originals' rows of `held_namespaces`. A session scope counts its
+    thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -4134,7 +4226,7 @@ async def pg_residue(
         skip = (
             _COUNTED_APART
             if scope_type == "namespace"
-            else _COUNTED_APART | {"loom.learning_candidates", *_BY_PERSON}
+            else _COUNTED_APART | {"loom.learning_candidates", *_BY_ACTOR, *_BY_PERSON}
         )
         for table in (*PG_IN_USE_TABLES, "loom.memory_redactions"):
             if "pg:" + table not in census or table in skip:
@@ -4148,12 +4240,6 @@ async def pg_residue(
                     org,
                     arg,
                     list(held_namespaces),
-                )
-            elif scope_type != "namespace" and table in _BY_ACTOR:
-                in_scope = await conn.fetchval(
-                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {_BY_ACTOR[table]} = ANY($2)",
-                    org,
-                    _label_actors(names),
                 )
             elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
@@ -4336,6 +4422,16 @@ _ACCESS_WRITES = {
         " WHERE org = $1 AND owner = $2 AND to_timestamp(version / 1e9) > $3)",
         "principal",
     ),
+    # An alias row's version is its writer's clock in nanoseconds; the step's rewrite of a
+    # row the user entered takes one version above it, never the clock. A row at an email of
+    # the user no provider vouched for, which the step leaves, and an entrant wider in bytes
+    # than in characters count too: a count too high runs the step again, which changes only
+    # the rows naming the user.
+    "pg_person_aliases.delete": (
+        f"SELECT count(*) FROM loom.person_aliases WHERE {_ALIASES_OF}"
+        " AND to_timestamp(version / 1e9) > $3",
+        "spellings",
+    ),
 }
 
 
@@ -4343,28 +4439,29 @@ def _written_by_name(
     org: str, tables: Sequence[tuple[str, str]], spellings: Sequence[str]
 ) -> list[tuple[str, list[str]]]:
     """The statement counting each of `tables`, (table, write time) pairs a user step
-    reaches by a name its rows hold rather than by user_id, written after $2, and the names
-    it binds as $3: who wrote the row (`_BY_ACTOR`) or any name the row holds
-    (`_BY_PERSON`). A table for which no name can be stored has none."""
-    actors = _label_actors(spellings)
-    keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
+    reaches by a name its rows hold rather than by user_id (`_names_held`), written after
+    $3, and the names it binds as $2. A table for which no name can be stored has none."""
+    named = _names_held(org, spellings)
     out = []
     for table, at in tables:
-        if table in _BY_ACTOR:
-            names, held = actors, f"{_BY_ACTOR[table]} = ANY($3::text[])"
-        else:
-            names, held = keys, "person_keys && $3::text[]"
-        if names:
-            sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2"
+        if table in named:
+            held, names = named[table]
+            sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $3"
             out.append((sql, names))
     return out
 
 
-def _access_writes(org: str, user_id: str, steps: set[str]) -> list[tuple[str, str]]:
+def _access_writes(
+    org: str, user_id: str, steps: set[str], spellings: Sequence[str]
+) -> list[tuple[str, Any]]:
     """The statements of `_ACCESS_WRITES` whose step is in `steps`, each with what `$2`
     binds for the user."""
     principal = "user:" + user_id
-    values = {"principal": principal, "personal": personal_name(org, principal)}
+    values: dict[str, Any] = {
+        "principal": principal,
+        "personal": personal_name(org, principal),
+        "spellings": [s for s in spellings if not pg.unstorable(s)],
+    }
     return [(sql, values[bind]) for step, (sql, bind) in _ACCESS_WRITES.items() if step in steps]
 
 
@@ -4381,8 +4478,8 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too, and a user's access steps change the grant, invitation, group, registry
-    and tree rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
+    since count too, and a user's access steps change the grant, invitation, group, registry,
+    tree and alias rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
     table the user step reaches by who wrote them (`_BY_ACTOR`) or by any name a row holds
     (`_BY_PERSON`). None when the memory steps run and the journal, the only dated record of
     a memory write, dropped a row committed after `after`: in one of the namespaces, or in
@@ -4422,7 +4519,9 @@ async def pg_written_after(
             jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
         )
         counted.append(f"({enqueued})")
-    access = [] if scope_type == "namespace" else _access_writes(org, str(scope_value), steps)
+    access = (
+        [] if scope_type == "namespace" else _access_writes(org, str(scope_value), steps, spellings)
+    )
     if not held:
         counted, access = [], []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
@@ -4451,7 +4550,7 @@ async def pg_written_after(
                 return None
             total += int(count)
         for sql, names in by_name:
-            total += int(await conn.fetchval(sql, org, after, names) or 0)
+            total += await _count_named(conn, sql, org, names, after)
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
         for sql, named in access:

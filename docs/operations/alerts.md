@@ -42,10 +42,11 @@ access ([worker status](monitoring.md#worker-status)).
   15 minutes for a new release's pods to be scheduled, pull their image and export once. A
   rule that fires on a missing reading fires only while the release exports
   `loom.process.open_fds` and also exported it a startup probe's budget ago
-  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
+  (`failureThreshold` times the longer of `probes.startup.periodSeconds` and
+  `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter` and `sources` always render; `postgres` and `delivery`
+  `vector-index`, `auth`, `retention`, `meter`, `sources` and `access` always render; `postgres` and `delivery`
   render with `postgres.host`, under the Postgres memory authority. The thresholds are
   starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
   in `values.yaml`.
@@ -1094,6 +1095,40 @@ Causes and remedies:
 - Too many sources on one credential: split them over credentials, or raise
   `upstream_budget_sync_weight` to favour sync turns over live reads.
 - A long `Retry-After`: nothing to do, the pause ends by itself.
+
+## LoomAccessListStale
+
+For 15 minutes, a mirrored source assigned to a worker subject held copies whose access
+list is older than the source's `permission_lag_bound_s`, or uploads to one were sent with
+such a list. A copy is shown only while its list is younger than the bound
+([per-document freshness](../architecture/access-lists.md#per-document-freshness)), so
+those copies are shown to no reader. Two counters say so, and neither names an org, a
+source or an address:
+
+- `loom.knowledge.access.stale_sources`: the copy age scan of the `knowledge_source_retire`
+  pass found, within the hour, a mirrored source (not paused) holding a copy whose list is
+  past the bound. Stored lists age when no turn reads them again: the worker is stopped,
+  blocked or failing, a refresh fails, or the source is too large to read again within the
+  bound.
+- `loom.knowledge.access.withheld`, `reason: acl_stale`, counted by each web process: the
+  worker sends lists already past the bound, so it reads them less often than the bound
+  allows.
+
+First step: as a namespace admin, the Library's Sources page shows each assigned source's
+stale count ("N copies withheld because their access list is older than its bound"), and
+`loom knowledge source list` answers `access_stale` in each entry's JSON and prints the
+same line on stderr. Run it in the namespaces that hold mirrored sources.
+
+Then, for the source it names:
+
+- Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
+  `withheld_n1` counts the documents the worker kept back because the server stored no
+  lists, which a server upgrade ends.
+- Upgrade the worker: a worker that reads each list again on every turn sends a list
+  younger than the bound.
+- Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
+  document that long after their access was removed: re-send its assignment with the
+  longer bound. The bound is how late a revoked reader may still be shown a copy.
 
 ## Related
 

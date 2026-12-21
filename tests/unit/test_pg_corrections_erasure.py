@@ -21,6 +21,7 @@ from server.core import authority_copy, pg
 from server.erasure.app import saga_steps
 from server.erasure.store import org_scope, steps_pg
 from server.settings import settings
+from tests.unit._pg_counts import counting, on_a_bitmap_read
 
 STEP = "pg_corrections.delete"
 LOCK = f"SELECT pg_advisory_xact_lock({pg.CORRECTIONS_LOCK_KEY})"
@@ -112,8 +113,8 @@ def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any,
 def _planned(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
     """A user page's read and writes after its lock: the read alone runs under the settings
     that keep it on the GIN index with a plan for the user's keys."""
-    gin_only, read, scans_back, *writes = _locked(tx)
-    assert (gin_only, scans_back) == ((steps_pg._GIN_ONLY, ()), (steps_pg._SCANS_BACK, ()))
+    bitmap_read, read, scans_back, *writes = _locked(tx)
+    assert (bitmap_read, scans_back) == ((steps_pg._BITMAP_READ, ()), (steps_pg._SCANS_BACK, ()))
     return [read, *writes]
 
 
@@ -261,54 +262,16 @@ def test_a_user_with_no_spelling_postgres_can_store_sends_nothing(
     assert conn.transactions == []
 
 
-class _CountConn:
-    """A dedicated connection that answers every count with 1 and records each."""
-
-    def __init__(self) -> None:
-        self.asked: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetchval(self, sql: str, *args: Any) -> int:
-        self.asked.append((sql, args))
-        return 1
-
-    async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
-        return []
-
-    async def execute(self, sql: str, *args: Any, **_: Any) -> str:
-        return ""
-
-    def transaction(self) -> contextlib.nullcontext[None]:
-        return contextlib.nullcontext()
-
-
-def _counting(monkeypatch: pytest.MonkeyPatch) -> _CountConn:
-    conn = _CountConn()
-
-    @contextlib.asynccontextmanager
-    async def _dedicated(**_: Any) -> AsyncIterator[_CountConn]:
-        yield conn
-
-    async def _held(_conn: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-        return set()
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "dedicated", _dedicated)
-    monkeypatch.setattr(steps_pg, "_held_reports", _held)
-    return conn
-
-
 def test_a_users_residue_counts_the_corrections_that_name_any_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The step's own lookup, which binds no user id."""
-    conn = _counting(monkeypatch)
+    """The step's own lookup, which binds no user id, read as a user's page reads."""
+    conn = counting(monkeypatch)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u\x00", spellings=["u\x00", "Ann"]))
     assert out["pg:loom.corrections"] == 1
-    [(sql, args)] = [(s, a) for s, a in conn.asked if "loom.corrections" in s]
-    assert sql == (
-        "SELECT count(*) FROM loom.corrections WHERE org = $1 AND person_keys && $2::text[]"
-    )
-    assert args == ("o", ["o/ann"])
+    count = "SELECT count(*) FROM loom.corrections WHERE org = $1 AND person_keys && $2::text[]"
+    i = conn.asked.index((count, ("o", ["o/ann"])))
+    assert conn.asked[i - 2 : i + 2] == on_a_bitmap_read(count, "o", ["o/ann"])
     conn.asked.clear()
     asyncio.run(steps_pg.pg_residue("o", "namespace", ["a"]))
     assert (
@@ -321,17 +284,17 @@ def test_a_users_later_writes_count_the_corrections_that_name_any_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without the names, a count of `user_id` alone misses every correction that rests on
-    the user through `people`, and every one they decided."""
-    conn = _counting(monkeypatch)
+    the user through `people`, and every one they decided. It reads as a user's page
+    reads."""
+    conn = counting(monkeypatch)
     after = datetime(2026, 1, 1, tzinfo=UTC)
     count = steps_pg.pg_written_after
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP}, spellings=["u1", "Ünn"])) == 1
-    [(sql, args)] = conn.asked
-    assert sql == (
+    sql = (
         "SELECT count(*) FROM loom.corrections WHERE org = $1"
-        " AND person_keys && $3::text[] AND updated_at > $2"
+        " AND person_keys && $2::text[] AND updated_at > $3"
     )
-    assert args == ("o", after, ["o/u1", "o/ünn"])
+    assert conn.asked == on_a_bitmap_read(sql, "o", ["o/u1", "o/ünn"], after)
     conn.asked.clear()
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP})) == 0
     assert conn.asked == []

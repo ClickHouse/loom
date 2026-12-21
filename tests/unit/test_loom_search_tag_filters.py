@@ -50,6 +50,7 @@ def test_the_memory_and_knowledge_legs_carry_the_tag_filter() -> None:
         query=asked.query,
         top_k=asked.top_k,
         namespace_scope="all_mine",
+        parked=None,
     )
     assert _filter(fanout._memory_input(plan)) == ASKED
     assert _filter(loom_plan._knowledge_input(asked, "all_mine")) == ASKED

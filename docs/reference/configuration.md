@@ -904,6 +904,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_COVERAGE_CONTROL_TTL_S` | `float` | `300.0` | live | Seconds the coverage control's answer is kept per (org, namespace). The control is one read per namespace, not one per claim. The brief builder makes a claim per touched function, and each would re-run the same `arrayJoin` grep over the tests tree (176 MB a statement on the ClickHouse namespace). Its answer — is the tests corpus measurable from here — holds for a namespace across a brief, so it is kept, in this process only. |
 | `LOOM_CODE_EGRESS_HALF_CLOSE_TIMEOUT_S` | `float` | `10.0` | live | Seconds a repository job's egress tunnel may move no byte after its client's EOF before it is closed; while bytes still wait for the client, the idle timeout applies. |
 | `LOOM_CODE_EGRESS_IDLE_TIMEOUT_S` | `float` | `300.0` | live | Seconds a repository job's egress tunnel may move no byte before it is closed. |
+| `LOOM_CODE_EGRESS_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a repository job's egress tunnel may reach on a loopback or private address, such as a self-hosted git server or package registry (never a link-local or instance-metadata address); "" = none. The tunnel's ports still apply. |
 | `LOOM_CODE_EGRESS_SLOT_WAIT_S` | `float` | `5.0` | live | Seconds a repository job's connection waits for a free egress tunnel slot. |
 | `LOOM_CODE_EMBED_RECOVERY_CHAIN_BUDGET_S` | `float` | `20.0` | live | Seconds one embed-recovery pass may spend chaining scans before it stops for the next pass. |
 | `LOOM_CODE_FORK_UPSTREAM_BUDGET_S` | `float` | `1.5` | live | Seconds the lookup of a repository's fork upstream may take. |
@@ -1134,7 +1135,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all. |
+| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). A list or fold at an address named without its kind reads up to this many of each kind, then keeps this many. ClickHouse-only reads all. |
+
+### Knowledge corrections
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_CORRECTIONS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole. |
 
 ### Chunking
 
@@ -1154,7 +1161,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. |
+| `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once. |
 | `LOOM_KNOWLEDGE_UPLOAD_TTL_SECONDS` | `int` | `86400` |  | Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after. |
 | `LOOM_KNOWLEDGE_INGEST_ENABLED` | `bool` | `True` |  | The worker that runs ingestion jobs: extract, chunk, embed, publish. |
 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `int` | `0` |  | Seconds between ingestion passes while jobs wait; 0 takes the next job as soon as one ends, so the queue drains at the speed of its jobs. |
@@ -1163,6 +1170,16 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` | `int` | `5` |  | Attempts a job gets after a transient failure (a provider or store outage) before it fails for good. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS` | `int` | `20000` | live | Most chunks one source may publish; a larger extraction fails with `too_large` rather than flood the embedder. |
 | `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` | `float` | `0.6` | live | Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored. |
+| `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` | `int` | `14400` | live | Longest audio or video a job transcribes, in seconds; longer fails too_long. The bound that holds is the lower of this and the transcriber's max_media_seconds. |
+| `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` | `int` | `2147483648` | live | Largest audio or video a job transcribes, in bytes; larger fails too_large before the call. An upload is bound first by knowledge_upload_max_bytes. |
+| `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` | `int` | `2` | live | Transcription calls running at once across the deployment; more jobs wait their turn. |
+| `LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR` | `float` | `1.0` | live | A call's deadline: the longest media transcribed times this, plus 300 s; a call past it is cut and retried. |
+| `LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS` | `int` | `86400` | live | Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait over_quota, and 0 transcribes nothing. |
+| `LOOM_KNOWLEDGE_STT_CAP_SHARE` | `float` | `0.5` | live | Share of a namespace's daily spend cap transcription may use; past it jobs wait over_budget. |
+| `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` | `float \| None` | `None` | live | USD per audio minute of a remote transcription route; unset, a remote route is not called and its jobs fail stt_unpriced. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED` | `bool` | `True` |  | The worker that transcribes audio and video jobs, beside the ingest worker. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` | `int` | `5` |  | Seconds between transcribe passes, and between the fills of a running pass. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
 
@@ -1236,6 +1253,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY` | `int` | `1` |  | Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `int` | `21600` | live | Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens. |
+| `LOOM_KNOWLEDGE_IDENTITY_ALIAS_MAX_PER_PERSON` | `int` | `10` | live | Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between bounded channel-renewal pages; channels renew a day before expiry. |
@@ -1309,6 +1327,7 @@ The MCP transport: tool listing, lean results, session runs.
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_SOFT_SIMILARITY` | `float` | `0.3` |  | Cosine floor of loom_search's profile leg for a question about the user only (the soft tier). |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_MARGIN` | `float` | `0.08` |  | Lead a profile section must have over the namespace's runner-up to pass loom_search's soft tier. |
 | `LOOM_MCP_LOOM_SEARCH_TRACKER_TIMEOUT_S` | `float` | `3.0` | live | Seconds loom_search's tracker leg (similar issues and PRs) may take before the answer goes without it. |
+| `LOOM_MCP_REPLY_MAX_CHARS` | `int` | `48000` | live | Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only lowers it. Common MCP clients move a text over 50,000 characters to a file, and the Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it cuts a reply past about 100,000 characters. |
 | `LOOM_MCP_LOOM_SEARCH_FLOOR_MODE` | `'drop' \| 'readmit' \| 'ids_only'` | `'drop'` |  | Sub-floor rows in loom_search: "drop" serves only what clears the floor; "readmit" (the memory.search default) pads top_k with below-threshold rows the reader is told to ignore; "ids_only" pads with empty bodies. |
 | `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` | `float` | `-1.0` |  | Precision floor for loom_search memory hits. Negative = auto (midpoint of the embedder's calibrated noise floor and question→fact p25); 0 disables. |
 | `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` | `float` | `0.08` |  | Extra margin over the precision floor for hits from another namespace. |

@@ -1,6 +1,7 @@
 """Every read-only op of the surface census has a parity vector, and every vector is a
 call its op accepts with the answer the op gives, or the refusal the op gives where the test
-deployment cannot hold what the op reads (`tests/read_parity.py`)."""
+deployment cannot hold what the op reads; a read above the viewer floor is refused at the
+role gate, since every leg reads with a viewer token (`tests/read_parity.py`)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport.gates import ROLE_REFUSAL_CODE
 from tests.read_parity import IDENTITY, ROOT, resolves, vectors
 
 CENSUS = ROOT / "tests" / "unit" / "new_op_roles.json"
@@ -39,7 +42,12 @@ def test_the_vector_is_a_call_its_op_answers(stem: str) -> None:
     assert vector.keys() in (ANSWERED, REFUSED), sorted(vector)
     assert vector["op"] == stem
     op = OPERATIONS_BY_NAME.get(stem)
-    assert op is not None and op.read_only, f"{stem} is not a registered read-only op"
+    assert op is not None, f"{stem} is not a registered op"
+    if not op.read_only:
+        assert op.idempotent and op.required_role > Role.VIEWER, f"{stem} is not a read"
+        assert vector.get("refusal", {}).get("code") == ROLE_REFUSAL_CODE, (
+            f"{stem} needs more than a viewer: its vector is the role gate's refusal"
+        )
 
     request = vector["request"]
     op.input_model.model_validate(request)

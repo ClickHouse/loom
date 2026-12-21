@@ -3069,6 +3069,12 @@ settings:
   # [live]
   # code_egress_idle_timeout_s: 300.0
 
+  # Comma-separated hostnames or IP literals, no port, that a repository job's egress
+  # tunnel may reach on a loopback or private address, such as a self-hosted git server
+  # or package registry (never a link-local or instance-metadata address); "" = none.
+  # The tunnel's ports still apply. [restart]
+  # code_egress_private_hosts: ""
+
   # Seconds a repository job's connection waits for a free egress tunnel slot. [live]
   # code_egress_slot_wait_s: 5.0
 
@@ -3700,9 +3706,18 @@ settings:
   # --- knowledge reports ---
 
   # Under the Postgres authority, the most reports a list, fold or reported-targets
-  # count reads; past it the answer says so (truncated, too_large). ClickHouse-only
-  # reads all. [live]
+  # count reads; past it the answer says so (truncated, too_large). A list or fold at an
+  # address named without its kind reads up to this many of each kind, then keeps this
+  # many. ClickHouse-only reads all. [live]
   # knowledge_reports_scan_cap: 20000
+
+  # --- knowledge corrections ---
+
+  # Under the Postgres authority, the most corrections one page of
+  # knowledge.corrections.list reads from its index before it applies the other filters;
+  # a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the
+  # namespace whole. [live]
+  # knowledge_corrections_scan_cap: 20000
 
   # --- chunking ---
 
@@ -3747,7 +3762,8 @@ settings:
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 
   # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused
-  # with 413 before any of it is stored. [live]
+  # with 413 before any of it is stored. A replica holds about five times this in memory
+  # at once. [live]
   # knowledge_upload_max_bytes: 67108864
 
   # Seconds an upload stays ingestible; the originals sweep keeps its bytes until then,
@@ -3781,6 +3797,47 @@ settings:
   # as low confidence beside the text; marks are made when the transcript is stored.
   # [live]
   # knowledge_transcript_low_confidence: 0.6
+
+  # Longest audio or video a job transcribes, in seconds; longer fails too_long. The
+  # bound that holds is the lower of this and the transcriber's max_media_seconds.
+  # [live]
+  # knowledge_stt_max_media_seconds: 14400
+
+  # Largest audio or video a job transcribes, in bytes; larger fails too_large before
+  # the call. An upload is bound first by knowledge_upload_max_bytes. [live]
+  # knowledge_stt_max_media_bytes: 2147483648
+
+  # Transcription calls running at once across the deployment; more jobs wait their
+  # turn. [live]
+  # knowledge_stt_jobs_in_flight: 2
+
+  # A call's deadline: the longest media transcribed times this, plus 300 s; a call past
+  # it is cut and retried. [live]
+  # knowledge_stt_timeout_factor: 1.0
+
+  # Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait
+  # over_quota, and 0 transcribes nothing. [live]
+  # knowledge_stt_daily_audio_seconds: 86400
+
+  # Share of a namespace's daily spend cap transcription may use; past it jobs wait
+  # over_budget. [live]
+  # knowledge_stt_cap_share: 0.5
+
+  # USD per audio minute of a remote transcription route; unset, a remote route is not
+  # called and its jobs fail stt_unpriced. [live]
+  # knowledge_stt_price_per_minute_usd: null
+
+  # The worker that transcribes audio and video jobs, beside the ingest worker.
+  # [restart]
+  # knowledge_transcribe_enabled: true
+
+  # Seconds between transcribe passes, and between the fills of a running pass.
+  # [restart]
+  # knowledge_transcribe_interval_seconds: 5
+
+  # Seconds between transcribe passes when the last one started no call, and between the
+  # fills of a running pass once one found nothing to start. [restart]
+  # knowledge_transcribe_idle_interval_seconds: 30
 
   # Days a mail reply and the message it answers may lie apart, in either order, and
   # still share a thread; a reply further apart starts a thread of its own. A thread
@@ -4014,6 +4071,10 @@ settings:
   # refused. A runtime override of it is set by a platform admin and journalled: raising
   # it widens. [live]
   # knowledge_source_permission_lag_max_seconds: 21600
+
+  # Most aliases (extra email addresses an org admin enters for a person) one person
+  # holds, pending and verified together; an alias past it is refused. [live]
+  # knowledge_identity_alias_max_per_person: 10
 
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
@@ -4272,6 +4333,12 @@ settings:
   # Seconds loom_search's tracker leg (similar issues and PRs) may take before the
   # answer goes without it. [live]
   # mcp_loom_search_tracker_timeout_s: 3.0
+
+  # Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only
+  # lowers it. Common MCP clients move a text over 50,000 characters to a file, and the
+  # Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it
+  # cuts a reply past about 100,000 characters. [live]
+  # mcp_reply_max_chars: 48000
 
   # Sub-floor rows in loom_search: "drop" serves only what clears the floor; "readmit"
   # (the memory.search default) pads top_k with below-threshold rows the reader is told

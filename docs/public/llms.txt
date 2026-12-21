@@ -18,7 +18,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 - [Code index and call graphs](https://loom.clickhouse.com/docs/use-cases/code-intelligence). [Versus code index and code graph tools](https://loom.clickhouse.com/docs/guides/best-code-index-for-coding-agents).
 - [Internal docs search linked to code](https://loom.clickhouse.com/docs/use-cases/document-search): cited passages, including documents beside the repository.
 - [Recording engineering decisions](https://loom.clickhouse.com/docs/use-cases/decisions): what was chosen, why, and whether it worked. The decision operations are experimental.
-- [Shared memory across Claude Code, Codex and Cursor](https://loom.clickhouse.com/docs/getting-started/connect-a-coding-agent).
+- [Shared memory across Claude Code, Codex and Cursor](https://loom.clickhouse.com/docs/guides/shared-memory-claude-code-codex-cursor).
 - [Several agents on one codebase](https://loom.clickhouse.com/docs/guides/best-memory-for-multiple-agents).
 - [Agent session and run history linked to pull requests](https://loom.clickhouse.com/docs/use-cases/runs-and-pr-history).
 - [Team namespaces](https://loom.clickhouse.com/docs/use-cases/team-namespaces): a token per person or agent.

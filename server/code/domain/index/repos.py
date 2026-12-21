@@ -46,6 +46,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
@@ -290,10 +291,15 @@ _config_evaluated = False
 
 
 def _publish_config_errors(errors: dict[str, str]) -> None:
+    """Each error logged once per process, but not where diagnostics are not public, which
+    drops the line: it keeps no key there, and the next public read logs it. The gauge's
+    state is set either way."""
     global _config_evaluated
     for key, msg in errors.items():
         if key in _config_errors_logged:
             logger.debug("%s (still holding)", msg)
+            continue
+        if not public_diagnostics():
             continue
         _config_errors_logged.add(key)
         logger.error(
@@ -501,7 +507,8 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     out: list[RepoConfig] = []
     for c in env_repos:
         if (c.org, c.namespace) in taken:
-            if c.label not in _skipped_logged:
+            # Where diagnostics are not public the line is dropped: it keeps no key.
+            if c.label not in _skipped_logged and public_diagnostics():
                 _skipped_logged.add(c.label)
                 logger.warning(
                     "code repo %s skipped: its namespace was added or retired on the "

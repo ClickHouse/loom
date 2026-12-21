@@ -30,9 +30,10 @@ from pydantic import BaseModel, Field
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryProposalsInput(BaseModel):
+class MemoryProposalsInput(ReplyChars):
     org: str
     namespace: str
     # Narrow the listing: a key prefix (`lesson_`), any-match tags.

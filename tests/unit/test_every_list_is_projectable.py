@@ -95,7 +95,8 @@ def _list_inputs() -> dict[str, str]:
     """{class name: body} for every list-shaped input model on the wire."""
     out: dict[str, str] = {}
     pat = re.compile(
-        r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)\((?:BaseModel|_CodeIdentity)\):\n"
+        r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
+        r"\((?:BaseModel|ReplyChars|_CodeIdentity(?:, ReplyChars)?)\):\n"
         r"((?:    .*\n|\n)*?)(?=^class |^[a-z_]+ = |\Z)",
         re.M,
     )

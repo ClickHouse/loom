@@ -150,7 +150,7 @@ def test_a_hold_keeps_mirrored_copies_and_a_repositorys_documents(
     cfg = SimpleNamespace(org=org, namespace=ns)
     for _ in range(2):
         keeps = documents_leg._Keeps(CodeIngestResult())
-        assert run(partial(documents_leg._retire, cfg, doc_a, keeps)) is False
+        assert run(partial(documents_leg._retire, cfg, ns, doc_a, keeps)) is False
         run(partial(keeps.record, cfg))
         assert keeps.result.repo_documents_deferred == 1 and not keeps.unread
     (record,) = run(lambda: document_removals.removals_where(org, ns, state="deferred", limit=10))

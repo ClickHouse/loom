@@ -116,7 +116,10 @@ state with retrieval.
 
 Scores stay off the request path: a bounded queue, drained in the background, drops
 oldest-first when Langfuse is slow and counts the drops. A score is posted only when its
-trace was forwarded (same sampling gate), and sits behind the same breaker.
+trace was forwarded (same sampling gate), and sits behind the same breaker. Work under
+[private work](../../architecture/live-broker.md#private-work), or later in a
+[marked request](../../architecture/live-broker.md#marked-requests), exports no span, so
+it posts no score either.
 
 ## Prompt versions
 

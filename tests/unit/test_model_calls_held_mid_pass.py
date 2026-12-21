@@ -588,7 +588,13 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
     with pytest.raises(type(error)):  # not "window_unavailable" with no vector leg
         asyncio.run(
             bf._read_window(
-                _Window(), "acme", "t-a", versions=[], bounds=(None, None), text="crash"
+                _Window(),
+                "acme",
+                "t-a",
+                versions=[],
+                bounds=(None, None),
+                text="crash",
+                carried=(),
             )
         )
     with pytest.raises(type(error)):  # nor the weak path's wider window: `([], {})`
@@ -605,6 +611,7 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
                 in_window=set(),
                 text="crash",
                 paths=[],
+                carried=(),
             )
         )
     monkeypatch.setattr(
@@ -613,7 +620,7 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
     )
     pool = [bi.Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
     with pytest.raises(type(error)):  # not "failed" with the fused order kept
-        asyncio.run(bf.rerank_stage(pool, text="crash", force=True))
+        asyncio.run(bf.rerank_stage(pool, text="crash", force=True, carried=()))
 
 
 @held

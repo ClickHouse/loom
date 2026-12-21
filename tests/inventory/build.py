@@ -134,6 +134,8 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/curator/", "fixtures"),
     ("tests/fixtures/doc_sections/", "fixtures"),
     ("tests/fixtures/links/", "fixtures"),
+    # the native kinds' recorded client exchanges, which the integration adapters replay
+    ("tests/fixtures/native_conformance/", "integration"),
     ("tests/integration/", "integration"),
     ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),

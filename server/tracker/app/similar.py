@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from server.core.errors import ValidationError, caller_text
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.api.models import (
@@ -38,6 +38,7 @@ async def handle_tracker_similar(input: TrackerSimilarInput) -> TrackerSimilarOu
         return await _similar_one(input)
     first = await _similar_one(input.model_copy(update={"namespace": linked[0]}))
     text = str(input.text or "")
+    item: dict[str, Any] | None = None
     if int(input.issue_number or 0) > 0:
         try:
             item = await tsource.tracker_source(input.org, linked[0]).similar_item(
@@ -49,12 +50,14 @@ async def handle_tracker_similar(input: TrackerSimilarInput) -> TrackerSimilarOu
             head = f"{item.get('title') or ''}\n{item.get('body') or ''}"
             text = head + (f"\n{text}" if text.strip() else "")
     rest = input.model_copy(update={"issue_number": 0, "text": text})
-    others = await asyncio.gather(
-        *[_similar_one(rest.model_copy(update={"namespace": ns})) for ns in linked[1:]]
-        if text.strip() or rest.frames
-        else [],
-        return_exceptions=True,
-    )
+    # The others' query holds the first tracker's item, judged by that tracker too.
+    with endpoint_posture.carrying([(input.org, linked[0])] if item is not None else []):
+        others = await asyncio.gather(
+            *[_similar_one(rest.model_copy(update={"namespace": ns})) for ns in linked[1:]]
+            if text.strip() or rest.frames
+            else [],
+            return_exceptions=True,
+        )
     return _merge_similar(linked, [first, *others], int(input.top_k))
 
 
@@ -537,7 +540,10 @@ async def _vector_query(
     text = embed_text(title, body, body_chars=int(settings.tracker_embed_body_chars))
     if not text.strip():
         return None, 0
-    vector = await get_embedder().embed(text)
+    # An item's text is the tracker's, which a code namespace's binding makes another
+    # namespace than the request's; a pasted text is the caller's own.
+    with endpoint_posture.carrying([(input.org, input.namespace)] if item is not None else []):
+        vector = await get_embedder().embed(text)
     return vector, len(vector)
 
 

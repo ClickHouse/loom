@@ -104,7 +104,9 @@ class SearchPasses:
                     ordinary=ordinary_families({leg: ordinary.get(leg, []) for leg in legs}),
                     filled=filled,
                 )
-                mirrored = await hydrate(self.plan, candidates, model=query.embedding_model)
+                mirrored = await hydrate(
+                    self.plan, candidates, model=query.embedding_model, discovery=True
+                )
         except Exception:  # noqa: BLE001 — a failed conditional pass must disclose no partial mirrors
             self.plan.failed = True
         last = filled.get("recent")
@@ -138,7 +140,7 @@ class SearchPasses:
                 for selected in self._passes:
                     for leg, pool in selected.mirrored.items():
                         retained.setdefault(leg, []).extend(item.admitted for item in pool)
-                refreshed = await recheck(self.plan, retained)
+                refreshed = await recheck(self.plan, retained, discovery=True)
                 checked = {
                     chunk_key(item.candidate): item for pool in refreshed.values() for item in pool
                 }

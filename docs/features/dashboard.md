@@ -2047,6 +2047,14 @@ shows to a reader who may change an assigned source's **Excluded** list: the sub
 assigned it and a platform administrator. A section a
 reader does not see is not drawn, and one with nothing in it yet says so.
 
+In **Access**, **Explain access** takes an item (its address as its source names it) and a
+person (an email or a sign-in subject), and says whether that person can read the item
+now: **Can read** or **Cannot read**, then each reason code the server answers, in its
+order, with a sentence for it (`knowledge.access.explain`). It is offered to the place's
+administrator and a platform administrator, and stays off until both fields hold text. It
+never shows the item's title or text, and changing either field clears the answer. A
+server that does not explain access yet says so and shows no answer.
+
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a
 callout above each marked section. A row a live document replaces names it (**Replaced

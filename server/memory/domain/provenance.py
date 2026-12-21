@@ -261,6 +261,8 @@ PIPELINE_ACTORS: Final = frozenset(
         CURATOR_ACTOR,
         "process:embedding-rebuild",
         "process:erasure",
+        # The rewrite of a document whose held value an admin released or purged.
+        "process:held-values",
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",

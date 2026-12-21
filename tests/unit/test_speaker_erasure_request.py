@@ -21,6 +21,7 @@ import pytest
 from pydantic import ValidationError as ModelError
 
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
@@ -28,6 +29,7 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import parse_speaker_scope
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
+from server.observability.event_args import bounded_error
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, NS, ORG, PREVIEW_ID, SHIP, World
 
@@ -249,6 +251,42 @@ async def test_a_namespace_at_its_cap_refuses_before_any_document_is_read(
     )
     await speaker_saga.prepare(_body(world), decisions_reach="scope")
     assert loads
+
+
+@pytest.mark.parametrize(
+    ("name", "kept_start"),
+    [
+        ("team", "'…' already keeps"),
+        ("team' corp", "'…' already keeps"),
+        ("team\ncorp", "'…' already keeps"),
+        ("team" * 600, "(name not shown) already keeps"),
+    ],
+    ids=["plain", "quote-mark", "line-feed", "past-the-bound"],
+)
+async def test_the_refusal_at_the_cap_names_the_namespace_as_a_quoted_name(
+    world: World, name: str, kept_start: str
+) -> None:
+    """Fails when the refusal of a namespace at its cap starts with the namespace's name
+    outside `quoted_name`: the name is whole between quotes with its escapes, or
+    `(name not shown)`, so the message is one line and the error text of the request's
+    ledger row (`bounded_error`) holds no part of the name. `detail.namespace` is the
+    name as sent."""
+    world.active_counts[name] = speaker_saga.settings.erasure_keep_out_max_entries
+    body = ErasureRequestInput(
+        org=ORG,
+        scope_type="speaker",
+        scope_value=json.dumps(sw.request(namespaces=[name], preview_id=PREVIEW_ID)),
+        requester="ops@acme.com",
+        preview_sha256="0" * 64,
+    )
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.prepare(body, decisions_reach="scope")
+    assert e.value.extra.get("reason") == "suppressions_full"
+    assert e.value.extra.get("namespace") == name
+    assert e.value.message.startswith(quoted_name(name) + " already keeps")
+    assert "\n" not in e.value.message
+    kept = bounded_error(e.value)[1]
+    assert kept.startswith(kept_start) and "corp" not in kept
 
 
 async def test_an_edited_turn_of_the_person_is_stale_and_names_the_document(

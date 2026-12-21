@@ -5,6 +5,7 @@ problem built from those rows, and the egress state `ops.capabilities` reports."
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import threading
 from collections.abc import Iterator
@@ -14,12 +15,14 @@ from typing import Any
 
 import pytest
 
-from server.core import hosts
+from server.core import hosts, request_work
+from server.core.diagnostics import public_diagnostics, public_log
 from server.observability import egress, events, metrics
 from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -86,6 +89,83 @@ def test_a_row_belongs_to_the_deployment_and_holds_no_content(
     assert (reported.success, reported.error_code) == (True, "")
 
 
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row_to_a_public_one(
+    world: tuple[_Counter, _Emitter],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: NotPublic,
+) -> None:
+    """Such a call writes no tick, line or row: the same call within the minute under an
+    ordinary request still writes its own."""
+    counter, emitter = world
+    rows: list[bool] = []  # whether diagnostics were public when each row was emitted
+    monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(public_diagnostics()))
+    caplog.set_level(logging.WARNING, logger=egress.log.name)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, egress.log)  # what caplog's filter would hide
+    with not_public(kind):
+        assert not public_diagnostics()
+        egress.observe("unlisted.example.com", "web", "report")
+    assert lines == []
+    assert egress._labelled == set()  # no host label taken
+    with request_work.http_owner({"type": "http"}):
+        egress.observe("unlisted.example.com", "web", "report")
+    assert rows == [True]
+    assert lines == ["egress: reported a call to unlisted host unlisted.example.com (web)"]
+    assert [r.getMessage() for r in caplog.records if r.name == egress.log.name] == lines
+    assert len(counter.ticks) == 1
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+async def test_a_bucket_call_while_diagnostics_are_not_public_is_not_observed_on_its_thread(
+    world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """The document bucket's calls run on its own threads, where botocore's `before-send`
+    runs the egress check: such a call made where diagnostics are not public (a mirror
+    copy's download, a private sync turn's write) ticks nothing there either, and the same
+    call under an ordinary request does."""
+    import boto3
+    from botocore.awsrequest import AWSResponse
+    from botocore.config import Config
+
+    from server.core import object_store
+
+    counter, _ = world
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "")
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
+    hosts._allow_cache.clear()
+    sent_from: list[str] = []
+
+    class _Raw:
+        def stream(self, **_: Any) -> Iterator[bytes]:
+            yield b"<DeleteResult/>"
+
+    def answer(request: Any, **_: Any) -> AWSResponse:
+        sent_from.append(threading.current_thread().name)
+        return AWSResponse(request.url, 200, {}, _Raw())
+
+    session = boto3.session.Session(
+        aws_access_key_id="k", aws_secret_access_key="s", region_name="us-east-1"
+    )
+    client = hosts.guard_boto_client(
+        session.client(
+            "s3",
+            endpoint_url="http://bucket.example",
+            config=Config(s3={"addressing_style": "path"}),
+        )
+    )
+    client.meta.events.register("before-send", answer)  # after the guard: nothing leaves
+    monkeypatch.setattr(object_store, "_client", lambda: client)
+    with not_public(kind):
+        await object_store.delete("docs", ["k"])
+    await object_store.delete("docs", ["k"])
+    hosts._allow_cache.clear()
+    assert len(sent_from) == 2
+    assert all(name.startswith("loom-object-store") for name in sent_from)
+    assert [t["host"] for t in counter.ticks] == ["bucket.example"]
+
+
 def test_metric_hosts_past_the_bound_are_other(
     world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -106,8 +186,6 @@ def test_metric_hosts_past_the_bound_are_other(
 def test_the_check_reaches_the_observer_once_wired(
     world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import server.wiring  # noqa: F401 — registers the observer
-
     counter, _ = world
     assert egress.observe in hosts._observers
     monkeypatch.setattr(settings, "outbound_hosts_allowlist", "api.example.com")

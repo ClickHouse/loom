@@ -97,6 +97,10 @@ KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
 # `loom doctor`'s count of the sources read at the cap name.
 PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
 
+# The bound on one person's email aliases, which a refusal past it names
+# (`server.auth.alias_rows.refusal`).
+ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
+
 # The settings that name a destination a checked sender calls: the outbound host check
 # lists the host of every URL in them (`server.core.hosts.configured_hosts`). A URL in
 # any other setting (a browser origin or redirect, Loom's own address, a span filter)
@@ -513,6 +517,7 @@ def log_unknown_env_keys() -> None:
 
 
 __all__ = [
+    "ALIAS_MAX_SETTING",
     "BUILTIN_COHERE",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",

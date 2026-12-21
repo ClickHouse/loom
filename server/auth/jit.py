@@ -5,7 +5,10 @@ state with no account is passed over for the same reason. An org's own sign-in
 connection provisions in its own org, for the domains it lists, and tags the account
 `sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
 connection. A sign-in on an org host names its org (`platform_org`): under
-`oidc_jit_org_mode=fixed` JIT provisions there only when that org is oidc_jit_org.
+`oidc_jit_org_mode=fixed` JIT provisions there only when that org is oidc_jit_org. An
+email a person of the org holds as a verified alias (`server.auth.alias_rows`) gets no
+account: an address has one holder, so a mailbox the identity provider gave someone else
+does not make a second principal at it.
 
 Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the org a sign-in
 names (`platform_org`), never in oidc_jit_org, and only on an admission: the email owns the
@@ -176,7 +179,8 @@ async def jit_provision_for_email(
     rejects the login) when JIT is off or the email's domain isn't allowed,
     when the deployment's IdP would provision in an org with a serving connection,
     when an account of the person's there is revoked outright, when their
-    active account there does not resolve (the cross-org guard), or when no
+    active account there does not resolve (the cross-org guard), when a person
+    there holds the email as a verified alias, or when no
     free name is found, or when an org host's sign-in names an org (`platform_org`) other
     than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
     only on an admission (the module docstring; `hd` is the verified ID token's claim),
@@ -293,6 +297,10 @@ async def _provision_jit(
         return None
     from server.auth import identity_index
 
+    if await held_as_alias(org, ident):
+        log.info("oidc jit: %r is a person's verified alias in %s; no new account", ident, org)
+        return None
+
     # An org's own connection already admitted the email. Personal-mode admission is for
     # the deployment IdP, whose index only routes: it must not refuse that connection.
     if identity_index.personal() and not connection_org:
@@ -343,6 +351,15 @@ async def _provision_jit(
     # Two processes that both found the name free write the same row, and
     # ReplacingMergeTree keeps one.
     return await _resolve_as_written(ident, connection_org, platform_org)
+
+
+async def held_as_alias(org: str, ident: str) -> bool:
+    """Whether a person of `org` holds `ident` as the address of a verified alias that ties
+    them (`aliases.alias_holder`): an address with a holder gets no new account. Raises when
+    it cannot be read."""
+    from server.auth import aliases
+
+    return await aliases.alias_holder(org, ident) is not None
 
 
 async def _admission(org: str, ident: str, hd: str) -> str:

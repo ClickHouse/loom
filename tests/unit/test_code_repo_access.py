@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -18,10 +19,12 @@ import pytest
 from server.auth import grant_claims
 from server.code.app.index import repo_registry as reg
 from server.code.domain.index import repos
+from server.core.diagnostics import public_log
 from server.core.errors import GrantBusyError, ValidationError
 from server.settings import settings
 from server.tracker.app import binding
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 ORG = "clickhouse"
 
@@ -110,6 +113,27 @@ def test_an_entry_whose_namespace_a_member_added_is_skipped(monkeypatch, caplog)
     monkeypatch.setattr(repos, "registry_repos", lambda: [row])
     monkeypatch.setattr(repos, "_page_namespaces", frozenset())
     assert repos._with_registry([_cfg("code-weave")]) == [row]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_skip_met_where_diagnostics_are_not_public_is_logged_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, that first reads
+    the configuration writes no line and keeps no key: the next ordinary read logs it."""
+    row = dataclasses.replace(_cfg("code-weave", source="registry"), row_kind="page")
+    monkeypatch.setattr(repos, "registry_repos", lambda: [row])
+    monkeypatch.setattr(repos, "_page_namespaces", frozenset({(ORG, "code-weave")}))
+    monkeypatch.setattr(repos, "_skipped_logged", set())
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, repos.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=repos.logger.name):
+        with not_public(kind):
+            assert repos._with_registry([_cfg("code-weave")]) == [row]
+        assert lines == []
+        assert repos._with_registry([_cfg("code-weave")]) == [row]
+        assert repos._with_registry([_cfg("code-weave")]) == [row]
+    assert len([r for r in caplog.records if "code-weave" in r.getMessage()]) == 1
 
 
 def test_no_operator_entry_is_org_readable_before_the_registry_is_read(monkeypatch) -> None:

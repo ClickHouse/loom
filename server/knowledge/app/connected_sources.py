@@ -139,6 +139,7 @@ async def _add(
             owner_subject=owner,
             connection_id=account.connection_id,
             rate_budget=budget,
+            discover_org_wide=bool(input.discover_org_wide),
             created_by=owner,
         )
     deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s

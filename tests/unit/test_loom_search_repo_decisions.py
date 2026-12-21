@@ -29,7 +29,6 @@ from server.memory.app.search.telemetry import credit_merged_hits
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain import code_change
 from server.memory.domain.search_types import SearchHit
-from server.transport.mcp_runs import caller_session
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.checked_repo_search_fakes import install_repo_search
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -789,6 +788,12 @@ async def test_a_later_page_keeps_the_repository_docs_and_skips_the_decisions(
     _stub_side_legs(monkeypatch)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     install_repo_search(monkeypatch, knowledge_leg)
+
+    async def parked(ch: Any, org: str, namespace: str, handle: str) -> Any:
+        return "page/p2", 10, {"hits": []}  # the page is still parked
+
+    monkeypatch.setattr(handler, "get_client", lambda: None)
+    monkeypatch.setattr(handler, "read_parked", parked)
     out = await handler.handle_search(
         SearchInput(org=ORG, namespace="me", agent="a", query="why", page="p2")
     )
@@ -821,9 +826,7 @@ async def test_a_decision_answer_first_withholds_leaves_the_mcp_text(monkeypatch
     out = _output([_hit("home_fact", 0.8, "me"), _hit("decision:evict", 0.5, TRUNK, "decision")])
     payload = await _assemble(monkeypatch, out)
     assert _held_back(payload)["memory"]["count"] == 1
-    text = mcp_tools.search_answer(
-        payload, {"query": BASE.query}, "me", caller_session(None, "s1")
-    )["content"][0]["text"]
+    text = mcp_tools.search_answer(payload, {"query": BASE.query}, "me")["content"][0]["text"]
     assert "[home_fact]" in text and "decision:evict" not in text
 
 
@@ -906,9 +909,7 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
     parked = await handle_memory_search(BASE.model_copy(update={"page": handle}))
     assert parked.reader_block == ""
     payload = await _assemble(monkeypatch, parked, page=handle)
-    answer = mcp_tools.search_answer(
-        payload, {"query": BASE.query, "page": handle}, "me", caller_session(None, "s1")
-    )
+    answer = mcp_tools.search_answer(payload, {"query": BASE.query, "page": handle}, "me")
     assert (
         "  - [evict_rule] (ns=me) (code_state=changed)"
         " (its code changed since it was written: check before relying on it)"

@@ -30,6 +30,7 @@ from server.knowledge.domain.catalog_card import (
 )
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
+from server.operations.reply_shape import ReplyChars
 
 
 def _key(key: str, shape: re.Pattern[str], form: str) -> str:
@@ -211,12 +212,14 @@ CATALOG_FIELDS: tuple[CatalogField, ...] = get_args(CatalogField)
 class WordView(BaseModel):
     # Whether the source's reader declares the capability word.
     declared: bool
-    # Whether a qualification report of the source's current spec proves it.
+    # Whether a live qualification report of the source's current spec proves it, or for
+    # a native kind its release.
     proven: bool
-    # When the proving report ran; null while unproven.
+    # When the proving report ran; null while unproven and for a native kind's word.
     proven_at: datetime | None = None
-    # Why it is unproven (no_report, other_digest, not_claimed, failed:<rule>), or partial
-    # when it holds with a limit; '' otherwise.
+    # Why it is unproven (no_report, unreadable, other_digest, not_claimed, live_pending,
+    # no_release_proof, failed:<rule>), or partial when it holds with a limit; '' otherwise,
+    # and always '' for a caller who is no admin of the namespace.
     reason: str = ""
 
 
@@ -427,7 +430,7 @@ class CatalogCard(BaseModel):
     rate: KnowledgeSourceRate | None = None
 
 
-class KnowledgeCatalogInput(BaseModel):
+class KnowledgeCatalogInput(ReplyChars):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is. A mirrored item shows only to readers its copies admit."""
 

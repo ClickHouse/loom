@@ -14,7 +14,7 @@ import pytest
 
 from server.auth import namespace_rows
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, pg, ttl_cache
+from server.core import grant_cache, pg, registry_snapshots, ttl_cache
 from server.core.grant_cache import NAMESPACES
 from server.core.ttl_cache import MISS
 from server.identity.app import directory, namespace_autoregister
@@ -69,9 +69,9 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """One manual clock for the caches and for consent's stamp of a read's start."""
+    """One manual clock for the caches and for the stamp of a read's start."""
     c = ManualClock(t=10_000.0)
-    for mod in (ttl_cache, capture_consent):
+    for mod in (ttl_cache, registry_snapshots):
         monkeypatch.setattr(mod, "time", c)
     return c
 

@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
+from server.operations.reply_shape import ReplyChars
 
 # One filter value's text, and one list's bytes: each is one parameter of the
 # statement, which ClickHouse takes up to 128 KiB of. A list of text values is
@@ -147,7 +148,7 @@ class QueryOrder(BaseModel):
     desc: bool = False
 
 
-class KnowledgeQueryInput(BaseModel):
+class KnowledgeQueryInput(ReplyChars):
     """Calculate over the live snapshots of ingested datasets with a typed
     plan: filters, inner joins, groups and aggregates, or the rows themselves.
     Every row of the datasets is read, never a sample, and the receipt names

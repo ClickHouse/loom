@@ -31,11 +31,10 @@ names, or every entry of the org for a move that names none (`grant_cache.on_nam
 from __future__ import annotations
 
 import logging
-import time
-from typing import Any, NamedTuple
+from typing import Any
 
 from server.core import pg, pg_registry
-from server.core.registry_snapshots import NamedEntries
+from server.core.registry_snapshots import NamedEntries, ReadStamp
 from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
@@ -61,13 +60,6 @@ LEVELS = ("off", "query", "all")
 # of the row (`keep_row`) selects them: a row read without them would inherit the operator's
 # level.
 COLUMNS = ("capture_generation_io",)
-
-
-class ReadStamp(NamedTuple):
-    """Taken before a read of an org's registry rows, for keeping what it reads."""
-
-    heard: int  # the org's notice count: a notice during the read voids what it read
-    started: float  # when the read began: the TTL of what it read counts from here
 
 
 def global_default() -> str:
@@ -100,25 +92,21 @@ async def resolve(org: str, namespace: str) -> str:
 
     before = before_read(org)
     override = await _load(org, namespace)
-    _keep(key, override, before)
+    _cache.put(key, override, before)
     return _level_for(override)
 
 
 def before_read(org: str) -> ReadStamp:
     """The stamp to take just before reading `org`'s registry rows and to hand to `keep_row`
     with the row read."""
-    return ReadStamp(_cache.heard(org), time.monotonic())
+    return _cache.before_read(org)
 
 
 def keep_row(org: str, namespace: str, row: dict[str, Any] | None, before: ReadStamp) -> None:
     """Keep the consent of a head row another reader read with `COLUMNS` (`registry_class`),
-    unless a notice of its org arrived since `before`; it lives the TTL from that read's
-    start."""
-    _keep((org, namespace), _override(row), before)
-
-
-def _keep(key: tuple[str, str], override: bool | None, before: ReadStamp) -> None:
-    _cache.put(key, override, before.heard, started=before.started)
+    unless a notice of its org arrived, or an entry was dropped here, since `before`; it
+    lives the TTL from that read's start."""
+    _cache.put((org, namespace), _override(row), before)
 
 
 async def resolve_or_off(org: str, namespace: str) -> str:
@@ -179,17 +167,19 @@ async def level_uncached(org: str, namespace: str) -> str:
 async def _read(org: str, namespace: str) -> bool | None:
     if pg.enabled():
         return _override(await pg_registry.row(org, namespace, COLUMNS))
-    from server.core.ch import get_client
+    from server.core.ch import get_client, sequential_reads
 
-    row = await get_client().query_one(
-        """
-        SELECT capture_generation_io
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    # Sequential: the read after a register may reach a replica its insert has not.
+    with sequential_reads():
+        row = await get_client().query_one(
+            """
+            SELECT capture_generation_io
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
     return _override(row)
 
 
@@ -220,7 +210,7 @@ async def _load_many(org: str, namespaces: list[str]) -> dict[str, bool | None]:
         stored = {str(r["namespace"]): _override(r) for r in rows}
         found = {ns: stored.get(ns) for ns in namespaces}
     for ns, override in found.items():
-        _keep((org, ns), override, before)
+        _cache.put((org, ns), override, before)
     return found
 
 
@@ -266,7 +256,6 @@ def status() -> dict[str, Any]:
 __all__ = [
     "COLUMNS",
     "LEVELS",
-    "ReadStamp",
     "before_read",
     "global_default",
     "invalidate",

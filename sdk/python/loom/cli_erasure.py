@@ -1,4 +1,4 @@
-"""`loom erasure speaker preview`: where one person's words are in meetings and chats;
+"""`loom erasure speaker preview`: where one person's words and items are across sources;
 `loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed
 under a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what
 a saved preview answered and follow the erasures; `loom erasure suppressions`
@@ -7,15 +7,21 @@ an entry.
 
   loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name "Ana R."]... [--save ana.json]
   loom erasure speaker preview --all-namespaces --email ana@acme.com
+  loom erasure speaker preview --namespace code-app --email ana@acme.com --upstream-id github:octo
   loom erasure speaker preview --from-preview ana.json --speaker-name "Ana R." --skip-document eng/ADDRESS --save ana.json
+  loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json
   loom erasure speaker preview --unchecked-from ana.json --save ana-2.json
 
 Lists, per namespace, the documents and turns that match the person (by email, Slack
-member id or name), what could not be checked and why, names the person may appear under,
-titles that name them, documents on legal hold, and the decisions that quote or name
-them. Nothing is changed: the server keeps a record of what it listed (hashes, no text)
-for the erasure to read, and one audit row with the identifiers hashed. Each document
-line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out
+member id, account or name) in meetings, chats and written threads, each account matched
+with how it was found, a repository's change-history rows by the person's login, the
+mirrors of per-item sources, what could not be checked and why, names the person may
+appear under, titles that name them, documents on legal hold, and the decisions that
+quote or name them. Nothing is changed: the server keeps a record of what it listed
+(hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;
+the matched accounts are printed for you and stored nowhere. A Slack member id found from
+the email that is not this person's is left out with --leave-out-slack-user-id. Each
+document line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out
 of a later preview. --save writes the request and answer to a file only you can read;
 --from-preview reads one back and previews again with what the flags add.
 --unchecked-from reads one back and previews the next 500 namespaces it did not check,
@@ -40,6 +46,7 @@ from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
+from loom.erasure import CHAT_KIND
 from loom.errors import LoomError
 
 OP: Final = "erasure.speaker_preview"
@@ -57,7 +64,24 @@ _ITEM_NOUNS: Final[Mapping[str, tuple[str, str]]] = {
     "meeting_transcript": ("transcript", "transcripts"),
     "slack_thread": ("Slack thread", "Slack threads"),
     "slack_channel_day": ("Slack channel day", "Slack channel days"),
+    "issue_thread": ("issue", "issues"),
 }
+# How a matched account was found.
+_STEPS: Final[Mapping[str, str]] = {
+    "email": "stored beside the email",
+    "slack_id": "found from the email by the workspace",
+    "supplied": "given",
+}
+_ROW_KINDS: Final[Mapping[str, str]] = {
+    "change": "change",
+    "review_comment": "review comment on",
+    "issue": "issue",
+    "read_back": "description read back of",
+}
+_NO_DISPLAY_NAME: Final = (
+    "no display name in the turns this preview lists or from the chat source for this member "
+    "id; give the name others mention them by as a --speaker-name"
+)
 _SEP: Final = "  "
 
 
@@ -68,6 +92,16 @@ def _limit(value: str) -> int:
     return n
 
 
+_PREVIEW_HELP: Final = (
+    "List where one person's words and items are across sources (erasure.speaker_preview): "
+    "the accounts matched and the step that found each, the documents with the person's "
+    "turns, what could not be checked, a repository's change-history rows by their login and "
+    "the mirrors of per-item sources. Nothing in the sources changes. Needs admin on each "
+    "namespace (an org admin for several, or for --all-namespaces). Exit 0 on an answer; 1 "
+    "when the server refuses or does not answer; 2 on a usage error."
+)
+
+
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "erasure",
@@ -76,9 +110,11 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmds = p.add_subparsers(dest="erasure_cmd", required=True)
-    speaker = cmds.add_parser("speaker", help="one person's words in meetings and chats")
+    speaker = cmds.add_parser("speaker", help="a person's words and items across sources")
     speaker_cmds = speaker.add_subparsers(dest="speaker_cmd", required=True)
-    preview = speaker_cmds.add_parser("preview", help="list where the person's words are")
+    preview = speaker_cmds.add_parser(
+        "preview", help="list where the person's words are", description=_PREVIEW_HELP
+    )
     where = preview.add_mutually_exclusive_group()
     where.add_argument(
         "--namespace", action="append", default=[], help="a namespace to search (repeatable)"
@@ -86,7 +122,8 @@ def add_parser(sub: Any) -> None:
     where.add_argument(
         "--all-namespaces",
         action="store_true",
-        help="every namespace with meetings or chats, the first 500 by name (org admin)",
+        help="every namespace with meetings, chats or the person's change history, the first "
+        "500 by name (org admin)",
     )
     where.add_argument(
         "--unchecked-from",
@@ -107,6 +144,24 @@ def add_parser(sub: Any) -> None:
         action="append",
         default=[],
         help="a name exactly as transcripts show it (repeatable)",
+    )
+    preview.add_argument(
+        "--upstream-id",
+        action="append",
+        default=[],
+        metavar="KIND:ID",
+        help="the person's account in a source that names authors by account, as the source "
+        "writes it, such as the code-host login github:octo (repeatable)",
+    )
+    preview.add_argument(
+        "--leave-out-slack-user-id",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="a Slack member id the preview matched that is not this person's, such as "
+        "another member's account under a reused email: it matches no document, though one "
+        "that stores the email beside it still matches by the email, and the erasure leaves "
+        "it out (repeatable)",
     )
     preview.add_argument(
         "--from-preview", metavar="FILE", help="a file --save wrote: preview it again"
@@ -216,10 +271,14 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
         ("emails", args.email),
         ("slack_user_ids", args.slack_user_id),
         ("speaker_names", args.speaker_name),
+        ("upstream_ids", args.upstream_id),
+        ("left_out_slack_user_ids", args.leave_out_slack_user_id),
     ):
         ids[key] = _added(ids.get(key) or [], flag)
-    if not any(ids.values()):
-        raise ValueError("name the person: --email, --slack-user-id or --speaker-name")
+    if not any(v for key, v in ids.items() if key != "left_out_slack_user_ids"):
+        raise ValueError(
+            "name the person: --email, --slack-user-id, --upstream-id or --speaker-name"
+        )
     for token in args.skip_document:
         ns, address = _skip(token)
         body["selection"].setdefault(ns, {})[address] = []
@@ -371,6 +430,18 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
     return [*lines[:limit], f"  {len(lines) - limit:,} more {noun}; see --json"]
 
 
+# Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
+# about the one previewing it again does not change.
+_UNCHECKED_WHY = (
+    "A namespace goes unchecked when the preview ran out of time, past the first 500 "
+    "namespaces, or when the Slack member ids found for the emails there, with those of the "
+    "namespaces checked before it, would pass the 20 one erasure takes. One still unchecked "
+    "when previewed alone holds more member ids for the emails than one erasure takes: "
+    "preview it by --slack-user-id or --speaker-name without --email, which leaves out what "
+    "matches only by the email."
+)
+
+
 def _unchecked_lines(answer: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
     left = [str(n) for n in answer.get("unchecked_namespaces") or []]
@@ -379,7 +450,7 @@ def _unchecked_lines(answer: Mapping[str, Any]) -> list[str]:
         out.append(
             f"Not checked: {_plural(len(left), 'namespace', 'namespaces')} ({shown}). Preview "
             "them with --unchecked-from and the file --save wrote, 500 at a time; a saved "
-            "preview names only the namespaces checked here."
+            f"preview names only the namespaces checked here. {_UNCHECKED_WHY}"
         )
     for block in answer.get("namespaces") or []:
         out += [f"Not checked: {_line(u.get('hint'))}" for u in block.get("unchecked") or []]
@@ -391,18 +462,25 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     namespace's summary, one line per document and per title, and the changes."""
     blocks = list(answer.get("namespaces") or [])
     lines = _unchecked_lines(answer)
-    for b in blocks:
-        lines += [
-            f"Resolved: {_escaped(r.get('email'))} -> "
-            f"{', '.join(_escaped(m) for m in r.get('member_ids') or [])} "
-            f"({_escaped(r.get('workspace'))})"
-            for r in b.get("resolved") or []
-        ]
+    lines += _resolved_lines(blocks)
+    lines += _capped(_account_lines(blocks), limit, "accounts")
+    if any(
+        m.get("kind") == CHAT_KIND and m.get("step") != "supplied"
+        for b in blocks
+        for m in b.get("matched_ids") or []
+    ):
+        lines.append(
+            "A Slack member id found from the email that is not this person's: preview again "
+            "with --from-preview and --leave-out-slack-user-id ID, and the erasure leaves it "
+            "out."
+        )
     suggestions = [_suggestion_text(s) for b in blocks for s in b.get("name_suggestions") or []]
     if suggestions:
         lines.append(f"Names this person may appear under: {', '.join(suggestions)}")
+    if forms := answer.get("search_forms") or []:
+        lines.append(f"Forms a text may name them by: {', '.join(_escaped(f) for f in forms)}")
     docs = ordered_documents(answer)
-    if not docs:
+    if not docs and not any(b.get("code_rows") for b in blocks):
         lines.append(_no_match(blocks))
     for b in blocks:
         if b.get("documents"):
@@ -424,10 +502,102 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
             "channel names):"
         )
         lines += _capped(titles, limit, "titles")
+    for b in blocks:
+        lines += _code_lines(b, limit)
+        lines += [_mirror_line(b, m) for m in b.get("mirrors") or []]
     changes = [c for b in blocks for c in b.get("changes") or []]
     if changes:
         lines.append(f"Changes since the earlier preview: {'; '.join(_line(c) for c in changes)}")
     return lines
+
+
+def _resolved_lines(blocks: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Each workspace's lookup of an email once: every block the chat member ids key
+    repeats it. A line with no workspace holds ids only a stored chat holds beside the
+    email, which the account lines show with how they were found."""
+    out: list[str] = []
+    for b in blocks:
+        for r in b.get("resolved") or []:
+            if not r.get("workspace"):
+                continue
+            line = (
+                f"Resolved: {_escaped(r.get('email'))} -> "
+                f"{', '.join(_escaped(m) for m in r.get('member_ids') or [])} "
+                f"({_escaped(r.get('workspace'))})"
+            )
+            if line not in out:
+                out.append(line)
+    return out
+
+
+def _account_lines(blocks: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Each matched account once, in clear, with how it was found, the names it shows and
+    the namespaces that answered it: every block its documents may key answers a chat
+    member id, so the blocks repeat it."""
+    accounts: dict[tuple[str, str], dict[str, Any]] = {}
+    for b in blocks:
+        for m in b.get("matched_ids") or []:
+            seen = accounts.setdefault(
+                (str(m.get("kind")), str(m.get("id"))),
+                {"step": m.get("step"), "shown": [], "current": "", "unnamed": False, "in": []},
+            )
+            seen["in"].append(str(b.get("namespace")))
+            seen["shown"] += [n for n in m.get("display_names") or [] if n not in seen["shown"]]
+            seen["current"] = seen["current"] or m.get("current_name") or ""
+            seen["unnamed"] = seen["unnamed"] or bool(m.get("no_display_name"))
+    out: list[str] = []
+    for (kind, ident), a in accounts.items():
+        fields = [
+            f"Matched: {_escaped(kind)} {_escaped(ident)}",
+            _STEPS.get(str(a["step"]), str(a["step"])),
+        ]
+        if a["shown"]:
+            fields.append(f"as {_quoted(sorted(a['shown']))}")
+        if a["current"]:
+            fields.append(f'now "{_escaped(a["current"])}"')
+        elif a["unnamed"] and not a["shown"]:
+            fields.append(_NO_DISPLAY_NAME)
+        fields.append(f"in {_namespaces_text(a['in'])}")
+        out.append(_SEP.join(fields))
+    return out
+
+
+def _namespaces_text(names: Sequence[str]) -> str:
+    shown = ", ".join(_line(n) for n in names[:5])
+    if len(names) <= 5:
+        return shown
+    return f"{_plural(len(names), 'namespace', 'namespaces')} ({shown}, ...)"
+
+
+def _code_lines(block: Mapping[str, Any], limit: int) -> list[str]:
+    """A repository's change-history rows by the person's login, newest first."""
+    rows = block.get("code_rows") or []
+    if not rows:
+        return []
+    more = int(block.get("code_rows_more") or 0)
+    total = _plural(len(rows) + more, "change-history row", "change-history rows")
+    head = (
+        f"{_line(block.get('namespace'))}: {total} by the person's login in "
+        f"{_escaped(rows[0].get('repository'))}"
+    )
+    lines = [head + (f" ({more:,} past the 1,000 listed)" if more else "") + ":"]
+    listed = [
+        f"  {_ROW_KINDS.get(str(r.get('row_kind')), str(r.get('row_kind')))} "
+        f"#{int(r.get('number') or 0)} · {_day(r.get('time'))}"
+        for r in rows
+    ]
+    return lines + _capped(listed, limit, "rows")
+
+
+def _mirror_line(block: Mapping[str, Any], m: Mapping[str, Any]) -> str:
+    names = ", ".join(_escaped(n) for n in m.get("sources") or [])
+    count = m.get("count")
+    there = "" if count is None else f" ({_plural(int(count), 'document', 'documents')} of theirs)"
+    return (
+        f"{_line(block.get('namespace'))}: mirror {_escaped(m.get('code'))}{there} keeps "
+        f"per-item copies of {names}: a person erasure leaves them; removing the source or "
+        "erasing the namespace removes them."
+    )
 
 
 def _no_match(blocks: Sequence[Mapping[str, Any]]) -> str:
@@ -499,6 +669,8 @@ async def _call(
             emails=ids.get("emails") or [],
             slack_user_ids=ids.get("slack_user_ids") or [],
             speaker_names=ids.get("speaker_names") or [],
+            upstream_ids=ids.get("upstream_ids") or [],
+            left_out_slack_user_ids=ids.get("left_out_slack_user_ids") or [],
             selection=body.get("selection") or None,
             earlier=body.get("earlier") or None,
             earlier_revisions=body.get("earlier_revisions") or None,
