@@ -463,15 +463,21 @@ def _text(row: dict[str, Any], name: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _utf8(text: str) -> bool:
+    """Whether `text` is UTF-8 text. Half of a surrogate pair, which an answer carries as
+    the bytes the table holds, is not: no checkpoint or put can write it."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _key(row: dict[str, Any]) -> str | None:
     """The id a listing answered; None for one a checkpoint cannot hold: no string,
-    an empty one, or text that is no UTF-8 (half of a surrogate pair)."""
+    an empty one, or text that is no UTF-8."""
     key = _text(row, "id")
-    try:
-        key.encode()
-    except UnicodeEncodeError:
-        return None
-    return key or None
+    return key if key and _utf8(key) else None
 
 
 def _link(link: str) -> str:
@@ -611,7 +617,10 @@ class TableReader:
                 if self._hidden(row):
                     gone.append(listed_id)
                 else:
+                    # A revision that is no UTF-8 names nothing: the row is listed
+                    # without one, so the engine fetches it and the fetch refuses it.
                     revision = _revision(row, listed_at)
+                    revision = revision if _utf8(revision) else ""
                     items.append(Listed(listed_id, revision, _time(listed_at), "", ""))
             if len(found) < self._config.page_rows:
                 closed = _encode(max(newest, at), "", more=False, whole=False)
@@ -642,21 +651,21 @@ class TableReader:
             raise ReaderError("protocol")
         # The statement bounds the body, or a profile's kept columns together as JSON,
         # by MAX_TEXT_BYTES, and `render` bounds a rendering, each by the bytes the table
-        # holds. Half of a surrogate pair, which an answer carries as those bytes, is no
-        # text: this row's defect, as a NULL body is.
-        try:
-            body.encode()
-        except UnicodeEncodeError:
-            raise ReaderError("protocol") from None
+        # holds. Text that is no UTF-8, in the body or in any value the put carries, is
+        # this row's defect, as a NULL body is.
+        title, link = _text(content, "title") or document_id, _link(_text(content, "link"))
+        revision = _revision(row, updated)
         tags, left_out = kept_tags(content.get("tags"))
+        if not all(map(_utf8, (body, title, link, revision, *tags))):
+            raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
         return SyncDocument(
             id=document_id,
-            title=_text(content, "title") or document_id,
+            title=title,
             text=body,
-            link=_link(_text(content, "link")),
-            revision=_revision(row, updated),
+            link=link,
+            revision=revision,
             modified_at=_time(_milliseconds(row.get("date"))),
             tags=tags,
             mime_type=mime_type,

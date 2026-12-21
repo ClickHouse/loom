@@ -18,13 +18,14 @@ import httpx
 import pytest
 from loom_source_worker import service_backend
 from loom_source_worker._mcp_transport import resolve_public_address
+from loom_source_worker.loom_client import HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import Page, ReaderError, SourceReader
 from table_fakes import BINDING, ORIGIN, PIN, START_MS, Row, Table, document, profile, secret
-from turn_fakes import Loom
+from turn_fakes import Loom, over_http
 
 _LIMITS = {
     "max_execution_time": "30",
@@ -109,20 +110,36 @@ class _Held(Loom):
         return {"status": "ok", "next_due_s": 900, "source_id": "source-1", "retired": len(gone)}
 
 
-async def _turn(loom: _Held, table: Table, held: Profile, **limits: int) -> TurnReport:
-    """One turn of the engine over the reader class the backend builds for `held`."""
+async def _turn(
+    loom: _Held, table: Table, held: Profile, *, http: bool = False, **limits: int
+) -> TurnReport:
+    """One turn of the engine over the reader class the backend builds for `held`. With
+    `http`, its ops reach `loom` through the worker's HTTP client, which writes each as
+    the JSON it sends the server."""
     backend = ServiceBackend(
         [held], {"table": partial(TableSource, transport=table, resolve=table.resolve)}
     )
     loom.digest = held.digest
-    return await run_turn(
-        loom,
-        backend,
-        readers=backend.readers,
-        digests=backend.digests,
-        limits=SyncLimits(**limits),
-        now=asyncio.get_running_loop().time,
-    )
+    ops: LoomOps = loom
+    if http:
+        ops = HttpLoom(
+            origin="https://loom.example",
+            org=loom.org,
+            token=lambda: "token",
+            transport=over_http(loom),
+        )
+    try:
+        return await run_turn(
+            ops,
+            backend,
+            readers=backend.readers,
+            digests=backend.digests,
+            limits=SyncLimits(**limits),
+            now=asyncio.get_running_loop().time,
+        )
+    finally:
+        if isinstance(ops, HttpLoom):
+            await ops.aclose()
 
 
 async def test_a_binding_outside_the_profiles_namespaces_or_items_is_refused_before_any_request(
@@ -876,6 +893,42 @@ async def test_a_row_whose_text_is_not_utf8_fails_alone(
     assert (report.error, report.listing) == ("", "complete")
     assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [None, {"keep": ["item_id", "title", "body", "link", "tags"]}],
+    ids=["unprofiled", "profiled"],
+)
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("title", "half \ud800 of a pair"),
+        ("link", "https://docs.example.com/\ud800"),
+        ("tags", ["area/\ud800"]),
+        ("revision", "sha-\ud800"),
+    ],
+    ids=["title", "link", "tag", "revision"],
+)
+async def test_a_row_whose_title_link_tag_or_revision_is_not_utf8_fails_alone(
+    password: Path, fields: dict[str, Any] | None, column: str, value: Any
+) -> None:
+    """Fails when half of a surrogate pair in a row's title, link, tag or revision, which
+    ClickHouse's answer carries as the bytes the table holds, ends the turn instead of
+    failing that one row: the put's JSON cannot write it, and the engine folds a field
+    profile into a listed revision before any fetch. A listed revision that is no UTF-8
+    is none."""
+    rows = _rows(2, revision="sha-1", tags=["area/search"])
+    setattr(rows[0], column, value)
+    table, loom = Table(rows), _Held()
+    held = profile(password, "revision", "tags", **({} if fields is None else {"fields": fields}))
+    report = await _turn(loom, table, held, http=True)
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+    (page,) = await _pages(table.reader(held))
+    listed = "" if column == "revision" else "sha-1"
+    assert [item.revision for item in page.items] == [listed, "sha-1"]
 
 
 @pytest.mark.parametrize("number", [float("nan"), float("inf")])

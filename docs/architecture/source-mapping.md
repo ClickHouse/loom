@@ -665,7 +665,8 @@ since 1970 with a fraction, which reads the same in every time zone. A row marke
 deleted, or marked private under a profile without `allow_private`, is in the page's
 `gone` list and not among its items, so the engine never fetches it and retires the
 copy it holds. A private mark that is `NULL` reads as private. An item's revision is
-the `revision` column, and the row's time when the profile maps none.
+the `revision` column, and the row's time when the profile maps none. A revision that
+is no UTF-8 is listed as none, so the engine fetches the row and the fetch refuses it.
 
 The checkpoint is a time, an id and two flags: whether the listing has pages left, and
 whether it began at the table's start. The id is held in base64, so the checkpoint of
@@ -683,8 +684,9 @@ full page that does not move the cursor raises `protocol` too.
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
 reads the deleted and private marks again: no row, a row that is marked, a row whose
-body is `NULL`, and one whose text holds half of a surrogate pair, which is no UTF-8,
-refuse with `protocol`, which costs the one document. A title,
+body is `NULL`, and one whose text, revision, or title, link or tag the copy would
+carry holds half of a surrogate pair, which is no UTF-8, refuse with `protocol`, which
+costs the one document. A title,
 link, date or revision that is `NULL`, and a date before 1970, read as none. The
 statement answers an empty body for a row over 4,000,000 bytes,
 and `fetch` raises `too_large`. The document's date is the `date` column, and the
