@@ -920,6 +920,24 @@ def test_with_auth_off_the_answer_token_stays_a_viewer_where_the_user_holds_admi
         asyncio.run(authz.check_authorized(answer, Role.WRITER, ORG, NS))
 
 
+def test_with_auth_off_the_answers_tool_calls_run_in_the_answers_class(
+    auth_off: SimpleNamespace,
+) -> None:
+    """The auth-off answer is classed by its hint, as a request without a token is; its
+    token carries that class, or its tool calls would be classed by the namespace row."""
+    from server.auth.jwt import verify_token
+    from server.observability.traffic_class import SOURCE_HINT, set_current_traffic_class
+
+    you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+
+    async def minted(cls: str) -> str:
+        set_current_traffic_class(cls, SOURCE_HINT)
+        return await runtime.answer_token(you, ORG, NS)
+
+    assert verify_token(asyncio.run(minted("bench"))).traffic_class == "bench"
+    assert verify_token(asyncio.run(minted(""))).traffic_class == ""
+
+
 def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
     auth_off: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
