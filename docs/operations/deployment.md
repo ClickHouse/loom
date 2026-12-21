@@ -1077,10 +1077,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     `deadline_ms` leaves the stage when that ends first, which cuts the rerank as it
     cuts any stage, named in `partial_reason` with no provider failure. A waiting search
     keeps its order when its deadline passes or its caller's cut comes within 500 ms:
-    the deadline of a `search.query` section or of a `context.pack`, the wall budget of
-    memory search's read-your-writes re-read and iterative retry, or the end of an
-    assistant answer whose tool call runs the search. A search whose deadline passes
-    before the inference starts none and names
+    the deadline of a `search.query` section, of a `context.pack` or of a `code.search`
+    over several namespaces or a repository group (`code_search_fanout_timeout_ms`), the
+    wall budget of memory search's read-your-writes re-read and iterative retry, or the
+    end of an assistant answer whose tool call runs the search. A search whose deadline
+    passes before the inference starts none and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
