@@ -3160,7 +3160,10 @@ TOOL_DESCRIPTIONS["live.query"] = (
     "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
     "close matches you can read, and `param_invalid` names the parameter, its schema "
     "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
-    "operation and `as_of` with any figure you report."
+    "operation and `as_of` with any figure you report. A large result returns a "
+    "preview of whole rows, a `handle` and a `next` that pages it. Call `next` as "
+    "given. `format: table` returns one header with constant columns in `constants`. "
+    "`receipt.digest` identifies the full result for a chart."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "
