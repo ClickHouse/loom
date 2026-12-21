@@ -209,6 +209,16 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
+/** Whether the agent is told the namespace's team vocabulary (lib/vocabulary.mjs), `on`
+ *  or `off`: LOOM_VOCABULARY, else the `vocabulary` option, else `vocabulary` in
+ *  ~/.loom/config.json, else the plugin's plugin-defaults.json (Codex has no plugin
+ *  options), else on; `off` with the prompt's context off. */
+export function vocabularyMode(env = process.env, config = loomConfig(), defaults = pluginDefaults()) {
+  if (!promptContextOn(env)) return "off";
+  const fromFile = envSwitch("vocabulary", envSwitch("vocabulary", true, defaults), config);
+  return envSwitch("LOOM_VOCABULARY", envSwitch("CLAUDE_PLUGIN_OPTION_VOCABULARY", fromFile, env), env) ? "on" : "off";
+}
+
 /** Whether the person asked for full session transcripts (`record_sessions`):
  *  LOOM_RECORD_SESSIONS, which `loom install --record-sessions` writes into
  *  Claude Code's settings, else the plugin option, else `record_sessions` in

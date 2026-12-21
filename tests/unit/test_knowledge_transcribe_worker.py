@@ -2,11 +2,12 @@
 starts nothing and reads only the queue's age; a pass reads the queue's age at most once a
 minute, behind the gate too, and the gate before the queue and the queue before any slot,
 once at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
-waiting; its deadline follows the live settings; a store that cannot answer mid-pass starts
-nothing and cuts no running call, and a cancelled pass cancels its runs; a mirror's job runs
-inside the private scope, books into the mirror's private events and charges no namespace's
-cap; a booking is an awaited insert, never the best-effort queue, which a retry names by its
-token."""
+waiting; a job of an org that takes no work gets no run and no slot, and while the orgs the
+pass refuses are unknown the queue is not read; the pass's deadline follows the live
+settings; a store that cannot answer mid-pass starts nothing and cuts no running call, and a
+cancelled pass cancels its runs; a mirror's job runs inside the private scope, books into
+the mirror's private events and charges no namespace's cap; a booking is an awaited insert,
+never the best-effort queue, which a retry names by its token."""
 
 from __future__ import annotations
 
@@ -70,6 +71,8 @@ class Fleet:
         self.routed = True  # a route takes audio or video
         self.ready = True
         self.due: list[dict[str, Any]] = []
+        # The orgs the pass refuses, None while unknown; the due read here keeps their jobs.
+        self.refused: list[str] | None = []
         self.held: set[str] = set()
         self.reads: list[str] = []
         self.ran: list[tuple[str, Lane]] = []
@@ -81,7 +84,7 @@ class Fleet:
         self.read: dict[str, asyncio.Event] = {"gate": asyncio.Event(), "due": asyncio.Event()}
         self.aged: list[tuple[str, float]] = []  # each format's reading, as the gauge was set
 
-        async def oldest_open(lane: Lane) -> Any:
+        async def oldest_open(lane: Lane, **_: Any) -> Any:
             assert lane is Lane.TRANSCRIBE
             return {}
 
@@ -122,8 +125,8 @@ class Fleet:
             self.due = [j for j in self.due if j["ingestion_id"] != job["ingestion_id"]]
             return "pending"
 
-        async def work_refused() -> list[str]:
-            return []
+        async def work_refused() -> list[str] | None:
+            return None if self.refused is None else list(self.refused)
 
         monkeypatch.setattr(extractors, "transcribes", lambda: self.routed)
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -238,6 +241,38 @@ def test_each_due_job_runs_on_a_slot_of_its_own_and_the_rest_wait(
     assert [r[0] for r in fleet.ran] == ["job-1", "job-2", "job-3"]
     assert result == transcribe.TranscribeResult(started=3, ended=3, gated=False)
     assert fleet.held == {app_media.SLOT.format(0)}  # each run gave its slot back
+
+
+def test_a_due_job_of_an_org_that_takes_no_work_gets_no_run_and_no_slot(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The fill's own check, on jobs the queue read let through: a deleted org's, which no
+    refused list names, so the ClickHouse queue read offers it, and a suspended org's, as a
+    read that did not filter would offer."""
+    settings_override(knowledge_stt_jobs_in_flight=2)
+    fleet.refused = ["suspended"]
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")
+    fleet.due = [{**_job(1), "org": "gone"}, {**_job(2), "org": "suspended"}, _job(3)]
+    fleet.release.set()  # a run ends as it starts
+    result = asyncio.run(transcribe.run_pass())
+    # Unchecked, the first two would fill both slots and the third would wait for one.
+    assert fleet.ran == [("job-3", Lane.TRANSCRIBE)]
+    # One slot, for the job kept; the fill after its run finds the other two still due.
+    assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+
+
+def test_a_fill_while_the_refused_orgs_are_unknown_reads_no_queue_and_takes_no_slot(
+    fleet: Fleet,
+) -> None:
+    """`work_refused` answers None while the process may pick nothing (the cell gate is
+    shut): the fill stops there, before the queue read that takes the list."""
+    fleet.refused = None
+    fleet.due = [_job(1)]
+    result = asyncio.run(transcribe.run_pass())
+    assert result == transcribe.TranscribeResult(started=0, ended=0, gated=False)
+    assert fleet.reads == ["gate"]  # no queue read, so no slot asked for
+    assert fleet.ran == [] and fleet.held == set()
 
 
 def test_a_pass_starts_no_call_it_could_not_finish_before_its_deadline(

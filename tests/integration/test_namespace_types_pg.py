@@ -204,7 +204,7 @@ async def test_a_memory_set_whose_type_read_fails_answers_503_and_commits_no_row
         finally:
             await after_write.drain(timeout_s=60)
     assert (e.value.status_code, e.value.code) == (503, "OVERLOADED")
-    for table in ("memory_current", "memory_revisions"):
+    for table in ("memory_current", "memory_journal"):
         assert not await _fetch(dsn, f"SELECT 1 FROM loom.{table} WHERE org = $1", org), table
 
 

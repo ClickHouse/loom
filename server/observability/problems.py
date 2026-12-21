@@ -179,6 +179,9 @@ class HealthState:
     # outbound_hosts_mode is enforce while a live process runs a release without the
     # outbound host check (`server.observability.egress.egress_state`).
     egress_pending: bool = False
+    # Why this process's erasures and purges cannot rewrite a table of keys under the
+    # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
+    pg_repack_unusable: str = ""
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1575,6 +1578,29 @@ def _egress_problems(st: HealthState) -> list[Problem]:
     return problems
 
 
+def _pg_repack_problems(st: HealthState) -> list[Problem]:
+    """An `error` while this process cannot rewrite a table of keys under the Postgres
+    authority: an org's content key partition, which its erasures and its decision and
+    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
+    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
+    readable in its dead rows."""
+    if not st.pg_repack_unusable:
+        return []
+    return [
+        Problem(
+            "pg_repack_unusable",
+            "error",
+            "Erasures and decision and document purges fail at the rewrite of a table of "
+            "content keys or answer keys that holds deleted keys until pg_repack can run: "
+            f"{st.pg_repack_unusable}.",
+            "Put the pg_repack client of the version of the database's extension on this "
+            "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
+            "the extension (docs/operations/postgres.md), and restart the process.",
+            source="runtime",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1631,6 +1657,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _audit_problems(st)
         + _model_endpoint_problems(settings, st)
         + _egress_problems(st)
+        + _pg_repack_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

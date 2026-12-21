@@ -79,9 +79,10 @@ under the Postgres authority alike:
 Past the deadline the write fails with 504 `REQUEST_DEADLINE` and a transaction is rolled
 back; a write that started in time lands within the insert bound. A statement that deletes
 or updates adds no row an erasure would miss, so outside a transaction it runs in either
-mode, and a call answered 504 still gives up its idempotency claim. Nothing else is cut: the
-handler and its reads, a stream's included, run on. The check reads a clock and sends no
-statement.
+mode, and a call answered 504 still gives up its idempotency claim. A knowledge take-back's
+wait for its namespace's document lock ends at the deadline too, as its commit would be
+refused past it (`pg_documents.drop_version`). Nothing else is cut: the handler and its
+reads, a stream's included, run on. The check reads a clock and sends no statement.
 
 An erasure a call runs, in its handler or in a task it spawned, stops its steps a minute
 before the deadline, as a recovery pass stops at its own deadline, and does not start them
@@ -420,8 +421,9 @@ the pool's share, where the review brief's stored sections wait
 ### Traffic classes
 
 Every call has a class: `production`, `interactive` (default), `bench` or `background`
-(set by the supervisor, never by a request). It comes from the token claim, else the
-namespace registry, else the request hint. It changes scheduling, never results:
+(what workers and operator CLIs run under; a request takes it only when one of the
+sources below names it). It comes from the token claim, else, for a call with a token,
+the namespace registry, else the request hint. It changes scheduling, never results:
 
 - ClickHouse read settings per class (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`): `production`
   priority 1, `interactive` 2, `background` 5 with 3 threads, `bench` 10 with 4 threads.
@@ -687,11 +689,11 @@ raise it with `retry_after`. Health checks take nothing.
 Each op declares how its requests are shed as the request pool fills
 (`Operation.criticality`), so bulk work cannot take the room interactive calls need:
 
-| Class         | Refused once the request pool holds                  | Ops                                                                                                                                                                                               |
-| ------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `batch`       | `LOOM_ADMISSION_SHARE_BATCH` (0.5) of its limit      | `knowledge.bulk_add`, `knowledge.bulk_delete`, `memory.bulk_set`, `memory.import`, `memory.import_curated`, `memory.import_evidence`, `memory.reindex`, `conversation.import`, `code.scip_ingest` |
-| `background`  | `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8) of its limit | the source worker protocol (`knowledge.source.worker.claim`, `put`, `stored` and `commit`), `memory.set_from_messages`, `observe.record`                                                          |
-| `interactive` | its whole limit                                      | every other op, among them `knowledge.ingest` and `code.reindex`, whose work runs later in a worker, and every route that is not an op                                                            |
+| Class         | Refused once the request pool holds                  | Ops                                                                                                                                                                                                                    |
+| ------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `batch`       | `LOOM_ADMISSION_SHARE_BATCH` (0.5) of its limit      | `knowledge.bulk_add`, `knowledge.bulk_delete`, `memory.bulk_set`, `memory.import`, `memory.import_curated`, `memory.import_evidence`, `memory.reindex`, `conversation.import`, `code.scip_ingest`, `code.paths_ingest` |
+| `background`  | `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8) of its limit | the source worker protocol (`knowledge.source.worker.claim`, `put`, `stored` and `commit`), `memory.set_from_messages`, `observe.record`                                                                               |
+| `interactive` | its whole limit                                      | every other op, among them `knowledge.ingest` and `code.reindex`, whose work runs later in a worker, and every route that is not an op                                                                                 |
 
 - **The bounds hold on the pool's total, not per class.** With a limit of L, a batch
   request is admitted only while fewer than 0.5 × L requests are in flight, a background

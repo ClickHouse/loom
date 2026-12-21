@@ -30,7 +30,10 @@ _DEDICATED = {
     "server/core/pg_listen.py": 1,  # the cache generations' LISTEN (`pg.listen_session`)
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/schema/pg_online_index.py": 4,  # the migration session (`pg.dedicated`)
+    "server/core/content_keys.py": 1,  # the boot seal lock (`pg.migration_session`)
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
+    # the partition rewrite lock and pg_repack's own (`pg.dedicated`)
+    "server/core/key_rewrite.py": 2,
     # The boot's carry of the transfer ledger (`pg.migration_session`)
     "server/identity/store/pg_transfers.py": 1,
     # The SQL surface's provisioning lock (`pg.migration_session`), and doctor's try of it

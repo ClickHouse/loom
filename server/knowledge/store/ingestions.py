@@ -25,6 +25,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.media import Waits
 
 UPLOADS = "loom.knowledge_uploads"
 INGESTIONS = "loom.knowledge_ingestions"
@@ -339,6 +340,10 @@ _SELECT = (
 # offers or waits on them, and `knowledge.inspect` leaves them out (`pg_jobs.TTL` is the
 # same window).
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
+# The waits of a job its namespace's own daily audio quota or spend share holds back, a SQL
+# list: such a job waits on purpose whatever its route, so the queue's age leaves it out
+# until the wait's `next_attempt_at`.
+QUOTA_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}')"
 
 
 def _job(row: dict[str, Any]) -> dict[str, Any]:
@@ -457,17 +462,24 @@ async def open_in_lane(
     return int(row["n"]) if row else 0
 
 
-async def oldest_open(lane: Lane, *, ch: _CHClient | None = None) -> dict[str, datetime]:
-    """When the oldest unexpired open job of `lane` of each format across every org was
-    queued (naive UTC); a format with none is absent. Mirrors are left out: a figure read
-    here leaves the mirror. A scan of the open jobs, as `due` reads them."""
+async def oldest_open(
+    lane: Lane, *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], datetime]:
+    """When the oldest unexpired open job of `lane` of each format and org was queued (naive
+    UTC), by (format, org); a pair with none is absent. Left out: mirrors (a figure read
+    here leaves the mirror) and a job its namespace's quota or spend share holds back while
+    that wait lasts (`QUOTA_WAITS_SQL`). The caller leaves out the orgs a pass refuses
+    (`ingest_jobs.oldest_open`): with one row a format and org, they crowd out no other
+    org's row, as they would under `due`'s LIMIT. A scan of the open jobs, as `due` reads
+    them."""
     ch = ch or _default_client()
     rows = await ch.query_all(
-        f"SELECT format, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
+        f"SELECT format, org, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND {not_reserved_sql()} GROUP BY format"
+        f" AND NOT (error_code IN {QUOTA_WAITS_SQL} AND next_attempt_at > now64(3))"
+        f" AND {not_reserved_sql()} GROUP BY format, org"
     )
-    return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
+    return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}
 
 
 async def upload_ended(

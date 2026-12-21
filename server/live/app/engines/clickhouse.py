@@ -1,10 +1,15 @@
 """The ClickHouse runner: one approved operation's statement on the registration's host,
 and the helpers every statement of a live call builds its id, settings and headers with.
 
-A statement's answer is read raw (`JSONCompactEachRowWithNamesAndTypes`) and parsed line
-by line on the event loop, so a slow or hanging target holds only its own task, never a
-thread Loom's own ClickHouse reads need. Nothing is answered until the read ends cleanly
-or Loom stops it at a bound: an error after some rows is still the leg's failure.
+A `query` or `search` operation's statement is estimated first (`EXPLAIN ESTIMATE`, with
+the run's parameters and settings): an estimate over the operation's ceiling refuses the
+call, and the statement never runs. A statement's answer is read raw
+(`JSONCompactEachRowWithNamesAndTypes`) and parsed line by line on the event loop, so a
+slow or hanging target holds only its own task, never a thread Loom's own ClickHouse reads
+need. Nothing is answered until the read ends cleanly or Loom stops it at a bound: an
+error after some rows is still the leg's failure. At the leg's deadline the statement is
+killed by its query id while its response is still open, and only then closed, so the
+kill's answer proves whether it stopped.
 
 The target sees, per statement, a query id that names the request, the call and the
 attempt, a `log_comment` that names the operation, and a `quota_key` that is a keyed
@@ -30,8 +35,8 @@ from typing import Any, Final, NoReturn
 from clickhouse_connect.driver.exceptions import ProgrammingError
 
 from server.clients import upstream_draw
-from server.core.background import TaskSet
-from server.core.ch_errors import error_code, is_transient_network_error
+from server.core.background import TaskSet, create_deferred_task, retrieve_task
+from server.core.ch_errors import error_code, error_name, is_transient_network_error
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
 from server.core.single_flight import SingleFlight
@@ -39,18 +44,22 @@ from server.live.app import broker, registrations
 from server.live.app.registrations import Pinned
 from server.live.domain import checks, digests, jsonrows, outcomes
 from server.live.domain.model import (
+    CANCEL_WAIT_S,
     EngineAnswer,
+    Estimate,
     JsonValue,
     Leg,
     LegContext,
     LegFailure,
     LegStats,
+    Limits,
     Operation,
     SourceRow,
 )
-from server.live.domain.spec import statement_of
+from server.live.domain.spec import statement_of, window_of
 from server.live.store import remote_clickhouse
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.observability import metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -67,6 +76,15 @@ _FORMAT: Final = "JSONCompactEachRowWithNamesAndTypes"
 _CODE: Final = re.compile(rb"Code: (\d+)")
 # A quoted name in a driver error, matched against the source's declared names only.
 _QUOTED: Final = re.compile(r"'([^'\n]{1,256})'|`([^`\n]{1,256})`")
+# The operation kinds read by key, whose statements are not estimated.
+_UNESTIMATED: Final = frozenset({"get", "status"})
+# The parameters an estimate refusal names, at most.
+# not a setting: a protocol bound, alike on every deployment
+_NARROWING_MAX: Final = 8
+KILL_SQL: Final = "KILL QUERY WHERE query_id = {qid:String} SYNC"
+# The least time a kill is sent with before the broker's cut.
+# not a setting: a protocol bound, alike on every deployment
+_KILL_MIN_S: Final = 0.05
 
 _WIDE_INTS: Final = frozenset({"Int64", "UInt64", "Int128", "UInt128", "Int256", "UInt256"})
 _FLOATS: Final = frozenset({"Float32", "Float64", "BFloat16"})
@@ -270,6 +288,15 @@ async def client_for(row: SourceRow, host: str) -> AsyncIterator[Any]:
 # ---- the run statement's answer
 
 
+class _Cancelled(LegFailure):
+    """The run statement stopped at the leg's deadline. `confirmed`: the target proved it
+    stopped, by listing it in its kill's answer or by ending it at its own time limit."""
+
+    def __init__(self, confirmed: bool) -> None:
+        super().__init__("cut_off", "deadline")
+        self.confirmed = confirmed
+
+
 def _unbounded(n: int) -> bool:
     """The room of a stream with no table behind it yet: its header lines."""
     return True
@@ -345,6 +372,8 @@ class RowStream:
         after = bytes(self._buf[self._at : self._at + TRAILER_MAX_BYTES])
         found = _CODE.search(line + b"\n" + after)
         code = int(found.group(1)) if found else None
+        if code == outcomes.TIMEOUT_EXCEEDED:
+            raise _Cancelled(True)
         raise LegFailure(
             "unavailable",
             "upstream_error",
@@ -573,10 +602,13 @@ def error_class(
 
 
 def _failure(e: Exception, op: Operation | None, row: SourceRow) -> LegFailure:
-    """The leg's failure for a driver error: a dropped connection runs once more, and
-    anything else is an `upstream_error` of its class."""
+    """The leg's failure for a driver error: a dropped connection runs once more, a
+    statement the target ended at its own time limit is cut at the deadline, and anything
+    else is an `upstream_error` of its class."""
     if is_transient_network_error(e):
         return LegFailure("unavailable", "upstream_error", transient=True)
+    if error_code(e) == outcomes.TIMEOUT_EXCEEDED:
+        return _Cancelled(True)
     cls, identifier = error_class(e, row, op)
     log.debug("live clickhouse statement failed: code %s, class %s", error_code(e), cls)
     return LegFailure(
@@ -593,78 +625,282 @@ async def _draw() -> None:
         raise LegFailure("rate_limited", None, retry_after_s=e.retry_after_s, breaker=False) from e
 
 
+def _raised(
+    e: Exception, window: asyncio.Timeout | None, op: Operation, row: SourceRow
+) -> LegFailure:
+    """The leg's failure for what a statement run under `window` raised: the window's end
+    is the leg's deadline; a timeout of the client's own, its start-up or a read that
+    stalled, is the target's."""
+    if isinstance(e, LegFailure):
+        return e
+    if isinstance(e, TimeoutError):
+        if window is not None and window.expired():
+            return LegFailure("cut_off", "deadline")
+        return LegFailure(
+            "unavailable", "upstream_error", detail={"class": "timeout", "identifier": ""}
+        )
+    return _failure(e, op, row)
+
+
+# ---- the estimate
+
+
+def estimate_ceiling(op: Operation, limits: Limits) -> int:
+    """The most rows a call of `op` may read: the lower of its own bound and the live
+    source's."""
+    return min(limits.estimate_max_rows, op.estimate_max_rows or limits.estimate_max_rows)
+
+
+async def estimate(
+    row: SourceRow, ctx: LegContext, op: Operation, params: Mapping[str, Any]
+) -> tuple[Estimate, bool]:
+    """The operation's statement under `EXPLAIN ESTIMATE`, with the run's parameters and
+    settings, on the registration's host: its estimate, and whether its rows pass the
+    ceiling. The estimate counts rows before any row policy filters them, so its counts
+    are shown only when every table it lists, and a view operation's view, is attested.
+    An answer that lists no table (a source with no marks) is not estimable and passes."""
+    await _draw()
+    sent = statement_settings(row, ctx, ctx.deadline, "estimate", op=op.id)
+    window = asyncio.timeout_at(ctx.deadline)
+    try:
+        async with window, client_for(row, row.host) as client:
+            rows = await remote_clickhouse.query(
+                client,
+                "EXPLAIN ESTIMATE " + statement_of(op),
+                params,
+                settings=sent,
+                headers=statement_headers(ctx),
+            )
+    except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text
+        raise _raised(e, window, op, row) from None
+    ceiling = estimate_ceiling(op, row.limits)
+    if not rows:
+        return Estimate.unestimated(ceiling), False
+    objects = {f"{r['database']}.{r['table']}" for r in rows}
+    if "view" in op.body:
+        objects.add(op.body["view"])
+    withheld = not objects <= set(row.attested_objects)
+    total = sum(int(r["rows"]) for r in rows)
+    found = Estimate(
+        rows=None if withheld else total,
+        marks=None if withheld else sum(int(r["marks"]) for r in rows),
+        parts=None if withheld else sum(int(r["parts"]) for r in rows),
+        ceiling=ceiling,
+        estimable=True,
+        counts_withheld=withheld,
+    )
+    return found, total > ceiling
+
+
+def _narrowing(op: Operation) -> list[str]:
+    """The parameters an estimate refusal names: those the operation marks as narrowing,
+    else the two ends of its first time range."""
+    named = [p.name for p in op.params if p.narrows]
+    if not named and (window := window_of(op)) is not None:
+        named = [window[0].name, window[1].name]
+    return named[:_NARROWING_MAX]
+
+
+def _over_ceiling(op: Operation, found: Estimate) -> EngineAnswer:
+    params = _narrowing(op)
+    return EngineAnswer.refused(
+        "estimate_over_budget",
+        rewrite={
+            "text": outcomes.estimate_text(found.rows, found.ceiling, params),
+            "params": params,
+        },
+        estimate=found,
+        stats=LegStats(elapsed_ms=0, upstream_calls=1),
+    )
+
+
+# ---- the kill at the deadline
+
+
+async def _kill_on(
+    row: SourceRow, ctx: LegContext, host: str, qid: str, *, op: str, until: float
+) -> bool:
+    """Kill statement `qid` on `host` by `until` (monotonic): True when the answer lists
+    it as finished. A statement already ended answers no row, or `NOTHING_TO_KILL`."""
+    left = until - time.monotonic()
+    if left < _KILL_MIN_S:
+        return False
+    try:
+        async with asyncio.timeout(left), client_for(row, host) as client:
+            rows = await remote_clickhouse.query(
+                client,
+                KILL_SQL,
+                {"qid": qid},
+                settings=statement_settings(row, ctx, until, "kill", op=op),
+                headers=statement_headers(ctx),
+            )
+    except Exception as e:  # noqa: BLE001 — a kill that fails reads unconfirmed; the leg still answers
+        if error_code(e) != outcomes.NOTHING_TO_KILL:
+            log.info("live clickhouse kill failed: %s", error_name(e) or type(e).__name__)
+        return False
+    return any(r.get("query_id") == qid and r.get("kill_status") == "finished" for r in rows)
+
+
+async def cancel(row: SourceRow, ctx: LegContext, qid: str, *, op: str, until: float) -> bool:
+    """Kill statement `qid` of operation `op` by `until` (monotonic): on the leg's pinned
+    host, then, unless that proved it stopped, on every replica host at once. True only
+    when a kill's answer lists the statement. A kill draws nothing from the budget."""
+    if await _kill_on(row, ctx, row.host, qid, op=op, until=until):
+        return True
+    others = [h for h in row.replica_hosts if h != row.host]
+    killed = await asyncio.gather(*(_kill_on(row, ctx, h, qid, op=op, until=until) for h in others))
+    return any(killed)
+
+
+async def _cancel_detached(row: SourceRow, ctx: LegContext, qid: str, op: str) -> None:
+    """The kill of a statement whose leg the broker cut: its answer reaches only the
+    metric, since the leg has answered."""
+    confirmed = await cancel(row, ctx, qid, op=op, until=time.monotonic() + CANCEL_WAIT_S)
+    metrics.record_live_cancel(confirmed=confirmed)
+
+
 # ---- the runner
+
+
+async def _read(
+    row: SourceRow, ctx: LegContext, leg: Leg, op: Operation, sent: Mapping[str, Any]
+) -> jsonrows.TableBuilder:
+    """The run statement's rows, as read, projected to the call's fields, up to the call's
+    row bound and `live_result_max_bytes`, and within what the process may hold of
+    results. A header that differs from the declared columns fails as
+    `columns_mismatch`."""
+    async with (
+        client_for(row, row.host) as client,
+        stream_rows(
+            client, statement_of(op), leg.params, sent=sent, headers=statement_headers(ctx)
+        ) as stream,
+    ):
+        if checks.golden_result(op.columns, stream.header) is not None:
+            raise LegFailure(
+                "unavailable",
+                "upstream_error",
+                detail={"class": "columns_mismatch", "identifier": ""},
+            )
+        builder = jsonrows.TableBuilder(
+            op.columns,
+            fields=leg.fields,
+            max_bytes=settings.live_result_max_bytes,
+            max_rows=leg.max_rows,
+            reserve=broker.reserve_result_bytes,
+            decode=decode_row([t for _, t in stream.header]),
+        )
+        stream.room = builder.room
+        async for r in stream:
+            if not builder.add(r):
+                break
+        if stream.overlong:
+            builder.stop("bytes")
+    return builder
+
+
+async def _run(
+    row: SourceRow, ctx: LegContext, leg: Leg, op: Operation, sent: Mapping[str, Any]
+) -> jsonrows.TableBuilder:
+    """Read the run statement until the leg's deadline. At the deadline it is killed with
+    its response still open, then the response is closed: closed first, a statement that
+    stopped on the close leaves nothing to kill, and the kill would prove nothing. Cut
+    by the broker past the deadline, the kill runs on after the leg answered."""
+    qid = str(sent["query_id"])
+    read = asyncio.ensure_future(_read(row, ctx, leg, op, sent))
+    try:
+        done, _ = await asyncio.wait((read,), timeout=max(0.0, ctx.deadline - time.monotonic()))
+    except asyncio.CancelledError:
+        read.cancel()
+        read.add_done_callback(retrieve_task)
+        create_deferred_task(_cancel_detached(row, ctx, qid, op.id), name="live.clickhouse.kill")
+        raise
+    if not done:
+        until = min(time.monotonic() + CANCEL_WAIT_S, ctx.request_deadline - _KILL_MIN_S)
+        try:
+            confirmed = await cancel(row, ctx, qid, op=op.id, until=until)
+        finally:
+            read.cancel()
+            read.add_done_callback(retrieve_task)
+        metrics.record_live_cancel(confirmed=confirmed)
+        raise _Cancelled(confirmed)
+    try:
+        return read.result()
+    except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text
+        raise _raised(e, None, op, row) from None
+
+
+def _cut_at_deadline(
+    started: float, calls: int, found: Estimate, run_id: str = "", confirmed: bool | None = None
+) -> EngineAnswer:
+    """The answer of a leg cut at its deadline after `calls` statements: `run_id` names its
+    run statement when one was sent, and `confirmed` says whether its kill proved it
+    stopped."""
+    return EngineAnswer(
+        stats=LegStats(
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            upstream_calls=calls,
+            remote_query_id=run_id,
+            cancel_confirmed=confirmed,
+        ),
+        state="cut_off",
+        reason="deadline",
+        estimate=found,
+    )
 
 
 async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
     """Run the leg's approved operation on the registration's host with the bound
-    parameters, until the leg's deadline: its rows as read, projected to the call's
-    fields, up to the call's row bound and `live_result_max_bytes`, and within what the
-    process may hold of results. A header that differs from the declared columns fails
-    as `columns_mismatch`."""
+    parameters, until the leg's deadline: a `query` or `search` operation's estimate
+    first, which refuses a call over its ceiling, then the statement, whose answer carries
+    the estimate (`Estimate.unestimated` for a `get` or `status` operation). A call for
+    its estimate alone answers it with no rows, a `get` or `status` one before anything
+    is sent."""
     op = leg.operation
     if op is None:
         raise TypeError("a ClickHouse leg runs an operation")
     row = await registrations.leg_row(leg.registration)
-    await _draw()
     started = time.monotonic()
-    sent = statement_settings(row, ctx, ctx.deadline, "run", op=op.id)
-    as_of = utc_now()
-    window = asyncio.timeout_at(ctx.deadline)
+    if op.kind in _UNESTIMATED:
+        found = Estimate.unestimated(estimate_ceiling(op, row.limits))
+        calls = 0
+    else:
+        found, over = await estimate(row, ctx, op, leg.params)
+        if over:
+            return _over_ceiling(op, found)
+        calls = 1
+    if leg.estimate_only:
+        return EngineAnswer.estimated(found, upstream_calls=calls)
     try:
-        async with window, client_for(row, row.host) as client:
-            async with stream_rows(
-                client,
-                statement_of(op),
-                leg.params,
-                sent=sent,
-                headers=statement_headers(ctx),
-            ) as stream:
-                if checks.golden_result(op.columns, stream.header) is not None:
-                    raise LegFailure(
-                        "unavailable",
-                        "upstream_error",
-                        detail={"class": "columns_mismatch", "identifier": ""},
-                    )
-                builder = jsonrows.TableBuilder(
-                    op.columns,
-                    fields=leg.fields,
-                    max_bytes=settings.live_result_max_bytes,
-                    max_rows=leg.max_rows,
-                    reserve=broker.reserve_result_bytes,
-                    decode=decode_row([t for _, t in stream.header]),
-                )
-                stream.room = builder.room
-                async for r in stream:
-                    if not builder.add(r):
-                        break
-                if stream.overlong:
-                    builder.stop("bytes")
-    except TimeoutError:
-        if window.expired():
-            raise LegFailure("cut_off", "deadline") from None
-        # A bound of the client's own, its start-up or a read that stalled: the target's.
-        raise LegFailure(
-            "unavailable", "upstream_error", detail={"class": "timeout", "identifier": ""}
-        ) from None
-    except LegFailure:
+        if ctx.remaining_s() > 0:
+            await _draw()
+        if ctx.remaining_s() <= 0:
+            # The estimate or the draw spent the leg's time: the statement is never sent,
+            # so there is nothing to kill.
+            return _cut_at_deadline(started, calls, found)
+        sent = statement_settings(row, ctx, ctx.deadline, "run", op=op.id)
+        as_of = utc_now()
+        builder = await _run(row, ctx, leg, op, sent)
+    except _Cancelled as c:
+        return _cut_at_deadline(started, calls + 1, found, sent["query_id"], c.confirmed)
+    except LegFailure as e:
+        if calls:
+            e.estimate = found
         raise
-    except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text
-        raise _failure(e, op, row) from None
+    stats = LegStats(
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+        upstream_calls=calls + 1,
+        remote_query_id=sent["query_id"],
+    )
     stopped = builder.stopped
     if stopped == "budget" and builder.rows == 0:
-        return EngineAnswer.skipped("budget")
-    table = builder.build(exact=stopped is None)
+        return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=found)
     cut = stopped in ("bytes", "budget")
     return EngineAnswer(
-        table=table,
+        table=builder.build(exact=stopped is None),
         bytes=builder.bytes,
-        stats=LegStats(
-            elapsed_ms=int((time.monotonic() - started) * 1000),
-            upstream_calls=1,
-            remote_query_id=sent["query_id"],
-        ),
+        stats=stats,
         state="cut_off" if cut else "searched",
         reason="bytes" if cut else None,
         as_of=as_of,
+        estimate=found,
     )

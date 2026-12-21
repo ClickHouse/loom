@@ -2,8 +2,8 @@
 
 `loom.memory_current` keeps each head's identity, id, version and content hash in typed
 columns beside `row`, the `loom.memory` row it serves. Every head reader lays the columns
-over the row (`head_row`), so it serves the same row whether `row` repeats them or not,
-and opens a sealed row with the head's content key (`content_keys.open_row`).
+over the row (`head_row`), so it serves the same row whether `row` repeats them or not, and
+opens a sealed row with the head's content key (`sealed_memory.open_row`).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from server.memory.domain.content_keys import open_row
+from server.memory.domain.sealed_memory import open_row
 
 # The typed columns of `loom.memory_current` that are also `loom.memory` fields.
 TYPED_HEAD_FIELDS = (

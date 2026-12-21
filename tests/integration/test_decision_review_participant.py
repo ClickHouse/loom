@@ -212,9 +212,10 @@ async def test_a_name_on_the_attendee_list_never_matches(
 async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_words(
     org: str, control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when a Slack thread's participant is not offered confirm, or when a refusal
-    of a chat decision names a meeting, an attendee or a thread instead of the Slack
-    conversation."""
+    """Fails when a Slack thread's participant is not offered confirm or is not told to
+    send the link of a decision they may not edit, when a reader who did not take part
+    is, or when a refusal of a chat decision names a meeting, an attendee or a thread
+    instead of the Slack conversation."""
     ns = "eng-chat"
     listed = await lineage.add_thread(org, ns, [Participant("Ana Ruiz", ANA, "U0ANA")])
     unlisted = await lineage.add_thread(org, ns, [Participant("Ben", "", "U0BEN")])
@@ -225,6 +226,12 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
     seen = await people.call(ANA, "memory.get_by_id", memory_id=memory_id)
     assert seen["origin"] == "chat", seen
     assert (seen["review_actions"], seen["caller_participant"]) == (["confirm"], True), seen
+    assert seen["review_refusals"] == WRITER_ONLY, seen
+    send_the_link = (
+        "You took part in this Slack conversation, but fixing this decision needs write"
+        " access to this namespace. Send its link to someone who can edit there."
+    )
+    assert seen["review_refusal_text"] == {"correct": send_the_link, "reject": send_the_link}
     out = await people.call(
         ANA,
         "decision.review",
@@ -246,6 +253,9 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
     assert nameless["review_refusal_text"]["confirm"].startswith(
         "Loom has no emails for the people of this Slack conversation, so only people"
     ), nameless["review_refusal_text"]
+    for read in (other, nameless):
+        text = read["review_refusal_text"]
+        assert (text["correct"], text["reject"]) == (EDIT_NEEDS_WRITE, EDIT_NEEDS_WRITE), read
     for said in (
         other["review_refusal_text"]["confirm"],
         nameless["review_refusal_text"]["confirm"],

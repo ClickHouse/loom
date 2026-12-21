@@ -48,16 +48,18 @@ TABLE_CLASSES: Mapping[str, str] = {
     "sql_access": "empty by design",
     "instances": "empty by design",
     "memory_current": "copied, scope unit",
-    "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
     # The mover copies no control documents: the feature writes its document again in Postgres.
     "control_state": "empty by design",
-    "memory_journal_floor": "derived at the switch",
+    "memory_journal_floor": "copied, scope summary",
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
     "content_keys": "empty by design",
+    "content_key_rewrites": "empty by design",
+    "answer_keys": "empty by design",
+    "content_seal": "empty by design",
     "memory_usage_counters": "empty by design",
     "graph_inflight": "empty by design",
     "graph_writes": "empty by design",
@@ -139,6 +141,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "job_users": "empty by design",
     "job_memories": "empty by design",
     "job_part_hashes": "empty by design",
+    "job_headers": "empty by design",
     "learning_candidates": "empty by design",
     "learning_supporters": "empty by design",
     "knowledge_datasets": "copied, scope unit",
@@ -173,6 +176,10 @@ TABLE_CLASSES: Mapping[str, str] = {
 # fenced, so no erasure meets them.
 SCOPE_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, scope unit")
 ORG_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, org unit")
+# The tables in which a scope's copy writes one row of the scope, keyed by (org, namespace)
+# with no user and no content: the journal floor. Removed with the scope's rows, but neither
+# an erasure's count of the rows it removed nor a residue, which find a user's rows.
+SUMMARY_TABLES = tuple(t for t, c in TABLE_CLASSES.items() if c == "copied, scope summary")
 # The tables with a `source_uri` column, whose rows below a privacy purge's floors it counts
 # by address (`address_residue`): a head below the address's revision floor, live or not, as
 # the copy may hold a version from before the removal, and a catalog row below its version
@@ -366,6 +373,7 @@ async def _forget(conn: Any, org: str, names: list[str]) -> int:
                 names,
             )
             removed += int(status.split()[-1])
+    await forget_summaries(conn, org, names)
     await conn.execute(
         "UPDATE loom.authority_mover_scopes SET fingerprint = $3, parts = '' "
         "WHERE org = $1 AND namespace = ANY($2::text[])",
@@ -374,6 +382,17 @@ async def _forget(conn: Any, org: str, names: list[str]) -> int:
         FORGOTTEN,
     )
     return removed
+
+
+async def forget_summaries(conn: Any, org: str, names: Sequence[str]) -> None:
+    """Delete the namespaces' rows of `SUMMARY_TABLES`, outside any journal path: they hold
+    no content."""
+    for table in SUMMARY_TABLES:
+        await conn.execute(
+            f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(names),
+        )
 
 
 async def forget(copy: Marker, org: str, namespaces: Sequence[str]) -> int:
@@ -444,7 +463,6 @@ _KEYS: Mapping[str, tuple[tuple[str, str], ...]] = {
     "memory_current": tuple(
         (c, "text") for c in ("namespace", "agent", "user_id", "session_id", "memory_key")
     ),
-    "memory_revisions": (("namespace", "text"), ("seq", "bigint")),
     "knowledge_heads": (("namespace", "text"), ("source_uri", "text")),
     "knowledge_datasets": (
         ("namespace", "text"),
@@ -452,6 +470,7 @@ _KEYS: Mapping[str, tuple[tuple[str, str], ...]] = {
         ("doc_version", "bigint"),
         ("dataset_id", "text"),
     ),
+    "memory_journal_floor": (("namespace", "text"),),
     "memory_refusals": (
         ("scope_kind", "text"),
         ("scope_value", "text"),
@@ -515,7 +534,7 @@ async def forget_org(copy: Marker, org: str, left_s: Callable[[], float]) -> Non
     # On the org deletion's path, which the delete scan cannot match to this loop either: a
     # test holds each batch to a path naming every content table, as `org.delete` does.
     with governance_journal.journalled_by("org.delete"):
-        for table in (*ORG_TABLES, *SCOPE_TABLES, _MOVER_SCOPES):
+        for table in (*ORG_TABLES, *SCOPE_TABLES, *SUMMARY_TABLES, _MOVER_SCOPES):
             marked = [FORGOTTEN] if table == _MOVER_SCOPES else []
             n, after = limit, None
             while n == limit:  # fewer rows than a batch: none of them left
@@ -537,7 +556,7 @@ async def org_residue(copy: Marker, org: str, left_s: Callable[[], float]) -> di
     if pg.unstorable(org):
         return {}
     wait_s = _ms_left(org, left_s) / 1000
-    tables = (*ORG_TABLES, *SCOPE_TABLES)
+    tables = (*ORG_TABLES, *SCOPE_TABLES, *SUMMARY_TABLES)
     async with _session(wait_s) as conn, _locked(conn, copy, org, left_s):
         counts = await conn.fetchrow(
             "SELECT "

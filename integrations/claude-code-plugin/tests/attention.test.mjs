@@ -27,6 +27,7 @@ import {
   serverGaps,
   sessionSearchGaps,
   tokensOf,
+  vocabularyAttention,
   weeklyShownAt,
 } from "../lib/attention.mjs";
 import { namespaceNotices, namespaceStateFrom } from "../lib/recording.mjs";
@@ -266,6 +267,50 @@ test("no conflicts line or notice for an empty, invalid or unscoped count", () =
   }
   assert.deepEqual(conflictsAttention({ serverUrl: base.serverUrl, count: 2 }), none);
   assert.deepEqual(conflictsAttention({ serverUrl: "not a url", namespace: "team", count: 2 }), none);
+});
+
+test("the possibly stale terms' line and notice link Structure's stale filter and fit a line", () => {
+  const { items, notices } = vocabularyAttention({
+    count: 3,
+    serverUrl: "https://loom.example/base/",
+    namespace: "team space",
+  });
+  const link = "https://loom.example/settings?namespace=team+space&tab=structure&filter=stale";
+  assert.equal(
+    items[0].line,
+    `3 team vocabulary terms may no longer match the code; if a Team vocabulary line marked [possibly stale] comes up, tell the user and link ${link}.`,
+  );
+  assert.deepEqual([items[0].slot, items[0].key, items[0].count, items[0].weekly], [5, "vocabulary-stale", 3, true]);
+  assert.equal(
+    notices[0].text,
+    `Team vocabulary: 3 terms may no longer match the code. Review them: ${link} (or \`loom ontology stale --namespace 'team space'\`).`,
+  );
+  assert.deepEqual([notices[0].priority, notices[0].key, notices[0].state], [4, "vocabulary-stale", { count: 3 }]);
+  const one = vocabularyAttention({ count: 1, serverUrl: "https://loom.example", namespace: "team" });
+  assert.match(one.items[0].line, /^1 team vocabulary term may no longer match the code;/);
+  assert.match(one.notices[0].text, /^Team vocabulary: 1 term may no longer match the code\. Review it: /);
+  // A namespace no shell splits is written as is; one with a quote stays one word.
+  assert.ok(one.notices[0].text.endsWith("(or `loom ontology stale --namespace team`)."), one.notices[0].text);
+  const quote = vocabularyAttention({ count: 1, serverUrl: "https://loom.example", namespace: "it's" });
+  assert.ok(
+    quote.notices[0].text.endsWith("(or `loom ontology stale --namespace 'it'\\''s'`)."),
+    quote.notices[0].text,
+  );
+  for (const { line, noun } of [...items, ...one.items]) {
+    const text = line.replace(/\shttps?:\/\/\S+$/, "");
+    assert.ok(tokensOf(text) <= MAX_LINE_TOKENS, `${tokensOf(text)} tokens: ${text}`);
+    for (const word of noun) assert.doesNotMatch(word, /waiting|attention/);
+  }
+});
+
+test("no possibly stale terms' line or notice for an empty, invalid or unscoped count", () => {
+  const none = { items: [], notices: [] };
+  const base = { serverUrl: "https://loom.example", namespace: "team" };
+  for (const count of [0, -1, "not a count", null, undefined, 1.5]) {
+    assert.deepEqual(vocabularyAttention({ ...base, count }), none, String(count));
+  }
+  assert.deepEqual(vocabularyAttention({ serverUrl: base.serverUrl, count: 2 }), none);
+  assert.deepEqual(vocabularyAttention({ serverUrl: "not a url", namespace: "team", count: 2 }), none);
 });
 
 test("conflicts weekly unless risen: an unchanged count prints no line until a week passes", (t) => {

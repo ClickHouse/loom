@@ -110,9 +110,9 @@ class AgentEvent:
     # The LLM columns above are what the server spent; this
     # is what the agent has to read.
     response_tokens: int = 0
-    # The traffic class the request ran under — production |
-    # interactive | bench — resolved from the token claim, the namespace row
-    # or the request's hint.
+    # The traffic class the request ran under (production, interactive, bench or
+    # background), from the token claim, the namespace row or the request's hint;
+    # '' on a worker row, which is no request.
     traffic_class: str = ""
     # The verified token subject that made the call
     # (`sa:<client>-<hash>` for a service account, the login subject for a
@@ -416,11 +416,6 @@ def get_emitter() -> EventEmitter:
     return _emitter
 
 
-def _event_insert_settings(token: str) -> dict[str, Any]:
-    """A committed event's insert settings: with `token`, every insert naming it lands once."""
-    return dedup_settings(token, batched_insert_settings()) if token else batched_insert_settings()
-
-
 async def write_event(event: AgentEvent, *, token: str = "") -> None:
     """Commit one event outside the queue, awaited and visible on return: for a row that
     must neither be dropped nor land late (a booking a quota reads). An insert naming the
@@ -434,7 +429,7 @@ async def write_event(event: AgentEvent, *, token: str = "") -> None:
     await get_client().insert(
         "loom.agent_events",
         [for_this_cell(event).to_row()],
-        settings=_event_insert_settings(token),
+        settings=dedup_settings(token, batched_insert_settings()),
     )
 
 
@@ -449,7 +444,7 @@ async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
     await get_client().insert(
         "loom.agent_events_private",
         [for_this_cell(event).to_row()],
-        settings=_event_insert_settings(token),
+        settings=dedup_settings(token, batched_insert_settings()),
         required_columns=frozenset({"mirror_marked"}),
     )
 

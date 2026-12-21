@@ -73,6 +73,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
+_vocabulary_reads: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -89,6 +90,7 @@ _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
+_ontology_refs_owed: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
@@ -98,6 +100,9 @@ _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
+_source_fields_dropped: Any = None
+_source_redactions: Any = None
+_source_profile_refused: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
@@ -143,9 +148,11 @@ _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
 _live_cache: Any = None
 _live_check_failures: Any = None
+_live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
 _upstream_headers_unparsed: Any = None
@@ -222,10 +229,12 @@ def init_domain_metrics(meter: Any) -> None:
         _init_governance_instruments(meter)
         _init_access_instruments(meter)
         _init_catalog_instruments(meter)
+        _init_source_field_instruments(meter)
         _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
         _init_stt_instruments(meter)
@@ -361,7 +370,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused
+    global _suggestion_events, _links_refused, _vocabulary_reads
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -408,6 +417,16 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+
+    # Team vocabulary reads by `read` (the presence read or the build) and `result`: hit
+    # (answered from this process's cache), miss (read now), failed (serves no vocabulary
+    # for 10 s and is noted on no pack of a namespace without it) or stale (a build not
+    # kept because a register of its namespace moved its generation meanwhile).
+    _vocabulary_reads = meter.create_counter(
+        name="loom.vocabulary.reads",
+        description="Team vocabulary presence reads and builds, by read and result",
         unit="1",
     )
 
@@ -571,6 +590,28 @@ def _init_catalog_instruments(meter: Any) -> None:
     )
 
 
+def _init_source_field_instruments(meter: Any) -> None:
+    """The instruments of what the field profiles of source workers did to the records
+    they read."""
+    global _source_fields_dropped, _source_redactions, _source_profile_refused
+    _source_fields_dropped = meter.create_counter(
+        name="loom.source.fields_dropped",
+        description="Fields a source worker's field profile left out of the records it read",
+        unit="1",
+    )
+    _source_redactions = meter.create_counter(
+        name="loom.source.redactions",
+        description="Values a source worker's field profile redacted, by kind (domain, mask, drop)",
+        unit="1",
+    )
+    _source_profile_refused = meter.create_counter(
+        name="loom.source.profile_refused",
+        description="Documents a source worker did not send because their record does not "
+        "have the shape its field profile needs",
+        unit="1",
+    )
+
+
 def _init_revalidation_instruments(meter: Any) -> None:
     """The instrument of the revalidation pass at the end of a source's sync turn."""
     global _revalidation
@@ -590,6 +631,19 @@ def _init_document_purge_instruments(meter: Any) -> None:
         description="Documents removed for privacy that a knowledge_document_purge pass "
         "handled, by outcome: purged (every version and copy gone), left (rows still "
         "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_ontology_refs_instruments(meter: Any) -> None:
+    """The instrument of the code-ref rows a register could not write under the refs
+    lease and left to the follow."""
+    global _ontology_refs_owed
+    _ontology_refs_owed = meter.create_counter(
+        name="loom.ontology_refs.owed",
+        description="Vocabulary entries whose code-ref rows a register left owed, by result: "
+        "written (its owed item stored), failed (not stored: the hourly reconcile writes "
+        "the rows), settled (a follow pass wrote the rows)",
         unit="1",
     )
 
@@ -1057,7 +1111,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies
+    global _live_verifies, _live_cancels, _live_handle_refusals
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1115,6 +1169,28 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Fresh reads of one cited item, by its source kind and outcome: the item's state"
             " upstream, or why none was read"
+        ),
+        unit="1",
+    )
+    # A rising share of `confirmed="false"` says statements stopped at their deadline
+    # are not proven stopped on the source: the kill found nothing (the statement had
+    # ended), or the source refused it.
+    _live_cancels = meter.create_counter(
+        name="loom.live.cancel_total",
+        description=(
+            "Live statements Loom killed at their deadline, by whether the source confirmed"
+            " the kill"
+        ),
+        unit="1",
+    )
+    # A rising count of `org_bytes` says an org pages large results more than
+    # live_handle_max_bytes_per_org holds; `fleet` counts only during a rolling upgrade.
+    _live_handle_refusals = meter.create_counter(
+        name="loom.live.handle_refusals",
+        description=(
+            "Live results cut to a reply budget whose rest was not stored, by reason: the org"
+            " holds live_handle_max_bytes_per_org (org_bytes), or not every server runs this"
+            " version yet (fleet)"
         ),
         unit="1",
     )
@@ -1941,6 +2017,28 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         pass
 
 
+def record_live_handle_refusal(*, reason: str) -> None:
+    """One tick of `loom.live.handle_refusals`: `org_bytes` or `fleet`. Never raises."""
+    if _live_handle_refusals is None:
+        return
+    try:
+        _live_handle_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_cancel(*, confirmed: bool) -> None:
+    """One tick of `loom.live.cancel_total`: a live statement killed at its deadline,
+    `confirmed` when its source proved it stopped. Never raises."""
+    if _live_cancels is None:
+        return
+    try:
+        _live_cancels.add(1, attributes={"confirmed": "true" if confirmed else "false"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 @public_only
 def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
@@ -1963,6 +2061,18 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
     try:
         for reason, n in refused.items():
             _links_refused.add(int(n), attributes={"reason": str(reason)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_vocabulary_read(read: str, result: str) -> None:
+    """Count one team vocabulary read: `read` "presence" or "build", `result` "hit",
+    "miss", "failed" or "stale". Never raises."""
+    if _vocabulary_reads is None:
+        return
+    try:
+        _vocabulary_reads.add(1, attributes={"read": read[:32], "result": result[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2117,6 +2227,25 @@ def record_catalog_request(result: str) -> None:
 
 
 @public_only
+def record_source_fields(*, dropped: int, redactions: dict[str, int], refused: int) -> None:
+    """Add what a source worker's field profile did since the turn's last commit:
+    `dropped` fields, `redactions` by kind (domain, mask, drop) and `refused` documents.
+    No org, namespace or source; one committed inside a private scope is not counted.
+    Never raises."""
+    try:
+        if _source_fields_dropped is not None and dropped > 0:
+            _source_fields_dropped.add(dropped)
+        if _source_redactions is not None:
+            for kind, n in redactions.items():
+                if n > 0:
+                    _source_redactions.add(n, attributes={"kind": kind})
+        if _source_profile_refused is not None and refused > 0:
+            _source_profile_refused.add(refused)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_source_qualification(stage: str, word: str, outcome: str) -> None:
     """Add one capability word result of a stored qualification report. `stage`: offline
     or live; `word`: the capability word, as `kind`; `outcome`: proven, failed or
@@ -2179,6 +2308,16 @@ def record_document_purge(*, purged: int, left: int) -> None:
         for outcome, n in (("purged", purged), ("left", left)):
             if n:
                 _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_refs_owed(result: str, n: int = 1) -> None:
+    """Count `n` owed vocabulary entries by `result`: written, failed or settled."""
+    if _ontology_refs_owed is None or n <= 0:
+        return
+    try:
+        _ontology_refs_owed.add(n, attributes={"result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

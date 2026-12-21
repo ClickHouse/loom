@@ -24,7 +24,7 @@ from loom.audit import AuditClient
 from loom.blacklist import BlacklistClient
 from loom.briefs import BriefsClient
 from loom.calibration import CalibrationClient
-from loom.capabilities import Capabilities
+from loom.capabilities import Capabilities, read_every_op
 from loom.client import OpsClient
 from loom.code import CodeClient
 from loom.conflicts import ConflictsClient
@@ -432,7 +432,8 @@ class Agent:
         cached = self._caps
         if cached is not None and time.monotonic() - cached.fetched_at <= max_age_s:
             return cached
-        raw = await self.transport.post("/v1/ops.capabilities", {})
+        raw = await read_every_op(lambda body: self.transport.post("/v1/ops.capabilities", body))
+        assert raw is not None  # `post` answers a dict or raises
         # A bot's or a session's token may be fetched here: off the event loop.
         claims = await asyncio.to_thread(self.transport.token_claims)
         caps = Capabilities.from_response(raw, claims)

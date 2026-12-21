@@ -143,8 +143,10 @@ or `auto`, `on` (search whatever index Loom matched to the checkout, a fork's
 parent's or the configured repository's too), or `off`. The `loom-status`
 skill's `pointers` line says why a prompt does or does not get them.
 `LOOM_PROMPT_CONTEXT=off` stops everything the hooks add to a prompt, the
-pointers and the memory recall, for a session whose prompt already carries
-Loom's answer; it does not change the block.
+pointers, the memory recall and the team vocabulary, for a session whose
+prompt already carries Loom's answer; it does not change the block.
+`LOOM_VOCABULARY=off`, or `"vocabulary": false` in `~/.loom/config.json`,
+stops the team vocabulary alone.
 
 ## What differs from the Claude Code build
 

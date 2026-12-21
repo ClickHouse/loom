@@ -6,9 +6,11 @@ bytes."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
+
+from server.core.content_tag import CONTENT
 
 
 class Turn(BaseModel):
@@ -78,7 +80,7 @@ class LowConfidenceSpan(BaseModel):
 class DiscussionParticipant(BaseModel):
     """A person who took part in a meeting or chat."""
 
-    name: str = Field(description="The participant's display name.")
+    name: Annotated[str, CONTENT] = Field(description="The participant's display name.")
     email: str | None = Field(
         default=None,
         description="The participant's email; served to namespace admins only, null for anyone "
@@ -106,7 +108,7 @@ class _DiscussionFields(BaseModel):
         "issue with its comments, or an email thread."
     )
     title: str = Field(default="", description="The document's title.")
-    topic: str = Field(
+    topic: Annotated[str, CONTENT] = Field(
         default="", description="The meeting's topic as the store names it; '' when unknown."
     )
     item_time: datetime | None = Field(

@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Literal, cast, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
@@ -139,8 +140,8 @@ class OtherClaim(BaseModel):
     # The hash `memory.promote` and `conflicts.resolve` take as an approved hash.
     content_sha256: str
     actor: str  # the writer of the claim's head
-    term: str  # as written
-    applies_to: dict[str, str]
+    term: Annotated[str, CONTENT]  # as written
+    applies_to: Annotated[dict[str, str], CONTENT]
     # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
     # when the response already carries `RESPONSE_BODIES` bodies, or when the search
     # keeps reviewed rows only and no person other than the writer attested the text.
@@ -151,8 +152,8 @@ class DefinitionDisputeDetail(BaseModel):
     """The other live definitions of a served definition's names, in its namespace."""
 
     state: State
-    names: list[str]  # folded, sorted, the first `DISPUTE_NAMES`
-    applies_to: dict[str, str]  # the scope the served definition declares
+    names: Annotated[list[str], CONTENT]  # folded, sorted, the first `DISPUTE_NAMES`
+    applies_to: Annotated[dict[str, str], CONTENT]  # the scope the served definition declares
     others: list[OtherClaim]  # by key, the first `OTHER_CLAIMS`
     # A claim or a body was left out or cut, the namespace's definitions were not all
     # compared, or a definition changed during the read.

@@ -1,28 +1,35 @@
 """`purge_documents`, `residue` and `unfinished_mutations` on a recording client: the
 order of the purge's statements, the floors each address gets, the slices a long list of
-addresses is bound in, and what a purge leaves an address written again."""
+addresses is bound in, what a purge leaves an address written again, and that each of its
+deletes runs inside the governance journal path of the caller that purges."""
 
 from __future__ import annotations
 
 import logging
+import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
-from server.core import authority_copy, ch_params
+from server.core import authority_copy, ch_params, governance_journal
 from server.core.ch import sequential_reads_active
+from server.core.governance_journal import GovernanceBypass
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.workers.pass_context import PassStopped
-from tests.unit import clickhouse_local
+from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, NS = "acme", "team"
+# A statement on a table derived from an item.
+_LINKED = re.compile(rf"\bloom\.(?:{'|'.join(item_link_rows.TABLES)})\b")
 REMOVED = datetime(2026, 12, 1, 12, 0)  # naive UTC, as a removal's `changed_at` reads
 COPY = authority_copy.Marker("d-1", "c-1")
 
@@ -54,7 +61,18 @@ def _head(revision: int, doc_id: str, *, live: bool) -> dict[str, Any]:
     }
 
 
-def _client(world: _World, *, versions: int = 1, blobs: bool = True) -> RecordingCH:
+def _client(
+    world: _World,
+    *,
+    versions: int = 1,
+    blobs: bool = True,
+    links: Path | None = None,
+    retracted: Any = None,
+) -> RecordingCH:
+    """Step 0 and its reads answered from `world`; with `links`, the clickhouse-local
+    database of the tables derived from an item, whose reads and deletes run there.
+    `retracted` answers the reads of retracted keys in place of that database."""
+
     def per_uri(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """One row per address with a head: its revisions up to the head's, version
         100 + revision."""
@@ -88,10 +106,17 @@ def _client(world: _World, *, versions: int = 1, blobs: bool = True) -> Recordin
     ch.on("FROM loom.document_parses", [])
     ch.on("FROM loom.chunks WHERE", chunk_versions)
     ch.on("SELECT DISTINCT source_uri, dataset_id", datasets)
+    if retracted is None:  # without `links`, no link, alias or facet key is retracted
+        retracted = (
+            [] if links is None else (lambda sql, p: clickhouse_local.run([], sql, p, path=links))
+        )
+    ch.on("max(version) AS top", retracted)
     original = ch.execute
 
     async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         world.log.append(sql.split(" WHERE ")[0])
+        if links is not None and _LINKED.search(sql):
+            clickhouse_local.run([sql], "SELECT 1", params, path=links)
         await original(sql, params, **kw)
 
     ch.execute = execute  # type: ignore[method-assign]
@@ -124,12 +149,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.deleted_shas.append(list(shas))
         return document_purge.blobs.Deleted(len(shas))
 
+    async def rewrite(org: str) -> None:
+        w.log.append(f"key_rewrite.rewrite {org}")
+
     monkeypatch.setattr(document_purge.documents, "head_facts", head_facts)
     monkeypatch.setattr(document_purge.chunks, "delete_versions", delete_versions)
     monkeypatch.setattr(document_purge.index_state, "request_purge_within", request_purge_within)
     monkeypatch.setattr(document_purge.index_state, "request_purge", request_purge)
     monkeypatch.setattr(document_purge.blobs, "needed", needed)
     monkeypatch.setattr(document_purge.blobs, "delete", delete)
+    monkeypatch.setattr(document_purge.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(document_purge.pg, "enabled", lambda: False)
     return w
 
@@ -162,6 +191,7 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
         "DELETE FROM loom.datasets",
         *(f"DELETE FROM {t}" for t in document_purge.WHOLE_ONLY),
         "blobs.delete",
+        "DELETE FROM loom.link_audit_labels",
         "DELETE FROM loom.documents",
     ]
     assert world.log == order
@@ -690,7 +720,7 @@ async def test_a_purge_below_a_kept_head_keeps_each_decision_without_its_text_on
         f"count() AS n FROM {table} ",
         lambda sql, params: clickhouse_local.run([], sql, params, path=tmp_path),
     )
-    counting.on("count() AS n FROM", [])
+    counting.on("count() AS n FROM", []).on("1 AS n FROM loom.item_derivations", [])
     assert await document_purge.residue(ORG, NS, ["a.md", "b.md"], **removed, ch=counting) == {}
     assert counting.statements(f"count() AS n FROM {table} ")
 
@@ -924,6 +954,55 @@ async def test_under_the_postgres_authority_a_purge_reaches_no_pre_copy(
     assert left == {} and calls == []
 
 
+async def test_under_the_postgres_authority_a_purge_rewrites_the_key_partition_before_it_answers(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Postgres transaction may delete a source's content key, whose dead row stays in
+    the org's key partition until a rewrite: the call rewrites it after its last delete,
+    and a rewrite that fails fails the call, so no address is answered done before it ran.
+    A call that names no address rewrites nothing, nor one whose caller rewrites."""
+
+    async def delete_pg(org: str, ns: str, uris: list[str], **kw: Any) -> set[str]:
+        world.log.append("postgres")
+        return set()
+
+    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_purge.pg_documents, "delete_pg_knowledge_by_uris", delete_pg)
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
+    )
+    assert result.done == ["a.md"]
+    assert world.log[0] == "postgres"
+    assert world.log[-2:] == ["DELETE FROM loom.documents", f"key_rewrite.rewrite {ORG}"]
+
+    async def fails(org: str) -> None:
+        raise RuntimeError("loom.content_keys_7 was not rewritten in 3 tries")
+
+    monkeypatch.setattr(document_purge.key_rewrite, "rewrite", fails)
+    with pytest.raises(RuntimeError, match="not rewritten"):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
+        )
+    world.heads, world.log = {"a.md": _head(3, "A", live=True)}, []
+    result = await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
+    )
+    assert result.done == [] and world.log == []
+    # `rewrite` still raises: a purge done here ran none.
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    result = await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["a.md"],
+        **_removed({"a.md": {"A"}}),
+        vectors="window",
+        rewrite_keys=False,
+        ch=_client(world),
+    )
+    assert result.done == ["a.md"]
+
+
 async def test_a_pre_copy_that_refuses_the_removal_fails_the_purge(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1148,11 +1227,17 @@ async def test_residue_of_no_address_reads_no_marker(
 
 
 def _residue_client(
-    left: Mapping[str, list[dict[str, Any]]], vfloors: Mapping[str, int] | None = None
+    left: Mapping[str, list[dict[str, Any]]],
+    vfloors: Mapping[str, int] | None = None,
+    *,
+    links: Path | None = None,
 ) -> RecordingCH:
     """Step 0 finds a version floor for each address of `vfloors` and no parse; each table
-    of `left` answers its rows, every other count none."""
+    of `left` answers its rows, every other count none. With `links`, every count of a
+    table derived from an item runs on that clickhouse-local database."""
     ch = RecordingCH()
+    if links is not None:
+        ch.on(_LINKED, lambda sql, p: clickhouse_local.run([], sql, p, path=links))
     ch.on(
         "AS vfloor",
         [
@@ -1164,6 +1249,7 @@ def _residue_client(
     for table, rows in left.items():
         ch.on(f"count() AS n FROM {table} ", rows)
     ch.on("count() AS n FROM", [])
+    ch.on("1 AS n FROM loom.item_derivations", [])
     return ch
 
 
@@ -1230,3 +1316,390 @@ def test_the_postgres_floors_keep_what_the_locked_heads_hold() -> None:
     assert vers == [103, 104, 0, 104]
     assert whole == [False, False, False, True]
     assert floors[0] == [4, 4, WHOLE, 4]  # the caller's lists are left as they were
+
+
+# The tables derived from one item: its links (with their end rows), the aliases it
+# asserts, its facet values, its derivation record and the audit samples of its matches.
+_LINK_TABLES = tuple(f"loom.{t}" for t in item_link_rows.TABLES)
+
+
+def _linked(tmp_path: Path) -> KeptCH:
+    return item_link_rows.kept(tmp_path)
+
+
+async def _rows_of(kept: KeptCH, uri: str) -> dict[str, int]:
+    """Per table, the rows `uri` owns, every version."""
+    out = {}
+    for table in _LINK_TABLES:
+        owner = "source_uri" if "facet" in table or "derivation" in table else "owner_uri"
+        [row] = await kept.query_all(
+            f"SELECT count() AS n FROM {table} WHERE {owner} = {{u:String}}", {"u": uri}
+        )
+        out[table] = int(row["n"])
+    return out
+
+
+async def _seed_owned(kept: KeptCH, uri: str, *, revision: int) -> None:
+    """One row of `uri` in each table: a link, an alias, a facet value, a derivation
+    record and an audit sample, all at `revision`."""
+    links = item_link_rows
+    await links.insert(
+        kept, "loom.item_links", [links.link(uri, "kb://b.md", ns=NS, revision=revision)]
+    )
+    await links.insert(kept, "loom.address_aliases", [links.alias(uri, f"{uri}.old", uri, ns=NS)])
+    await links.insert(
+        kept, "loom.document_facets", [links.facet(uri, "status", "open", ns=NS, revision=revision)]
+    )
+    await links.insert(
+        kept, "loom.item_derivations", [links.derivation(uri, ns=NS, revision=revision)]
+    )
+    await links.insert(
+        kept,
+        "loom.link_audit_labels",
+        [links.audit(f"s-{uri}", uri, ns=NS, owner_ns=NS, owner_revision=revision)],
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_whole_purge_leaves_no_row_the_item_owns(world: _World, tmp_path: Path) -> None:
+    """Every table counts against the column naming the item that owns its rows: the
+    residue finds each row before the purge, and after it none; a link of another item
+    naming the purged address stays."""
+    kept = _linked(tmp_path)
+    await _seed_owned(kept, "a.md", revision=1)
+    await item_link_rows.insert(
+        kept, "loom.item_links", [item_link_rows.link("e.md", "a.md", ns=NS)]
+    )
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    removed = _removed({"a.md": {"A"}})
+
+    left = await document_purge.residue_by_uri(
+        ORG, NS, ["a.md"], **removed, ch=_residue_client({}, links=tmp_path)
+    )
+    assert left == {
+        "a.md": {
+            "loom.item_links": 1,
+            "loom.item_link_ends": 2,
+            "loom.address_aliases": 1,
+            "loom.address_alias_owners": 1,
+            "loom.document_facets": 1,
+            "loom.document_facet_items": 1,
+            "loom.item_derivations": 1,
+            "loom.link_audit_labels": 1,
+        }
+    }
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **removed, vectors="window", ch=_client(world, links=tmp_path)
+    )
+    assert set((await _rows_of(kept, "a.md")).values()) == {0}
+    assert (await _rows_of(kept, "e.md"))["loom.item_link_ends"] == 2
+    assert (
+        await document_purge.residue_by_uri(
+            ORG, NS, ["a.md"], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+        == {}
+    )
+
+
+async def _seed_retracted(kept: KeptCH) -> None:
+    """a.md at revision 3: a live link K1; a link K2, a `person:` link, an alias and a
+    facet value each tombstoned at revision 3; a live facet value; its derivation record;
+    an audit sample of revision 2 and one of revision 3."""
+    links = item_link_rows
+    person = "person:human:ana"
+    await links.insert(
+        kept,
+        "loom.item_links",
+        [
+            links.link("a.md", "kb://k1.md", ns=NS, revision=2, version=1),
+            links.link("a.md", "kb://k1.md", ns=NS, revision=3, version=2),
+            links.link("a.md", "kb://k2.md", ns=NS, revision=2, version=1),
+            links.link("a.md", "kb://k2.md", ns=NS, revision=3, version=2, removed=True),
+            links.link("a.md", "kb://k3.md", ns=NS, asserter=person, version=1),
+            links.link("a.md", "kb://k3.md", ns=NS, asserter=person, version=2, removed=True),
+        ],
+    )
+    await links.insert(
+        kept,
+        "loom.address_aliases",
+        [
+            links.alias("a.md", "kb://old-a.md", "a.md", ns=NS, version=1),
+            links.alias("a.md", "kb://old-a.md", "a.md", ns=NS, version=2, removed=True),
+        ],
+    )
+    await links.insert(
+        kept,
+        "loom.document_facets",
+        [
+            links.facet("a.md", "priority", "high", ns=NS, revision=2, version=1),
+            links.facet("a.md", "priority", "high", ns=NS, revision=3, version=2, removed=True),
+            links.facet("a.md", "status", "open", ns=NS, revision=3, version=2),
+        ],
+    )
+    await links.insert(kept, "loom.item_derivations", [links.derivation("a.md", ns=NS, revision=3)])
+    await links.insert(
+        kept,
+        "loom.link_audit_labels",
+        [
+            links.audit("s2", "a.md", ns=NS, owner_ns=NS, owner_revision=2),
+            links.audit("s3", "a.md", ns=NS, owner_ns=NS, owner_revision=3),
+        ],
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_purge_below_a_head_drops_retracted_keys(world: _World, tmp_path: Path) -> None:
+    kept = _linked(tmp_path)
+    await _seed_retracted(kept)
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    below = {"below_revision": {"a.md": 3}}
+    left = await document_purge.residue_by_uri(
+        ORG, NS, ["a.md"], **below, ch=_residue_client({}, links=tmp_path)
+    )
+    assert left == {
+        "a.md": {
+            "loom.item_links": 2,
+            "loom.address_alias_owners": 1,
+            "loom.document_facet_items": 1,
+            "loom.link_audit_labels": 1,
+        }
+    }
+    ch = _client(world, links=tmp_path)
+    await document_purge.purge_documents(ORG, NS, ["a.md"], **below, vectors="window", ch=ch)
+
+    assert await _rows_of(kept, "a.md") == {
+        "loom.item_links": 2,  # K1, both versions
+        "loom.item_link_ends": 4,
+        "loom.address_aliases": 0,
+        "loom.address_alias_owners": 0,
+        "loom.document_facets": 1,  # status=open
+        "loom.document_facet_items": 1,
+        "loom.item_derivations": 1,
+        "loom.link_audit_labels": 1,  # the sample of revision 3
+    }
+    read = [s.sql.split(" FROM ")[1].split(" ")[0] for s in ch.statements("max(version) AS top")]
+    assert read == ["loom.item_links", "loom.address_alias_owners", "loom.document_facet_items"]
+    order = [
+        entry
+        for entry in world.log
+        if entry.startswith("DELETE FROM loom.") and _LINKED.search(entry)
+    ]
+    assert order == [
+        "DELETE FROM loom.item_link_ends",
+        "DELETE FROM loom.item_links",
+        "DELETE FROM loom.address_aliases",
+        "DELETE FROM loom.address_alias_owners",
+        "DELETE FROM loom.document_facets",
+        "DELETE FROM loom.document_facet_items",
+        "DELETE FROM loom.link_audit_labels",
+    ]
+    assert (
+        await document_purge.residue_by_uri(
+            ORG, NS, ["a.md"], **below, ch=_residue_client({}, links=tmp_path)
+        )
+        == {}
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_each_retracted_key_is_bound_by_its_own_newest_version(
+    world: _World, tmp_path: Path
+) -> None:
+    """K2's version written after the read, below K3's tombstone, stays; K3 goes."""
+    kept = _linked(tmp_path)
+    links = item_link_rows
+    await links.insert(
+        kept,
+        "loom.item_links",
+        [
+            links.link("a.md", "kb://k2.md", ns=NS, version=1, removed=True),
+            links.link("a.md", "kb://k3.md", ns=NS, version=10, removed=True),
+        ],
+    )
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    again = links.insert_sql(
+        "loom.item_links", [links.link("a.md", "kb://k2.md", ns=NS, version=5)]
+    )
+
+    def read_then_write(sql: str, params: dict[str, Any]) -> list[Any]:
+        rows = clickhouse_local.run([], sql, params, path=tmp_path)
+        if "FROM loom.item_links" in sql:
+            clickhouse_local.run([again], "SELECT 1", path=tmp_path)
+        return rows
+
+    ch = _client(world, links=tmp_path, retracted=read_then_write)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+    )
+    left = await kept.query_all("SELECT to_address, version FROM loom.item_links")
+    assert left == [{"to_address": "kb://k2.md", "version": 5}]
+    assert await item_link_rows.count(kept, "loom.item_link_ends") == 2
+
+
+async def test_a_purge_with_no_retracted_key_sends_no_delete(world: _World) -> None:
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    ch = _client(world)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+    )
+    assert len(ch.statements("max(version) AS top")) == 3
+    for table in ("item_links", "item_link_ends", "address_aliases", "document_facets"):
+        assert not ch.statements(f"DELETE FROM loom.{table} ")
+
+
+async def test_many_retracted_keys_are_cut_to_fit_each_field(world: _World) -> None:
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    owner = "kb://docs/" + "a" * 60 + ".md"
+    keys = [
+        {
+            "owner": owner,
+            "k": [NS, owner, "stated:text", "mentions", 2**63 + i, 2**63 - i],
+            "top": str(i),
+        }
+        for i in range(2_000)
+    ]
+    ch = _client(world, retracted=lambda sql, _p: keys if "FROM loom.item_links " in sql else [])
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+    )
+    ends = ch.statements("DELETE FROM loom.item_link_ends ")
+    links = ch.statements("DELETE FROM loom.item_links ")
+    assert len(ends) == len(links) > 1
+    assert sum(len(s.params["keys"]) for s in links) == 2_000
+    for s in ends + links:
+        assert ch_params.fits(s.params["keys"]) and ch_params.fits(s.params["tops"])
+        assert len(s.params["keys"]) == len(s.params["tops"])
+    # the end rows are ordered by end_key: each delete binds its links' two address keys
+    for s in ends:
+        assert "end_key IN {ends:Array(UInt64)}" in s.sql
+        bound = {end for *_, to_key, from_key in s.params["keys"] for end in (to_key, from_key)}
+        assert s.params["ends"] == sorted(bound)
+        assert ch_params.fits(s.params["ends"])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_record_counts_while_its_derive_is_behind(world: _World, tmp_path: Path) -> None:
+    """At floor 3 the newest record decides: `current` at 3 counts 0 under an older
+    `pending` at 3, while a newest `pending` at 3 or `current` at 2 counts 1."""
+    kept = _linked(tmp_path)
+    links = item_link_rows
+    rows = [
+        links.derivation("a.md", ns=NS, revision=2, version=1),
+        links.derivation("a.md", ns=NS, revision=3, state="pending", version=2),
+        links.derivation("a.md", ns=NS, revision=3, version=3),
+        links.derivation("b.md", ns=NS, revision=2, version=1),
+        links.derivation("b.md", ns=NS, revision=3, state="pending", version=2),
+        links.derivation("c.md", ns=NS, revision=2, version=1),
+    ]
+    await links.insert(kept, "loom.item_derivations", rows)
+    world.heads = {u: _head(3, u, live=True) for u in ("a.md", "b.md", "c.md")}
+    left = await document_purge.residue_by_uri(
+        ORG,
+        NS,
+        ["a.md", "b.md", "c.md"],
+        below_revision=dict.fromkeys(("a.md", "b.md", "c.md"), 3),
+        ch=_residue_client({}, links=tmp_path),
+    )
+    assert left == {
+        "b.md": {"loom.item_derivations": 1},
+        "c.md": {"loom.item_derivations": 1},
+    }
+
+
+# -- the governance guard -----------------------------------------------------------------
+
+# The tables a purge below a floor takes the link, alias and facet keys their owner no
+# longer asserts from.
+_RETRACTED_TABLES: Final = frozenset(
+    {
+        "loom.item_links",
+        "loom.item_link_ends",
+        "loom.address_aliases",
+        "loom.address_alias_owners",
+        "loom.document_facets",
+        "loom.document_facet_items",
+    }
+)
+
+
+def _retracted_of(owner: str) -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
+    """The reads of retracted keys, finding one key of `owner` in each owner-keyed table
+    of RETRACTED_BELOW."""
+    keys = {
+        "loom.item_links": [NS, owner, "stated:text", "mentions", 1, 2],
+        "loom.address_alias_owners": [3, NS, f"kb://old-{owner}", owner],
+        "loom.document_facet_items": [NS, "priority", "high", owner],
+    }
+
+    def read(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"owner": owner, "k": key, "top": "1"}
+            for table, key in keys.items()
+            if f"FROM {table} " in sql
+        ]
+
+    return read
+
+
+def _deleted_from(ch: RecordingCH) -> set[str]:
+    return {s.sql.split()[2] for s in _deletes(ch)}
+
+
+def _retracted_from(ch: RecordingCH) -> set[str]:
+    """The tables of the deletes of retracted keys, each bound by its key's newest version."""
+    return {s.sql.split()[2] for s in _deletes(ch) if "{tops:Array(UInt64)}" in s.sql}
+
+
+async def test_a_whole_purge_deletes_inside_the_workers_path(
+    world: _World, census_guard: Callable[[Any], None]
+) -> None:
+    """The purge worker's path holds every table a whole purge deletes from, and those of
+    the purge below the head of an address written again since its removal: b.md's
+    retracted keys too."""
+    world.heads = {"a.md": _head(3, "A", live=False), "b.md": _head(5, "B2", live=True)}
+    ch = _client(world, retracted=_retracted_of("b.md"))
+    census_guard(ch)
+    removed = _removed({"a.md": {"A"}, "b.md": {"B"}})
+    with governance_journal.not_journalled("knowledge.document_purge"):
+        result = await document_purge.purge_documents(
+            ORG, NS, ["a.md", "b.md"], **removed, vectors="window", ch=ch
+        )
+    assert result.done == ["a.md", "b.md"]
+    assert set(document_purge.WHOLE_ONLY) | {"loom.link_audit_labels"} <= _deleted_from(ch)
+    assert _retracted_from(ch) == _RETRACTED_TABLES
+
+
+@asynccontextmanager
+async def _inside(path: str) -> AsyncIterator[None]:
+    """Inside the journal path `path`: a removal records a.md first, a replace nothing."""
+    if governance_journal.REMOVAL_PATHS[path].cls != "removal":
+        with governance_journal.not_journalled(path):
+            yield
+        return
+    body = {"addresses": [address_sha256("a.md")]}
+    async with governance_journal.removal(path, org=ORG, namespace=NS, body=body):
+        yield
+
+
+@pytest.mark.parametrize(
+    "path", ["knowledge.source.held", "namespace.attribution_opt_out", "knowledge.rewrite_purge"]
+)
+async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_path(
+    world: _World, census_guard: Callable[[Any], None], path: str
+) -> None:
+    """The paths that purge below a floor hold every table the purge takes there: the
+    retracted link, alias and facet keys too."""
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    ch = _client(world, retracted=_retracted_of("a.md"))
+    census_guard(ch)
+    async with _inside(path):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+        )
+    assert _retracted_from(ch) == _RETRACTED_TABLES
+    assert "loom.link_audit_labels" in _deleted_from(ch)
+    # Outside a path the guard refuses the purge's first delete from a content table.
+    with pytest.raises(GovernanceBypass):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+        )

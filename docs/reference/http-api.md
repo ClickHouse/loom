@@ -613,6 +613,11 @@ change at any time: read them again after a run of timeouts. A held budget of `0
 (an override of `0`, or a `LOOM_LATENCY_BUDGET_MULTIPLIER` of `0` or below), or none (an
 older build; the Rust SDK reads it as `0`), is not usable: read `budget_p99_ms`.
 
+Without `reply_chars` the HTTP answer lists every op. A reply cut to its budget, as the whole
+catalogue is over MCP, ends at an op and names the call that lists the ops after it in
+`cut.next` and in `next_cursor`, the `cursor` to send
+([reply budget](./read-envelope.md#reply-budget)).
+
 Both SDKs wrap this: `probe(...)` compares your needs with the catalogue and
 names what is missing, and `capabilities()` pairs it with what the token may
 call ([Python](./python-sdk.md#calling-operations),

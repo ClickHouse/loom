@@ -3,8 +3,11 @@ digests behind a namespace, as portable rows."""
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.reply_shape import ReplyChars
 
@@ -29,10 +32,10 @@ class EvidenceChunk(BaseModel):
 
 class EvidenceDigest(BaseModel):
     session_id: str
-    summary_text: str
+    summary_text: Annotated[str, CONTENT]
     agent: str = "-"
     user_id: str = "-"
-    key_facts: list[str] = Field(default_factory=list, fail_fast=True)
+    key_facts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     derived_from: list[str] = Field(default_factory=list, fail_fast=True)
     valid_at: str = ""
     created_at: str = ""
@@ -46,7 +49,7 @@ class EvidenceEdge(BaseModel):
     to_key: str
     relation: str
     confidence: float = 1.0
-    explanation: str = ""
+    explanation: Annotated[str, CONTENT] = ""
     created_at: str = ""
 
 

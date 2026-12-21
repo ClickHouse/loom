@@ -149,6 +149,12 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     return parse_iso_aware(detail.get("last_complete_at"))
 
 
+def answer_attested(stored: Any) -> bool | None:
+    """An attestation's answer: true once one (`{at, sha256}`) is stored, else None. The
+    time and the hash stay in the registry and the audit row."""
+    return True if isinstance(stored, Mapping) and stored.get("at") else None
+
+
 def parse_bool(value: Any) -> bool:
     """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
@@ -172,6 +178,7 @@ __all__ = [
     "Stage",
     "Status",
     "Support",
+    "answer_attested",
     "by_item_id",
     "capabilities",
     "last_complete",

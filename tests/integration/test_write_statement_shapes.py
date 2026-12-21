@@ -22,7 +22,7 @@ neither is a scan a process caches (`mode_shapes.CACHED_SCANS`). Under the Click
 authority `memory.set` must show its insert fences, the control that the rules see a
 KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
 Postgres statement on one of these paths fails its request, and every request must
-answer 200.
+answer 200, an erasure with `status` `completed`.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -34,14 +34,16 @@ repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatev
 count: the count is the mutation's time.
 
 A request that retires an orphan row, reads a shared row's consent or captures an
-erasure's refusals replaces its query tag (`_SWITCHED_TAGS`), and its later statements
-carry no request id; the schema guard's ledger read, a refresh read, has a tag of its
-own. They are read by the tag and by the time between the send and the answer, so
-`memory.demote`'s file holds its writes. The statements read that started before the
-answer must be at least as many as the request's `Server-Timing` header counts, so a tag
-missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
-the request sends after its handler (its audit row, its tail), so a missing tag of no
-more statements than those still passes.
+erasure's refusals replaces its query tag for the rest of the request, and a user
+erasure's email alias step replaces it for that step's statements only
+(`_SWITCHED_TAGS`): the statements under one of those tags carry no request id. The
+schema guard's ledger read, a refresh read, has a tag of its own. They are read by the
+tag and by the time between the send and the answer, so `memory.demote`'s file holds its
+writes. The statements read that started before the answer must be at least as many as
+the request's `Server-Timing` header counts, so a tag missing from `_SWITCHED_TAGS` fails
+the case. The header is built before the statements the request sends after its handler
+(its audit row, its tail), so a missing tag of no more statements than those still
+passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -858,7 +860,8 @@ _POLL = statement_shape(
     " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
 )
 # Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
-# and server/erasure/store/refusals.py): its statements from there on hold no request id.
+# and server/erasure/store/refusals.py, and the alias step's `query_tag` in
+# server/erasure/store/steps_principals.py): its statements under one hold no request id.
 # The schema guard's ledger read has a tag of its own (server/core/ch_schema_guard.py),
 # and the request that found the guard's copy stale counts it.
 _SWITCHED_TAGS = [
@@ -867,6 +870,7 @@ _SWITCHED_TAGS = [
     "memory.retire_orphan_shared",
     "erasure.memory_refusals",
     "erasure.memory_refusals_delivered",
+    "erasure.person_aliases.delete",
     "ch.schema_guard",
 ]
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
@@ -1006,6 +1010,13 @@ async def _sent_once(
         sent = {"X-Request-Id": request_id, **(headers or {})}
         r = await http.post(f"/v1/{name}", json=body, headers=sent)
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:400]}"
+        # A failed or handed-off erasure answers 200 too, and its statements stop short of
+        # the op's.
+        if name == "erasure.request":
+            answer = r.json()
+            assert answer["status"] == "completed", (
+                f"{name}: {answer['status']}: {(answer.get('failure_reason') or '')[:400]}"
+            )
         return r
 
     async def call(

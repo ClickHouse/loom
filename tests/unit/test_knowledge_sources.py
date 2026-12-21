@@ -199,7 +199,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(app, "_queue_removal", _no_entry)
 
     async def _probe(
-        kind: str, config: dict[str, Any], credential: str, *, items: Any = None
+        kind: str, config: dict[str, Any], credential: str, *, items: Any = None, **_: Any
     ) -> source_probes.Probe:
         fake.probes.append((kind, config, credential))
         fake.probed_items.append(items)
@@ -426,6 +426,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
+    assigned_only |= {"profile_changed", "fields"}
     # Derived from the setting when shown, never stored; empty with no revoked token.
     derived = {"revoked_purge_at"}
     # Counted by the list from the source's held values, never stored.

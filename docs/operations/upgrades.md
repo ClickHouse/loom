@@ -1129,6 +1129,17 @@ Upgrading to the first release after 1.4 does not roll: it is
     namespace set to `brute_force`; `SELECT count() FROM loom.memory_vectors` then
     answers 0.
 
+27. Moving to a build that follows vocabulary code refs (`ontology_code_refs` and
+    `ontology_code_refs_reconcile`, on by default with `LOOM_ONTOLOGY_CODE_REFS_ENABLED`;
+    migration `316_ontology_code_refs.sql`): within an hour of the first replica serving
+    it, the reconcile pass resolves each code ref an accepted entry stores at its
+    repository's indexed head and writes its row, and the next slice of the follow takes
+    its baseline there. A change made to the code before the upgrade flags nothing; one
+    made after flags the entry as possibly stale in `loom ontology stale` and the
+    `stale_term` worklist kind. Until every live replica runs the migration, a register
+    that sends `code_refs` answers 503 `rollout_incomplete`
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
@@ -1385,6 +1396,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    until it has copied the signing keys, so a publish run before that fails. Publish a root
    change with a later upgrade, once the new build serves ([the root
    secret](./deployment.md#identity-and-authentication)).
+
+   Under the Postgres authority, an administrator creates the `pg_repack` extension in the
+   database before the first process starts ([requirements](./postgres.md#requirements)):
+   the first boot seals every stored memory row, knowledge document row and replay answer
+   under its content key and rewrites the six tables that hold them before it serves, which
+   lengthens that boot by the time a `VACUUM FULL` of them takes
+   ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
+   probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
+   minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
+   The volume needs room for it: the seal writes each row again beside the old row it leaves
+   dead, at about the same size (the sealed fields are compressed before they are
+   encrypted), and `VACUUM FULL` then writes each of `loom.memory_current`,
+   `loom.memory_journal`, `loom.shared_current`, `loom.knowledge_heads`,
+   `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
+   drops its old files. Plan free space of a little over twice the largest of the six tables
+   with its indexes, plus the size of the other five; a volume that runs out fails the boot
+   mid-`VACUUM FULL`.
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -1926,6 +1954,14 @@ them. A namespace erasure the previous build runs leaves the rules stored in tha
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
 ([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
+After a rollback to a build without live handles, the pages of cut live results the newer
+build stored in `loom.live_handles` stay until their TTL drops them: up to
+`live_handle_ttl_s` after they were written (at most 86,400 s, 900 s by default), 900 s
+more, then within 75 minutes. Nothing reads them, but a namespace or user erasure the
+previous build completes meanwhile leaves its pages, upstream rows and the calls that made
+them, and reports no residue: that build's erasure has no step for the table. Request each
+such erasure again once the newer build serves alone
+([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

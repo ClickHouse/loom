@@ -4,10 +4,11 @@ block. Examples are ordinary memories tagged
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.operations.reply_shape import ReplyChars
 
 
@@ -36,7 +37,7 @@ class MemoryDemonstrateInput(ReplyChars):
 class DemonstrationRow(BaseModel):
     memory_key: str
     text: str
-    label: str
+    label: Annotated[str, CONTENT]
     similarity: float
 
 
@@ -46,9 +47,9 @@ class MemoryDemonstrateOutput(BaseModel):
     # The labelled examples used, nearest first, at most `k`.
     demonstrations: list[DemonstrationRow]
     # label -> normalised similarity-weighted vote (sums to 1 when any)
-    votes: dict[str, float] = Field(default_factory=dict)
+    votes: Annotated[dict[str, float], CONTENT] = Field(default_factory=dict)
     # The label with the largest vote; "" when no labelled example was found.
-    predicted_label: str = ""
+    predicted_label: Annotated[str, CONTENT] = ""
     # The top vote minus the runner-up (votes sum to 1); 1.0 when only one label voted.
     margin: float = 0.0
     # True when no labelled example was found or `margin` is below `min_margin`; the
@@ -58,7 +59,7 @@ class MemoryDemonstrateOutput(BaseModel):
     abstain_reason: str = ""
     # The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within
     # `max_block_chars`.
-    few_shot_block: str = ""
+    few_shot_block: Annotated[str, CONTENT] = ""
     # How many nearest memories were examined and how many carried a label.
     examined: int = 0
     # How many of them carried a label (the demonstrations used, at most `k`).

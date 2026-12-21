@@ -1269,9 +1269,9 @@ LOOM_DEFAULT_NAMESPACE=local   # optional
 
 A call that names none resolves to `LOOM_DEFAULT_NAMESPACE` in org `LOOM_SELF_SIGNUP_ORG`
 (default `dev`): on MCP for every op but `code.*` and `tracker.*` (a tracker op takes
-the org, never the namespace); over HTTP, for a call with no token,
-the org on every op but `code.*`, and the namespace on the everyday memory
-and search ops ([which ops](../reference/http-api.md#request)). The server provisions it
+the org, never the namespace); over HTTP, for a call with no token, the org on every op
+but `code.*`, and the namespace on the everyday memory and search ops
+([which ops](../reference/http-api.md#request)). The server provisions it
 at boot as a real namespace with an admin grant, so it stays administrable if auth is
 turned on later. Changing the setting leaves the previous namespace's memories in place
 but out of view (the boot log names them).
@@ -1429,15 +1429,16 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
-| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
+| Stage               | Produces                                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`        | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                     |
+| `local-models`      | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)               |
+| `frontend-builder`  | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                    |
+| `go-builder`        | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                              |
+| `node-builder`      | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                            |
+| `jvm-builder`       | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                         |
+| `pg-repack-builder` | `pg_repack` 1.5.3's client, which erasures and purges under the Postgres authority run ([content keys](../architecture/storage-authority.md#content-keys))                                                 |
+| runtime             | Python 3.12, non-root user `loom` (uid/gid 999), `git`, `pg_repack` and libpq, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and

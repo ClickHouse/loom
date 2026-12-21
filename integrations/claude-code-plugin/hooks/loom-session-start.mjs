@@ -31,7 +31,9 @@
 // when they fit it and the primer stays within what the client shows whole,
 // less the files the checkout changed. With
 // `record_sessions` on, the hook also turns recording on in an own namespace
-// whose switch nobody ever set (`recordOnce`).
+// whose switch nobody ever set (`recordOnce`). The pack also returns the team
+// vocabulary's manifest, which the hook keeps in the session's files for the
+// prompt and file hooks (lib/vocabulary.mjs).
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -69,6 +71,7 @@ import {
   tokenId,
   tokenLookup,
   tokenRefusal,
+  vocabularyMode,
 } from "../lib/loom-client.mjs";
 import {
   clientProcess,
@@ -96,6 +99,7 @@ import { codexRunLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
+import { startVocabulary } from "../lib/vocabulary.mjs";
 import {
   bookmarkBranch,
   buildingLine,
@@ -143,6 +147,7 @@ import {
   endedScopeAttention,
   resetShown,
   serverGaps,
+  vocabularyAttention,
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
@@ -395,6 +400,8 @@ async function main() {
     ).then((lists) => lists.flat()),
   ]);
 
+  // The prompt and file hooks match the session's team vocabulary from these files.
+  if (memory) startVocabulary(payload.session_id, result, { on: vocabularyMode() !== "off" });
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
@@ -459,6 +466,7 @@ async function main() {
     healthBody,
     nsState,
     conflictTotal,
+    vocabularyStale: result?.section_meta?.vocabulary?.stale_count,
     corrections,
     providedItems,
     sessionId: payload.session_id,
@@ -515,7 +523,8 @@ async function main() {
 }
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
- *  the conflicts line and review notice, the server's operator gaps, the
+ *  the conflicts line and review notice, the team vocabulary's possibly stale
+ *  terms (`vocabularyStale`, an admin's count), the server's operator gaps, the
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
  *  (lib/native-memory.mjs), the namespace's notices, who sees the presence of
@@ -546,6 +555,7 @@ function attentionFor(
     healthBody,
     nsState,
     conflictTotal,
+    vocabularyStale,
     corrections,
     providedItems,
     sessionId,
@@ -557,11 +567,13 @@ function attentionFor(
   },
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
+  const vocabulary = vocabularyAttention({ count: vocabularyStale, serverUrl, namespace: scope.namespace });
   const offers = userCorrectionsAttention(corrections, { serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   const items = [
     ...conflicts.items,
+    ...vocabulary.items,
     ...(memory ? serverGaps(healthBody) : []),
     ...offers.items,
     ...native.items,
@@ -578,6 +590,7 @@ function attentionFor(
       ...personNotices.filter(Boolean),
       ...(workstream ? [workstream] : []),
       ...conflicts.notices,
+      ...vocabulary.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,
       ...codeNotices,

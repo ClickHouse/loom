@@ -918,7 +918,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
         "node carries `path` — the stored chain to it, from the seed or "
         "another spelling of it the graph holds — so you can "
-        "cite the route, not just the endpoint."
+        "cite the route, not just the endpoint. "
+        "`closure` follows one transitive relation from the seed in one "
+        "direction, out (what it reaches) or in (what reaches it), with the "
+        "chain of stored facts behind each node; it walks facts recorded in "
+        "memories, not code imports: for code dependencies use code.impact or "
+        "code.callers."
     ),
     "entity.history": (
         "Which names are the same entity: aliases, merges, splits, wrong joins, not an entity; "
@@ -1417,9 +1422,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.catalog": (
         "Each active document source of the namespace, and of up to 20 more `namespaces` "
         "you read, as one card: what it holds and how far to rely on it, its items, how it "
-        "is read and how current it is. Read it to choose which source to search; a "
-        "namespace you cannot read is left out. `fields` fills only the card parts it "
-        "names, and `include_items: false` lists no items."
+        "is read and how current it is, then the repository and pushed document sets. Read "
+        "it to choose which source to search; a namespace you cannot read is left out. "
+        "`fields` fills only the card parts it names, and `include_items: false` lists no "
+        "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
@@ -2613,8 +2619,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
-        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes "
+        "agents are told, code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    ),
+    "namespace.try_ontology": (
+        "Show which team vocabulary terms a prompt, or a read of a file, would give an agent, "
+        "with the exact text; reads no memory."
+    ),
+    "namespace.confirm_ontology": (
+        "Confirm that a possibly stale team vocabulary term still matches its code, at the "
+        "commits you read (admin)."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
@@ -3109,12 +3123,19 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# The assistant listing has no facts.related and no ingest ops, so these drop the
-# pointers the shared texts give (derived, so the rest cannot drift).
-ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = TOOL_DESCRIPTIONS["facts.traverse"].replace(
-    "Heavier than facts.related, which is single-hop only;",
-    "Heavier than a one-hop lookup;",
-    1,
+# The assistant listing has no facts.related, no code.impact or code.callers and no ingest
+# ops, so these drop the pointers the shared texts give (derived, so the rest cannot
+# drift).
+ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = (
+    TOOL_DESCRIPTIONS["facts.traverse"]
+    .replace(
+        "Heavier than facts.related, which is single-hop only;",
+        "Heavier than a one-hop lookup;",
+        1,
+    )
+    .replace(
+        "use code.impact or code.callers.", "use code.symbol, which leads with the callers.", 1
+    )
 )
 ASSISTANT_TOOL_DESCRIPTIONS["facts.path"] = TOOL_DESCRIPTIONS["facts.path"].replace(
     " and facts.related (one hop)", "", 1
@@ -3138,7 +3159,10 @@ TOOL_DESCRIPTIONS["live.query"] = (
     "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
     "close matches you can read, and `param_invalid` names the parameter, its schema "
     "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
-    "operation and `as_of` with any figure you report."
+    "operation and `as_of` with any figure you report. A large result returns a "
+    "preview of whole rows, a `handle` and a `next` that pages it. Call `next` as "
+    "given. `format: table` returns one header with constant columns in `constants`. "
+    "`receipt.digest` identifies the full result for a chart."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "

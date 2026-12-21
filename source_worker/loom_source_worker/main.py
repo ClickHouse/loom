@@ -97,6 +97,16 @@ def profile_digests(raw: bytes) -> list[str]:
     return [profile.digest for profile in _parse_settings(raw).profiles]
 
 
+def profile_fields(raw: bytes) -> list[dict[str, list[str]] | None]:
+    """The field profile of each profile's read mapping in a worker configuration, in
+    order, as a routes file states it beside the profile's digest (`fields`); None for a
+    profile whose read keeps every field. Raises StartupError for an invalid one."""
+    return [
+        read.fields.profile.summary() if read is not None and read.fields is not None else None
+        for read in (profile.config.read for profile in _parse_settings(raw).profiles)
+    ]
+
+
 def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:

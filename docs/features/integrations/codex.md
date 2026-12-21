@@ -151,12 +151,12 @@ run shares none.
 
 ### Where things live
 
-| What        | Where                                                                                                                                                                        |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                                |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                                             |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?, pr_decisions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                                |
+| What        | Where                                                                                                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                                             |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                                                          |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?, pr_decisions?, vocabulary?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                                             |
 
 ## What differs from Claude Code
 
@@ -246,7 +246,9 @@ install option, so the variables decide
 when unset, which adds the code index's pointers to each prompt where the Loom the
 session talks to holds the checkout's own repository and sends no prompt text to the code
 index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did
+`LOOM_PROMPT_CONTEXT=off` stops both and the
+[team vocabulary](../team-vocabulary.md#in-a-coding-session), which `LOOM_VOCABULARY=off`,
+or `"vocabulary": false` in `~/.loom/config.json`, stops alone. A prompt that asks about past sessions ("why did
 we", "last time") also gets the past-session turns that hold its words, on at most three
 prompts a session, as
 [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).

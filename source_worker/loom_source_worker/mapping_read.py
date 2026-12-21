@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from . import jsonpath
-from ._syntax import MAX_METADATA_BYTES
+from ._syntax import folded_revision, utf8_size
 from .jsonpath import Star
 from .mapping import DateFormat, HttpCall, Mapping, PathSpec
 from .sync_types import ReaderError
@@ -26,10 +26,9 @@ _DIGITS: Final = re.compile(r"[0-9]{1,20}")
 
 def size(text: str) -> int:
     """The text's bytes; a string that is not UTF-8 text is refused."""
-    try:
-        return len(text.encode())
-    except UnicodeError:
-        raise ReaderError("protocol") from None
+    if (found := utf8_size(text)) is None:
+        raise ReaderError("protocol")
+    return found
 
 
 def utc(value: str) -> datetime:
@@ -214,10 +213,7 @@ def effective_revision(base: str, link: str) -> str:
     revision."""
     if not base or not link:
         return base
-    tail = "~" + hashlib.sha256(link.encode()).hexdigest()[:16]
-    if size(base) + len(tail) > MAX_METADATA_BYTES:
-        base = hashlib.sha256(base.encode()).hexdigest()
-    return base + tail
+    return folded_revision(base, "~" + hashlib.sha256(link.encode()).hexdigest()[:16])
 
 
 def fields_profile(m: Mapping) -> frozenset[str]:

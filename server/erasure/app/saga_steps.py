@@ -46,6 +46,7 @@ from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
+from server.erasure.store import steps_item_links as item_link_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
@@ -63,6 +64,7 @@ from server.erasure.store.mutations import (
     step_scope,
     wait_for_saga_mutations,
 )
+from server.identity.app import ontology_refs
 from server.knowledge.app import ingest_jobs, source_claims
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
@@ -143,6 +145,19 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     )
 
 
+async def _step_purge_ontology_code_refs_by_ns(org: str, namespace: _NS) -> int:
+    """The vocabulary refs anchored in the code namespaces, and their owed items, leave
+    with the index, under the refs leases: no follow slice, register or confirm writes
+    there while they go, and one that starts after sees the erasure in the ledger. A
+    lease held past the wait raises, and the saga runs the step again."""
+    async with ontology_refs.purge_leases(org, namespaces_of(namespace)) as holding:
+        if not holding:
+            return 0
+        n = await memory_steps.delete_ontology_code_refs_by_namespace(org, holding)
+        await ontology_refs.forget_owed(org, holding)
+    return n
+
+
 # how long a code-link erasure waits for a linking pass to give up the queue lease: longer
 # than the link worker's pass deadline (a test holds it so)
 _LINK_PASS_WAIT_S = DEADLINE_CAP_SECONDS
@@ -188,6 +203,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     """The user's code traces and outcome rows: those filed under the user id, and those
     made with a token of any of the user's spellings (`CODE_CALLER`)."""
     return await ledger_steps.delete_code_search_trace_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_live_handles_by_user(org: str, user_id: str) -> int:
+    """The user's stored live result pages: those filed under the user id, and those
+    stored with a token of any of the user's spellings (`CODE_CALLER`)."""
+    return await ledger_steps.delete_live_handles_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
 
@@ -340,6 +363,25 @@ async def _step_delete_discussion_turns_by_user(org: str, user_id: str) -> int:
 async def _step_delete_discussion_turns_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's turn maps."""
     return await discussion_turn_steps.delete_by_namespace(org, namespace)
+
+
+async def _step_delete_item_links_by_user(org: str, user_id: str) -> int:
+    """The links, end rows and aliases the user wrote, those with an end at the user's
+    person entity and the person: assertions the user made, whoever owns them, by whole
+    key under every spelling the directory ties to the user."""
+    return await item_link_steps.delete_links_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_document_facets_by_user(org: str, user_id: str) -> int:
+    """The facet values and derivation records the user wrote and the person facet values
+    naming the user, by whole key under every spelling the directory ties to the user."""
+    return await item_link_steps.delete_facets_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_link_audits_by_user(org: str, user_id: str) -> int:
+    """The extractor audit samples the user labelled or that end at the user's person
+    entity, by whole key under every spelling the directory ties to the user."""
+    return await item_link_steps.delete_audits_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_archive_imports_by_user(org: str, user_id: str) -> int:
@@ -1068,6 +1110,8 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "document_drafts.delete",
         "discussion_turns.delete",
         "discussion_turns.delete_by_user",
+        "item_links.delete",
+        "document_facets.delete",
     }
 )
 
@@ -1275,6 +1319,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
+    ("live_handles.delete", ledger_steps.delete_live_handles_by_namespace),
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
@@ -1306,6 +1351,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("idempotency.delete", ledger_steps.delete_idempotency_by_namespace),
     ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
     ("code_index.purge", _step_purge_code_index_by_ns),
+    ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("tasks.delete", ledger_steps.delete_task_events_by_user),
@@ -1315,6 +1361,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
+    ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
@@ -1371,8 +1418,13 @@ PG_ONLY_STEPS = frozenset(
         "pg_reports.delete",
         "pg_corrections.delete",
         "pg_person_aliases.delete",
+        "content_keys.rewrite",
     }
 )
+
+# The steps whose transactions delete content keys: `content_keys.rewrite` follows every
+# one, and runs again whenever one does.
+KEY_DELETING_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -1508,6 +1560,12 @@ USER_STEPS: tuple[UserStep, ...] = (
     # After the documents, as the step above: a map written by a write that read its
     # document before the tombstone is residue the census finds.
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
+    # After the documents, as the steps above: a derivation that read an item before its
+    # tombstone and wrote after these steps leaves residue the census finds, and a resumed
+    # saga runs them again.
+    ("item_links.delete", _step_delete_item_links_by_user),
+    ("document_facets.delete", _step_delete_document_facets_by_user),
+    ("link_audits.delete", _step_delete_link_audits_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's email aliases, found by the spellings the directory ties to them while it
@@ -1559,6 +1617,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_user),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # user's namespaces again from what they left.
     ("authority_copy.forget", forget_copy_by_user),
@@ -1649,6 +1710,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),
     ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
+    ("item_links.delete", item_link_steps.delete_links_by_namespace),
+    ("document_facets.delete", item_link_steps.delete_facets_by_namespace),
+    ("link_audits.delete", item_link_steps.delete_audits_by_namespace),
     *_LATE_STEPS_NS,
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first
@@ -1658,6 +1722,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # rows: a page of the boot's copy that read one of those has committed its copy by the
     # time this step holds the suite locks.
     ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),

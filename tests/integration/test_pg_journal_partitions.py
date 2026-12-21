@@ -6,19 +6,23 @@ attached again, the partitions past the horizon dropped beside an open read with
 namespace's floor raised, a delivery's row carried forward before its partition is dropped,
 a marked revision and a row delivered late carried forward, each beside a redaction or a
 purge of it, the late row also beside an org's deletion and with its stamp, an org
-deletion's batch read on from its cursor in key order, the boot's pointing of an older
-build's delivery beside a redaction, the lost-version rule across a key's memories, a
-reconcile that cannot count a write a drop took, a pending detach finished before an older
-partition's, and two passes at once."""
+deletion's batch read on from its cursor in key order, the lost-version rule across a key's
+memories, a reconcile that cannot count a write a drop took, a pending detach finished
+before an older partition's, two passes at once, and migration 137 over the rows an older
+build wrote."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -235,11 +239,6 @@ async def test_a_carry_forward_behind_a_redaction_copies_the_row_it_scrubbed(
         """UPDATE loom.memory_journal SET payload = '{"row": {"value": "the secret"}}'"""
     )
     await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', "
-        "gen_random_uuid(), 1, '', 't', 'asserted', '{}', '{}')"
-    )
-    await conn.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
         "committed_at) VALUES ('o', 'n', 4, 1, now() + interval '1 hour', $1)",
         at,
@@ -298,12 +297,6 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
         "payload) VALUES ('o', 'n', 4, $1, 'u', 'a', '-', 'k', $2, 1, '', 't', 'asserted', "
         """'{"row": {"value": "the secret", "memory_type": "semantic"}}')""",
         at,
-        memory_id,
-    )
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
-        "'', 't', 'asserted', '{}', '{}')",
         memory_id,
     )
     await conn.execute(
@@ -452,51 +445,6 @@ async def test_a_marked_revision_is_carried_forward_as_a_redaction_under_way_lef
     assert [r["value"] for r in rows] == [REDACTED_VALUE]
 
 
-async def test_the_boots_pointing_behind_a_redaction_copies_the_revision_it_scrubbed(
-    conn: Any,
-) -> None:
-    """A redaction holds the lock of a delivery an older build wrote (no `committed_at`)
-    while it scrubs the delivery's revision. The boot's pointing waits for that lock, then
-    copies the revision as the redaction left it: the delivery points at a scrubbed copy."""
-    import asyncpg
-
-    from server.memory.store import pg_memory
-
-    assert (await pg_journal_partitions.run_pass())["added"] == 49
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', "
-        """gen_random_uuid(), 1, '', 't', 'asserted', '{"value": "the secret"}', '{}')"""
-    )
-    await conn.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-        "VALUES ('o', 'n', 4, 1, now() + interval '1 hour')"
-    )
-    redaction = await asyncpg.connect(settings.pg_dsn)
-    try:
-        scrub = redaction.transaction()
-        await scrub.start()
-        await redaction.execute(
-            "SELECT 1 FROM loom.memory_deliveries WHERE (org, namespace, seq) = ('o', 'n', 4) "
-            "FOR UPDATE"
-        )
-        await redaction.execute(
-            """UPDATE loom.memory_revisions SET row = '{"value": "[redacted]"}' WHERE seq = 4"""
-        )
-        pointing = asyncio.create_task(pg_memory.point_old_deliveries())
-        await _waits(conn, pointing)
-        await scrub.commit()
-        assert await pointing == 1
-    finally:
-        await redaction.close()
-    copies = await conn.fetch(
-        "SELECT j.payload->'row'->>'value' AS value FROM loom.memory_journal j "
-        "JOIN loom.memory_deliveries d ON (d.org, d.namespace, d.seq, d.committed_at) "
-        "= (j.org, j.namespace, j.seq, j.committed_at)"
-    )
-    assert [c["value"] for c in copies] == ["[redacted]"]
-
-
 async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_copy(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -538,15 +486,6 @@ def _purge(memory_id: uuid.UUID) -> Any:
     )
 
 
-async def _revision(conn: Any, memory_id: uuid.UUID) -> None:
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
-        "'', 't', 'asserted', '{}', '{}')",
-        memory_id,
-    )
-
-
 async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,7 +499,6 @@ async def test_a_purge_behind_a_marked_revisions_carry_forward_deletes_the_copy(
     name, at = await _past(conn, 3)
     hour = (at - timedelta(minutes=30), at + timedelta(minutes=30))
     memory_id = await _marked_secret(conn, at)
-    await _revision(conn, memory_id)
     carry = await asyncpg.connect(settings.pg_dsn)
     try:
         moving = carry.transaction()
@@ -670,7 +608,6 @@ async def test_a_late_row_a_purge_under_way_locked_is_not_carried_forward(
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     name, at = await _past(conn, 3)
     memory_id = await _late_secret(conn, at)
-    await _revision(conn, memory_id)
     # Held, the usage counter keeps the purge open past its lock on the late row, before
     # it deletes the deliveries and then the journal rows.
     await conn.execute(
@@ -707,7 +644,6 @@ async def test_a_purge_behind_a_late_carry_deletes_the_copy(
     assert (await pg_journal_partitions.run_pass())["added"] == 49
     name, at = await _past(conn, 3)
     memory_id = await _late_secret(conn, at)
-    await _revision(conn, memory_id)
     carry = await asyncpg.connect(settings.pg_dsn)
     try:
         await _carry_late(carry, name)
@@ -1079,3 +1015,233 @@ async def test_two_passes_at_once_leave_each_partition_once(conn: Any) -> None:
     assert len(found) == 49
     assert set(found) >= {pg_journal.partition_name(h) for h in pg_journal.hours_ahead(now)[:-1]}
     assert not set(empty) & set(found)
+
+
+async def test_migration_138_drops_the_revisions_with_their_trigger_function_and_indexes(
+    conn: Any,
+) -> None:
+    """No build reads or writes `loom.memory_revisions`: migration 138 drops it with its
+    indexes and its metadata trigger (migration 003), then the trigger's function. Its
+    payload index (migration 010) went with migration 081."""
+    left = await conn.fetch(
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'loom' AND c.relname LIKE 'memory\\_revisions%'"
+    )
+    assert left == []
+    assert not await conn.fetchval(
+        "SELECT count(*) FROM pg_trigger WHERE tgname = 'memory_revisions_metadata'"
+    )
+    assert await conn.fetchval("SELECT to_regprocedure('loom.revision_metadata()')") is None
+
+
+async def _older_build_rows(c: Any) -> dict[int, dict[str, Any]]:
+    """The rows an older build wrote that migration 137 reads: revisions, heads and
+    deliveries, one of them parked. Returns each head's row as a read decodes it, by seq."""
+    from server.memory.store import pg_memory
+
+    first, second, other, fourth = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    # Key k: version 1 (seq 1) and version 2 (seq 2), its head, both payloads cleared; key
+    # k2: version 1 (seq 3), its head, payload kept; key k3: version 1 (seq 4), cleared, and
+    # version 2 (seq 5), its head; key k4: version 1 (seq 6), its head, cleared.
+    revisions = [
+        (1, first, 1, "k", "the first version"),
+        (2, first, 2, "k", "the second version"),
+        (3, second, 1, "k2", "another fact"),
+        (4, other, 1, "k3", "an old fact"),
+        (5, other, 2, "k3", "a new fact"),
+        (6, fourth, 1, "k4", "a fourth fact"),
+    ]
+    for seq, memory_id, version, key, value in revisions:
+        # Seq 2 and 6 hold neither a payload nor its metadata.
+        row = (
+            None
+            if seq in (2, 6)
+            else {"agent": "a", "session_id": "-", "memory_key": key, "value": value}
+        )
+        await c.execute(
+            "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
+            "memory_id, version, content_sha256, actor, source_class, committed_at, "
+            "row, audit) VALUES ('o', 'n', $1::int, 'u', $2, $3, $4, 't', 'asserted', "
+            "now() - make_interval(mins => 10 - $1::int), $5::jsonb, $6::jsonb)",
+            seq,
+            memory_id,
+            version,
+            f"sha{seq}",
+            None if row is None else json.dumps(row),
+            json.dumps({"row_hash": f"h{seq}"}),
+        )
+    # Each head as a commit stores it, k's whole (its row repeats the typed columns), the
+    # others slim; k's and k4's session only their heads name.
+    heads = {}
+    for seq, memory_id, version, key, value in (
+        revisions[1],
+        revisions[2],
+        revisions[4],
+        revisions[5],
+    ):
+        typed = {
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "u",
+            "session_id": "s" if seq in (2, 6) else "-",
+            "memory_key": key,
+            "memory_id": memory_id,
+            "version": version,
+            "content_sha256": f"sha{seq}",
+        }
+        row = {"value": value, "tags": ["t"] if seq in (2, 6) else []}
+        if seq == 2:
+            row |= {**typed, "memory_id": str(memory_id)}
+        await c.execute(
+            "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
+            "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
+            "VALUES ('o', 'n', 'a', 'u', $1, $2, $3, $4, $5, $6, $7::jsonb)",
+            typed["session_id"],
+            key,
+            memory_id,
+            version,
+            seq,
+            f"sha{seq}",
+            json.dumps(row),
+        )
+        heads[seq] = pg_memory.decode_head({**typed, "row": row})
+    await c.execute("UPDATE loom.memory_revisions SET row = NULL WHERE seq = ANY('{1, 4}')")
+    # Unpointed deliveries: seq 1 owes its memory row and audit row, 2 and 6 their memory
+    # row under a cleared head, 3 both rows from a kept payload.
+    for seq, targets in ((1, 5), (2, 1), (3, 5), (6, 1)):
+        await c.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+            "lease_until) VALUES ('o', 'n', $1, $2, now() - interval '1 s')",
+            seq,
+            targets,
+        )
+    # Seq 4 owes its audit row alone, parked as an older build's claim parked it.
+    await c.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        "fenced_until, last_error) VALUES ('o', 'n', 4, 4, 'infinity', now(), $1)",
+        pg_memory.PAYLOAD_CLEARED,
+    )
+    return heads
+
+
+async def test_migration_137_points_the_older_builds_deliveries_then_empties_the_revisions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On a database an older build wrote, migration 137 points each delivery at a journal
+    copy of its revision in the current hour's partition, which it adds: the key's head
+    when the revision's payload was cleared and it is still the head, slim or whole, with
+    the metadata the revision lacks taken from the head. One cleared and superseded points
+    at no row: its audit row goes to the outbox, it parks at its claim when it owes more,
+    and is settled when it owes nothing else, a parked one included. The floor takes the
+    revisions' highest seq and commit time, and the revisions are emptied, then dropped by
+    migration 138."""
+    import asyncpg
+
+    from server.core.schema import pg_migrate
+    from server.memory.store import pg_memory
+    from tests.integration._pg_database import create_database, drop_database
+
+    admin_dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
+    name, dsn = await create_database(admin_dsn)
+
+    @contextlib.asynccontextmanager
+    async def _connect() -> AsyncIterator[Any]:
+        c = await asyncpg.connect(dsn)
+        try:
+            yield c
+        finally:
+            await c.close()
+
+    def _files_through(last: str) -> Path:
+        """A directory holding the migration files through `last` and none after it."""
+        folder = tmp_path / last
+        folder.mkdir()
+        for f in pg_migrate.migration_files():
+            if f.name[:3] <= last:
+                shutil.copy(f, folder / f.name)
+        return folder
+
+    try:
+        await pg_migrate.migrate(_files_through("136"), connect=_connect)
+        async with _connect() as c:
+            heads = await _older_build_rows(c)
+            newest = await c.fetchval("SELECT max(committed_at) FROM loom.memory_revisions")
+
+        applied = await pg_migrate.migrate(_files_through("137"), connect=_connect)
+        assert applied == ["137_memory_revisions_emptied.sql"]
+
+        async with _connect() as c:
+            assert await c.fetchval("SELECT count(*) FROM loom.memory_revisions") == 0
+            # Every copy in the partition of its own commit hour.
+            (copied_at, partition), *more = await c.fetch(
+                "SELECT DISTINCT committed_at, tableoid::regclass::text FROM loom.memory_journal"
+            )
+            assert not more and partition.split(".")[-1] == pg_journal.partition_name(copied_at)
+            deliveries = {
+                int(r["seq"]): (int(r["targets"]), r["copied"])
+                for r in await c.fetch(
+                    "SELECT d.seq, d.targets, j.payload AS copied FROM loom.memory_deliveries d "
+                    "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, "
+                    "j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at) "
+                    "WHERE d.committed_at = $1",
+                    copied_at,
+                )
+            }
+            assert sorted(deliveries) == [1, 2, 3, 4, 6]
+            assert deliveries[1] == (1, None)
+            assert deliveries[4] == (0, None)
+            # A cleared head copies its head's row and a kept payload its own, each as a
+            # head stores it: without the typed columns.
+            for seq, value in ((2, "the second version"), (6, "a fourth fact")):
+                assert json.loads(deliveries[seq][1]) == {
+                    "row": {"value": value, "tags": ["t"]},
+                    "audit": {"row_hash": f"h{seq}"},
+                }
+            assert json.loads(deliveries[3][1]) == {
+                "row": {"value": "another fact", "tags": []},
+                "audit": {"row_hash": "h3"},
+            }
+            copied = {
+                int(r["seq"]): dict(r)
+                for r in await c.fetch(
+                    "SELECT seq, agent, session_id, memory_key FROM loom.memory_journal"
+                )
+            }
+            assert copied == {
+                2: {"seq": 2, "agent": "a", "session_id": "s", "memory_key": "k"},
+                3: {"seq": 3, "agent": "a", "session_id": "-", "memory_key": "k2"},
+                6: {"seq": 6, "agent": "a", "session_id": "s", "memory_key": "k4"},
+            }
+            # The parked delivery owed nothing else: settled, its lease ended.
+            assert await c.fetchval(
+                "SELECT settled AND lease_until <= now() FROM loom.memory_deliveries WHERE seq = 4"
+            )
+            outbox = await c.fetch("SELECT row_hash FROM loom.audit_outbox ORDER BY row_hash")
+            assert [r["row_hash"] for r in outbox] == ["h1", "h4"]
+            floor = await c.fetchrow(
+                "SELECT through_seq, through_committed_at FROM loom.memory_journal_floor "
+                "WHERE org = 'o' AND namespace = 'n'"
+            )
+            assert (floor["through_seq"], floor["through_committed_at"]) == (6, newest)
+
+        assert "138_drop_memory_revisions.sql" in await pg_migrate.migrate(connect=_connect)
+        async with _connect() as c:
+            assert await c.fetchval("SELECT to_regclass('loom.memory_revisions')") is None
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(settings, "cell", "")
+        try:
+            claimed = await pg_memory.claim_due(10, scope=("o", "n"), refused=[])
+            # Each claim sends the row its key's head serves.
+            assert {c.seq: c.row for c in claimed} == {2: heads[2], 3: heads[3], 6: heads[6]}
+            async with _connect() as c:
+                parked = await c.fetchrow(
+                    "SELECT lease_until = 'infinity' AS parked, last_error "
+                    "FROM loom.memory_deliveries WHERE seq = 1"
+                )
+            assert tuple(parked) == (True, pg_memory.PAYLOAD_CLEARED)
+        finally:
+            await pg.close_pool()
+    finally:
+        await drop_database(admin_dsn, name)
