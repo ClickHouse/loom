@@ -549,7 +549,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     once it is restricted: a token that names the namespace and a live direct admin grant
     of their own. Answers the person's actor, which the change's audit row names. The
     caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
-    from server.auth.authz import restricted_refusal
+    from server.auth.authz import note_admitted, restricted_refusal
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.identity.app import reviewers
@@ -587,6 +587,10 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
             "direct admin grant of your own there; with this token you would lose access",
             reason="restrict_would_lock_out",
         ) from refused
+    # Decided here and not by the gate, which notes what it admits: a stored answer of
+    # the call records this check too, for an owner completing the registration, whom
+    # `require_admin_of_existing` asked no admin check.
+    note_admitted(person, input.org, input.namespace, Role.ADMIN)
     return trust.actor_for(person.subject, is_service_account=False)
 
 

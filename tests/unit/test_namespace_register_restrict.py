@@ -16,7 +16,7 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import governance_journal
+from server.core import governance_journal, request_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
@@ -298,6 +298,34 @@ async def test_an_unreadable_classification_refuses_as_the_servers(
         await h.admit_restrict(asked, _stored())
 
     assert refused.value.extra["reason"] == "restrict_would_lock_out" and notes
+
+
+async def test_the_restriction_keeps_its_admin_check_for_the_stored_answer(world: _World) -> None:
+    """A repeat of the call's key is served the stored answer while its caller holds admin
+    on the namespace, restricted by then: the check that admitted the restriction is kept,
+    also for an owner completing the registration, whom the handler asked no other."""
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    request_work.begin()
+
+    with request_work.handler_checks_noted():
+        await h.admit_restrict(asked, _stored())
+
+    assert request_work.handler_checks() == {(ORG, NS): ("ADMIN", int(Role.ADMIN))}
+
+
+async def test_a_refused_restriction_keeps_no_check(world: _World) -> None:
+    world.grants.clear()
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    request_work.begin()
+
+    with request_work.handler_checks_noted(), pytest.raises(AuthInsufficientError):
+        await h.admit_restrict(asked, _stored())
+
+    assert request_work.handler_checks() == {}
 
 
 def test_mcp_refuses_the_restriction_and_names_the_cli() -> None:
