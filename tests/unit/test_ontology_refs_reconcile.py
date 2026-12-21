@@ -485,8 +485,31 @@ async def test_a_registry_that_does_not_answer_under_the_lease_deletes_nothing(
     assert (plane["forgot"], result.retired_repositories) == ([], 0)
     # the lease is given back at once, and the namespace reconcile still runs
     assert leases.released[0] == refs.lease_name(ORG, "code-gone")
-    assert result.errors == ["retired repositories: ConnectionError"]
+    assert result.errors == [f"retiring {ORG}/code-gone: ConnectionError"]
     assert (result.namespaces, result.inserted) == (1, 1)
+
+
+async def test_a_retired_repository_that_fails_leaves_the_others_to_the_sweep(
+    plane: dict[str, Any], table: RefsTable, leases: Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep takes them in order: the one that fails first, every hour, would keep
+    every one after it."""
+    table.put(row(A, code_namespace="code-failing"), row(B, code_namespace="code-gone"))
+    plane["listed"] = [(ORG, "code-failing"), (ORG, "code-gone")]
+    plane["retired"] = {"code-failing", "code-gone"}
+    delete = table.delete_code_namespace
+
+    async def failing(org: str, cns: str, **kw: Any) -> None:
+        if cns == "code-failing":
+            raise ConnectionError("the delete did not answer")
+        await delete(org, cns, **kw)
+
+    monkeypatch.setattr(store, "delete_code_namespace", failing)
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert [r["code_namespace"] for r in table.final()] == ["code-failing"]
+    assert (plane["forgot"], result.retired_repositories) == ([(ORG, ["code-gone"])], 1)
+    assert result.errors == [f"retiring {ORG}/code-failing: ConnectionError"]
 
 
 async def test_a_retired_repositorys_deletes_run_inside_the_removal_that_recorded_it(

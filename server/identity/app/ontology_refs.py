@@ -487,6 +487,12 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
         except (leases.LeaseBusy, leases.LeaseUnavailable):
             result.busy += 1
             continue
+        except Exception as e:  # noqa: BLE001 — one repository's failure never stops the sweep
+            log.warning(
+                "ontology refs reconcile: retiring %s/%s failed: %s", org, cns, type(e).__name__
+            )
+            result.errors.append(f"retiring {org}/{cns}: {type(e).__name__}")
+            continue
         result.retired_repositories += 1
 
 
