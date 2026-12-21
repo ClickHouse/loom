@@ -8,7 +8,8 @@ Postgres authority's rows (the memory heads, then the record heads and the recor
 copies, each step waiting out the sends it scrubbed), under Postgres the wait for the
 namespace's content sends in flight, and then every ClickHouse table of
 `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and only for the
-keys with nothing left are the lineage edges written `deleted`. A key whose rows are still
+keys with nothing left, under Postgres once their content key partition is rewritten
+(`key_rewrite`), are the lineage edges written `deleted`. A key whose rows are still
 readable (a running mutation, a fence that was busy, a delivery that landed during the
 deletes) keeps its edges and is answered unconfirmed, for the caller's next call, as is
 the group while a content send of its namespace may still land. No content refusal is
@@ -28,6 +29,7 @@ from server.core import (
     ch_params,
     content_deliveries,
     governance_journal,
+    key_rewrite,
     lease_writes,
     pg,
     rmt_carry,
@@ -301,7 +303,8 @@ async def _confirm(
     """The residue check, a part at a time as the deletes bound them, then the edges of
     the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
     its key is readable. Under Postgres a memory or record head the authority still holds
-    counts too. Answers the keys confirmed."""
+    counts too, and the org's content key partition is rewritten before the edges are
+    written. Answers the keys confirmed."""
     left: set[str] = set()
     for part in parts:
         left.update(await store.residue(org, namespace, part, _ids_of(part, ids)))
@@ -314,6 +317,11 @@ async def _confirm(
     ]
     if not clean:
         return []
+    if pg.enabled():
+        # Their content keys went with their rows, this call or an earlier one: no edge
+        # reads `deleted` before a rewrite of the keys' partition has dropped them, so a
+        # rewrite that fails leaves the keys to the caller's next call.
+        await key_rewrite.rewrite(org)
     edges = await decision_sources.edges_of_decisions(org, clean)
     erasure = cause == ERASURE_CAUSE
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]

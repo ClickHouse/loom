@@ -221,6 +221,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         note("pg_record_heads")
         return {k for k in keys if k in w.record_heads}
 
+    async def rewrite(org: str) -> None:
+        note("key_rewrite")
+
     monkeypatch.setattr(app, "memory_rows_by_identity_keys", heads)
     for name, fn in {
         "incarnations": incarnations,
@@ -251,6 +254,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_records, "decision_record_ids", pg_record_ids)
     monkeypatch.setattr(app.pg_records, "purge_decision_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "decision_heads", pg_record_heads)
+    monkeypatch.setattr(app.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
     monkeypatch.setattr(app.content_deliveries, "in_scope", in_scope)
@@ -354,6 +358,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "residue",
         "pg_heads",
         "pg_record_heads",
+        "key_rewrite",
         "edges",
         "set_edge_state",
         "focus_resting",
@@ -458,7 +463,7 @@ async def test_clickhouse_alone_reads_no_postgres_heads(
     world.record_heads = {"decision:a": {"r1"}}
     keys = [_key("team", "decision:a")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
-    assert not [step for step in world.log if step.startswith("pg")]
+    assert not [step for step in world.log if step.startswith(("pg", "key_rewrite"))]
     assert "sends@fence" not in world.log
     assert world.deleted_records == [[]]
 
@@ -752,3 +757,24 @@ async def test_a_failed_focus_leaves_the_purge_confirmed(world: _World) -> None:
     keys = [_key("team", "decision:a")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 1
     assert len(world.edge_writes) == 1 and world.focused == [(ORG, "team", ["decision:a"])]
+
+
+async def test_no_edge_reads_deleted_before_the_key_partition_is_rewritten(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Postgres delete took the keys' content keys with their rows: a group with no
+    key confirmed rewrites nothing, and a rewrite that fails writes no edge, so the
+    caller's next call purges the keys again."""
+    world.versions_left = {"decision:a"}
+    keys = [_key("team", "decision:a")]
+    assert await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now") == 0
+    assert "key_rewrite" not in world.log
+
+    async def rewrite(org: str) -> None:
+        raise RuntimeError("loom.content_keys_7 was not rewritten in 3 tries")
+
+    monkeypatch.setattr(app.key_rewrite, "rewrite", rewrite)
+    world.versions_left = set()
+    with pytest.raises(RuntimeError, match="not rewritten"):
+        await app.purge_decisions(ORG, keys, cause="erasure", pass_id="p", vectors="now")
+    assert world.edge_writes == []
