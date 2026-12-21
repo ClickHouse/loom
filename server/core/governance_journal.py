@@ -548,6 +548,26 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),
+    # The `document_blob_gc` sweep, apart from the purge: most of what it deletes no
+    # recorded removal took out of service (what a re-upload or a retention expiry left,
+    # an upload never ingested, a write whose row never landed).
+    "knowledge.blob_gc": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.document_blobs",
+                "loom.blob_uploads",
+                "pg:loom.document_catalog",
+                "pg:loom.document_uploaders",
+            }
+        ),
+        "worker",
+        reason=(
+            "sweeps originals that no live document names and no pending write still needs, "
+            "with their upload records, and bytes rows no catalog row holds; no reader is "
+            "served them, and the next pass sweeps a restored one again"
+        ),
+    ),
     "conflict.unallow": PathRule(
         "housekeeping",
         frozenset({"pg:loom.conflict_allowlist"}),

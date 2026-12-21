@@ -157,7 +157,11 @@ the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLE
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
 content table. The whole-only deletes of a document purge (`document_purge._whole_only`)
 are held to `knowledge.document_purge`'s tables by the strict-guard cases in
-`tests/unit/test_document_purge_store.py`.
+`tests/unit/test_document_purge_store.py`. A delete function two paths reach has one
+`DELETE_SITES` entry: the deletes of originals that the `document_blob_gc` sweep shares
+with the purge (`blobs.delete`, `pg_blobs.delete`, `pg_blobs.delete_uploads`) are mapped to
+the purge's path and held to `knowledge.blob_gc`'s tables by the strict-guard cases in
+`tests/unit/test_document_blob_gc.py`.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by
