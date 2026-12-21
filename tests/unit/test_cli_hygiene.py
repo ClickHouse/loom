@@ -356,15 +356,15 @@ def test_an_embedding_command_without_the_embedders_key_prints_one_line_and_exit
 
 
 def _stub_loom_reembed(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]) -> None:
-    """Let the real `loom reembed`, from the CLI's entry, reach its embedder with
-    ClickHouse, the `.env` load and the admission check stubbed, so no store and no network
-    are reached. `load` stands for the saved model configuration's load; a row read fails
-    the test, as none is read without an embedder."""
+    """Let the real `loom reembed`, from `server.cli.app.main` (past the entry point's
+    `.env` load), reach its embedder with ClickHouse and the admission check stubbed, so
+    no store and no network are reached. `load` stands for the saved model
+    configuration's load; a row read fails the test, as none is read without an
+    embedder."""
     from collections.abc import AsyncIterator
     from contextlib import asynccontextmanager
 
     from server.cli import _ch
-    from server.cli import app as cli_app
     from server.embedding import embedder
     from server.insights.app import provider_command
     from server.memory.app import reembed
@@ -380,7 +380,6 @@ def _stub_loom_reembed(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]
     async def read(*_: object, **__: object) -> int:
         raise AssertionError("no row is read without an embedder")
 
-    monkeypatch.setattr(cli_app, "_load_dotenv_like_the_container", lambda: None)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(_ch, "connect_verified", nothing)
     monkeypatch.setattr(_ch, "check_acceptance", nothing)
