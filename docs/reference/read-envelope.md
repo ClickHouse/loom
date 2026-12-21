@@ -491,7 +491,9 @@ page, and only the caller who made it can read it.
 
 A page runs no search. Each parked hit is read again by its address, under the caller's
 access at that time and the filters of the first call: a document chunk at the version it
-was served at, a mirrored copy only while its access list admits the caller, a memory row
+was served at (one of the repository a code scope added under that search's filters,
+which leave out the tags asked for), a mirrored copy only while its access list admits
+the caller, a memory row
 under the checks of a `memory.search` page, a tracker record while the caller reads its
 tracker namespace. A document chunk's write time met the first call's `since_seconds`
 when it was served, so the page does not count that window back again. A hit that changed
@@ -505,8 +507,8 @@ under `related` when none of the records on the page is a duplicate. A page that
 none of its hits counts them so and carries no `abstain_code`.
 
 Under a reply budget a page reads its list in two windows at most: as many hits as the
-first answer kept, scaled by the page's budget against the first answer's, then, when
-some of them were withheld, four for each one missing. A page whose reply leaves hits
+first answer kept, scaled by the page's budget against the first answer's, and at least
+four, then, when some of them were withheld, four for each one missing. A page whose reply leaves hits
 out, or whose windows end before the list does, names the rest of the same list in its
 own `cut.next`, even when the reply is within its budget. With no budget a page reads the
 whole list.

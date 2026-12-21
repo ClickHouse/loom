@@ -789,7 +789,7 @@ async def test_a_later_page_keeps_the_repository_docs_and_skips_the_decisions(
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     install_repo_search(monkeypatch, knowledge_leg)
 
-    async def parked(org: str, namespace: str, handle: str) -> Any:
+    async def parked(op: str, org: str, namespace: str, handle: str) -> Any:
         return "page/p2", 10, {"v": 2, "hits": []}  # the page is still parked
 
     monkeypatch.setattr("server.memory.app.loom_search.parked.read_page", parked)

@@ -43,7 +43,8 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
 
 
 def _parked(found: Any):
-    async def read(org: str, namespace: str, handle: str) -> Any:
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        assert op in ("search.query", "knowledge.search")
         assert (org, namespace, handle) == ("acme", "team", HANDLE)
         return found
 

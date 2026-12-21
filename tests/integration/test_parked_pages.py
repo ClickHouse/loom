@@ -136,8 +136,9 @@ def _uris(hits: list[dict[str, Any]]) -> list[str]:
 
 
 async def _rest(http: httpx.AsyncClient, op: str, cut: dict[str, Any]) -> dict[str, Any]:
-    """The rest of the list `cut` parked, read as one page: each page counts the hits it
-    withholds from its place to the end of the list."""
+    """The rest of the list `cut` parked, read as one page: its budget (`_WHOLE_PAGE`)
+    makes the page's first window hold every ref left, and the page counts the refs it
+    withholds among them."""
     arguments = {**cut["cut"]["next"]["arguments"], "reply_chars": _WHOLE_PAGE}
     page = await _page(http, op, arguments)
     assert "cut" not in page, page["cut"]

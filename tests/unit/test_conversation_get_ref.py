@@ -3,6 +3,7 @@ of the caller's fan-out that holds the session, under that namespace's reach."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -265,9 +266,10 @@ async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Several refs read at once, as a parked page reads its turns: the fan-out, the
-    reach, the labels and who may delete are read once, each session's holder and thread
-    once, and each ref gets its own answer in order; a turn its window does not hold
-    answers as missing."""
+    reach, the labels and who may delete are read once, each session's holder, thread and
+    turns once (from its first ref's window to its last's), and each ref gets its own
+    answer in order, the turns between its refs' windows left out; a turn its window does
+    not hold answers as missing."""
     from server.knowledge.domain.session_refs import parse_ref
 
     world.turns = _turns(5)
@@ -298,6 +300,32 @@ async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
     assert out[0].title == "cache layer redesign" and out[0].msg_count == 5
     assert fanouts == ["home"] and len(labelled) == 1
     assert world.asked_sources == [["home"], ["home"]] and world.reach_asked == [["home"]]
-    assert [w[2:5] for w in world.windows] == [("s", 2, 2), ("s", 4, 4), ("t", 9, 9), ("s", 40, 40)]
+    assert [w[2:5] for w in world.windows] == [("s", 2, 40), ("t", 9, 9)]
     assert world.threads_read == 2
     assert world.deletable_asked == [({("home", "s")}, (ME,))]
+
+
+async def test_refs_of_many_sessions_read_a_few_sessions_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refs of many sessions, as a page of a wide search parks them, read
+    `_SESSION_READS_AT_ONCE` sessions' turns at a time, one read a session."""
+    from server.knowledge.domain.session_refs import parse_ref
+
+    world.turns = _turns(3)
+    window = S.conversation_window
+    in_flight, peak = 0, 0
+
+    async def counted(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return await window(*args, **kwargs)
+
+    monkeypatch.setattr(S, "conversation_window", counted)
+    refs = [parse_ref(f"session:s{n}#{turn}") for n in range(12) for turn in (1, 3)]
+    out = await app.read_turns_around("o", "home", refs, window=0, max_chars=2000)
+    assert all(o.found for o in out) and len(world.windows) == 12
+    assert peak == app._SESSION_READS_AT_ONCE

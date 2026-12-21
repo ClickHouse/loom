@@ -22,10 +22,11 @@ whether a page exists.
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
 the org it was read in. Each render of a document hit or a tracker record notes its
 address in the request's ref book (`note`), which the transport binds before the handler
-runs (`ref_book`) when the call has a budget; the parker reads the book, never a hit's
-text. A record of a duplicate check is noted with the check's reading of it, which a
-page cannot compute again, and a page serves it under the check's verdict, or `related`
-when none of the records on the page is a duplicate (`served_verdict`).
+runs (`ref_book`) when the call has a budget, and which a page's own reads leave alone;
+the parker reads the book, never a hit's text. A record of a duplicate check is noted
+with the check's reading of it, which a page cannot compute again, and a page serves it
+under the check's verdict, or `related` when none of the records on the page is a
+duplicate (`served_verdict`).
 """
 
 from __future__ import annotations
@@ -65,7 +66,11 @@ from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import conversation_words, memory_section
 from server.memory.app.loom_search.plan import knowledge_input
 from server.memory.app.loom_search.tracker_leg import search_record
-from server.memory.app.search.output import parked_rows_output, serve_parked_rows
+from server.memory.app.search.output import (
+    REFILL_PER_MISSING_HIT,
+    parked_rows_output,
+    serve_parked_rows,
+)
 from server.observability import degradations, metrics
 from server.observability.capture_consent import narrow_to
 from server.settings import settings
@@ -103,10 +108,6 @@ _READING: Final = (
 # The time fields of an answer at another time, whose rows a page, read today, cannot
 # serve.
 _AT_ANOTHER_TIME: Final = ("as_of", "known_as_of")
-# Fixed, not tuned: under a reply budget a page reads its refs in two windows at most, as a
-# `memory.search` page does: about as many as its budget holds, then, when some of them
-# failed, four for each hit missing.
-_REFILL_PER_MISSING_HIT: Final = 4
 # A narrowed document hit's span, parked as offsets in the chunk it narrows.
 _SPAN_FIELDS: Final = ("span_start", "span_end", "span_similarity")
 
@@ -155,6 +156,17 @@ def ref_book() -> Iterator[RefBook]:
         _BOOK.reset(token)
 
 
+@contextmanager
+def _unnoted() -> Iterator[None]:
+    """No book for the block: a page's reads note nothing, since a cut of the page
+    continues in the list it was read from (`park`)."""
+    token = _BOOK.set(None)
+    try:
+        yield
+    finally:
+        _BOOK.reset(token)
+
+
 def noting() -> bool:
     """Whether the request has a book to note into: a renderer builds no ref without one."""
     return _BOOK.get() is not None
@@ -191,7 +203,10 @@ def note_records(org: str, section: Mapping[str, Any], namespace: str = "") -> N
     """Note each record of a tracker section read in `org`: its number and kind in its
     tracker namespace, or in `namespace` when it names none (a duplicate check of one
     tracker answers that tracker's records), under that org. A record of a duplicate
-    check's verdict is noted with the verdict and the check's reading of it."""
+    check's verdict is noted with the verdict and the check's reading of it. Nothing with
+    no book bound."""
+    if not noting():
+        return
     verdict = "" if section.get("mode") == "search" else str(section.get("verdict") or "")
     for record in section.get("results") or []:
         key = _record_key(record)
@@ -363,6 +378,9 @@ async def park(
             "order": getattr(input, "order", "relevance"),
             "ranked_by": _ranked_by(op, result),
             "args": _continued(input),
+            # The repository namespace a code scope added to the documents searched, whose
+            # refs a page reads as that leg searched them ("" for none).
+            "repo": getattr(result, "_repo_namespace", ""),
             # The items this answer kept within its budget, which size a page's first
             # window (`_first_window`).
             "kept": kept,
@@ -447,10 +465,14 @@ def _page_tag() -> AbstractContextManager[None]:
     return query_tag(f"{current_query_tag()} {PAGE_TAG}".lstrip())
 
 
-async def read_page(org: str, namespace: str, handle: str) -> search_pages.ParkedPage | None:
-    """The page `handle` names, of any version, for a reader that dispatches on it."""
+async def read_page(
+    op: str, org: str, namespace: str, handle: str
+) -> search_pages.ParkedPage | None:
+    """The page `handle` names, of any version, for `op`'s reader, which dispatches on it."""
     with _page_tag():
-        return await search_pages.read_page(get_client(), org, namespace, handle, version=None)
+        return await search_pages.read_page(
+            get_client(), org, namespace, handle, version=None, op=op
+        )
 
 
 async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageAnswer | None:
@@ -458,7 +480,7 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     for the expired answer: no page, one of another version or op, or one parked for
     another principal. Under a reply budget the page reads its refs in two windows at
     most: about as many as fit its budget (`_first_window`), then
-    `_REFILL_PER_MISSING_HIT` for each of them that failed. The refs after those are left
+    `REFILL_PER_MISSING_HIT` for each of them that failed. The refs after those are left
     to the next page. With no budget it reads every ref."""
     if found is None:
         return None
@@ -479,12 +501,12 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     answer = PageAnswer(blob_key, {}, 0, verdict)
     first = _first_window(blob, len(refs))
     start = offset
-    with _page_tag():
+    with _page_tag(), _unnoted():
         for refill in (False, True):
             missing = first - len(answer.at())
             if start >= len(refs) or missing <= 0:
                 break
-            end = min(len(refs), start + (_REFILL_PER_MISSING_HIT * missing if refill else first))
+            end = min(len(refs), start + (REFILL_PER_MISSING_HIT * missing if refill else first))
             await _serve_window(op, args, blob, [(i, refs[i]) for i in range(start, end)], answer)
             start = end
     answer.end = start if start < len(refs) else None
@@ -493,13 +515,15 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
 
 def _first_window(blob: Mapping[str, Any], total: int) -> int:
     """How many of the `total` refs of `blob` a page reads at first: as many as the first
-    answer kept, scaled by the page's budget against the one they were kept within; all
-    of them with no budget."""
+    answer kept, scaled by the page's budget against the one they were kept within, and
+    no fewer than `REFILL_PER_MISSING_HIT`, so the hits after one the first answer clipped
+    to its budget are not served one a page; all of them with no budget."""
     chars = current_budget().chars
     if chars is None:
         return total
     kept, within = int(blob.get("kept") or 0), int(blob.get("kept_chars") or 0)
-    return max(1, math.ceil(kept * chars / within) if within else kept)
+    scaled = math.ceil(kept * chars / within) if within else kept
+    return max(REFILL_PER_MISSING_HIT, scaled)
 
 
 async def _serve_window(
@@ -554,7 +578,9 @@ async def _serve_section(
     if section == "knowledge":
         from server.knowledge.app import parked_reads
 
-        return await parked_reads.serve_parked_chunks(_knowledge_input(op, args), refs)
+        return await parked_reads.serve_parked_chunks(
+            _knowledge_input(op, args), refs, repo_namespace=str(blob.get("repo") or "")
+        )
     if section == "memory":
         return await _serve_memory(args, blob, refs)
     if request_scope().narrowed:

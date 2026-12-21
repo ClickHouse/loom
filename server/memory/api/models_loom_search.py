@@ -304,6 +304,10 @@ class SearchOutput(BaseModel):
     # ref and of the first ref the page did not read (None at the list's end): where a
     # further cut continues (`parked.park`). Private, never on the wire.
     _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
+    # The repository namespace whose documents a code scope added to the knowledge
+    # section ("" for none): a cut parks it, and its pages read those documents' refs
+    # as that leg searched them (`parked.park`). Private, never on the wire.
+    _repo_namespace: str = PrivateAttr(default="")
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

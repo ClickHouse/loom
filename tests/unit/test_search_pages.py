@@ -163,20 +163,30 @@ async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None
     good = _encode(1, 2, [_hit("b", 0.8)])
     ch = _CH(good)
     payload = await sp.load_page(
-        ch, org="o", namespace="n", blob_key="page/x", version=sp.PAGE_VERSION
+        ch, org="o", namespace="n", blob_key="page/x", version=sp.PAGE_VERSION, op="memory.search"
     )
     assert payload and payload["candidates_total"] == 2
     sql, params = ch.queries[0]
     assert "expires_at > now()" in sql and params == {"org": "o", "ns": "n", "key": "page/x"}
     assert (
         await sp.load_page(
-            _CH(None), org="o", namespace="n", blob_key="page/x", version=sp.PAGE_VERSION
+            _CH(None),
+            org="o",
+            namespace="n",
+            blob_key="page/x",
+            version=sp.PAGE_VERSION,
+            op="memory.search",
         )
         is None
     )
     assert (
         await sp.load_page(
-            _CH("not json"), org="o", namespace="n", blob_key="page/x", version=sp.PAGE_VERSION
+            _CH("not json"),
+            org="o",
+            namespace="n",
+            blob_key="page/x",
+            version=sp.PAGE_VERSION,
+            op="memory.search",
         )
         is None
     )
@@ -187,6 +197,7 @@ async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None
             namespace="n",
             blob_key="page/x",
             version=sp.PAGE_VERSION,
+            op="memory.search",
         )
         is None
     )
@@ -197,7 +208,12 @@ async def test_previous_build_cannot_load_a_parked_governed_definition(monkeypat
     hit = _hit("definition/mrr", 0.9).model_copy(update={"governed": True})
     content = _encode(1, 2, [hit])
     current = await sp.load_page(
-        _CH(content), org="o", namespace="n", blob_key="page/x", version=sp.PAGE_VERSION
+        _CH(content),
+        org="o",
+        namespace="n",
+        blob_key="page/x",
+        version=sp.PAGE_VERSION,
+        op="memory.search",
     )
     assert current and current["hits"][0]["governed"] is True
 
@@ -205,7 +221,12 @@ async def test_previous_build_cannot_load_a_parked_governed_definition(monkeypat
     monkeypatch.setattr(sp, "PAGE_VERSION", 1)
     assert (
         await sp.load_page(
-            _CH(content), org="o", namespace="n", blob_key="page/x", version=sp.PAGE_VERSION
+            _CH(content),
+            org="o",
+            namespace="n",
+            blob_key="page/x",
+            version=sp.PAGE_VERSION,
+            op="memory.search",
         )
         is None
     )

@@ -132,7 +132,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.page.strip():
         # A page of the memory leg's ranked tail continues the fan-out; one of the hits a
         # reply budget cut is served from its parked refs alone.
-        found = await parked.read_page(input.org, input.namespace, input.page)
+        found = await parked.read_page("search.query", input.org, input.namespace, input.page)
         version = found[2].get("v") if found is not None else None
         if found is None or version not in (PAGE_VERSION, parked.PAGE_VERSION_REFS):
             return _page_expired(input)
@@ -154,6 +154,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
         out._memory_hits = served
         out._live_legs = live_legs
+        out._repo_namespace = plan.repo_namespace
         return out
 
 

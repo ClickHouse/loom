@@ -297,14 +297,14 @@ async def store_page(
 
 async def read_parked(ch: Any, org: str, namespace: str, handle: str) -> ParkedPage | None:
     """The `memory.search` page `handle` names (`read_page` at `PAGE_VERSION`)."""
-    return await read_page(ch, org, namespace, handle, version=PAGE_VERSION)
+    return await read_page(ch, org, namespace, handle, version=PAGE_VERSION, op="memory.search")
 
 
 async def read_page(
-    ch: Any, org: str, namespace: str, handle: str, *, version: int | None
+    ch: Any, org: str, namespace: str, handle: str, *, version: int | None, op: str
 ) -> ParkedPage | None:
-    """The parked page `handle` names, read through `ch`, of `version` (None: of any
-    version, for a reader that dispatches on it); None when the handle is unknown, not yet
+    """The parked page `handle` names, read through `ch` for `op`, of `version` (None: of
+    any version, for a reader that dispatches on it); None when the handle is unknown, not yet
     flushed or expired, of another version, or names a `memory.search` page no search
     serves: one parked before the first page's scope was kept, which cannot prove its
     writer scope or its first-page rows, or a `replay` page, which holds today's rows
@@ -319,7 +319,7 @@ async def read_page(
     blob_key, offset = parsed
     with sequential_reads() if read_your_writes_enabled() else nullcontext():
         payload = await load_page(
-            ch, org=org, namespace=namespace, blob_key=blob_key, version=version
+            ch, org=org, namespace=namespace, blob_key=blob_key, version=version, op=op
         )
     if payload is None:
         return None
@@ -331,10 +331,11 @@ async def read_page(
 
 
 async def load_page(
-    ch: Any, *, org: str, namespace: str, blob_key: str, version: int | None
+    ch: Any, *, org: str, namespace: str, blob_key: str, version: int | None, op: str
 ) -> dict[str, Any] | None:
     """The page stored under `blob_key`, of `version` (None: of any version); None when
-    there is none live, or it is unreadable or of another version."""
+    there is none live, or it is unreadable (a degradation of `op`) or of another
+    version."""
     row = await ch.query_one(
         """
         SELECT content
@@ -350,7 +351,7 @@ async def load_page(
     try:
         payload = json.loads(str(row.get("content") or ""))
     except Exception as e:  # noqa: BLE001 — an unreadable page blob is a miss
-        degradations.partial("memory.search", "page_unread", e)
+        degradations.partial(op, "page_unread", e)
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("v"), int):
         return None

@@ -277,8 +277,9 @@ def _page_verdict(hits: list[_MemorySearchHit], nxt: int, offset: int) -> _PageV
 
 
 # Fixed, not tuned: a short page's second window checks four rows per missing hit, so
-# one parked page is checked in at most two bounded windows.
-_REFILL_PER_MISSING_HIT = 4
+# one parked page is checked in at most two bounded windows; a page of a reply budget's
+# parked list refills by it too (`parked.serve_page`).
+REFILL_PER_MISSING_HIT = 4
 
 
 async def _parked_shared_flags(
@@ -307,7 +308,7 @@ async def _parked_slice(
 ) -> tuple[list[_MemorySearchHit], int, int]:
     """Up to `top_k` readable, still-served hits from `offset`; the next offset (-1 at the
     end) and how many were stale. Checked in two windows at most: `top_k` readable rows,
-    then, when the page is still short, `_REFILL_PER_MISSING_HIT` for each hit missing.
+    then, when the page is still short, `REFILL_PER_MISSING_HIT` for each hit missing.
     On every page the current checks can withhold inaccessible content. `served_at`, when
     given, gets the index of each served hit's row."""
     from server.memory.app import search_pages as _pages
@@ -323,7 +324,7 @@ async def _parked_slice(
     for refill in (False, True):
         if len(hits) == top_k or j >= len(rows):
             break
-        size = _REFILL_PER_MISSING_HIT * (top_k - len(hits)) if refill else top_k
+        size = REFILL_PER_MISSING_HIT * (top_k - len(hits)) if refill else top_k
         window: list[tuple[int, _MemorySearchHit]] = []
         while j < len(rows) and len(window) < size:
             hit = _pages.unparked(rows[j]) if rows[j].get("namespace", "") in readable else None

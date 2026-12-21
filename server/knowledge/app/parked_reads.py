@@ -4,7 +4,8 @@ read with now.
 
 A ref's namespace must still be one the caller reads. A chunk of the namespace's own
 documents is read through the fresh search's statement scope (`search._where`), its filters
-and the copy freshness check included, so a predicate that scope gains holds on a page too.
+and the copy freshness check included, so a predicate that scope gains holds on a page too;
+one of the repository a code scope added is read under that leg's filters.
 A mirrored copy is admitted to the reader as a search admits one (`ReadPlan.check`), under
 the original namespace it was served in, and read at its key once admitted (`hydrate`). The
 survivors get their document's fields as a search serves them (`dressed_hits`). A ref that
@@ -27,6 +28,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchH
 from server.knowledge.app import bm25, hit_marks, search, source_access
 from server.knowledge.app.knowledge_search import _as_search_hits, dressed_hits, scoped_query
 from server.knowledge.app.readable import readable_subset
+from server.knowledge.app.repo_docs import repo_input
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import hydrate
 from server.knowledge.domain import mark_notes
@@ -42,11 +44,13 @@ _BATCH = 64
 
 
 async def serve_parked_chunks(
-    input: KnowledgeSearchInput, refs: Sequence[Ref]
+    input: KnowledgeSearchInput, refs: Sequence[Ref], *, repo_namespace: str = ""
 ) -> tuple[list[tuple[int, _SearchHit]], int]:
     """The hits of the parked chunk refs `refs` that the caller reads now, each with its
     ref's index, in the order of `refs`, as `input`'s search serves its hits; and how many
-    refs failed. Their scores are left at zero: a page serves the order it was parked in."""
+    refs failed. The own documents of `repo_namespace`, the repository a code scope added
+    to the search, are read as that leg searched them (`repo_docs.repo_input`). Their
+    scores are left at zero: a page serves the order it was parked in."""
     if not refs:
         return [], 0
     readable = await readable_subset(
@@ -56,7 +60,11 @@ async def serve_parked_chunks(
     mirrored = [(i, ref) for i, ref in held if ref.get("stored")]
     model = get_embedder().model_name
     plan = await source_access.prepare(input.org, readable) if mirrored else None
-    chunks = await _own_chunks(input, model, [(i, r) for i, r in held if not r.get("stored")])
+    own = [(i, r) for i, r in held if not r.get("stored")]
+    repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
+    chunks = await _own_chunks(input, model, [(i, r) for i, r in own if r["ns"] != repo_namespace])
+    if repo:
+        chunks |= await _own_chunks(repo_input(input, repo_namespace), model, repo)
     if plan is not None:
         chunks |= await _mirrored_chunks(plan, model, mirrored)
     order = [(i, chunks[i]) for i, _ in refs if i in chunks]

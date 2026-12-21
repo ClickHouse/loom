@@ -554,7 +554,7 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     from server.knowledge.app import parked_reads
     from server.memory.app.loom_search import parked
 
-    found = await parked.read_page(input.org, input.namespace, input.page)
+    found = await parked.read_page("knowledge.search", input.org, input.namespace, input.page)
     answer = await parked.serve_page(op="knowledge.search", found=found)
     if answer is None:
         return KnowledgeSearchOutput(

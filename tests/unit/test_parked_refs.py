@@ -415,7 +415,8 @@ async def test_a_page_parked_for_another_principal_answers_as_a_missing_one(
     """Another subject, another reach or another read scope gets the answer a missing
     page gets, byte for byte."""
 
-    async def read(org: str, namespace: str, handle: str) -> Any:
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        assert op == "knowledge.search"
         return found
 
     monkeypatch.setattr(parked, "read_page", read)
@@ -975,15 +976,36 @@ async def test_a_reader_of_one_version_answers_another_as_missing() -> None:
 
     tail = {"v": search_pages.PAGE_VERSION, "first_page_scope": [], "hits": []}
     refs = {"v": parked.PAGE_VERSION_REFS, "op": "search.query", "refs": []}
-    where = {"org": ORG, "namespace": NS, "blob_key": "page/x"}
+    where = {"org": ORG, "namespace": NS, "blob_key": "page/x", "op": "search.query"}
     assert await search_pages.load_page(_CH(refs), **where, version=2) is None
     assert await search_pages.load_page(_CH(tail), **where, version=3) is None
     assert await search_pages.load_page(_CH(refs), **where, version=None) == refs
     assert await search_pages.load_page(_CH(tail), **where, version=None) == tail
     handle = "page/" + "c" * 20 + "@0"
     assert await search_pages.read_parked(_CH(refs), ORG, NS, handle) is None
-    found = await search_pages.read_page(_CH(refs), ORG, NS, handle, version=None)
+    found = await search_pages.read_page(
+        _CH(refs), ORG, NS, handle, version=None, op="search.query"
+    )
     assert found is not None and found[2] == refs
+
+
+async def test_an_unreadable_page_is_a_degradation_of_the_op_that_read_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blob that is no JSON answers as no page, noted under the op whose page it was."""
+    from server.observability import degradations
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            return {"content": "{not json"}
+
+    noted: list[str] = []
+    monkeypatch.setattr(
+        degradations, "partial", lambda op, reason, *_a, **_k: noted.append(f"{op}:{reason}")
+    )
+    where = {"org": ORG, "namespace": NS, "blob_key": "page/x", "op": "knowledge.search"}
+    assert await search_pages.load_page(_CH(), **where, version=None) is None
+    assert noted == ["knowledge.search:page_unread"]
 
 
 def test_the_parker_reads_documents_through_the_knowledge_app_alone() -> None:
@@ -1037,35 +1059,44 @@ async def test_a_page_under_a_budget_reads_its_list_in_two_windows(
 
     monkeypatch.setattr(parked, "_serve_section", serve)
     monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
-    items = ["a", "gone", "b", "gone", "c", "d", "e", "f", "g", "h", "i", "gone", "j"]
+    items = [*"a-b-cdefghijkl-m"]
     blob = {
         "v": 3,
         "op": "search.query",
         "principal": principal_of(_auth()),
         "args": {"org": ORG, "namespace": NS},
-        "kept": 3,
+        "kept": 5,
         "kept_chars": 900,
-        "refs": [{"section": "conversations", "ns": NS, "item": item} for item in items],
+        "refs": [
+            {"section": "conversations", "ns": NS, "item": "gone" if item == "-" else item}
+            for item in items
+        ],
     }
     with bind_budget(ReplyBudget(900, "call")):
         answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
         assert answer is not None
-        assert windows == [[0, 1, 2], [3, 4, 5, 6]]
-        assert answer.hits("conversations") == ["a", "b", "c", "d", "e"]
-        assert (answer.failed, answer.end) == (2, 7)
-        assert answer.parked_page() == ("page/k", [0, 2, 4, 5, 6], 7)
+        assert windows == [[0, 1, 2, 3, 4], list(range(5, 13))]
+        assert answer.hits("conversations") == [*"abcdefghijk"]
+        assert (answer.failed, answer.end) == (2, 13)
+        assert answer.parked_page() == ("page/k", [0, 2, *range(4, 13)], 13)
         # A first window that serves every ref it read needs no second.
         windows.clear()
-        answer = await parked.serve_page(op="search.query", found=("page/k", 7, blob))
-        assert answer is not None and windows == [[7, 8, 9]] and answer.end == 10
+        answer = await parked.serve_page(op="search.query", found=("page/k", 5, blob))
+        assert answer is not None and windows == [[5, 6, 7, 8, 9]] and answer.end == 10
+        # The first answer kept one hit, clipped to its budget: a page still reads four
+        # refs at first, not one a page.
+        windows.clear()
+        clipped = {**blob, "kept": 1, "refs": blob["refs"][4:]}
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, clipped))
+        assert answer is not None and windows == [[0, 1, 2, 3]] and answer.end == 4
     # A page with twice the budget reads twice as many at first.
     windows.clear()
     with bind_budget(ReplyBudget(1_800, "call")):
         answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
-        assert answer is not None and windows == [[0, 1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11, 12]]
+        assert answer is not None and windows == [list(range(10)), list(range(10, 16))]
     windows.clear()
-    answer = await parked.serve_page(op="search.query", found=("page/k", 7, blob))
-    assert answer is not None and windows == [list(range(7, 13))]
+    answer = await parked.serve_page(op="search.query", found=("page/k", 5, blob))
+    assert answer is not None and windows == [list(range(5, 16))]
     assert (answer.failed, answer.end) == (1, None)
 
 
@@ -1111,6 +1142,90 @@ async def test_a_chunk_served_inside_the_first_calls_time_window_is_served_after
     assert list(found) == [4] and found[4].matched == ("semantic",)
     [scope] = scopes
     assert scope.since_seconds is None and scope.tags == ["adr"]
+
+
+async def test_a_repository_document_a_tagged_search_parked_is_read_without_its_tags(
+    monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]]
+) -> None:
+    """Under a code scope the repository's documents join a search whatever tags it asks
+    for (`repo_docs.repo_input`): a cut parks the repository namespace, and a page reads
+    that namespace's document refs without the tags, so a dropped repository document
+    that lacks them is still served; the others are read under the tags."""
+    from server.knowledge.app import parked_reads
+
+    repo = "acme-repo-trunk"
+    answer = SearchOutput.model_validate(
+        {
+            "memory": {"results": [_memory_hit("kept").model_dump(mode="json")]},
+            "knowledge": {
+                "results": [
+                    _document("doc-ref-1", "doc://a"),
+                    {**_document("repo-ref", "repo://adr"), "namespace": repo},
+                ]
+            },
+        }
+    )
+    answer._memory_hits = [_memory_hit("kept")]
+    answer._repo_namespace = repo
+    input = SearchInput(org=ORG, namespace=NS, query="plan", tags=["plan"], reply_chars=900)
+    with parked.ref_book():
+        parked.note("knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None, []))
+        parked.note(
+            "knowledge", "repo-ref", parked.chunk_ref(repo, "repo://adr", 0, 1, 1, None, [])
+        )
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=2
+        )
+    assert call is not None
+    blob = parked_blobs[0]["blob"]
+    assert blob["repo"] == repo and blob["args"]["tags"] == ["plan"]
+
+    tagged = {NS: ["plan"], repo: []}
+    scopes: list[tuple[tuple[str, ...], list[str]]] = []
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> list[str]:
+        return [namespace, *namespaces]
+
+    async def where(q: Any, ch: Any) -> Any:
+        scopes.append((q.namespaces, list(q.tags)))
+        return ["1"], {"tags": list(q.tags)}
+
+    async def chunks_at(keys: Any, fields: Any, where: Any, params: Any, *, ch: Any) -> Any:
+        return [
+            {
+                "namespace": ns,
+                "source_uri": uri,
+                "chunk_idx": chunk,
+                "doc_version": version,
+                "content": "the plan",
+                "context": "",
+                "tags": tagged[ns],
+                "chunk_metadata": "{}",
+                "ingested_at": T0,
+            }
+            for ns, uri, chunk, version in keys
+            if set(params["tags"]) <= set(tagged[ns])
+        ]
+
+    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
+        return hits
+
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads.search, "_where", where)
+    monkeypatch.setattr(parked_reads.source_candidates, "chunks_at", chunks_at)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(parked_reads, "get_client", lambda: object())
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    refs = list(enumerate(blob["refs"]))
+    served, failed = await parked._serve_section(
+        "search.query", "knowledge", blob["args"], blob, refs
+    )
+    assert [(hit.namespace, hit.source_uri) for _, hit in served] == [
+        (NS, "doc://a"),
+        (repo, "repo://adr"),
+    ]
+    assert failed == 0
+    assert scopes == [((NS,), ["plan"]), ((repo,), [])]
 
 
 async def test_a_page_narrows_a_document_hit_to_the_span_the_search_did(
@@ -1223,14 +1338,37 @@ async def test_a_page_reads_tracker_records_without_their_graph(
 async def test_a_search_without_a_ref_book_builds_no_refs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The knowledge renderer builds a hit's ref only for a request with a book to note
-    it in: a call that is never cut builds none."""
+    """The knowledge renderer and the tracker leg build a hit's ref only for a request
+    with a book to note it in: a call that is never cut builds none, nor do a page's own
+    reads, whose cut continues in the list they were read from."""
     from server.knowledge.app.search import ChunkHit
 
-    def refuse(*args: Any) -> Any:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("no ref without a book")
 
     monkeypatch.setattr(parked, "chunk_ref", refuse)
+    monkeypatch.setattr(parked, "ParkedRef", refuse)
+    record = {"namespace": "tracker-acme", "kind": "issue", "number": 41, "title": "t"}
+    parked.note_records(ORG, {"mode": "search", "results": [record]})
+    noting: list[bool] = []
+
+    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
+        noting.append(parked.noting())
+        return [], len(refs)
+
+    monkeypatch.setattr(parked, "_serve_section", serve)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    blob = {
+        "v": 3,
+        "op": "search.query",
+        "principal": principal_of(_auth()),
+        "args": {"org": ORG, "namespace": NS},
+        "refs": [{"section": "conversations", "ns": NS, "item": "session:s1#3"}],
+    }
+    with parked.ref_book():
+        assert await parked.serve_page(op="search.query", found=("page/k", 0, blob)) is not None
+        assert parked.noting()
+    assert noting == [False]
     hit = ChunkHit(
         namespace=NS,
         source_uri="doc://a",
