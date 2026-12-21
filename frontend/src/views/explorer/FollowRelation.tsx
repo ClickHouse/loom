@@ -1,18 +1,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { transitiveRelations } from "../../api";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Loading } from "../../components/ui";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
+import { useStore } from "../../lib/state";
 
 /**
  * FollowRelation — Follow one relation: the closure of a relation the namespace marks
  * transitive, from the walked seed in one direction (`facts.traverse` with `closure`).
- * The picker lists the accepted transitive relations; with none it names the command that
- * marks one.
+ * The picker lists the accepted transitive relations; with none it says where to mark one.
  * While a closure is drawn, Back to the walk restores the graph from before Follow.
  */
 
@@ -20,7 +21,8 @@ export type ClosureDirection = "out" | "in";
 
 export const FOLLOW_HELP =
   "Follows one transitive relation through the facts recorded in memories, not code imports: for code dependencies use code.impact or code.callers.";
-export const NONE_MARKED = "No relation is marked transitive. An admin marks one with";
+export const NONE_MARKED =
+  "No relation is marked transitive. An admin marks one in Settings → Structure: open the relation from its name, then Transitive under Graph rules.";
 export const CANNOT_FOLLOW = "This server cannot follow one relation yet.";
 // facts.traverse's bound on max_nodes, the most `loom ontology closure` can ask for.
 const NODES_MAX = 5000;
@@ -39,11 +41,6 @@ export function closureResult(seed: string, relation: string, direction: Closure
 export function closureCommand(seed: string, relation: string, direction: ClosureDirection, namespace: string): string {
   const dir = direction === "in" ? " --direction in" : "";
   return `loom ontology closure ${shellWord(relation)} --from ${shellWord(seed)}${dir} --max-nodes N --namespace ${shellWord(namespace)}`;
-}
-
-/** The command that marks a relation transitive in `namespace`. */
-export function markCommand(namespace: string): string {
-  return `loom ontology set NAME --kind relation_verb --transitive --namespace ${shellWord(namespace)} --apply`;
 }
 
 /** A word as a POSIX shell reads it back unchanged: bare when safe, else single-quoted. */
@@ -100,7 +97,15 @@ export function FollowRelation({ identity, seed, following, drawn, status, onFol
           <Loading layout="inline" label="Loading the transitive relations" />
         ) : relations.length === 0 ? (
           <span className="self-center text-text-muted">
-            {NONE_MARKED} <code className="font-mono">{markCommand(identity.namespace)}</code>.
+            {NONE_MARKED}{" "}
+            <Link
+              component="button"
+              type="button"
+              size="sm"
+              onClick={() => useStore.getState().navigate("setup", { query: { tab: "structure" } })}
+            >
+              Open Structure
+            </Link>
           </span>
         ) : (
           <>

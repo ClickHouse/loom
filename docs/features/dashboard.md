@@ -139,9 +139,9 @@ picture names it too, and the Inspector lists the selected node's chain of facts
 A line says what was reached ("checkout reaches 5 entities by depends_on, from facts
 recorded in memories."). A closure past the Graph's 200 nodes stops there and names the
 `loom ontology closure … --max-nodes N` command that reads more, up to 5000. With no
-relation marked transitive, the control says so and names the command an admin marks one
-with, `loom ontology set NAME --kind relation_verb --transitive --namespace NS --apply`.
-**Back to the walk** restores the walk, its selection and the focus
+relation marked transitive, the control says so and links to Structure, where an admin
+opens a relation from its name and ticks **Transitive** under Graph rules
+([team vocabulary](team-vocabulary.md#in-the-dashboard)). **Back to the walk** restores the walk, its selection and the focus
 ([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
 
 **Memories** lists and counts memories across the users and sessions your token can
