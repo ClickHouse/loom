@@ -231,6 +231,10 @@ export function conflictsAttention({ count, serverUrl, namespace }) {
   };
 }
 
+/** `word` as one word of a POSIX shell command: as is when no shell reads any of its
+ *  characters, else single-quoted, a quote in it written `'\''`. */
+const shellWord = (word) => (/^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
+
 /** Slot 5 and its notice from a startup pack's `section_meta.vocabulary.stale_count`
  *  (served to the namespace's admins only): the team vocabulary terms whose code refs
  *  changed or went missing. The agent's line names the marker it will see on such a
@@ -266,7 +270,7 @@ export function vocabularyAttention({ count, serverUrl, namespace }) {
       {
         priority: 4,
         key: "vocabulary-stale",
-        text: `Team vocabulary: ${review}: ${structure} (or \`loom ontology stale --namespace ${namespace}\`).`,
+        text: `Team vocabulary: ${review}: ${structure} (or \`loom ontology stale --namespace ${shellWord(namespace)}\`).`,
         state: { count: n },
       },
     ],

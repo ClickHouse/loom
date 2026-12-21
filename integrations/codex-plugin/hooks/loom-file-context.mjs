@@ -107,14 +107,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  gitToplevel,
   hookCheckout,
   pathUnder,
   planeEnabled,
   postBounded,
   readStdinJson,
   realPath,
-  resolveScope,
   resolveServerUrl,
   resolveToken,
   runHookMain,
@@ -445,15 +443,17 @@ function withVocabulary(answer, event, vocabulary, payload, wait) {
 }
 
 /** After a read: the memory and documents of the files the call read, then the team
- *  vocabulary of all of them, seen or not. */
+ *  vocabulary of all of them, seen or not. The two share one lookup of the checkout's
+ *  root and scope (hookCheckout), made by the first that needs it. */
 async function afterRead(payload, token, wait) {
   const started = Date.now();
   scheduleExit(0, READ_EXIT_MS);
   const cwd = payload.cwd || process.cwd();
   // A directory or a missing path has no memory to look up.
   const files = [...new Set(readPaths(payload.tool_name, payload.tool_input, cwd).filter(isFile).map(diskPath))];
-  const vocabulary = VOCABULARY ? fileVocabulary(payload, files, hookCheckout(payload)) : null;
-  const memory = await memoryAfterRead(payload, token, wait, files, started);
+  const checkout = hookCheckout(payload);
+  const vocabulary = VOCABULARY ? fileVocabulary(payload, files, checkout) : null;
+  const memory = await memoryAfterRead(payload, token, { wait, files, started, checkout });
   return withVocabulary(memory, "PostToolUse", vocabulary, payload, wait);
 }
 
@@ -461,8 +461,8 @@ async function afterRead(payload, token, wait) {
  *  this agent context has not been shown, as the hook's answer, without the
  *  records the context holds. A call that read only seen files costs no git
  *  call and no request. `wait` is the launcher's signal, aborted once it no
- *  longer waits for the answer. */
-async function memoryAfterRead(payload, token, wait, files, started) {
+ *  longer waits for the answer; `checkout`: the session's (hookCheckout). */
+async function memoryAfterRead(payload, token, { wait, files, started, checkout }) {
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
   const key = (abs) => seenKey(payload.agent_id, abs);
@@ -470,7 +470,7 @@ async function memoryAfterRead(payload, token, wait, files, started) {
   const now = Date.now();
   const fresh = files.filter((abs) => decideInject(state, key(abs), now, Infinity).inject);
   const left = Math.min(READ_FILES_PER_CALL, readLookupsLeft(state));
-  const root = fresh.length && left ? gitToplevel(cwd) : "";
+  const root = fresh.length && left ? checkout.root() : "";
   if (!root) return;
   // Nor has a file outside the checkout.
   const inCheckout = fresh
@@ -493,7 +493,7 @@ async function memoryAfterRead(payload, token, wait, files, started) {
   );
 
   try {
-    const scope = resolveScope(cwd);
+    const scope = checkout.scope();
     await renewRepoEntry(root);
     // An empty answer is also an answer for this session, unless the request
     // may have lacked a repository id (repoLookupUnanswered). Read where the

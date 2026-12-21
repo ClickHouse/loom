@@ -810,16 +810,22 @@ test("the manifest declares the vocabulary option beside prompt_context, naming 
   const option = m.userConfig.vocabulary;
   assert.deepEqual([option.type, option.title, option.default], ["boolean", "Team vocabulary", true]);
   const sends =
-    "With prompt_recall off, a subagent's task, and a prompt when this session's term list is too large to hold " +
-    "locally or its start could not read it, are still sent to Loom to match terms (the first 2,000 characters, " +
-    "secrets removed).";
-  assert.ok(option.description.endsWith(`Prompts are matched to terms on this machine. ${sends}`), option.description);
+    "Sent to Loom to match terms (the first 2,000 characters, secrets removed): with prompt_recall off, each " +
+    "subagent's task; and, when this session's term list is too large to hold locally or its start could not read " +
+    "it, each prompt whose memory recall did not match its terms, which under the default first is every prompt " +
+    "after the first.";
+  assert.ok(
+    option.description.replaceAll("`", "").endsWith(`Prompts are matched to terms on this machine. ${sends}`),
+    option.description,
+  );
   assert.match(option.description, /LOOM_VOCABULARY=off does the same for one session/);
   assert.match(m.userConfig.prompt_context.description, /no memory recall and no team vocabulary/);
   // The README's row discloses the same sends.
   const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const row = readme.split("\n").find((line) => /^\| `vocabulary` +\| `LOOM_VOCABULARY` +\|/.test(line));
   assert.ok(row?.replaceAll("`", "").includes(sends), row);
+  // And that a term matched on this machine is in no list of the dashboard.
+  assert.match(row, /A term matched on this machine is not reported to Loom/);
 });
 
 test("captureReviewEnv: the shell's option, else the one the last session saved", () => {

@@ -9,7 +9,8 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { LABEL, LEAD, readSeen, startVocabulary } from "../lib/vocabulary.mjs";
@@ -19,6 +20,7 @@ import { CUSTOMER, MANIFEST } from "./vocabulary-manifest.mjs";
 const PROMPT_HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
 const SUBAGENT_HOOK = fileURLToPath(new URL("../hooks/loom-subagent-recall.mjs", import.meta.url));
 const FILE_HOOK = fileURLToPath(new URL("../hooks/loom-file-context.mjs", import.meta.url));
+const CLIENT = fileURLToPath(new URL("../lib/loom-client.mjs", import.meta.url));
 const HEAD = `${LABEL}\n${LEAD}`;
 const CUSTOMER_ID = "entity_type/customer";
 const BY = "memory:n/definition/customer";
@@ -43,16 +45,18 @@ function pack({ memories = { abstain: false, retrieval_confidence: 0.8 }, lines,
   };
 }
 
+/** A fake Loom answering each request with `respond(url, body)`, or the promise it
+ *  returns, and the hooks started against it with `env` added. */
 async function fixture(t, respond = () => ({}), env = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-vocabulary-hook-")));
   const requests = [];
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const body = raw ? JSON.parse(raw) : {};
       requests.push({ url: req.url, body });
-      const answer = respond(req.url, body) ?? {};
+      const answer = (await respond(req.url, body)) ?? {};
       res.statusCode = answer[STATUS] ?? 200;
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(STATUS in answer ? answer.body : answer));
@@ -280,6 +284,26 @@ for (const [name, answer] of [
   });
 }
 
+test("a prompt's terms are not held as told when the launcher stopped waiting for its answer", async (t) => {
+  // The recall's pack comes after the launcher's 50 ms: the block is never printed.
+  const box = await fixture(t, async () => {
+    await sleep(400);
+    return pack();
+  });
+  box.started({ vocabulary_manifest: MANIFEST });
+  const driver = path.join(box.tmp, "driver.mjs");
+  const raw = JSON.stringify({ cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" });
+  fs.writeFileSync(
+    driver,
+    `import { runHooksTogether } from ${JSON.stringify(pathToFileURL(CLIENT).href)};
+     const answers = await runHooksTogether(${JSON.stringify(raw)}, [${JSON.stringify(pathToFileURL(PROMPT_HOOK).href)}], undefined, [50]);
+     process.stdout.write(JSON.stringify(answers));\n`,
+  );
+  assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
+  assert.ok(box.has("prompt-recall"), "the hook ran on past the pack's answer");
+  assert.deepEqual(box.seen(), []);
+});
+
 test("LOOM_VOCABULARY=off tells no term and sends no vocabulary field", async (t) => {
   const box = await fixture(t, () => pack(), { LOOM_VOCABULARY: "off" });
   box.started({ vocabulary_manifest: MANIFEST });
@@ -396,6 +420,42 @@ test("a read of a file a term's ref points at tells the term once, until a compa
     dir,
   );
   assert.ok(context(edit).includes("- customer — A paying account.\n"));
+});
+
+test("a read of a file a term names looks the checkout up once for its memory and its terms", {
+  skip: process.platform === "win32" && "the git wrapper is a shell script",
+}, async (t) => {
+  // A git that logs each call, then runs the real one.
+  const wrap = fs.mkdtempSync(path.join(os.tmpdir(), "loom-vocabulary-git-"));
+  t.after(() => fs.rmSync(wrap, { recursive: true, force: true }));
+  const log = path.join(wrap, "calls");
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(path.join(wrap, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${realGit}" "$@"\n`, {
+    mode: 0o755,
+  });
+  const box = await fixture(t, () => ({ total: 0, rendered: "" }), {
+    PATH: `${wrap}${path.delimiter}${process.env.PATH}`,
+  });
+  const dir = path.join(box.tmp, "repo");
+  fs.mkdirSync(dir);
+  checkout(dir);
+  const origin = repoIdentity("https://github.com/acme/billing.git").id;
+  box.started({ vocabulary_manifest: { ...MANIFEST, paths: { [`${origin}:models/customer.py`]: [0] } } });
+  const read = await box.start(
+    FILE_HOOK,
+    ["PostToolUse"],
+    { tool_name: "Read", tool_input: { file_path: path.join(dir, "models/customer.py") } },
+    dir,
+  );
+  assert.ok(context(read).includes("- customer — A paying account.\n"));
+  assert.ok(
+    box.requests.some((r) => r.url === "/v1/memory.for_file"),
+    "the file's memory was asked too",
+  );
+  const calls = fs.readFileSync(log, "utf8").split("\n");
+  const count = (args) => calls.filter((c) => c === args).length;
+  assert.equal(count("rev-parse --show-toplevel"), 1);
+  assert.equal(count("config --get-regexp ^remote\\..*\\.url$"), 1);
 });
 
 test("a compaction forgets the terms told with the file lookups off", async (t) => {

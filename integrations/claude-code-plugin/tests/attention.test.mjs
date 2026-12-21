@@ -283,12 +283,19 @@ test("the possibly stale terms' line and notice link Structure's stale filter an
   assert.deepEqual([items[0].slot, items[0].key, items[0].count, items[0].weekly], [5, "vocabulary-stale", 3, true]);
   assert.equal(
     notices[0].text,
-    `Team vocabulary: 3 terms may no longer match the code. Review them: ${link} (or \`loom ontology stale --namespace team space\`).`,
+    `Team vocabulary: 3 terms may no longer match the code. Review them: ${link} (or \`loom ontology stale --namespace 'team space'\`).`,
   );
   assert.deepEqual([notices[0].priority, notices[0].key, notices[0].state], [4, "vocabulary-stale", { count: 3 }]);
   const one = vocabularyAttention({ count: 1, serverUrl: "https://loom.example", namespace: "team" });
   assert.match(one.items[0].line, /^1 team vocabulary term may no longer match the code;/);
   assert.match(one.notices[0].text, /^Team vocabulary: 1 term may no longer match the code\. Review it: /);
+  // A namespace no shell splits is written as is; one with a quote stays one word.
+  assert.ok(one.notices[0].text.endsWith("(or `loom ontology stale --namespace team`)."), one.notices[0].text);
+  const quote = vocabularyAttention({ count: 1, serverUrl: "https://loom.example", namespace: "it's" });
+  assert.ok(
+    quote.notices[0].text.endsWith("(or `loom ontology stale --namespace 'it'\\''s'`)."),
+    quote.notices[0].text,
+  );
   for (const { line, noun } of [...items, ...one.items]) {
     const text = line.replace(/\shttps?:\/\/\S+$/, "");
     assert.ok(tokensOf(text) <= MAX_LINE_TOKENS, `${tokensOf(text)} tokens: ${text}`);

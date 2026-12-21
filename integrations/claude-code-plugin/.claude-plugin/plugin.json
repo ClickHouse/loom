@@ -71,7 +71,7 @@
     "vocabulary": {
       "type": "boolean",
       "title": "Team vocabulary",
-      "description": "On by default. Off: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read (LOOM_VOCABULARY=off does the same for one session). Prompts are matched to terms on this machine. With prompt_recall off, a subagent's task, and a prompt when this session's term list is too large to hold locally or its start could not read it, are still sent to Loom to match terms (the first 2,000 characters, secrets removed).",
+      "description": "On by default. Off: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read (LOOM_VOCABULARY=off does the same for one session). Prompts are matched to terms on this machine. Sent to Loom to match terms (the first 2,000 characters, secrets removed): with prompt_recall off, each subagent's task; and, when this session's term list is too large to hold locally or its start could not read it, each prompt whose memory recall did not match its terms, which under the default `first` is every prompt after the first.",
       "default": true
     },
     "stop_test_gate": {

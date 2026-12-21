@@ -275,7 +275,9 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   return { res, held: new Set(nextSeen), text };
 }
 
-async function answer() {
+/** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
+ *  longer waits for the answer. */
+async function answer(wait) {
   if (!ENABLED && !VOCABULARY) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
@@ -309,14 +311,15 @@ async function answer() {
     ask: ran && !ran.res ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
   });
   if (forget) forgetVocabulary(session);
-  addSeen(session, agentKey, seenIds);
+  // A block the launcher no longer waits for is never printed: its terms are not told.
+  if (!wait?.aborted) addSeen(session, agentKey, seenIds);
   const text = [block ? vocabularyContext(block.text) : "", recallText].filter(Boolean).join("\n\n");
   return text ? recallPayload(text) : undefined;
 }
 
-async function main() {
+async function main(wait) {
   try {
-    return await answer();
+    return await answer(wait);
   } finally {
     scheduleExit(0);
   }
