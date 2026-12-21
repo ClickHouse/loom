@@ -78,6 +78,42 @@ no probe state, so a probe that changes state embeds nothing again. During an up
 the release that adds them, no live source or operation is a hit until every Loom server
 runs it; `knowledge.catalog` lists the cards before then.
 
+## Probes
+
+The `live_registration_check` worker probes each approved operation of a ready live source
+with its spec's golden parameters every `source_probe_interval_seconds` (300 s by default,
+60 to 86,400). A probe is Loom's own call of the operation, under the source's limits and
+its upstream budget, and the operation stores what it found: `probe_state` (`ok` or
+`failing`), `probed_at` and `probe_reason`, which `live.source.list`, the source's catalogue
+card and the operation's search hit show.
+
+| `probe_reason`           | What the golden call met                                                                                                                                                                                               |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `upstream_error:<class>` | the source refused or failed it: `unknown_identifier` (a table, view or column renamed or dropped), `columns_mismatch` (columns or types other than the spec declares), `access_denied`, `limit`, `timeout` or `other` |
+| `estimate_over_budget`   | its estimate is over the operation's ceiling                                                                                                                                                                           |
+| `param_invalid`          | the golden parameters no longer bind to the operation's parameters                                                                                                                                                     |
+| `deadline`               | it ran past 60 seconds, or the source's `max_execution_s` when lower                                                                                                                                                   |
+
+A rate limit, an open breaker, a source that does not serve or a skipped call changes
+nothing: the next pass probes the operation again. Each operation counts its failing
+probes in a row, and a passing probe resets the count. A failing operation keeps serving,
+and so do the source's other operations. When operations of a source turn failing in a
+pass, its owners get one notice that names each with its reason: a `live.source.notice`
+audit row with `state` `probe_failing` and, when the namespace names a reminder inbox, a
+`live.operation.probe_failing` event there, at most one a day per source. Each change of
+state also writes a `live.probe` audit row. Restore what changed on the source, or set and
+approve a spec that matches it ([`LoomLiveProbeFailing`](../operations/alerts.md#loomliveprobefailing)).
+
+A pass of the worker, every 60 s, starts at most 200 probes, the longest unprobed first. It
+probes at most four sources at once and one operation of a source at a time, and starts no
+probe after 45 s. With golden calls of about a second spread over four sources or more, a
+pass probes about 180 operations, so at the default interval the worker keeps up with about
+900 approved operations; fewer when the calls are slower or fall on fewer sources. The
+pass's outcome in `/v1/admin/workers.status` counts `probed`, `probe_failing` and
+`probes_left`, the due operations it did not start, which the next pass takes first.
+Choose golden parameters that answer well inside 60 seconds. Turning
+`live_registration_check_enabled` off stops the probes with the checks.
+
 ## Schema cards
 
 Each table a live source may read has a schema card: a knowledge document at
@@ -530,6 +566,7 @@ Every statement Loom sends to a source carries, in the source's `system.query_lo
 | `live_sql_enabled`              | off     | Whether any live source may run ad hoc SQL.                                      |
 | `live_sql_approval_role`        | `admin` | Who may turn on a live source's ad hoc SQL: `admin` or `org_admin`.              |
 | `live_value_index_max_values`   | 1000    | Distinct values of one chosen column a schema card lists; 0 lists none.          |
+| `source_probe_interval_seconds` | 300     | Seconds between two [probes](#probes) of one operation, 60 to 86,400.            |
 
 The Python and TypeScript SDKs wait 130 s for this op; a deadline above 125 s needs a
 longer client timeout.

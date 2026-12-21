@@ -772,6 +772,37 @@ pending or refused registration reads its check state; a ready one serves until
 `check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
 no passing check. Native sources have no checklist and are not aged.
 
+### Probes
+
+Each pass of the `live_registration_check` worker probes first, before its re-checks, so
+slow re-checks never keep a pass from its probes (`server/live/workers/checks.py`). It
+reads the approved operations of ready registrations whose `probed_at` is 0.9 ×
+`source_probe_interval_seconds` old, the oldest first, the setting read on each pass. A pass
+starts at most 200, at most four registrations at once through `bounded_gather` and one
+operation of a registration at a time, starts none after 45 s, and bounds each by 60 s or
+the registration's `max_execution_s` when lower; the due operations it did not start are
+its outcome's `probes_left`. Each probe is `broker.run_service` with the operation's golden
+parameters: Loom's own call, under no caller's reach, audited as `live.service_run`, holding
+its rows under its own result lease. `server/live/domain/probes.py` reads the call's
+outcome: an answer is `ok`; an upstream error, a deadline, an estimate over its ceiling or
+parameters that no longer bind are `failing` with a fixed reason; anything else (a rate
+limit, an open breaker, a registration that does not serve) writes nothing, so the next
+pass probes again and the failure count neither grows nor resets.
+
+`cards.write_probe` stores the outcome through the one write path: under the namespace's
+registration claim, which it waits for up to 5 s since registrations of a namespace share
+it, it reads the head and the operation's row again, and writes nothing when the
+registration was removed or serves another spec, the row is no longer active, or another
+write probed it within the spacing. The row is carried forward one version past its own,
+with `probe_state`, `probed_at`, `probe_reason` and `consecutive_failures`, which counts the
+failing probes in a row up to 65,535. A change of state or reason writes a `live.probe`
+audit row. The operations of a registration whose probe turned failing in the pass are
+named in one `notices.notify_owner(kind="probe_failing")` notice, whose inbox event keeps
+one a day per registration. The pass ends by counting the failing operations of ready
+registrations into the gauge `loom.live.probe_failing_operations`, reported for ten
+minutes by the workers-lease holder, which `LoomLiveProbeFailing` reads. A stop of the pass
+reaches the supervisor as `PassStopped` itself, never inside an exception group.
+
 ### Cards
 
 `server/live/app/cards.py` builds a registration's
@@ -904,7 +935,9 @@ pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` 
 and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
-lease sets it to 0, since a gauge keeps exporting its last value.
+lease sets it to 0, since a gauge keeps exporting its last value. Its probes set
+`loom.live.probe_failing_operations`, which `LoomLiveProbeFailing` reads
+([alerts](../operations/alerts.md#loomliveprobefailing)).
 `loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not
 stored as a handle: a cut call's rows, and a reduce call's, which then answer
 `unavailable`.

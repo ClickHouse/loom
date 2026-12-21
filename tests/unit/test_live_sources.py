@@ -303,6 +303,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             return []
 
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return None
+
     for name, fake in {
         "head": head,
         "next_version": next_version,

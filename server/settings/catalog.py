@@ -3570,6 +3570,10 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
+    # Seconds between two golden-parameter probes of one approved operation of a ready live
+    # source; the live_registration_check worker passes every 60 s and probes the
+    # operations this spacing makes due.
+    source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -3939,8 +3943,9 @@ class LiveSettings(BaseModel):
     # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
     # Raised to org_admin, it turns off every switch a namespace admin turned on.
     live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
-    # Run the live_registration_check worker, which runs each live source's checklist again.
-    # Off, no source is checked again, so each stops serving at its check's maximum age.
+    # Run the live_registration_check worker, which runs each live source's checklist again
+    # and probes its approved operations. Off, no source is checked again, so each stops
+    # serving at its check's maximum age, and no operation is probed.
     live_registration_check_enabled: bool = True
     # Seconds between two checklist runs of one live source; the worker passes every 60 s
     # and checks the sources this spacing makes due.

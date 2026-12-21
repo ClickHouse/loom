@@ -1,35 +1,68 @@
-"""Run each live source's checklist again once its last run is `live_registration_recheck_s`
-old, the longest unchecked first, and count the live sources that do not serve (refused,
-or past their check's age) in a gauge.
+"""Probe each approved operation of a ready live source with its golden parameters every
+`source_probe_interval_seconds`, then run each live source's checklist again every
+`live_registration_recheck_s`, the longest unchecked first. Gauges count the live sources
+that do not serve (refused, or past their check's age) and the operations whose last
+probe failed.
+
+The probes run first, so slow re-checks never keep a pass from them. A pass starts at most
+`PROBES_PER_PASS`, the longest unprobed first, at most `PROBES_AT_ONCE` registrations at
+once and one operation of a registration at a time, and none after `PROBE_STARTS_S`; each
+ends within `PROBE_RUN_S`, so the probes end well inside the pass. A probe whose outcome
+changes its operation's state is stored on the operation's row (`cards.write_probe`), and
+the operations of a registration whose probe turned failing in the pass are named in one
+notice to its owners. An outcome that says nothing of the operation (a rate limit, an open
+breaker) writes nothing, and the next pass probes it again.
 
 A re-check starts only while the pass has `RECHECK_NEEDS_S` left before its deadline, and
 holds a per-registration claim sized from the checklist's bound, so a slow target ends its
 own re-check, never the pass; the registrations left over lead the next pass. Under
-`enforce` with the implicit listing on, a pass checks nothing while the process has not
-read the approved live hosts (`egress_hosts.unread`), as `sources.recheck` refuses then.
+`enforce` with the implicit listing on, a pass probes and checks nothing while the process
+has not read the approved live hosts (`egress_hosts.unread`), as `sources.recheck` refuses
+then.
 """
 
 from __future__ import annotations
 
-from typing import Final
+import logging
+import time
+from collections.abc import Sequence
+from typing import Any, Final
 
 from server.core import leases, org_registry
-from server.live.app import egress_hosts, engines
+from server.core.background import bounded_gather
+from server.core.datetimes import naive_utc_now_ms
+from server.live.app import broker, cards, egress_hosts, engines, notices, registrations
 from server.live.app import sources as sources_app
-from server.live.store import sources
-from server.observability import metrics
+from server.live.domain import probes
+from server.live.store import sources, specs
+from server.live.store.specs import DueOp
+from server.observability import metrics, metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
+
+log = logging.getLogger(__name__)
 
 # not a setting: one re-check's claim block (the checklist's bound and its write) and spare
 RECHECK_NEEDS_S: Final = sources_app.CHECKLIST_S + 20
 # not a setting: a memory bound on the registrations one pass reads
 _DUE_MAX: Final = 500
+# not a setting: the due operations one pass starts at most, the longest unprobed first
+PROBES_PER_PASS: Final = 200
+# not a setting: the registrations probed at once
+PROBES_AT_ONCE: Final = 4
+# not a setting: no probe starts later than this into the probe phase
+PROBE_STARTS_S: Final = 45.0
+# not a setting: one probe's bound, below any registration's `max_execution_s`, so the
+# probes end inside the pass
+PROBE_RUN_S: Final = 60.0
+# not a setting: how long the failing-operations gauge stands after a pass, ten passes
+PROBE_GAUGE_FRESH_S: Final = 600.0
+_PROBE = "live operation probe"
 
 
 async def run_pass() -> dict[str, int]:
-    result = {"checked": 0, "refused": 0}
+    result = {"checked": 0, "refused": 0, "probed": 0, "probe_failing": 0, "probes_left": 0}
     if egress_hosts.unread():
         return result
     refused_orgs = await org_registry.work_refused()
@@ -42,6 +75,7 @@ async def run_pass() -> dict[str, int]:
     metrics.set_live_registrations_unsafe(refused + stale)
     with record_pass("live_registration_check") as rec:
         rec.outcome = result
+        any_due = await _probe_phase(refused_orgs, result)
         for row in due:
             pass_context.check_stop()
             if pass_context.time_left() < RECHECK_NEEDS_S:
@@ -67,6 +101,92 @@ async def run_pass() -> dict[str, int]:
                     result["refused"] += out["check_state"] == "refused"
             except Exception as e:  # noqa: BLE001 — one registration (a cut claim or run included) must not stop the pass
                 pass_context.note_failure(e, "live registration check")
-    if not due:
+    if not due and not any_due:
         pass_context.mark_idle()
     return result
+
+
+async def _probe_phase(refused_orgs: Sequence[str], result: dict[str, int]) -> bool:
+    """Probe the due operations and set the failing-operations gauge: whether any was
+    due. Raises PassStopped, bare, when the pass is stopped."""
+    # Read on each pass, so an override takes effect at the next one.
+    due = await specs.probes_due(
+        int(cards.probe_spacing_s()), refused=refused_orgs, limit=PROBES_PER_PASS + 1
+    )
+    # The row past the page says more are due.
+    result["probes_left"] = max(0, len(due) - PROBES_PER_PASS)
+    groups: dict[tuple[str, str, str], list[DueOp]] = {}
+    for op in due[:PROBES_PER_PASS]:  # the longest unprobed first, per registration
+        groups.setdefault(op.key, []).append(op)
+    stop_at = time.monotonic() + PROBE_STARTS_S
+    # Never a TaskGroup: it would wrap PassStopped, a BaseException, in a group the
+    # supervisor does not catch, and one probe's error would cancel the others. A pass
+    # deadline still cancels every probe: a cancelled gather cancels its children.
+    ended = await bounded_gather(
+        PROBES_AT_ONCE,
+        (_probe_registration(key, ops, stop_at, result) for key, ops in groups.items()),
+        return_exceptions=True,
+    )
+    if (stopped := next((e for e in ended if isinstance(e, BaseException)), None)) is not None:
+        raise stopped
+    if result["probes_left"]:
+        log.info("live probes: %d due operations left for the next pass", result["probes_left"])
+    metrics_gauges.set_live_probe_failing_operations(
+        await specs.failing_count(), fresh_for=PROBE_GAUGE_FRESH_S
+    )
+    return bool(due)
+
+
+async def _probe_registration(
+    key: tuple[str, str, str], ops: Sequence[DueOp], stop_at: float, result: dict[str, int]
+) -> None:
+    """Probe one registration's due operations, one at a time, and notify its owners once
+    of those whose probe turned failing. Every Exception is caught here: what leaves is
+    PassStopped."""
+    org, ns, name = key
+    if time.monotonic() >= stop_at:
+        result["probes_left"] += len(ops)
+        return
+    try:
+        row = await registrations.row(org, ns, name)
+    except Exception as e:  # noqa: BLE001 — one unreadable registration must not stop the other probes
+        pass_context.note_failure(e, _PROBE)
+        return
+    if row is None or row.deleted or row.check_state != "ready":
+        return
+    failed: list[dict[str, Any]] = []
+    for i, op in enumerate(ops):
+        if time.monotonic() >= stop_at:
+            result["probes_left"] += len(ops) - i  # the next pass takes them first
+            break
+        pass_context.check_stop()
+        if op.spec_digest != row.active_spec:
+            continue  # another spec was approved since the read
+        try:
+            res = await broker.run_service(
+                org,
+                ns,
+                name,
+                op.operation.id,
+                op.operation.golden_params,
+                time.monotonic() + min(row.limits.max_execution_s, PROBE_RUN_S),
+            )
+            outcome = probes.probe_outcome(res)
+            if outcome is None:
+                continue  # nothing said of the operation: written never, probed next pass
+            changed = await cards.write_probe(row, op, outcome, at=naive_utc_now_ms())
+            result["probed"] += 1
+            result["probe_failing"] += outcome.state == "failing"
+            if changed and outcome.state == "failing":
+                failed.append({"operation": op.operation.id, "reason": outcome.reason})
+        except Exception as e:  # noqa: BLE001 — one operation's probe must not stop the pass
+            pass_context.note_failure(e, _PROBE)
+    if not failed:
+        return
+    try:
+        # One notice for every operation that turned failing in this pass.
+        await notices.notify_owner(
+            row, kind="probe_failing", subject={"operations": failed}, turned=True
+        )
+    except Exception as e:  # noqa: BLE001 — a lost notice must not stop the pass
+        pass_context.note_failure(e, _PROBE)

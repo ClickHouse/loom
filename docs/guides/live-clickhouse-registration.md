@@ -164,6 +164,15 @@ source with its state, when it was last checked and each operation's probe state
 A run cut at 40 seconds changes only when it ran, and answers 422 `check_timeout` with
 the time the last passing run stands until.
 
+The same worker probes each approved operation with its golden parameters every
+`source_probe_interval_seconds` (five minutes by default). A table, column or grant that
+changes under an approved spec shows as the operation's `probe_state: failing` with a
+`probe_reason`, in `live.source.list` and on the source's catalogue card; the source and
+its other operations keep serving, and the namespace's reminder inbox, if it names one,
+gets one notice a day that names the failing operations
+([probes](../features/live-queries.md#probes)). Choose golden parameters that answer well
+inside 60 seconds.
+
 ### Change, rotate or remove it
 
 - A re-add changes a source: every field you leave out keeps its stored value, and a

@@ -5104,7 +5104,7 @@
         "live_registration_check_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age."
+          "description": "Run the live_registration_check worker, which runs each live source's checklist again and probes its approved operations. Off, no source is checked again, so each stops serving at its check's maximum age, and no operation is probed."
         },
         "live_registration_check_max_age_s": {
           "default": 7200,
@@ -8788,6 +8788,13 @@
           "maximum": 30,
           "type": "number",
           "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
+        },
+        "source_probe_interval_seconds": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between two golden-parameter probes of one approved operation of a ready live source; the live_registration_check worker passes every 60 s and probes the operations this spacing makes due."
         },
         "sql_surface_pg_ca_pem": {
           "default": "",
