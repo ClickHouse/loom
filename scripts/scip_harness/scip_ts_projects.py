@@ -2216,21 +2216,17 @@ def sources_moved(
     )
 
 
-# The files a directory in node_modules holds a package by, for the compiler's lookup
-_PACKAGE_HELD = ("package.json", "index.ts", "index.tsx", "index.d.ts", "index.js", "index.jsx")
-
-
 def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
-    """Whether the compiler resolves the package `name` from a file of the config in
-    `config` to `pkg_dir` with no `paths` alias: the first `node_modules/<name>` in that
-    directory or one above it, up to the checkout `root`, that holds a package, a
-    `package.json` or an index file, through a link or not, leads there. One that holds
-    none, a dangling link or a directory an interrupted install left empty, resolves
-    nothing, and the compiler reads the next one up."""
+    """Whether the compiler can resolve the package `name` from a file of the config in
+    `config` to `pkg_dir` with no `paths` alias: a `node_modules/<name>` in that
+    directory or one above it, up to the checkout `root`, leads there. A nearer entry can
+    take the import first, as one that holds the package's types does, while the compiler
+    passes over one that holds none; reading any entry on the way up rebuilds more, never
+    less."""
+    at = pkg_dir.resolve()
     for directory in (config, *config.parents):
-        found = directory / "node_modules" / name
-        if any((found / held).is_file() for held in _PACKAGE_HELD):
-            return found.resolve() == pkg_dir.resolve()
+        if (directory / "node_modules" / name).resolve() == at:
+            return True
         if directory == root:
             break
     return False

@@ -3151,12 +3151,12 @@ def test_exports_moved_reads_a_directory_manifest_that_names_no_package(tmp_path
     assert _MOD.exports_moved(tmp_path, base, ["packages/app/package.json"]) is False
 
 
-def test_a_package_is_linked_by_the_first_node_modules_entry_that_resolves(tmp_path: Path) -> None:
-    """Without the paths rewrite the compiler resolves `@x/lib` from `packages/app` through
-    the first `node_modules/@x/lib` in its directory or above it that holds a package: a
-    dangling link left by a stale install, or a directory an interrupted one left empty,
-    is passed over for the root's link to `packages/lib`, and a nearer copy of a published
-    version, which holds its `package.json`, takes the import instead."""
+def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(tmp_path: Path) -> None:
+    """Without the paths rewrite the compiler can resolve `@x/lib` from `packages/app`
+    through a `node_modules/@x/lib` in its directory or above it that leads to
+    `packages/lib`: the root's link counts whatever lies nearer, a dangling link or a copy
+    of a published version the compiler may pass over for want of types, and a nearer
+    copy alone does not."""
     root, lib = tmp_path.resolve(), tmp_path.resolve() / "packages/lib"
     app = root / "packages/app"
     _write(lib, "package.json", json.dumps({"name": "@x/lib"}))
@@ -3167,9 +3167,9 @@ def test_a_package_is_linked_by_the_first_node_modules_entry_that_resolves(tmp_p
     (app / "node_modules/@x/lib").symlink_to("../../missing")
     assert _MOD._linked(root, app, "@x/lib", lib) is True
     (app / "node_modules/@x/lib").unlink()
-    (app / "node_modules/@x/lib").mkdir()
-    assert _MOD._linked(root, app, "@x/lib", lib) is True
     _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
+    assert _MOD._linked(root, app, "@x/lib", lib) is True
+    (root / "node_modules/@x/lib").unlink()
     assert _MOD._linked(root, app, "@x/lib", lib) is False
 
 
@@ -3358,6 +3358,11 @@ def test_sources_moved_counts_a_link_the_window_changes_in_place(tmp_path: Path)
     assert _MOD.sources_moved(tmp_path, base, ["packages/lib/src"], []) is True
     rewrite = ("--workspace-paths", "--base", base)
     assert _run("has-config", tmp_path, "packages/lib/src", *rewrite).returncode == 0
+    assert _MOD.sources_moved(tmp_path, base, ["packages/lib/src"], [], paths=False) is False
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    assert _MOD.sources_moved(tmp_path, base, ["packages/lib/src"], [], paths=False) is True
+    (tmp_path / "node_modules/@x/lib").unlink()
     base, head = head, relink(lib / "src", "v1", "back")
     (lib / "src").unlink()
     _write(lib, "src/other.ts", "export const o = 1;\n")
