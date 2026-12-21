@@ -2373,7 +2373,6 @@ async def test_a_code_search_fan_out_member_takes_no_seat_its_fan_out_would_cut(
     5 s rerank timeout alone, it would take the seat from b's waiter and then be cut, and
     neither would rerank; with the fan-out's cut declared, it keeps its order as busy at
     once and answers, and b's waiter keeps the seat and gets its turn."""
-    from server.code.api.models_search import CodeSearchInput
     from server.code.app import search_fanout
 
     await _loaded()

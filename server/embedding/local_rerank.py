@@ -186,8 +186,9 @@ class _Turns:
         the time it lacks. A free slot is otherwise taken whatever the estimate, so the
         finished inference keeps the rate current: a model slower than the time from the
         call to `deadline` fails as such, and a caller whose earlier stages left that time
-        short (code.search's stage, `deadline_ms`), or whose own cut comes first, cuts the
-        inference itself, with no provider failure.
+        short (code.search's stage, `deadline_ms`), or whose own cut comes first, stops
+        waiting for it with no provider failure, while the inference runs on and holds the
+        slot until it ends (`LocalReranker.scores`).
 
         A search that waits must end its inference by `deadline`, or by the caller's fixed
         cut (`cut_deadline.fixed_at`) less CUT_RESERVE_S when that is sooner: the end it is

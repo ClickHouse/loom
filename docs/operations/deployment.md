@@ -1052,15 +1052,16 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     search that finds the slot free starts its inference whatever the rate, so the
     finished inference keeps the rate current: an alias slower than the rerank timeout
     fails as such, and a caller that cuts a search before its text at the rate would end
-    cuts the inference with it, with no provider failure: a `code.search` whose earlier
-    stages left the rerank stage less time, or a search under a fixed cut (below) that
-    comes first, as in a `code.search` over several namespaces, a `context.pack`
-    section, memory search's re-read and retry, or an assistant tool call. Only the
-    checks it makes before the inference stop it: when its text at the rate fits the
-    time from the rerank's call to its deadline (below) but not the time left to it, it
-    starts none and names
-    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`,
-    which counts no provider failure.
+    stops waiting for it, with no provider failure, while the inference runs on and
+    holds the slot until it ends: a `code.search` whose earlier stages left the rerank
+    stage less time, or a search under a fixed cut (below) that comes first, as in a
+    `code.search` over several namespaces, a `context.pack` section, memory search's
+    re-read and retry, or an assistant tool call. Only the checks it makes before the
+    inference stop it: it starts none when its caller's cut is already due, naming
+    `busy` in `degraded`, or when its text at the rate fits the time from the rerank's
+    call to its deadline (below) but not the time left to it, naming
+    `rerank:local: input_order_kept (timeout spent before inference)`; neither counts a
+    provider failure.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
     the checks it makes before the inference count against it, or in `code.search` what
     `deadline_ms` leaves the stage when that ends first, which cuts the rerank as it
