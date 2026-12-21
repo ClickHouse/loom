@@ -9368,6 +9368,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # then, under the consent's claim, its version read, the revocation, the restrictive
     # record and the tombstone version.
     "delegation.revoke": 300,
+    # The deployment's record, its last moves and both stores' versions: small reads.
+    "deployment.status": 200,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
@@ -9464,7 +9466,6 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "instance.import": 2000,
     "instance.transfer.get": 50,
     "instance.transfer.list": 100,
-    "deployment.status": 200,
     "instance.transfer.delete": 200,
     "instance.bundle.put_part": 2000,
     "instance.bundle.get_part": 2000,
