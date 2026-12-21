@@ -109,7 +109,7 @@ class TuneCodeSymbol(BaseModel):
 
     # The repository, as owner/name.
     repo: str
-    path: str
+    path: Annotated[str, CONTENT]
     qualified_name: str
     # The index's kind: table, view, model, struct, record, class, enum, type, interface.
     kind: str
