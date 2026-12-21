@@ -226,10 +226,12 @@ from server.workers import pass_context
 
 @pytest.fixture(scope="module", autouse=True)
 def _a_pass_bound_for_the_module():
-    # Bound before the guard's own setup for each test: only the guard's unbinding keeps it
-    # from the tests, since its reset after a test puts this pass back.
-    pass_context.begin("m")
+    # Bound before the guard's own setup for each test, so only the guard's unbinding keeps
+    # it from the tests; checked here at the end, so a guard that does not put it back after
+    # a test errors.
+    ctx = pass_context.begin("m")
     yield
+    assert pass_context.current() is ctx and org_registry._pass.get()[0] == "m"
     pass_context.clear()
 
 
