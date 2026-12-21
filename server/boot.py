@@ -216,18 +216,16 @@ async def boot_reports() -> None:
     await load_entity_key()
 
 
-async def load_entity_key() -> bool:
+async def load_entity_key() -> None:
     """Load the deployment's entity hash key, drawing it when no replica has
     (`server.memory.app.entity_key`). A failure is logged, not fatal: every write and read
-    that hashes an entity value loads it again first. Returns whether it loaded."""
+    that hashes an entity value loads it again first."""
     from server.memory.app import entity_key
 
     try:
         await entity_key.ensure()
     except Exception as e:  # noqa: BLE001 — a key that does not load yet must not stop boot
         logging.getLogger(__name__).warning("the entity hash key did not load: %s", e)
-        return False
-    return True
 
 
 async def warn_newer_schema() -> list[str]:

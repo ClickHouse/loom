@@ -1,11 +1,14 @@
 """Resolving entity addresses: an address's own key or a record's declared alias reaches
 its record exactly, a lookup alias reaches it as verified, several records tie and none
-leaves it unresolved; only namespaces of the kind the caller may read are bound into
-the reads, one whose grant cannot be checked is left out and noted, and a record
-describes itself with the records joined to it by a verified key."""
+leaves it unresolved, whatever the number of records a batch reaches; only namespaces of
+the kind the caller may read are bound into the reads, one whose grant cannot be checked
+is left out and noted, an address's alias rows are bounded per address and a cut is
+noted, and a record describes itself with the records joined to it by a verified key,
+however many hold another record's keys."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -20,9 +23,11 @@ from server.memory.app import entity_read
 from server.memory.domain.entity_kinds import EntityRecord
 from server.memory.store import entity_records as store
 from server.observability import degradations
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 T0 = datetime(2026, 5, 1, 12, 0, 0)
+STORED_BY_KEYS = store.by_keys
 
 
 def _record(ns: str, k: str, *, match: Sequence[str] = (), seen: int = 0) -> EntityRecord:
@@ -56,6 +61,7 @@ class World:
         self.reach: dict[str, bool | None] = {"eng": True, "ops": True, "secret": False}
         self.alias_reads: list[list[str]] = []
         self.key_reads: list[list[tuple[str, str, str]]] = []
+        self.windows: list[int] = []
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             return self.reach.get(ns, False)
@@ -73,16 +79,18 @@ class World:
             org: str, refs: Sequence[tuple[str, str, str]], *, history_days: int
         ) -> list[EntityRecord]:
             self.key_reads.append(list(refs))
+            self.windows.append(history_days)
             return [r for r in self.records if (r.namespace, r.kind, r.key) in set(refs)]
 
         async def by_match_keys(
             org: str, namespaces: Sequence[str], kind: str, mks: Sequence[str], **kw: Any
-        ) -> list[EntityRecord]:
-            return [
-                r
-                for r in self.records
-                if r.namespace in namespaces and r.kind == kind and set(mks) & set(r.match_keys)
-            ][: kw["limit"]]
+        ) -> dict[str, list[EntityRecord]]:
+            held = sorted(
+                (r for r in self.records if r.namespace in namespaces and r.kind == kind),
+                key=lambda r: (r.namespace, r.key),
+            )
+            out = {m: [r for r in held if m in r.match_keys][: kw["limit"]] for m in mks}
+            return {m: rs for m, rs in out.items() if rs}
 
         monkeypatch.setattr(entity_read, "row_reach", row_reach)
         monkeypatch.setattr(entity_read, "kind_namespaces", kind_namespaces)
@@ -200,7 +208,98 @@ async def test_the_alias_read_binds_the_readable_namespaces_and_live_entity_rows
     sql = " ".join(stmt.sql.split())
     assert "namespace IN {readable:Array(String)} AND removed = 0" in sql
     assert "startsWith(canonical_address, 'entity:')" in sql
-    assert f"LIMIT {link_store.ENTITY_ALIASES_MAX}" in sql
+    assert f"LIMIT {link_store.ENTITY_ALIASES_PER_KEY + 1} BY alias_key" in sql
     assert await link_store.entity_aliases_by_key("acme", [], ["eng"], ch=ch) == []  # type: ignore[arg-type]
     assert await link_store.entity_aliases_by_key("acme", [1], [], ch=ch) == []  # type: ignore[arg-type]
     assert len(ch.calls) == 1
+
+
+def _stored(r: EntityRecord) -> dict[str, Any]:
+    return dataclasses.asdict(r)
+
+
+async def test_a_batch_reaching_more_than_500_records_resolves_every_address(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key read serves every readable hit, however many: 400 addresses reach 600
+    records, the last of them (by namespace and key) included, so an address held only
+    there resolves, and one with its key's record there and a lookup alias elsewhere
+    stays tied instead of resolving strongly to the alias's record."""
+    world.kinds["service"] = ("eng", "ops")
+    keys = [f"svc-{i:03}" for i in range(400)]
+    world.records += [_record("eng", k) for k in keys[:200]] + [_record("ops", k) for k in keys]
+    world.records.append(_record("eng", "billing"))
+    world.alias("eng", "entity:service/svc-399", "entity:service/billing", AliasReason.LOOKUP_FORM)
+    stored = {(r.namespace, r.kind, r.key): _stored(r) for r in world.records}
+
+    def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [stored[tuple(ref)] for ref in params["refs"] if tuple(ref) in stored]
+        return rows[: params["limit"]]
+
+    RecordingCH().on("FROM loom.entity_records FINAL", held).install(monkeypatch)
+    monkeypatch.setattr(store, "by_keys", STORED_BY_KEYS)
+    got = await entity_read.resolve("acme", [f"entity:service/{k}" for k in keys])
+    assert len(got) == 400
+    for k in keys[:399]:
+        assert got[f"entity:service/{k}"] == entity_read.Resolution(
+            (f"entity:service/{k}",), "strong", "exact"
+        ), k
+    assert got["entity:service/svc-399"] == entity_read.Resolution(
+        ("entity:service/billing", "entity:service/svc-399"), "lead", "tied"
+    )
+
+
+async def test_an_address_past_its_alias_bound_is_cut_there_and_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    bound = link_store.ENTITY_ALIASES_PER_KEY
+
+    def row(k: int, n: int) -> dict[str, Any]:
+        target = f"entity:service/s-{n:03}"
+        return {
+            "alias_key": k,
+            "namespace": "eng",
+            "alias_address": f"entity:service/a-{k}",
+            "canonical_address": target,
+            "owner_uri": target,
+            "reason": "lookup_form",
+        }
+
+    answer = [row(1, n) for n in range(bound + 1)] + [row(2, n) for n in range(2)]
+    RecordingCH().on("FROM loom.address_aliases FINAL", answer).install(monkeypatch)
+    got = await entity_link_reads.entity_alias_rows("acme", [1, 2], ["eng"])
+    assert [r.alias_key for r in got].count(1) == bound
+    assert [r.alias_key for r in got].count(2) == 2
+    assert noted == [("identity", "entity_aliases_capped")]
+    noted.clear()
+    RecordingCH().on("FROM loom.address_aliases FINAL", answer[1:]).install(monkeypatch)
+    assert len(await entity_link_reads.entity_alias_rows("acme", [1, 2], ["eng"])) == bound + 2
+    assert noted == []
+
+
+async def test_a_records_joins_are_not_crowded_out_by_another_records_holders(
+    world: World,
+) -> None:
+    world.records += [_record("eng", "aa-busy", match=["ticket:many"])]
+    world.records += [_record("eng", f"ab-{i:02}", match=["ticket:many"]) for i in range(20)]
+    world.records += [
+        _record("eng", "zy-quiet", match=["ticket:one"]),
+        _record("eng", "zz-twin", match=["ticket:one"]),
+    ]
+    joined = await entity_read.joined("acme", ["entity:service/aa-busy", "entity:service/zy-quiet"])
+    assert joined["entity:service/zy-quiet"] == ["entity:service/zz-twin"]
+    assert joined["entity:service/aa-busy"] == [
+        f"entity:service/ab-{i:02}" for i in range(entity_read.JOINED_MAX)
+    ]
+
+
+async def test_a_record_is_served_within_the_history_window_the_setting_names(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 45)
+    world.records += [_record("eng", "billing")]
+    await entity_read.resolve("acme", ["entity:service/billing"])
+    await entity_read.describe("acme", "entity:service/billing")
+    assert world.windows == [45, 45]

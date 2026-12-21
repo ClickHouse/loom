@@ -176,18 +176,23 @@ snapshot it builds.
    `rollout_incomplete`), and loads the entity hash key.
 2. It refuses a mirror's or code store's namespace (`namespace_kind`), a kind with no spec
    (`kind_unknown`), a person kind until a person erasure reaches its records
-   (`kind_needs_person_erasure`), an origin of another form (`origin_invalid`) and more than
-   50,000 records (`limit`).
+   (`kind_needs_person_erasure`), an origin of another form (`origin_invalid`), an actor that
+   holds a contact (`actor_invalid`: a pipeline writes records) and more than 50,000 records
+   (`limit`).
 3. Each record is built by `record_input`: the key, trimmed, matches `key_pattern` and holds no
    contact (`contact_in_clear`); attributes are the declared ones only (`attribute_undeclared`).
    A contact match value is kept only as its person key and match key. Any other match value is
    kept as its match key, and its address `entity:<kind>/<value>` becomes the record's lookup
    alias. A name, alias or non-contact match value that holds a contact is dropped and counted.
-4. The newest row of each key is read with decision settings. A key another origin owns live is
+4. It holds the cluster lease of the kind in the namespace from here to its last insert, so two
+   writes of one kind never interleave: of two origins writing the same new key, the second
+   reads the first's row. A write that finds the lease held past 30 seconds answers 503 with a
+   retry hint.
+5. The newest row of each key is read with decision settings. A key another origin owns live is
    refused and named; a live row of the same origin with the same digest (a hash of the
    identity content) is left as it is; every other record is written. A record that takes over a
    retired key keeps its first sighting.
-5. Each chunk of 5,000 records asserts its alias rows first, through the link writer, owned by the
+6. Each chunk of 5,000 records asserts its alias rows first, through the link writer, owned by the
    record's address: each declared alias as `external_key` and each lookup alias as
    `lookup_form`. The record rows follow.
 
@@ -211,7 +216,9 @@ and every caller that hashes loads it first, so a boot that could not load it is
 next write. A replica that finds the lease held answers 503 with a retry hint. A stored key that opens
 under neither `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` is refused, never replaced: a new
 key would orphan every stored hash. `loom secrets reseal` reseals the row under a new root secret,
-under the same lease, and never changes the key.
+under the same lease, and never changes the key. A leaked key exposes only what an unkeyed hash
+would: each stored hash becomes as strong as an org-salted hash of its value, the strength of the
+person keep-out entries, so a reader of the tables can test a guessed value but still reads none.
 
 ## Resolving an entity address
 
@@ -224,8 +231,9 @@ addresses and answers each with its targets, the record addresses it names:
    (`authz.row_reach`, viewer). One whose grant cannot be checked is left out and noted
    `entity_reach_unverified`; a record or alias outside the readable namespaces is never read.
 2. One read of `loom.address_aliases` by the addresses' keys finds the entity alias rows in
-   those namespaces.
-3. One point read of the records by `(namespace, kind, key)` serves the targets: the address's own
+   those namespaces, at most 32 per address by namespace and canonical address. An address with
+   more is cut there and the answer carries `entity_aliases_capped`.
+3. Point reads of the records by `(namespace, kind, key)` serve every target: the address's own
    key, and each alias row's canonical address. A record retired more than
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
 
@@ -252,7 +260,7 @@ one, and no person kind's record is written yet.
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
 `UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
 `entity_spec` and the two entity tables; no spec or record is written until every live replica
-runs migration 321 ([rule 596](rolling-upgrades.md#the-rules)). What it does with decisions, and what an
+runs migration 321 ([rule 593](rolling-upgrades.md#the-rules)). What it does with decisions, and what an
 erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

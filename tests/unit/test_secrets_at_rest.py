@@ -146,6 +146,12 @@ def _variable_purposes() -> dict[tuple[str, str], set[object]]:
     return {
         # `_sealed` seals under the purpose its caller passes.
         (sources.as_posix(), "purpose"): set(_purposes_passed(sources, "_sealed").values()),
+        # A sealed deployment key seals under the purpose its `SealedKey` names first.
+        ("server/core/sealed_keys.py", "key.purpose"): {
+            purpose
+            for path in sorted(Path("server").rglob("*.py"))
+            for purpose in _purposes_passed(path, "SealedKey").values()
+        },
         # A feed seals under its provider's purpose.
         ("server/tracker/app/github_feed.py", "spec.purpose"): {
             spec.purpose for spec in github_feed._PROVIDERS.values()

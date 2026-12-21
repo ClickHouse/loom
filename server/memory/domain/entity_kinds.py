@@ -28,7 +28,6 @@ from datetime import datetime
 from typing import Any, Final
 
 from pydantic import ConfigDict, Field
-from pydantic import ValidationError as SpecUnread
 
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
@@ -198,19 +197,27 @@ def validate_spec(spec: EntitySpec) -> list[SpecRefusal]:
 
 def stored_spec(raw: str) -> EntitySpec | None:
     """The spec an ontology row stores: None for '' and for one this build cannot read.
-    A field a later build added is ignored."""
+    A field a later build added is ignored, in a match key and the tie rule too."""
     if not raw:
         return None
     try:
-        doc = json.loads(raw)
+        doc = _known(EntitySpec, json.loads(raw))
         if not isinstance(doc, dict):
             return None
-        return EntitySpec.model_validate({k: v for k, v in doc.items() if k in _SPEC_FIELDS})
-    except (ValueError, SpecUnread):
+        if isinstance(doc.get("match_keys"), list):
+            doc["match_keys"] = [_known(MatchKeySpec, m) for m in doc["match_keys"]]
+        if "tie_rule" in doc:
+            doc["tie_rule"] = _known(TieRule, doc["tie_rule"])
+        return EntitySpec.model_validate(doc)
+    except ValueError:  # broken JSON, or a spec the models refuse
         return None
 
 
-_SPEC_FIELDS: Final = frozenset(EntitySpec.model_fields)
+def _known(model: type[ClosedModel], value: Any) -> Any:
+    """`value` with only the fields `model` declares; anything but an object as it is."""
+    if not isinstance(value, dict):
+        return value
+    return {k: v for k, v in value.items() if k in model.model_fields}
 
 
 def address_of(kind: str, key: str) -> str:
@@ -316,7 +323,7 @@ def record_input(
     kept_aliases = _aliases(kind, own, aliases, dropped)
     hashes: list[str] = []
     keys: set[str] = set()
-    lookups: dict[str, None] = {}
+    lookups: set[str] = set()
     declared = {m.name: m for m in spec.match_keys}
     for name, values in (match_values or {}).items():
         m = declared.get(name)
@@ -343,7 +350,7 @@ def record_input(
                 dropped["address_invalid"] += 1
                 continue
             if alias != own:
-                lookups[alias] = None
+                lookups.add(alias)
     held = tuple(dict.fromkeys(hashes))
     return RecordInput(
         key=k,
@@ -354,7 +361,7 @@ def record_input(
             )
         ),
         aliases=kept_aliases,
-        lookup_aliases=tuple(lookups),
+        lookup_aliases=tuple(sorted(lookups)),
         match_keys=tuple(sorted(keys)),
         person_keys=tuple(contact_keys(held)),
         attributes=kept_attributes,
@@ -395,12 +402,13 @@ def _names(names: Sequence[str], dropped: Counter[str]) -> tuple[str, ...]:
 
 
 def _aliases(kind: str, own: str, aliases: Sequence[str], dropped: Counter[str]) -> tuple[str, ...]:
-    """The declared aliases in canonical form, the record's own address left out. An
-    entity alias names its own kind, so every alias of a record lives in a namespace of
-    the kind, which resolution reads."""
+    """The declared aliases in canonical form and sorted (their order means nothing, so
+    it never moves the digest), the record's own address left out. An entity alias names
+    its own kind, so every alias of a record lives in a namespace of the kind, which
+    resolution reads."""
     if len(aliases) > ALIASES_MAX:
         raise RecordRefused("limit", "aliases")
-    kept: dict[str, None] = {}
+    kept: set[str] = set()
     for alias in aliases:
         if contains_contact(alias):
             dropped["contact"] += 1
@@ -413,8 +421,8 @@ def _aliases(kind: str, own: str, aliases: Sequence[str], dropped: Counter[str])
         if ref is not None and ref.kind != kind:
             raise RecordRefused("alias_invalid", "aliases")
         if a != own:
-            kept[a] = None
-    return tuple(kept)
+            kept.add(a)
+    return tuple(sorted(kept))
 
 
 def digest(record: RecordInput) -> str:

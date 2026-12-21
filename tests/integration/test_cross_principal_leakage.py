@@ -15801,3 +15801,80 @@ async def test_a_parked_page_withholds_a_namespace_its_caller_lost_and_serves_th
     assert served == [hit for hit in order[kept:] if hit[0] != shared]
     assert pages._withheld(page) == len(lost)
     assert "tideline" not in json.dumps(page)
+
+
+async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller_reads(
+    control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A viewer of Z resolves `entity:` addresses through Z alone. Alias rows for the same
+    address in A, which sorts first and holds more of them than one address's bound,
+    change neither the targets nor the outcome, an address only A's records hold stays
+    unresolved, and A's record describes as a missing one. Fails when an unreadable
+    namespace's rows reach the read, crowd Z's out of it or show in the answer."""
+    from server.auth import machines
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import keyed_hash
+    from server.knowledge.app import item_links_write
+    from server.knowledge.store.item_links import ENTITY_ALIASES_PER_KEY
+    from server.memory.app import entity_read, entity_records
+    from server.memory.domain.entity_kinds import EntitySpec, record_input
+    from server.operations.base import Role
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    # The gates are their own tests'; a test key keeps the deployment's out of this one.
+    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(keyed_hash, "_entity_key", b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    org, tag = unique_org("leak-entity"), uuid.uuid4().hex[:6]
+    hidden, shown = f"aaa-{tag}", f"zzz-{tag}"
+    spec = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}")
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [
+            [org, ns, "entity_type", "service", "accepted", spec.model_dump_json()]
+            for ns in (hidden, shown)
+        ],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+    viewer = AuthInfo(
+        subject="ana", org=org, namespaces=[shown], roles=[Role.VIEWER], is_service_account=False
+    )
+
+    async def put(ns: str, *keys: str) -> None:
+        await entity_records.put_records(
+            org,
+            ns,
+            "service",
+            "catalog:inventory/services",
+            [
+                record_input(org, "service", spec, key=k, aliases=["entity:service/pay"])
+                for k in keys
+            ],
+            actor="sa:inventory",
+            source_class="external",
+        )
+
+    async def as_viewer(read: Any) -> Any:
+        held = current_auth_var.set(viewer)
+        try:
+            return await read
+        finally:
+            current_auth_var.reset(held)
+
+    asked = ["entity:service/pay", "entity:service/billing", "entity:service/r-00"]
+    async with _in_process.stores():
+        await put(shown, "billing")
+        alone = await as_viewer(entity_read.resolve(org, asked))
+        await put(hidden, *(f"r-{i:02}" for i in range(ENTITY_ALIASES_PER_KEY + 8)))
+        crowded = await as_viewer(entity_read.resolve(org, asked))
+        hidden_view = await as_viewer(entity_read.describe(org, "entity:service/r-00"))
+        shown_view = await as_viewer(entity_read.describe(org, "entity:service/billing"))
+    billing = entity_read.Resolution(("entity:service/billing",), "strong", "exact")
+    assert alone["entity:service/pay"] == billing == alone["entity:service/billing"]
+    assert crowded == alone
+    assert crowded["entity:service/r-00"] == entity_read.UNRESOLVED
+    assert hidden_view is None
+    assert shown_view is not None and shown_view.namespace == shown

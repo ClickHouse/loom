@@ -340,17 +340,19 @@ async def live_aliases(
     return out
 
 
-ENTITY_ALIASES_MAX: Final = 2_000  # not a setting: the alias rows one resolution reads
+ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another
-# namespace is never read or counted against the limit.
+# namespace is never read or counted against a key's bound. One row past the bound per
+# key shows its reader that the bound cut.
 ENTITY_ALIASES_BY_KEY: Final = (
     "SELECT alias_key, namespace, alias_address, canonical_address, owner_uri, "
     f"toString(reason) AS reason FROM {ALIAS_TABLE} FINAL "
     "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} "
     "AND namespace IN {readable:Array(String)} AND removed = 0 "
     "AND startsWith(canonical_address, 'entity:') "
-    f"ORDER BY alias_key, namespace, canonical_address LIMIT {ENTITY_ALIASES_MAX}"
+    "ORDER BY alias_key, namespace, canonical_address, owner_uri "
+    f"LIMIT {ENTITY_ALIASES_PER_KEY + 1} BY alias_key"
 )
 
 
@@ -361,14 +363,20 @@ async def entity_aliases_by_key(
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live entity aliases under `alias_keys` in the `readable` namespaces, at most
-    ENTITY_ALIASES_MAX; no read for no key or no namespace."""
+    """The live entity aliases under `alias_keys` in the `readable` namespaces, by key,
+    namespace and canonical address: ENTITY_ALIASES_PER_KEY of each key, and one more
+    when it has more. One read per form field's worth of keys; none for no key or no
+    namespace."""
     if not alias_keys or not readable:
         return []
-    return await (ch or _default_client()).query_all(
-        ENTITY_ALIASES_BY_KEY,
-        params={"org": org, "keys": sorted(set(alias_keys)), "readable": sorted(set(readable))},
-    )
+    client = ch or _default_client()
+    out: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(alias_keys))):
+        out += await client.query_all(
+            ENTITY_ALIASES_BY_KEY,
+            params={"org": org, "keys": part, "readable": sorted(set(readable))},
+        )
+    return out
 
 
 async def insert_links(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:

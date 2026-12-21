@@ -141,27 +141,20 @@ async def _assistant_lease(ch: Any) -> AsyncIterator[None]:
             yield
 
 
-@contextlib.asynccontextmanager
-async def _hold_key_lease(ch: Any) -> AsyncIterator[None]:
-    from server.core import leases
-    from server.core.ch import statement_timeout
+def _hold_key_lease(ch: Any) -> contextlib.AbstractAsyncContextManager[None]:
+    from server.core import sealed_keys
+    from server.knowledge.app.screening import HOLD_KEY
 
     # The first write that holds a value draws the key under this lease.
-    async with leases.cluster_lease("knowledge.hold_key", ttl_s=60, wait_s=120, ch=ch):
-        with statement_timeout(leases.statement_bound(60)):
-            yield
+    return sealed_keys.lease(HOLD_KEY, wait_s=120, ch=ch)
 
 
-@contextlib.asynccontextmanager
-async def _entity_key_lease(ch: Any) -> AsyncIterator[None]:
-    from server.core import leases
-    from server.core.ch import statement_timeout
-    from server.memory.app.entity_key import DRAW_LEASE
+def _entity_key_lease(ch: Any) -> contextlib.AbstractAsyncContextManager[None]:
+    from server.core import sealed_keys
+    from server.memory.app.entity_key import KEY
 
     # A boot or the first entity write draws the key under this lease.
-    async with leases.cluster_lease(DRAW_LEASE, ttl_s=60, wait_s=120, ch=ch):
-        with statement_timeout(leases.statement_bound(60)):
-            yield
+    return sealed_keys.lease(KEY, wait_s=120, ch=ch)
 
 
 # The rows a boot or a first write writes under a cluster lease, which the reseal takes too.

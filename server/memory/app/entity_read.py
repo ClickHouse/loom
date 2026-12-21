@@ -6,6 +6,10 @@ Every read binds only the namespaces of the address's kind that the caller may r
 (`authz.row_reach`, viewer): a record or alias row outside them is never read or counted,
 and one whose grant cannot be verified is left out and noted
 (`identity: entity_reach_unverified`). A record that cannot be read answers as missing.
+The caller is the auth bound to the running call (`server.auth.context.current_auth_var`):
+an op's caller, or the principal a worker binds before it resolves for that principal.
+With none bound, as with auth off, every namespace of the kind is readable, as
+`authz.check_authorized` admits; a pass that resolves for a person binds the person.
 """
 
 from __future__ import annotations
@@ -187,8 +191,11 @@ async def _joined(
     org: str, records: Sequence[EntityRecord]
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """(namespace, key) of each of `records` -> the addresses of the other records of its
-    namespace and kind that hold one of its match keys, at most JOINED_MAX: one read per
-    namespace and kind. The caller read the records, so their namespaces are readable."""
+    namespace and kind that hold one of its match keys, the first JOINED_MAX by key: one
+    read per namespace and kind. The read serves the first JOINED_MAX + 1 holders of each
+    match key, the record itself among them at most once, so it holds every record's
+    first JOINED_MAX others whatever the other keys' holders number. The caller read the
+    records, so their namespaces are readable."""
     groups: dict[tuple[str, str], list[EntityRecord]] = defaultdict(list)
     for r in records:
         if r.match_keys:
@@ -201,13 +208,10 @@ async def _joined(
             kind,
             sorted({m for r in group for m in r.match_keys}),
             history_days=settings.knowledge_entity_catalog_history_days,
-            limit=(JOINED_MAX + 1) * len(group),
+            limit=JOINED_MAX + 1,
         )
         for r in group:
-            mine = set(r.match_keys)
-            others = {
-                h.address for h in holders if h.key != r.key and mine.intersection(h.match_keys)
-            }
+            others = {h.address for m in r.match_keys for h in holders.get(m, ()) if h.key != r.key}
             out[(ns, r.key)] = tuple(sorted(others)[:JOINED_MAX])
     return out
 

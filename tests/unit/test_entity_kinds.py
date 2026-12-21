@@ -88,6 +88,13 @@ def test_a_stored_spec_reads_back_and_ignores_a_later_field() -> None:
     raw = json.loads(SERVICE.model_dump_json())
     assert ek.stored_spec(json.dumps(raw)) == SERVICE
     assert ek.stored_spec(json.dumps(raw | {"added_later": [1]})) == SERVICE
+    # A field a later build adds inside a match key or the tie rule is ignored too.
+    nested = raw | {
+        "match_keys": [m | {"verified_by": "sso"} for m in raw["match_keys"]],
+        "tie_rule": raw["tie_rule"] | {"prefer": "newest"},
+    }
+    assert ek.stored_spec(json.dumps(nested)) == SERVICE
+    assert ek.stored_spec(json.dumps(raw | {"match_keys": ["ticket"]})) is None
     assert ek.stored_spec("") is None
     assert ek.stored_spec("[1]") is None
     assert ek.stored_spec("{not json") is None
@@ -178,6 +185,14 @@ def test_the_digest_moves_with_identity_content_only() -> None:
     two = record(match_values={"ticket": ["bill"]})
     assert one.match_keys == two.match_keys and ek.digest(one) != ek.digest(two)
     assert len(base) == 16
+    # Multi-valued columns in another order (a catalogue's unordered read) move nothing.
+    values = ["BILL", "PAY", "https://git.example.com/acme/billing"]
+    aliases = ["entity:service/payments", "entity:service/ledger"]
+    first = record(aliases=aliases, match_values={"ticket": values}, attributes={"tier": "1"})
+    again = record(
+        aliases=aliases[::-1], match_values={"ticket": values[::-1]}, attributes={"tier": "1"}
+    )
+    assert first == again and ek.digest(first) == ek.digest(again)
 
 
 def _record(key: str, *, team: str = "", seen: int = 0) -> EntityRecord:

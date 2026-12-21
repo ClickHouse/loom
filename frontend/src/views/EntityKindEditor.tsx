@@ -24,7 +24,8 @@ import { docsText } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 
-/** The spec's top-level fields a refusal is shown under. */
+/** The fields a refusal is shown under: the spec's top-level fields, and the tie rule's
+ *  window, which has a field of its own. */
 type Spot =
   | "key_pattern"
   | "names"
@@ -32,6 +33,7 @@ type Spot =
   | "context"
   | "identity_attributes"
   | "tie_rule"
+  | "window_s"
   | "suggest_min_score"
   | "person";
 const SPOTS: ReadonlySet<string> = new Set<Spot>([
@@ -41,6 +43,7 @@ const SPOTS: ReadonlySet<string> = new Set<Spot>([
   "context",
   "identity_attributes",
   "tie_rule",
+  "window_s",
   "suggest_min_score",
   "person",
 ]);
@@ -78,17 +81,34 @@ function formOf(spec: EntitySpec | null | undefined): Form {
   };
 }
 
-function specOf(f: Form): EntitySpec {
-  return {
+/** The number a field holds; null for any other text, an empty field included. */
+function numberOf(text: string): number | null {
+  const n = Number(text.trim());
+  return text.trim() === "" || !Number.isFinite(n) ? null : n;
+}
+
+/** The spec the form holds, or the fields whose text is no number. A number out of range
+ *  is sent as typed, and the 422 shows at its field. */
+function specOf(f: Form): { spec: EntitySpec } | { unread: Partial<Record<Spot, string>> } {
+  const windowS = numberOf(f.windowS);
+  const minScore = numberOf(f.minScore);
+  if (windowS === null || minScore === null) {
+    const unread: Partial<Record<Spot, string>> = {};
+    if (windowS === null) unread.window_s = "Enter a number of seconds.";
+    if (minScore === null) unread.suggest_min_score = "Enter a number from 0.5 to 1.";
+    return { unread };
+  }
+  const spec: EntitySpec = {
     key_pattern: f.keyPattern.trim(),
     names: items(f.names),
     match_keys: f.matchKeys.filter((m) => m.name.trim()).map((m) => ({ name: m.name.trim(), contact: m.contact })),
     context: items(f.context),
     identity_attributes: items(f.attributes),
-    tie_rule: { context: f.tieContext.trim() || null, window_s: Number(f.windowS) || 0 },
-    suggest_min_score: Number(f.minScore) || 0.8,
+    tie_rule: { context: f.tieContext.trim() || null, window_s: windowS },
+    suggest_min_score: minScore,
     person: f.person,
   };
+  return { spec };
 }
 
 /** The refusals of a 422 by the field they are shown under: the spec's own checks list
@@ -97,7 +117,8 @@ function refusalsOf(err: unknown): Partial<Record<Spot, string>> | null {
   if (!(err instanceof ApiError) || err.status !== 422) return null;
   const out: Partial<Record<Spot, string>> = {};
   const put = (path: string, message: string) => {
-    const spot = path.replace(/^entity\./, "").split(/[.[]/)[0];
+    const [top, sub] = path.replace(/^entity\./, "").split(/[.[]/);
+    const spot = top === "tie_rule" && sub === "window_s" ? sub : top;
     if (SPOTS.has(spot)) out[spot as Spot] = out[spot as Spot] ? `${out[spot as Spot]} ${message}` : message;
   };
   const refusals = err.detail.refusals;
@@ -109,7 +130,7 @@ function refusalsOf(err: unknown): Partial<Record<Spot, string>> | null {
     for (const e of errors as { loc?: unknown[]; msg?: string }[]) {
       const loc = (e.loc ?? []).map(String);
       const at = loc.indexOf("entity");
-      if (at >= 0 && loc[at + 1]) put(`entity.${loc[at + 1]}`, String(e.msg ?? ""));
+      if (at >= 0 && loc[at + 1]) put(`entity.${loc.slice(at + 1).join(".")}`, String(e.msg ?? ""));
     }
   }
   return Object.keys(out).length ? out : null;
@@ -136,11 +157,16 @@ export function EntityKindEditor({
 
   const save = async () => {
     if (!ready) return;
+    const read = specOf(form);
+    setFailed(null);
+    if ("unread" in read) {
+      setRefused(read.unread);
+      return;
+    }
     setBusy(true);
     setRefused({});
-    setFailed(null);
     try {
-      await registerOntologyTerm(scope, term, { entity: specOf(form) });
+      await registerOntologyTerm(scope, term, { entity: read.spec });
       toast(docsText("ui.structure.saved", { name: term.name }), "ok");
       onClose(true);
     } catch (e) {
@@ -251,6 +277,7 @@ export function EntityKindEditor({
               value={form.windowS}
               onChange={(windowS) => edit({ windowS })}
               inputMode="numeric"
+              {...fieldError(`${id}window-error`, refused.window_s)}
             />
             <TextField
               id={`${id}score`}

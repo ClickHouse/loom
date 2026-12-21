@@ -135,6 +135,39 @@ describe("EntityKindEditor", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("sends nothing while a number field holds no number, and sends a typed number as typed", async () => {
+    post.mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "invalid input",
+        detail: {
+          errors: [
+            { loc: ["body", "entity", "suggest_min_score"], msg: "Input should be greater than or equal to 0.5" },
+          ],
+        },
+      }),
+    );
+    render(<EntityKindEditor scope={scope} term={term(SPEC)} onClose={vi.fn()} />);
+    const lead = screen.getByLabelText("Recency lead to win a tie (seconds)");
+    const floor = screen.getByLabelText("Lowest suggestion score (0.5 to 1)");
+    await userEvent.clear(lead);
+    await userEvent.type(lead, "ten");
+    await userEvent.clear(floor);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Enter a number of seconds.")).toBeInTheDocument();
+    expect(lead).toHaveAttribute("aria-invalid", "true");
+    expect(floor).toHaveAttribute("aria-invalid", "true");
+    expect(post).not.toHaveBeenCalled();
+    await userEvent.clear(lead);
+    await userEvent.type(lead, "60");
+    await userEvent.type(floor, "0");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Input should be greater than or equal to 0.5")).toBeInTheDocument();
+    expect(post.mock.calls[0][1].entity).toMatchObject({ tie_rule: { window_s: 60 }, suggest_min_score: 0 });
+    expect(lead).not.toHaveAttribute("aria-invalid", "true");
+  });
+
   it("keeps the form's values and sends nothing again when the servers are mid-upgrade", async () => {
     post.mockRejectedValue(
       new ApiError({

@@ -61,18 +61,22 @@ _OWNERS: Final = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND key IN {keys:Array(String)}"
 )
-BY_KEYS_LIMIT: Final = 500  # not a setting: one resolution's addresses
+# (namespace, kind, key) completes the sort key, so FINAL serves at most one row per ref:
+# the limit, bound to a chunk's refs, never cuts a record asked for.
 _BY_KEYS: Final = (
     f"SELECT {_RECORD} FROM {TABLE} FINAL "
     "WHERE org = {org:String} "
     "AND (namespace, kind, key) IN {refs:Array(Tuple(String, String, String))} "
-    f"AND {LIVE_WINDOW} LIMIT {BY_KEYS_LIMIT}"
+    f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
+# A row per held match key, at most `limit` holders of each, so one key's many holders
+# never crowd out another key's.
 _BY_MATCH_KEYS: Final = (
-    f"SELECT {_RECORD} FROM {TABLE} FINAL "
+    f"SELECT mk, {_RECORD} FROM {TABLE} FINAL "
+    "ARRAY JOIN arrayIntersect(match_keys, {mks:Array(String)}) AS mk "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
     "AND hasAny(match_keys, {mks:Array(String)}) "
-    f"AND {LIVE_WINDOW} ORDER BY namespace, key LIMIT {{limit:UInt32}}"
+    f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk"
 )
 
 
@@ -186,18 +190,19 @@ async def by_keys(
     history_days: int,
     ch: _CHClient | None = None,
 ) -> list[EntityRecord]:
-    """The served records of `refs`, (namespace, kind, key) each: a point read on the
-    sort key, at most `BY_KEYS_LIMIT`."""
+    """The served records of `refs`, (namespace, kind, key) each, all of them: point
+    reads on the sort key, one per chunk of refs."""
     if not refs:
         return []
     client = ch or _default_client()
     out: list[EntityRecord] = []
     for part in ch_params.chunks(sorted(set(refs))):
         rows = await client.query_all(
-            _BY_KEYS, params={"org": org, "refs": part, "history_days": history_days}
+            _BY_KEYS,
+            params={"org": org, "refs": part, "history_days": history_days, "limit": len(part)},
         )
         out += (_record(r) for r in rows)
-    return out[:BY_KEYS_LIMIT]
+    return out
 
 
 async def by_match_keys(
@@ -209,20 +214,25 @@ async def by_match_keys(
     history_days: int,
     limit: int,
     ch: _CHClient | None = None,
-) -> list[EntityRecord]:
-    """The served records of `kind` in `namespaces` that hold one of `match_keys`, by
-    namespace and key, at most `limit`."""
+) -> dict[str, list[EntityRecord]]:
+    """Each of `match_keys` -> the served records of `kind` in `namespaces` that hold it,
+    by namespace and key, at most `limit` of each key; a key no record holds is absent."""
     if not namespaces or not match_keys:
-        return []
-    rows = await (ch or _default_client()).query_all(
-        _BY_MATCH_KEYS,
-        params={
-            "org": org,
-            "nss": list(namespaces),
-            "kind": kind,
-            "mks": list(match_keys),
-            "history_days": history_days,
-            "limit": limit,
-        },
-    )
-    return [_record(r) for r in rows]
+        return {}
+    client = ch or _default_client()
+    out: dict[str, list[EntityRecord]] = {}
+    for part in ch_params.chunks(sorted(set(match_keys))):
+        rows = await client.query_all(
+            _BY_MATCH_KEYS,
+            params={
+                "org": org,
+                "nss": sorted(set(namespaces)),
+                "kind": kind,
+                "mks": part,
+                "history_days": history_days,
+                "limit": limit,
+            },
+        )
+        for r in rows:
+            out.setdefault(str(r["mk"]), []).append(_record(r))
+    return out
