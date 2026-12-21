@@ -85,6 +85,8 @@ SITES = {
     **GOVERNANCE_SITES,
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
+    "server/auth/alias_rows.py::_accounts_in_clickhouse": "ch_only: pg_alias_rows.accounts joins the heads under Postgres",
+    "server/auth/pg_alias_rows.py::accounts": "pg: the heads joined",
     "server/auth/aliases.py::_account_held": "pg: the heads joined",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
@@ -516,6 +518,12 @@ SKIP_SITES = {
 # A `ch_only` function that does not branch itself, and every function that calls it, each
 # with a mode branch of its own or of the function `BRANCH_FROM` names for it.
 BRANCHED_BY: dict[str, tuple[str, ...]] = {
+    "server/auth/alias_rows.py::_accounts_in_clickhouse": (
+        "server/auth/alias_rows.py::_handles",
+        "server/auth/alias_rows.py::_read_for_check",
+        "server/auth/alias_rows.py::addresses_of",
+        "server/auth/alias_rows.py::admitted",
+    ),
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
     "server/auth/context.py::_granted_namespaces": (
         "server/auth/context.py::resolve_my_namespaces",

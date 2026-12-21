@@ -806,9 +806,10 @@ def request_work_columns(work: Any) -> dict[str, str]:
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
     JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); and, when the handler marked
-    stages of its own and the result carries no `retrieval_work` partition (memory.ask),
-    the `out_stage_ms` stage columns from the bag's partition. Pure; anything odd yields
+    answered it (`replayed`, `committed` or `refused`); `reply_chars` and `cut`, the reply
+    budget and its cut (`_reply_columns`); and, when the handler marked stages of its own
+    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
+    stage columns from the bag's partition. Pure; anything odd yields
     nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
@@ -860,8 +861,22 @@ def request_work_columns(work: Any) -> dict[str, str]:
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
+        out.update(_reply_columns(work))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
+    return out
+
+
+def _reply_columns(work: Any) -> dict[str, str]:
+    """`reply_chars`, the reply budget the request ran under, and `cut`, how its reply was
+    cut (`<reason>:<dropped>:<clipped>`); each absent when there is none."""
+    out: dict[str, str] = {}
+    chars = getattr(work, "reply_chars", None)
+    if isinstance(chars, int):
+        out["reply_chars"] = str(chars)
+    cut = getattr(work, "reply_cut", "")
+    if isinstance(cut, str) and cut:
+        out["cut"] = cut
     return out
 
 

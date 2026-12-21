@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from server.code.api.models_common import _CodeIdentity
 from server.code.domain.rename.patch import APPLY_LINE
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 RenameVerdict = Literal[
     "complete",
@@ -22,7 +23,7 @@ RenameVerdict = Literal[
 ]
 
 
-class CodeRenamePlanInput(_CodeIdentity):
+class CodeRenamePlanInput(_CodeIdentity, ReplyChars):
     name: str = Field(default="", description="Definition name, or path:line of its own line.")
     symbol_id: str = ""  # an index symbol id; wins over name
     # The definition's new name; a name its language or scope does not allow is refused.

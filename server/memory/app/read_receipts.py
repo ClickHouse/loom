@@ -17,6 +17,13 @@ declared:
   from and each hit it served (`_live_legs` on the answer). An item the op trimmed has no
   row. A revision comes from the answer or from a note made while the op ran, never from
   a later read.
+- Under a reply budget the transport may cut the reply after the handler returns, so the
+  wrapper holds the answer (`deferring`) and the transport commits it once the reply is
+  fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
+  records nothing. The answer's items are read from it with each list cut as the reply
+  cut it (`_kept_view`), and an item only a dropped entry names is left out too. A
+  direct answer and a held one commit through the same synchronous step (`_record`), a
+  held one under the private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -30,20 +37,22 @@ recorded".
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, Literal, Protocol
 
 from server.core import instances, request_work
 from server.core.ch import own_write_reads
-from server.core.diagnostics import codes_only, public_diagnostics
+from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, current_budget
 from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
@@ -85,6 +94,14 @@ class _Bag:
     def private(self) -> bool:
         return bool(self.private_notes)
 
+    def copy(self) -> _Bag:
+        """The notes held now: a background task of the request keeps the bag and can note
+        more after the answer it belongs to was made."""
+        return _Bag(
+            {key: dict(held) for key, held in self.notes.items()},
+            {key: dict(held) for key, held in self.private_notes.items()},
+        )
+
     def paired(self) -> Notes:
         """The notes an answer's items take: each made outside private work, and each made
         under it of a revision no other note names. A render under private work that the
@@ -118,6 +135,141 @@ _raised = 0  # answers, whose rows could not be built or queued
 
 # What an answer's items are, from the op's input and output; None for every noted row.
 ItemsOf = Callable[[Any, Any], Iterable[Item] | None]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Answer:
+    """A receipted answer whose receipts wait for the reply to be fitted."""
+
+    name: str
+    input: Any
+    out: Any
+    items_of: ItemsOf | None
+    bag: _Bag
+    # Made under private work: committed under it too, so its reader names no one from the
+    # transport's identity, as a receipt committed as the answer is made (`_request_reader`).
+    private: bool
+
+
+@dataclasses.dataclass
+class _Deferred:
+    """The receipted answers a request made under a reply budget, held until the transport
+    knows what its fitted reply carries."""
+
+    answers: list[_Answer] = dataclasses.field(default_factory=list)
+
+
+_deferred: ContextVar[_Deferred | None] = ContextVar("loom_deferred_receipts", default=None)
+
+
+@contextmanager
+def deferring() -> Iterator[None]:
+    """Hold the receipts of the answers made in the block under a reply budget until
+    `flush_deferred`. An answer still held when the block ends, as under a refused reply or
+    an error, records nothing."""
+    scope = _Deferred()
+    token = _deferred.set(scope)
+    try:
+        yield
+    finally:
+        _deferred.reset(token)
+        scope.answers.clear()
+
+
+def flush_deferred(
+    kept_payload: Mapping[str, Any] | None,
+    *,
+    dropped: Sequence[Any] = (),
+    kept: Mapping[str, tuple[int, int]] | None = None,
+) -> None:
+    """Commit the receipts of the request's held answers, less the items a cut left out.
+    `kept` names each list the cut shortened by its path in the reply, with the items it
+    kept of those it held: an answer's items are read with its own list at each path cut
+    as the reply's was (`_kept_view`), so a receipt follows the reply's items by position,
+    whatever fields a row carries. `dropped` (the items the fitter dropped, as sent)
+    covers items an answer reads from elsewhere: one a dropped entry names and
+    `kept_payload`, the reply as sent, does not has no receipt."""
+    scope = _deferred.get()
+    if scope is None:
+        return
+    answers, scope.answers = scope.answers, []
+    keep = _not_left_out(dropped, kept_payload) if dropped else None
+    for answer in answers:
+        with private_work() if answer.private else nullcontext():
+            _record(
+                answer.name,
+                answer.input,
+                answer.out,
+                answer.items_of,
+                answer.bag,
+                keep=keep,
+                kept=kept,
+            )
+
+
+def _kept_view(out: Any, kept: Mapping[str, tuple[int, int]]) -> Any:
+    """`out` with the list at each path of `kept` cut to the items the reply kept, where
+    `out` holds a list there as long as the reply's was: HTTP's reply is `out`'s dump, and
+    MCP's lean shape keeps a list's items one for one. A list of another length, one the
+    reply reshaped, is left whole. Copies are shallow, so private attributes stay."""
+    for path, (k, held) in kept.items():
+        out = _cut_at(out, path.split("."), k, held)
+    return out
+
+
+def _cut_at(node: Any, keys: Sequence[str], k: int, held: int) -> Any:
+    """`node` with the list under `keys` cut to its first `k` items, copying the nodes on
+    the way; `node` itself when there is no list of `held` items there."""
+    key = keys[0]
+    child = node.get(key) if isinstance(node, Mapping) else getattr(node, key, None)
+    if len(keys) > 1:
+        new = _cut_at(child, keys[1:], k, held)
+    elif isinstance(child, list | tuple) and len(child) == held:
+        new = list(child[:k])
+    else:
+        return node
+    if new is child:
+        return node
+    if isinstance(node, Mapping):
+        return {**node, key: new}
+    copied = copy.copy(node)
+    setattr(copied, key, new)
+    return copied
+
+
+def _not_left_out(
+    dropped: Sequence[Any], kept_payload: Mapping[str, Any] | None
+) -> Callable[[Item], bool]:
+    """Whether an item is not one a cut left out: no dropped entry names it, or a kept one
+    does too. An entry as sent names a passage's chunk only when the reply carries
+    `chunk_idx`, which the MCP lean shape drops: one without it names every chunk of its
+    address, so a passage is matched by its address alone there."""
+    gone, kept = _addresses(dropped), _addresses([kept_payload])
+
+    def named(item: Item, addresses: set[tuple[str, int | None]]) -> bool:
+        return (item.key, item.chunk_idx) in addresses or (item.key, None) in addresses
+
+    return lambda item: not named(item, gone) or named(item, kept)
+
+
+def _addresses(values: Iterable[Any]) -> set[tuple[str, int | None]]:
+    """The (key, chunk) of every item `values` hold at any depth: a document passage by its
+    address and chunk (None when the entry names no chunk), a memory row by its key with
+    chunk -1 (a passage of a row by the row's)."""
+    found: set[tuple[str, int | None]] = set()
+    stack = list(values)
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            uri = value.get("source_uri")
+            key = uri or value.get("parent_memory_key") or value.get("memory_key")
+            if isinstance(key, str) and key:
+                chunk = value.get("chunk_idx") if uri else -1
+                found.add((key, chunk if isinstance(chunk, int) else None))
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return found
 
 
 # ------------------------------------------------------------------------- noting
@@ -263,9 +415,16 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
-            # No await from here to the scheduled write: a note a background task of the
-            # request makes later is not this answer's.
-            _record(handler.__name__, input, out, items_of, bag)
+            # No await from here to the scheduled write or the copy of the notes: a note a
+            # background task of the request makes later is not this answer's.
+            scope = _deferred.get()
+            if scope is not None and current_budget().chars is not None:
+                held = _Answer(
+                    handler.__name__, input, out, items_of, bag.copy(), private=codes_only()
+                )
+                scope.answers.append(held)
+            else:
+                _record(handler.__name__, input, out, items_of, bag)
             return out
 
         return handle
@@ -316,14 +475,29 @@ def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bo
     )
 
 
-def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, bag: _Bag) -> None:
-    """Queue the receipts of one answer. Never raises: a receipt must not fail a read."""
+def _record(
+    name: str,
+    input: Any,
+    out: Any,
+    items_of: ItemsOf | None,
+    bag: _Bag,
+    *,
+    keep: Callable[[Item], bool] | None = None,
+    kept: Mapping[str, tuple[int, int]] | None = None,
+) -> None:
+    """The one step after a receipted answer, held or not: queue its receipts, those of
+    the items `keep` accepts, read from `out` cut as `kept` names (`_kept_view`). Never
+    raises: a receipt must not fail a read."""
     global _raised
     try:
+        if kept:
+            out = _kept_view(out, kept)
         notes = bag.paired()
         items = None if items_of is None else items_of(input, out)
         served = every_noted(notes) if items is None else receipts(items, notes)
         served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
+        if keep is not None:
+            served = [(item, noted) for item, noted in served if keep(item)]
         if not served or not _replicas_can_erase():
             return
         private = is_private_answer(served, noted_private=bag.private)
@@ -613,9 +787,12 @@ def brief_items(input: Any, out: Any) -> list[Item]:
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
     """search.query: the hits its memory and knowledge sections kept. The memory hits are
-    the search's models (`_memory_hits`), not the section's dumped rows."""
+    the search's models (`_memory_hits`, one per row of the section in its order), not the
+    section's dumped rows, as many as the section holds: a reply cut to its budget holds
+    fewer (`_kept_view`)."""
+    rows = (out.memory or {}).get("results") or []
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    return _hit_items(out._memory_hits, input.namespace) + _document_items(
+    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _document_items(
         knowledge, input.namespace
     )
 

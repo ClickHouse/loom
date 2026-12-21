@@ -55,6 +55,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entity` | `str \| None` | `None` | The name whose cluster, decisions and joins to list. |

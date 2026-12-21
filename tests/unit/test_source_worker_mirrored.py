@@ -102,7 +102,12 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
     assert answer.source.access == MIRRORED_ACCESS
     assert answer.source.permission_lag_bound_s == 7200
     assert answer.source.full is True
-    assert answer.server_features == ["budget_reservations", "contract_v2", "access_lists"]
+    assert answer.server_features == [
+        "budget_reservations",
+        "contract_v2",
+        "put_dates",
+        "access_lists",
+    ]
 
 
 def test_an_upload_without_a_usable_list_stores_nothing(
@@ -237,6 +242,7 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
     assert ops._claim().server_features == [
         "budget_reservations",
         "contract_v2",
+        "put_dates",
         "access_lists",
         "discoverability",
     ]

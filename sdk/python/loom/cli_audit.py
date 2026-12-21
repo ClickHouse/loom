@@ -31,8 +31,9 @@ from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK
 from loom.cli_docs_deleted import _parsed
 from loom.cli_holds import cause_by, cause_words
+from loom.cli_output import utc_minute
 from loom.cli_person import refused
-from loom.cli_sources import TYPE_NOUNS, _when
+from loom.cli_sources import TYPE_NOUNS
 from loom.cli_text import actor_text
 from loom.errors import LoomError, NotAppliedError
 
@@ -311,7 +312,7 @@ def _verdict(
     kinds: Mapping[str, str],
     known: Known,
     *,
-    when: When = _when,
+    when: When = utc_minute,
     now: datetime | None = None,
 ) -> tuple[Row, str] | None:
     """The newest row that changed the document, and its sentence; None when no row did.
@@ -358,12 +359,12 @@ def timeline(rows: Sequence[Row], kinds: Mapping[str, str], known: Known) -> lis
 
 def _timeline_line(entry: Mapping[str, str]) -> str:
     parts = [
-        _when(entry["ts"]),
+        utc_minute(entry["ts"]),
         entry["label"],
         entry["actor"],
         entry["cause"],
         TYPE_NOUNS.get(entry["item_type"], (entry["item_type"],))[0],
-        _when(entry["item_time"]) if entry["item_time"] else "",
+        utc_minute(entry["item_time"]) if entry["item_time"] else "",
     ]
     return "  " + " · ".join(_line(p) for p in parts if p)
 
@@ -509,7 +510,7 @@ def _by_day(args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, s
             continue
         if lines:
             lines.append("")
-        lines += [f"Meeting at {_when(started)}", verdict[1]]
+        lines += [f"Meeting at {utc_minute(started)}", verdict[1]]
         lines += [_timeline_line(e) for e in timeline(members, kinds, known)]
     if not lines:
         return [

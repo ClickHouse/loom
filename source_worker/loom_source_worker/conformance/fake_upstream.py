@@ -23,7 +23,7 @@ from typing import Any, Final, Literal, get_args
 
 import httpx
 
-from ..mapping import canonical
+from .._syntax import canonical
 from ..sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
 
 FaultKind = Literal["server_error", "rate_limited", "timeout", "denied"]
@@ -100,8 +100,9 @@ def _query(url: httpx.URL) -> tuple[tuple[str, str], ...]:
 
 
 class FaultyTransport(httpx.AsyncBaseTransport):
-    """`inner` with `faults` injected. A call names an id when its path or a query value
-    equals it, or its body holds it, as a query language's variables do."""
+    """`inner` with `faults` injected. A call names an id when its path, a segment of its
+    path or a query value equals it, as a resource's address does, or its body holds it,
+    as a query language's variables do."""
 
     def __init__(self, inner: httpx.AsyncBaseTransport, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
@@ -111,6 +112,7 @@ class FaultyTransport(httpx.AsyncBaseTransport):
         kind = self._injector.fault(
             lambda target: (
                 target == url.path
+                or target in url.path.split("/")
                 or target in dict(_query(url)).values()
                 or target.encode() in body
             )

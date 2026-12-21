@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -19,10 +19,14 @@ import jsonschema
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, block, profile_document
 from loom_source_worker import sync, sync_main
+from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.harness import Subject
+from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.loom_client import ClaimLost
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync_types import SourceReader
 from table_fakes import START_MS, Row, Table, secret
 from test_conformance_words import credentialed, credentialed_profile
 from turn_fakes import Loom, Pages
@@ -334,3 +338,46 @@ async def test_a_claim_lost_at_a_live_check_ends_the_turn_lost(tmp_path: Path) -
     assert (await _turn(loom, credentialed(profile), profile.digest)).outcome == "lost"
     assert not sent
     assert [name for name, _ in loom.ops] == ["claim", "renew"]
+
+
+class _Counted:
+    """A live operation whose run answers the upstream it was given."""
+
+    name, deadline_s, golden, result_schema = "page_count", 5.0, {"collection": "c"}, None
+
+    def binding_read_only(self) -> bool:
+        return True
+
+    async def run(
+        self, params: Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Recorded | None:
+        return upstream
+
+
+async def _no_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+    raise AssertionError("the live operations read through no reader")
+
+
+async def test_a_live_operation_run_on_the_upstream_waits_for_a_step_of_the_turns_share() -> None:
+    """Fails when a live operation's run against the upstream itself does not wait for a
+    step of the turn's share, as a live reader's call does, or when its run on a
+    recording does."""
+    steps: list[None] = []
+
+    async def step() -> None:
+        steps.append(None)
+
+    subject = Subject(
+        spec_digest="a" * 64,
+        conformance=Conformance(words=("live_ops",)),
+        make_reader=_no_reader,
+        credential_mode="connected",
+        live_ops=(_Counted(),),
+    )
+    (paced,) = sync._Live(step).subject(subject).live_ops
+    assert (paced.name, paced.binding_read_only()) == ("page_count", True)
+    assert await paced.run(paced.golden, upstream=None, deadline=0.0) is None
+    assert steps == [None]
+    recorded = Recorded()
+    assert await paced.run(paced.golden, upstream=recorded, deadline=0.0) is recorded
+    assert steps == [None]

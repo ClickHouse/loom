@@ -10,6 +10,7 @@ from server.code.domain.index.remote import RepoReference
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.memory.domain.pr_block import MAX_BODY_CHARS, Stage
 from server.memory.domain.pr_block_select import ELSEWHERE_PRS_MAX, RemovedWhy, RunsFrom
+from server.operations.reply_shape import ReplyChars
 from server.tasks.domain.repo_ref import REF_MAX
 from server.tasks.domain.run_states import BRANCH_CHARS
 
@@ -20,7 +21,7 @@ PRIVATE_KEYS_MAX: Final = 10  # not a setting: the private keys an answer names
 Forge = Literal["github", "forgejo", ""]
 
 
-class DecisionPrBlockInput(BaseModel):
+class DecisionPrBlockInput(ReplyChars):
     """Render the Loom decisions block of a pull request's description: the current
     decisions of the runs linked to the PR that the caller may read, spliced into `body`.
     Nothing is stored; the caller writes the description to the forge."""

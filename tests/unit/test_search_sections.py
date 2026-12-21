@@ -538,7 +538,6 @@ async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     answered, so the text says the duplicate check found no likely duplicate when it
     never finished."""
     from server.memory.api.models_loom_search import SearchOutput
-    from server.transport.mcp_runs import caller_session
     from server.transport.mcp_tools import search_answer
 
     cancelled: list[str] = []
@@ -560,7 +559,7 @@ async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     payload.pop(fanout.SERVED_MEMORY_HITS)
     coverage = finish_coverage(cov, empty=True, view="summary")
     out = SearchOutput.model_validate({**payload, "coverage": coverage}).model_dump()
-    answer = search_answer(out, {"query": plan.query}, HOME, caller_session(None, ""))
+    answer = search_answer(out, {"query": plan.query}, HOME)
     text = str(answer["content"][0]["text"])
     assert "duplicate" not in text and "tracker record" not in text
     assert "issues and releases (cut off: ran out of time)" in text

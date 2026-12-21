@@ -22,6 +22,7 @@ from server.core.admission import Criticality
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
+from server.identity.api import ops_aliases as person_aliases
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
@@ -56,6 +57,7 @@ from server.knowledge.api import ops_covering as knowledge_covering
 from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_grep as knowledge_grep
+from server.knowledge.api import ops_held as knowledge_held
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_legal_holds as knowledge_legal_holds
 from server.knowledge.api import ops_query_history as query_history
@@ -114,6 +116,7 @@ _OPERATION_MODULES = (
     knowledge_access_explain,
     knowledge_archive_import,
     knowledge_legal_holds,
+    knowledge_held,
     knowledge_source_live,
     knowledge_worker_setup,
     connections,
@@ -161,6 +164,7 @@ _OPERATION_MODULES = (
     org_sso,
     org_issuers,
     org_domains,
+    person_aliases,
     facts,
     profile,
     working_memory,

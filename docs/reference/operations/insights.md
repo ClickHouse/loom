@@ -16,6 +16,7 @@ List the tables `insights.query` can read: each column with its type and meaning
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
@@ -34,6 +35,7 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sql` | `str` | required | One SELECT or WITH statement over the tables insights.catalog lists; it reads only this namespace's rows. |
@@ -55,6 +57,7 @@ List the SQL users whose `loom sql-access` grant covers this namespace: the view
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 

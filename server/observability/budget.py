@@ -371,8 +371,6 @@ _failed_at: TtlCache[_Key, float] = TtlCache(1.0, name="budget.failed_at", maxsi
 _loading: dict[tuple[str, str, bool], tuple[asyncio.Task[Any], int | None]] = {}
 _waiting: set[_Key] = set()  # stale keys for the next background read
 _refresher: asyncio.Task[None] | None = None
-# Counts the `forget` calls: a read that began before one keeps no entry.
-_forgets = 0
 
 
 class BudgetUnread(BackendUnavailableError):
@@ -390,7 +388,7 @@ def _back_off(key: _Key) -> None:
 async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
     """Read `keys` in one statement and keep their entries, unless a `forget` ran
     meanwhile; a failed read backs them off."""
-    forgets = _forgets
+    generation = _entries.generation  # a `forget` while the read runs voids its puts
     try:
         read = await _read(keys, users=users)
     except Exception:
@@ -399,9 +397,9 @@ async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
         raise
     for key in keys:
         _failed_at.pop(key)
-    if float(settings.budget_spend_cache_seconds) > 0 and forgets == _forgets:
+    if float(settings.budget_spend_cache_seconds) > 0:
         for key, entry in read.items():
-            _entries.put(key, entry, started=entry.read_at)
+            _entries.put(key, entry, started=entry.read_at, generation=generation)
     return read
 
 
@@ -529,8 +527,6 @@ def forget(org: str, namespace: str) -> None:
     """Drop this process's entry for the namespace and its reads in flight, after a write
     of its caps or inbox, so the next check here reads them again. That read, like every
     other process's, sees the write once it reached the replica the read lands on."""
-    global _forgets
-    _forgets += 1
     _entries.pop((org, namespace))
     for every in (False, True):
         _loading.pop((org, namespace, every), None)
@@ -539,8 +535,6 @@ def forget(org: str, namespace: str) -> None:
 def forget_org(org: str) -> None:
     """Drop this process's entries of the org and their reads in flight: a user erasure
     scrubbed its spend rows."""
-    global _forgets
-    _forgets += 1
     _entries.pop_where(lambda key, _: key[0] == org)
     for flight in [flight for flight in _loading if flight[0] == org]:
         del _loading[flight]

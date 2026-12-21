@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Coverage
+from server.operations.reply_shape import ReplyChars
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
@@ -49,7 +50,7 @@ class SkillMemoryRef(BaseModel):
     key: str = Field(min_length=1, max_length=1024)
 
 
-class SkillCheckInput(BaseModel):
+class SkillCheckInput(ReplyChars):
     """Report whether a skill folder passes the package rules (not whether its text is
     safe to follow) and which operations it names.
 
@@ -169,7 +170,7 @@ class SkillCheckOutput(BaseModel):
     evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
-class SkillListInput(BaseModel):
+class SkillListInput(ReplyChars):
     """List skills: the ones the caller's namespaces hold, then the ones built into the
     server image.
 
@@ -269,7 +270,7 @@ class SkillListOutput(BaseModel):
     namespaces_not_listed: list[str] = Field(default_factory=list)
 
 
-class SkillGetInput(BaseModel):
+class SkillGetInput(ReplyChars):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
@@ -744,7 +745,7 @@ class SkillDecideOutput(BaseModel):
     dry_run: bool = False
 
 
-class SkillUsageInput(BaseModel):
+class SkillUsageInput(ReplyChars):
     """Report which revisions of a namespace's skills were fetched, and which skills
     are stale.
 

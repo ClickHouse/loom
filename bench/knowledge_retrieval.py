@@ -163,7 +163,8 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # by the literal leg of `bench/documents_scale.py`. `include_hidden` stays unset too: it
 # adds the passages an original hid, which no agent's search reads. `include_turns` lists
 # a meeting hit's turns, which changes no ranking, and `coverage` how much the answer's
-# coverage block lists.
+# coverage block lists. `page` reads a later page and `reply_chars` cuts the reply, so a
+# run scores the first page whole.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -198,6 +199,8 @@ FIXED_FIELDS = (
     "include_hidden",
     "include_turns",
     "coverage",
+    "page",
+    "reply_chars",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.

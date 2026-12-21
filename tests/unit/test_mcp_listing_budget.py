@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from server.code.domain.bundle import MCP_EFFECTIVE_MAX, MCP_MAX
+from server.code.domain.bundle import MCP_MAX
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -173,7 +173,7 @@ def test_code_read_describes_its_directory_bundle_on_every_profile(profile):
     properties = tool["inputSchema"]["properties"]
     assert "one bundle" in properties["prefix"]["description"]
     assert f"over MCP at most {MCP_MAX}" in properties["token_budget"]["description"]
-    assert f"never over {MCP_EFFECTIVE_MAX}" in properties["token_budget"]["description"]
+    assert "and the reply budget" in properties["token_budget"]["description"]
     assert "child directory" in properties["count_only"]["description"]
 
 

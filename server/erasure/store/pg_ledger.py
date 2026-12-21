@@ -324,7 +324,7 @@ _UNFINISHED = (
 # the user scopes of $5 (of every user for NULL), and every other scope; an abandoned one
 # left out when $3.
 _REACHING = (
-    f"SELECT scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value "
+    f"SELECT id::text AS erasure_id, scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value "
     f"FROM loom.erasure_ledger WHERE {_UNFINISHED} "
     "AND NOT ($3 AND abandoned_at IS NOT NULL) "
     "AND ((scope_type = 'namespace' AND scope_value = $4) "
@@ -370,8 +370,8 @@ async def unfinished_reaching(
     """The erasures `unfinished_since` reads that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user for None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out an abandoned one.
-    Each row has `scope_type` and `scope_value`. A caller inside a transaction passes its
-    connection (`conn`), so it waits for no second one."""
+    Each row has `erasure_id`, `scope_type` and `scope_value`. A caller inside a transaction
+    passes its connection (`conn`), so it waits for no second one."""
     fetch = conn.fetch if conn is not None else pg.fetch
     rows = await fetch(
         _REACHING,

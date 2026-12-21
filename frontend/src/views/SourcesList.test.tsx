@@ -42,6 +42,7 @@ const sources = vi.hoisted(() => ({
   removeKnowledgeSource: vi.fn(),
   setSourceRetention: vi.fn(),
   setSourceRules: vi.fn(),
+  knowledgeSourceHeld: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
   workerCapabilities: vi.fn(),
@@ -214,7 +215,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Privacy and retention…", "Retire"]);
+    ).toEqual(["Held values…", "Privacy and retention…", "Retire"]);
   });
 
   it("shows a reader no section when the read fails", async () => {
@@ -429,9 +430,10 @@ describe("SourcesList", () => {
   });
 
   it.each([
-    ["a shared source its namespace does not read", { access: "mirrored" }],
-    ["a source of a mode this build does not know", { credential_mode: "delegated" }],
-  ])("offers only Retire to use on %s", async (_name, change) => {
+    // A mirrored source's held values open from its menu: its list answers no count.
+    ["a shared source its namespace does not read", { access: "mirrored" }, ["Held values…"]],
+    ["a source of a mode this build does not know", { credential_mode: "delegated" }, []],
+  ])("offers only Retire to use on %s", async (_name, change, held) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -444,7 +446,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Privacy and retention…", "Retire"]);
+    ).toEqual([...held, "Privacy and retention…", "Retire"]);
     // Its copies live elsewhere: the item stays focusable and says why it takes no retention.
     expect(within(menu).getByRole("menuitem", { name: "Privacy and retention…" })).toHaveAttribute(
       "aria-disabled",
@@ -575,7 +577,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Pause", "Sync now", "What this server supports", "Privacy and retention…", "Retire"]);
+    ).toEqual(["Pause", "Sync now", "What this server supports", "Held values…", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "What this server supports" }));
     const panel = await screen.findByRole("dialog", { name: "What this server supports" });
     expect(await within(panel).findByText("Not available for this account")).toBeInTheDocument();
@@ -792,7 +794,7 @@ describe("SourcesList", () => {
       within(registered)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Resume", "Sync now", "Privacy and retention…", "Retire"]);
+    ).toEqual(["Resume", "Sync now", "Held values…", "Privacy and retention…", "Retire"]);
     expect(within(registered).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
     expect(within(registered).getByText("Paused")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -2408,7 +2410,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Check", "Sync now", "Privacy and retention…", "Retire"]);
+    ).toEqual(["Check", "Sync now", "Held values…", "Privacy and retention…", "Retire"]);
   });
 
   // Fails when the declared rate of a connected source, which paces its owner's account
@@ -2618,6 +2620,62 @@ describe("SourcesList", () => {
     const other = screen.getByRole("button", { name: "handbook" }).closest("li")!;
     expect(within(other).getByText("4 documents listed · 4 written")).toBeInTheDocument();
     expect(other).not.toHaveTextContent("held by a suite");
+  });
+
+  it.each([
+    [0, null],
+    [3, "Held (3)"],
+    [201, "Held (200+)"],
+  ])("shows an admin the held link of a source holding %i values", async (n, text) => {
+    const base = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...base, sync: { ...base.sync, held_now: n } }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    if (text) expect(within(row).getByRole("button", { name: text })).toBeInTheDocument();
+    else expect(within(row).queryByRole("button", { name: /^Held/ })).toBeNull();
+    // The count comes with the list: no held list is read for the link.
+    expect(sources.knowledgeSourceHeld).not.toHaveBeenCalled();
+  });
+
+  it("shows a reader no held link, and a mirrored source's admin no link but a menu entry", async () => {
+    const base = LISTED.sources[0]!;
+    const list = {
+      enabled: true,
+      sources: [
+        { ...base, sync: { ...base.sync, held_now: 3 } },
+        { ...base, name: "handbook", access: "mirrored", sync: { ...base.sync, held_now: null } },
+      ],
+    };
+    sources.listKnowledgeSources.mockResolvedValue(list);
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await screen.findByRole("button", { name: "design-docs" });
+    expect(screen.queryByRole("button", { name: "Held (3)" })).toBeNull();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.knowledgeSourceHeld.mockResolvedValue({
+      items: [],
+      next_cursor: "",
+      item_id: "",
+      state: "",
+      rewritten: false,
+      revision: 0,
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "handbook" })).closest("li")!;
+    expect(within(row).queryByRole("button", { name: /^Held/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for handbook" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for handbook" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Held values…" }));
+    expect(await screen.findByText("No held values.")).toBeInTheDocument();
+    expect(sources.knowledgeSourceHeld).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "handbook",
+      {},
+      expect.anything(),
+    );
   });
 
   it("keeps Edit items off after an unconfirmed save whose re-read answers 401", async () => {

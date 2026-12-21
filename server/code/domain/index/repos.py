@@ -411,10 +411,10 @@ def reset_for_tests() -> None:
     _skipped_logged.clear()
 
 
-# The ClickHouse migration (`312_code_repo_name_stem.sql`) whose build takes the branch claim of
+# The ClickHouse migration (`315_code_repo_name_stem.sql`) whose build takes the branch claim of
 # an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
 # as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
-CODE_REPO_NAME_STEM_MIGRATION: Final = 312
+CODE_REPO_NAME_STEM_MIGRATION: Final = 315
 
 
 class RegistryUnread(BackendUnavailableError):

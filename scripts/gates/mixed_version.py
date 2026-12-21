@@ -139,6 +139,11 @@ Then it writes from each build and reads from the other, and checks:
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
   claim of the source asks again (skipped where N-1 lists `contract_v2`);
+- a worker turn N claimed lists `put_dates`; a put carrying `created_at` and
+  `source_author` that a base build serves is `stored` without them, with both in
+  `ignored_args`, N then holds the copy at that revision and searchable, so the
+  worker's next turn puts nothing for it, and N stores both with the next revision
+  (skipped where N-1 lists `put_dates`);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -208,6 +213,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx
 
@@ -671,6 +677,7 @@ class Scenario:
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
+        self.put_dates_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -2670,6 +2677,113 @@ class Scenario:
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-qualify"}, admin
                 )
 
+    def put_dates_across(self) -> None:
+        """A worker turn N claimed lists `put_dates`, so the worker puts a document with
+        its creation time and author. A base build that does not store them answers the
+        put `stored`, names both in `ignored_args` and stores the copy without them. N
+        then answers that copy at its revision and searchable, which is what makes the
+        worker's next turn count it `unchanged` and send no put, and N stores both with
+        the document's next revision. A base build whose claim answer lists `put_dates`
+        stores them and is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-dates"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-dater"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version put dates").hexdigest()
+        source = {**scope, "name": "gate-dates"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        dates = {"created_at": "2025-01-10T08:00:00+00:00", "source_author": "Ana Example"}
+
+        def put(build: str, claimed: str, revision: str, text: str) -> dict[str, Any]:
+            body = {
+                **source,
+                "claim": claimed,
+                "document_id": "page-1",
+                "revision": revision,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "title": "Tide table",
+                "mime_type": "text/markdown",
+                "payload": text,
+                **dates,
+            }
+            return self.call(build, "knowledge.source.worker.put", body, worker)
+
+        def stamped(uri: str) -> list[str]:
+            """The live copy's revision, creation time and author, '' where it has none."""
+            row = sql(
+                self.ch_port,
+                "SELECT JSONExtractString(metadata, 'source_revision'), "
+                "JSONExtractString(metadata, 'source_created_at'), "
+                "JSONExtractString(metadata, 'source_author') "
+                "FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri = {uri:String} "
+                "AND superseded_at IS NULL FORMAT JSONCompactEachRow",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            return list(json.loads(row)) if row else []
+
+        try:
+            # A digest no source holds: the answer is `none`, and lists the features.
+            none = {**poll, "profile_digests": ["0" * 64]}
+            if "put_dates" in (self.call("N-1", claim, none, worker).get("server_features") or []):
+                print("  skip  put dates: N-1 lists put_dates and stores them")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            self.check(
+                "put_dates" in (turn.get("server_features") or []),
+                "N's claim answer lists put_dates, so the worker sends the two fields",
+            )
+            claimed = str(turn["claim"])
+            first = put("N-1", claimed, "r1", "The tide table lists each slack water.")
+            uri = str(first.get("source_uri"))
+            self.check(
+                first.get("status") == "stored"
+                and {"created_at", "source_author"} <= set(first.get("ignored_args") or [])
+                and stamped(uri) == ["r1", "", ""],
+                "N-1 stores a put carrying a creation time and an author without them "
+                "and names both in ignored_args",
+            )
+            held = self.call(
+                "N",
+                "knowledge.source.worker.stored",
+                {**source, "claim": claimed, "document_ids": ["page-1"]},
+                worker,
+            ).get("items")
+            self.check(
+                [(item.get("revision"), item.get("searchable")) for item in held or []]
+                == [("r1", True)],
+                "N answers the copy N-1 stored at its revision and searchable, so the "
+                f"worker's next turn puts nothing for it ({held})",
+            )
+            second = put("N", claimed, "r2", "The tide table lists each slack water, by day.")
+            self.check(
+                second.get("status") == "stored"
+                and stamped(uri) == ["r2", dates["created_at"], dates["source_author"]],
+                "N stores the creation time and the author with the document's next revision",
+            )
+            done = {**source, "claim": claimed, "seq": 1, "done": True}
+            self.call("N", "knowledge.source.worker.commit", done, worker)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a put carrying a creation time and an author")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-dates"}, admin
+                )
+
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
         them, which deletes the pair's row link with a lightweight `DELETE`. The link
@@ -2796,17 +2910,19 @@ class Scenario:
             version == str(boundary.ENTITY_VERSION),
             f"the analyst entities are at N's version ({version})",
         )
-        policy = sql(
-            self.ch_port,
-            "SELECT select_filter FROM system.row_policies WHERE short_name = {name:String} "
-            "AND database = 'loom' AND table = 'memory'",
-            {"name": boundary.POLICY_NAME},
-        )
-        try:
-            secrets = boundary.policy_spellings(policy)
-        except ValueError as e:
-            self.check(False, f"the memory policy names the scope key ({e})")
+        from server.insights.app.analysis import opened_secrets
+        from server.settings import settings
+
+        # The scope key from Loom's sealed row: from ClickHouse 26.12
+        # system.row_policies prints a policy's key as [HIDDEN]. This process's
+        # settings hold its own environment's JWT secret, not the servers'.
+        sealed = sql(self.ch_port, "SELECT sealed FROM loom.analysis_secrets FINAL WHERE id = 0")
+        with mock.patch.object(settings, "jwt_secret", JWT_SECRET):
+            opened = opened_secrets(sealed)
+        if opened is None:
+            self.check(False, "loom.analysis_secrets opens under the servers' JWT secret")
             return
+        secrets = boundary.key_spellings(opened[0])
         # An older build's probe errors can hold the pads in clear in the
         # server log: its search starts now.
         since = sql(self.ch_port, "SELECT now()")

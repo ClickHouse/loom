@@ -25,7 +25,12 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
-from server.core.errors import AuthInsufficientError, RepoQuotaError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    ErasureRunningError,
+    RepoQuotaError,
+    ValidationError,
+)
 from server.operations.base import Role
 
 # The scalar code repository these tests model (none is configured by default).
@@ -268,6 +273,15 @@ def plane(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(registry, "ensure_registered", _registered)
 
+    from server.erasure.app import ledger_reads
+
+    erasing: list[dict[str, Any]] = []  # the unfinished erasures a test sets
+
+    async def _unfinished(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return erasing
+
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _unfinished)
+
     import server.code.store.index as code_repo_mod
 
     class _CodeRepo(code_repo_mod.CodeRepo):
@@ -300,7 +314,9 @@ def plane(monkeypatch: pytest.MonkeyPatch):
             is_service_account=False,
         )
     )
-    yield SimpleNamespace(ch=ch, grants=grants, states=_CodeRepo.states, stored=_CodeRepo.stored)
+    yield SimpleNamespace(
+        ch=ch, grants=grants, states=_CodeRepo.states, stored=_CodeRepo.stored, erasing=erasing
+    )
     set_current_auth(None)
     reg.reset_for_tests()
 
@@ -770,6 +786,63 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
             CodeRepoAddBranchInput(org=ORG, namespace="not-a-repo", branch="x")
         )
     assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+
+
+def _erasing(plane: Any, namespace: str) -> None:
+    plane.erasing.append(
+        {
+            "erasure_id": "era-9",
+            "scope_type": "namespace_list",
+            "scope_value": json.dumps({"namespaces": [namespace], "external": False}),
+        }
+    )
+
+
+def _written(plane: Any) -> bool:
+    return any(t == "loom.code_repos" for t, _ in plane.ch.inserted) or bool(plane.grants)
+
+
+@pytest.mark.asyncio
+async def test_an_add_over_an_unfinished_erasure_is_refused_before_anything_is_written(
+    plane,
+) -> None:
+    _erasing(plane, "code-widgets")
+    with pytest.raises(ErasureRunningError, match="erasure era-9"):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+        )
+    assert not _written(plane) and plane.states == []
+
+
+@pytest.mark.asyncio
+async def test_an_extra_branch_over_an_unfinished_erasure_is_skipped_with_the_erasure(
+    plane,
+) -> None:
+    _erasing(plane, "code-widgets-dev")
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG, repo="acme/widgets", branch="main", join_policy="open", branches=["dev"]
+        )
+    )
+    assert out.namespace == "code-widgets" and out.also == []
+    assert [s["branch"] for s in out.skipped] == ["dev"]
+    assert "being erased (erasure era-9)" in out.skipped[0]["reason"]
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["git_branch"] for r in rows] == ["main"]
+
+
+@pytest.mark.asyncio
+async def test_an_add_branch_over_an_unfinished_erasure_is_refused(plane) -> None:
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    _erasing(plane, "code-widgets-dev")
+    with pytest.raises(ErasureRunningError):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+        )
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["git_branch"] for r in rows] == ["main"]
 
 
 def _link_rows(plane: Any) -> list[tuple[str, str, str, str]]:

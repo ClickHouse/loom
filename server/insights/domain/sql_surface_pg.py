@@ -58,11 +58,17 @@ RELATIONS = ("sql_access", *PG_VIEWS)
 # schema loom and SELECT on the three views.
 _WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") for v in PG_VIEWS)})
 _OPTION = " WITH GRANT OPTION"
-# How the table's owner removes a column grant its grantor cannot revoke.
+# How an admin and the object's owner remove a grant its grantor's revoke leaves. The owner
+# takes back only what its own grant added, if it made one, so the grantor keeps what it
+# held before.
 _ORPHAN_STEP = (
-    "; the owner of the table removes a grant whose grantor holds no grant option for it by "
-    "granting that grantor the privilege on the column WITH GRANT OPTION, then revoking it "
-    "from the grantor with CASCADE"
+    "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
+    "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION "
+    "unless the grantor holds that option itself, the grantor revokes its grant, and, if the "
+    "owner granted it the option, the owner takes back what that grant added: the privilege, or "
+    "only its grant option (REVOKE GRANT OPTION FOR) when the owner had granted the grantor the "
+    "privilege before"
 )
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -77,6 +83,8 @@ STATEMENT_TIMEOUT_S = 30  # not a setting: ends a stalled read, which no load ne
 TRANSACTION_TIMEOUT_S = 60  # not a setting: as STATEMENT_TIMEOUT_S
 # Postgres 17 has transaction_timeout; 16 bounds an idle transaction alone.
 TRANSACTION_TIMEOUT_FROM = 170000  # not a setting: a Postgres version number
+# The longest the setup's and the doctor's statements wait for a lock (`lock_wait_ms`).
+LOCK_WAIT_MS = 100  # not a setting: kept under deadlock_timeout, as lock_wait_ms says
 # How long ClickHouse tries to reach Postgres for one connection, in seconds: a boot that
 # finds Postgres away waits this long.
 CONNECT_TIMEOUT_S = 2  # not a setting: a source read's connection takes milliseconds
@@ -136,13 +144,22 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
     return "idle_in_transaction_session_timeout", TRANSACTION_TIMEOUT_S
 
 
+def lock_wait_ms(deadlock_timeout_ms: int) -> int:
+    """How long the setup's and the doctor's statements wait for a lock, in milliseconds:
+    half of Postgres's deadlock_timeout, at most LOCK_WAIT_MS and at least 1, since a
+    lock_timeout of 0 waits forever. When DDL in schema loom waits on them while they wait
+    on it, they give up before the DDL's deadlock check could cancel it, unless the DDL had
+    already waited on them for deadlock_timeout less this bound when they began to wait."""
+    return max(1, min(LOCK_WAIT_MS, deadlock_timeout_ms // 2))
+
+
 def role_access_sql(role: str, version_num: int) -> list[str]:
     """The role's bounds, its USAGE on schema loom and its SELECT on the three views. The
     revokes take back only what the owner of schema loom and of its relations granted, grant
     options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
-    or a superuser as the owner's, and leaves every other grantor's grant. CASCADE also takes
-    each grant made through an option the owner gave the role, in the same ACL: without it
-    Postgres refuses the revoke. What they leave (`admin_step`) the setup refuses."""
+    or a superuser as the owner, and leaves every other grantor's grant. CASCADE also takes
+    each grant made through an option the owner gave the role: without it Postgres refuses
+    the revoke."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -182,13 +199,9 @@ def password_role_sql(role: str, verifier: str) -> str:
 
 
 class Entry(NamedTuple):
-    """A grant the setup checks. A chain grantee is a role the surface role passed a grant
-    option on to, directly or down a chain. The entries:
+    """A grant the setup checks:
 
     - an ACL entry, an owner's own aside, that names the surface role as grantee or grantor;
-    - a grant by a chain grantee that loses, or may lose, its option when the surface role
-      does: in the same ACL, or on a column of a table whose option it loses while it holds
-      none on that column that the cascade leaves it;
     - an entry on a surface relation to PUBLIC or by a grantor other than its owner;
     - a membership of the surface role, or a member that inherits it or may SET it, Loom's
       own role aside;
@@ -199,28 +212,17 @@ class Entry(NamedTuple):
     privilege: str
     grantee: str = ""
     grantor: str = ""
-    # The object is schema loom, a relation of it or a column of one, and Loom's Postgres
-    # role acts as its owner, as the setup's revokes do.
-    ours: bool = False
-    # The object's owner granted it.
-    by_owner: bool = False
-    # A column grant whose grantor holds no grant option for it: Postgres refuses the
-    # grantor's own revoke of it.
+    # A grant by a role other than the object's owner that the grantor's revoke takes
+    # nothing of: Postgres runs that revoke as the owner when the grantor is a superuser,
+    # and as the grantor only when it holds the option of its own (for a column, in the
+    # table's ACL either), else as a role it inherits the option from, if any.
     orphan: bool = False
-    # The grantor is a chain grantee that keeps, or may keep, this privilege's option in
-    # this ACL through the setup's cascade. It keeps it when it has the privileges of the
-    # owner, or of a role, itself included, that holds the option from a grantor outside
-    # the chain or from a chain grantee that keeps it; the surface role loses its option
-    # first. Failing that, it may keep it when it has the privileges of another chain
-    # grantee that loses the option too, which may still hold it when the cascade checks
-    # the grantor.
-    held: bool = False
 
     def line(self) -> str:
         if not self.grantor:
             return f"{self.object}: {self.privilege}"
         line = f"{self.object}: {self.privilege} to {self.grantee} granted by {self.grantor}"
-        return f"{line}, who holds no grant option for it" if self.orphan else line
+        return f"{line}, which a revoke by its grantor leaves" if self.orphan else line
 
 
 @dataclass(frozen=True)
@@ -230,7 +232,8 @@ class RoleState:
     exists: bool
     limit: int = 0
     config: tuple[str, ...] = ()
-    # Each entry `Entry` describes, the role's plain CONNECT on Loom's database aside.
+    # Each entry `Entry` describes, the role's plain CONNECT on Loom's database aside: those
+    # on the surface's relations alone when the role does not exist.
     entries: tuple[Entry, ...] = ()
     # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
     # superuser holds it on every role).
@@ -259,20 +262,27 @@ def bounds_problem(statement_timeout: str, transaction_bound: str) -> str:
     return ""
 
 
-def _beyond(role: str, state: RoleState) -> list[Entry]:
+def beyond(role: str, state: RoleState) -> list[Entry]:
     """The entries beyond the setup's: all but the role's USAGE on schema loom and SELECT on
     the three views, without the grant option, whoever granted them."""
     return [e for e in state.entries if e.grantee != role or (e.object, e.privilege) not in _WANTED]
 
 
+def superuser_attribute(state: RoleState) -> list[Entry]:
+    """The role's SUPERUSER attribute, as the one entry an admin removes before the setup
+    sends the role a statement: the setup never removes it, and a Loom role that is not a
+    superuser may not alter such a role."""
+    return [e for e in state.entries if e.privilege == "SUPERUSER" and not e.grantor]
+
+
 def role_problem(role: str, state: RoleState, limit: int, version_num: int) -> str:
     """Everything the setup refuses in the role, or '': each entry beyond the setup's, then
-    what the role lacks, its limit and its bounds."""
-    if not state.exists:
-        return "it does not exist"
+    that the role does not exist, or what it lacks, its limit and its bounds."""
     found = []
-    if beyond := sorted(e.line() for e in _beyond(role, state)):
-        found.append(f"beyond the setup's grants: {'; '.join(beyond)}")
+    if extra := sorted(e.line() for e in beyond(role, state)):
+        found.append(f"beyond the setup's grants: {'; '.join(extra)}")
+    if not state.exists:
+        return "; ".join([*found, "it does not exist"])
     mine = [e for e in state.entries if e.grantee == role]
     held = {(e.object, e.privilege.removesuffix(_OPTION)) for e in mine}
     if missing := sorted(f"{p} on {o}" for o, p in _WANTED - held):
@@ -290,45 +300,17 @@ def role_problem(role: str, state: RoleState, limit: int, version_num: int) -> s
     return "; ".join(found)
 
 
-def _taken(role: str, entries: Sequence[Entry]) -> set[Entry]:
-    """The entries the setup's revokes take back, as Postgres runs them. Run as the owner of
-    schema loom and of its relations, they take each grant the owner made the surface role
-    there, on a column too. Their CASCADE then takes, in the same ACL, each grant by a role
-    that so loses its last grant option for that privilege: the surface role, then each chain
-    grantee down the chain. The cascade stops at a chain grantee that keeps, or may keep, the
-    option by other grants (`Entry.held`), so what it may leave goes to an admin. A column
-    grant made through an option on the table stays: the column's ACL holds no option to
-    take."""
-    taken = {e for e in entries if e.ours and e.grantee == role and e.by_owner}
-    held = {(e.object, e.grantor, e.privilege.removesuffix(_OPTION)) for e in entries if e.held}
-    while True:
-        kept = {(e.object, e.grantee, e.privilege) for e in entries if e not in taken}
-        lost = {
-            (e.object, e.grantee, e.privilege.removesuffix(_OPTION))
-            for e in taken
-            if e.privilege.endswith(_OPTION) and (e.object, e.grantee, e.privilege) not in kept
-        } - held
-        more = {
-            e for e in entries if (e.object, e.grantor, e.privilege.removesuffix(_OPTION)) in lost
-        }
-        if more <= taken:
-            return taken
-        taken |= more
-
-
-def admin_step(role: str, state: RoleState) -> str:
+def admin_step(role: str, state: RoleState, left: Sequence[Entry]) -> str:
     """What an admin removes before `loom migrate` can open the surface on a role Loom owns,
-    or '': each entry beyond the setup's that the setup's revokes leave. The setup refuses
-    such a role before it alters it, so a superuser role gets this refusal."""
-    beyond = _beyond(role, state)
-    taken = _taken(role, state.entries)
-    left = [e for e in beyond if e not in taken]
+    or '': `left`, the entries beyond the setup's that remain after its statements, of the
+    role `state` holds before them."""
     if not left:
         return ""
+    lines = sorted(e.line() for e in left)
     orphan = _ORPHAN_STEP if any(e.orphan for e in left) else ""
-    if len(left) == len(beyond):
+    if lines == sorted(e.line() for e in beyond(role, state)):
         return f"an admin removes every entry beyond the setup's grants{orphan}"
-    return f"an admin removes {'; '.join(sorted(e.line() for e in left))}{orphan}"
+    return f"an admin removes {'; '.join(lines)}{orphan}"
 
 
 def setup_problem(

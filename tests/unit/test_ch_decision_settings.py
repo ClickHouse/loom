@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, revocation, scim, scim_people
+from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
@@ -45,6 +46,7 @@ from server.knowledge.store import (
     source_controls,
     source_governance,
     source_retirements,
+    transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
 
@@ -389,6 +391,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # The spellings naming a person, verified aliases too, whether one admits them, and the
+    # check an alias write runs.
+    "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
+    "alias claim check": lambda c: alias_rows.check(
+        "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
+    ),
+    # The addresses a user erasure takes as the user's, which find the aliases it deletes.
+    "erased user's alias addresses": lambda c: alias_rows.addresses_of(
+        "acme", ["ada", "ada@example.com"], c
+    ),
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
@@ -436,6 +449,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "transcription quota read": lambda c: transcribed_audio.seconds_today(
+        "acme",
+        "docs",
+        operation="worker.knowledge_transcribe",
+        private=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "control state read": lambda c: control_state.KeeperControlState(c).read("f:k"),
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
@@ -521,6 +541,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "kb://acme/notes.md",
         ch=c,  # type: ignore[arg-type]
     ),
+    # A namespace admin releases or purges the held row this answers, and a purge keeps
+    # the document's decisions these read.
+    "held item an admin decides": lambda c: held_items.item(
+        "acme",
+        "docs",
+        "wiki",
+        "0123456789abcdef01234567",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held decisions a purge keeps": lambda c: held_items.carry_decisions(
+        "acme",
+        "docs",
+        {"kb://acme/notes.md": 3},
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A person erasure judges each decision by these two.
     "decision version read": lambda c: decision_versions_read.versions(
         "acme", "team", ["decision:" + "a" * 32], with_proposals=True
@@ -537,7 +572,12 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _SettingsRecorder()
-    for module in ("server.core.ch", "server.core.idempotency", "server.auth.scim"):
+    for module in (
+        "server.core.ch",
+        "server.core.idempotency",
+        "server.auth.scim",
+        "server.auth.alias_rows",
+    ):
         monkeypatch.setattr(f"{module}.get_client", lambda: client)
     await FUNNELS[funnel](client)
     assert client.sent, "the funnel sent no statement"

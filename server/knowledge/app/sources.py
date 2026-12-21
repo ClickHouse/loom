@@ -67,6 +67,7 @@ from server.core.secrets_at_rest import seal, unseal
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
@@ -160,6 +161,7 @@ from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock
 from server.knowledge.store import document_removals as removals_store
+from server.knowledge.store import held_items as held_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -937,6 +939,26 @@ async def _fill_access_counts(
         entry.access_stale = stale.get(s.source_id, 0)
 
 
+async def _count_held(
+    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+) -> None:
+    """Set `held_now` of every listed namespace source to the values its documents hold
+    aside, counted to one past a held list's page: one grouped statement for the list.
+    A mirrored source's stays None: its held list leaves out the documents a reader may
+    not read, and a count would tell of them. A failed read leaves every one None."""
+    names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
+    if not names:
+        return
+    try:
+        counts = await held_store.held_counts(org, namespace, names, cap=HELD_LIST_MAX + 1)
+    except Exception as exc:  # noqa: BLE001 — the counts must not fail the source list
+        degradations.partial("knowledge.source.list", "held_counts_unread", exc)
+        return
+    for s, e in zip(found, entries, strict=True):
+        if s.access == domain.NAMESPACE_ACCESS:
+            e.sync.held_now = counts.get(s.name, 0)
+
+
 def _copy_counts(
     found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry], now: datetime
 ) -> KnowledgeSourceCopyCounts:
@@ -1229,6 +1251,7 @@ async def handle_knowledge_source_list(
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
+    await _count_held(input.org, input.namespace, found, entries)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)

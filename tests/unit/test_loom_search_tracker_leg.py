@@ -209,7 +209,6 @@ async def test_the_tracker_section_runs_beside_the_others_and_leads_the_answer(
 
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search import fanout
-    from server.transport.mcp_runs import caller_session
     from tests.unit._search_plan import NO_DEADLINE, search_plan
 
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
@@ -253,6 +252,5 @@ async def test_the_tracker_section_runs_beside_the_others_and_leads_the_answer(
         {**payload, "coverage": cov.model_dump()},
         {"query": DRAFT},
         "home",
-        caller_session(None, ""),
     )["content"][0]["text"]
     assert text.index("this looks ALREADY REPORTED") < text.index("loom_search '")

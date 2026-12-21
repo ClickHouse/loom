@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import authority_copy, ch_params
+from server.core.ch import sequential_reads_active
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.workers.pass_context import PassStopped
@@ -570,6 +571,128 @@ async def test_a_mixed_batch_purges_ingestions_of_the_whole_address_only(world: 
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [2, 2]
     ingestions = ch.statements("DELETE FROM loom.knowledge_ingestions")
     assert len(ingestions) == 1 and ingestions[0].params["full"] == ["x.md"]
+
+
+async def test_decided_held_rows_move_to_the_floor_of_a_kept_document_only(
+    world: _World,
+) -> None:
+    """One statement, before the held rows' delete, names each address whose head stays
+    with its floor: a whole purge's address is not carried, and a floored purge's are. It
+    reads with sequential consistency, so a decision inserted just before is carried."""
+    world.heads = {"x.md": _head(1, "X", live=False), "y.md": _head(2, "Y", live=True)}
+    ch = _client(world)
+    sequential: list[bool] = []
+    recorded = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if sql.startswith("INSERT INTO loom.knowledge_held_items"):
+            sequential.append(sequential_reads_active())
+        await recorded(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["x.md", "y.md"],
+        **_removed({"x.md": {"X"}, "y.md": {"A"}}),
+        vectors="window",
+        ch=ch,
+    )
+    (carry,) = ch.statements("INSERT INTO loom.knowledge_held_items")
+    assert (carry.params["uris"], carry.params["revs"]) == (["y.md"], [2])
+    assert "state != 'held'" in carry.sql and "FINAL" in carry.sql and sequential == [True]
+    held = [step.split(" ")[0] for step in world.log if "FROM loom.knowledge_held_items" in step]
+    assert held == ["INSERT", "DELETE"]
+    whole = _client(world)
+    await document_purge.purge_documents(
+        ORG, NS, ["x.md"], **_removed({"x.md": {"X"}}), vectors="window", ch=whole
+    )
+    assert not whole.statements("INSERT INTO")
+
+
+def _held(uri: str, key: str, revision: int, state: str, version: int) -> dict[str, Any]:
+    """A held row of `uri`'s value `key`, at `revision`, with its value sealed and a
+    preview unless a purge emptied them."""
+    kept = state != "purged"
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": uri,
+        "match_hmac": key,
+        "item_id": f"id-{key}",
+        "placeholder_ref": key,
+        "kind": "api_key",
+        "revision": revision,
+        "char_starts": [4],
+        "preview": "use [secret held: api_key]" if kept else "",
+        "sealed_span": "sealed" if kept else "",
+        "state": state,
+        "version": version,
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_purge_below_a_kept_head_keeps_each_decision_without_its_text_on_clickhouse(
+    world: _World, tmp_path: Path
+) -> None:
+    """The held rows' statements run on clickhouse-local over the production table: below
+    a kept head's floor a released or purged row is stored at the floor, newer, without
+    places, sealed value or preview, and a held row goes; a whole purge takes every row.
+    The residue then reads clean."""
+    table = "loom.knowledge_held_items"
+    held = KeptCH(tmp_path, ddl("knowledge_held_items"))
+    await held.insert(
+        table,
+        [
+            _held("a.md", "k1", 1, "released", 1),
+            _held("a.md", "k2", 2, "purged", 2),
+            _held("a.md", "k3", 2, "held", 3),
+            _held("a.md", "k4", 3, "held", 4),
+            _held("b.md", "k5", 1, "released", 5),
+        ],
+    )
+    world.heads = {"a.md": _head(3, "A", live=True), "b.md": _head(1, "B", live=False)}
+    ch = _client(world)
+    recorded = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if table in sql:
+            await held.execute(sql, params)
+        await recorded(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    removed = _removed({"a.md": {"old"}, "b.md": {"B"}})
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md", "b.md"], **removed, vectors="window", ch=ch
+    )
+    # Every version left, not only the newest: what is below a floor is gone.
+    rows = await held.query_all(
+        "SELECT match_hmac, toUInt32(revision) AS revision, state, char_starts, preview,"
+        f" sealed_span, version > 5 AS newer FROM {table} ORDER BY match_hmac"
+    )
+    decided = {"char_starts": [], "preview": "", "sealed_span": ""}
+    assert rows == [
+        {"match_hmac": "k1", "revision": 3, "state": "released", **decided, "newer": 1},
+        {"match_hmac": "k2", "revision": 3, "state": "purged", **decided, "newer": 1},
+        {
+            "match_hmac": "k4",
+            "revision": 3,
+            "state": "held",
+            "char_starts": [4],
+            "preview": "use [secret held: api_key]",
+            "sealed_span": "sealed",
+            "newer": 0,
+        },
+    ]
+
+    counting = RecordingCH().on("AS vfloor", []).on("AS pfloor", [])
+    counting.on(
+        f"count() AS n FROM {table} ",
+        lambda sql, params: clickhouse_local.run([], sql, params, path=tmp_path),
+    )
+    counting.on("count() AS n FROM", [])
+    assert await document_purge.residue(ORG, NS, ["a.md", "b.md"], **removed, ch=counting) == {}
+    assert counting.statements(f"count() AS n FROM {table} ")
 
 
 async def test_a_shared_original_stays(world: _World) -> None:
