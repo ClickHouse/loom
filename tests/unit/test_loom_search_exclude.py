@@ -1,7 +1,8 @@
 """`search.query`'s `exclude` sends each ref to the section that serves it: a document
-hit's ref to the knowledge search, a conversation turn's ref to the conversation
-section, any other ref to the memory search as a key, the scoped repository's searches
-included; and `dedupe` and `collapse_documents` reach the knowledge search."""
+hit's ref to the knowledge search, a catalogue card hit's ref to the catalogue section,
+a conversation turn's ref to the conversation section, any other ref to the memory
+search as a key, the scoped repository's searches included; and `dedupe` and
+`collapse_documents` reach the knowledge search."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core.evidence import hit_ref
+from server.core.evidence import card_ref, hit_ref
 from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX, _ConversationHit
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -25,6 +26,7 @@ from server.settings import Settings
 from tests.unit._search_plan import plan_of, search_plan, turns_found
 
 DOC = hit_ref("home", "handbook.md", 0, 1)
+CARD = card_ref("home", "source", "handbook")
 TURN = "session:s-1#3"
 
 
@@ -59,13 +61,29 @@ def _turn(ref: str) -> _ConversationHit:
         # A doc: prefix without a digest's form is no hit's ref.
         (["doc:handbook"], Seen(keys=("doc:handbook",))),
         (["session:s-1"], Seen(keys=("session:s-1",))),
-        ([DOC, TURN, "k", DOC, "k"], Seen((DOC,), frozenset({TURN}), ("k",))),
+        ([CARD], Seen(cards=frozenset({CARD}))),
+        # A card: prefix without a digest's form is no card hit's ref.
+        (["card:handbook"], Seen(keys=("card:handbook",))),
+        (
+            [DOC, TURN, "k", DOC, "k", CARD],
+            Seen((DOC,), frozenset({TURN}), ("k",), frozenset({CARD})),
+        ),
     ],
-    ids=["none", "document", "turn", "key", "doc-word", "no-turn", "mixed-once"],
+    ids=[
+        "none",
+        "document",
+        "turn",
+        "key",
+        "doc-word",
+        "no-turn",
+        "card",
+        "card-word",
+        "mixed-once",
+    ],
 )
 def test_each_ref_goes_to_the_section_that_serves_it(refs: list[str], seen: Seen) -> None:
-    # Fails when a document ref reaches the memory search as a key, a turn ref is sent
-    # to the knowledge search, or a ref repeated is excluded twice.
+    # Fails when a document or card ref reaches the memory search as a key, a turn ref
+    # is sent to the knowledge search, or a ref repeated is excluded twice.
     assert loom_plan.seen_refs(refs) == seen
 
 

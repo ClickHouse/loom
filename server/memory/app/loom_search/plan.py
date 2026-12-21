@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.code.app.repo_scope import repo_namespace_in_scope
 from server.core.errors import ValidationError
-from server.core.evidence import is_hit_ref
+from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import repo_docs
@@ -51,10 +51,10 @@ log = logging.getLogger(__name__)
 # The corpora a request may select; `live` is asked for by its own field.
 SECTION_NAMES: Final[tuple[str, ...]] = get_args(SectionName)
 # The sections that honour `sources` and `kinds`.
-SOURCE_SECTIONS: Final = frozenset({"knowledge", "live"})
+SOURCE_SECTIONS: Final = frozenset({"knowledge", "catalog", "live"})
 SOURCES_WITHOUT_SECTION: Final = (
-    "sources and kinds filter the knowledge and live sections; add knowledge to sections "
-    "or leave sources and kinds out."
+    "sources and kinds filter the knowledge, catalog and live sections; add knowledge to "
+    "sections or leave sources and kinds out."
 )
 
 
@@ -87,16 +87,19 @@ def continued_order(input: SearchInput, order: Order) -> ServedOrder:
 
 def seen_refs(refs: Sequence[str]) -> Seen:
     """The refs of `exclude` by the section that serves them, each once: a document hit's
-    ref (`is_hit_ref`), a conversation turn's ref (`session_refs.parse_ref` reads it), a
-    catalogue card's address (`catalog://`), else a memory key. A memory key may be
-    written as a card's address, so such a ref goes to the memory section too."""
+    ref (`is_hit_ref`), a catalogue card hit's (`is_card_ref`), a conversation turn's ref
+    (`session_refs.parse_ref` reads it), a catalogue card's address (`catalog://`), else a
+    memory key. A memory key may be written as a card's address, so such a ref goes to
+    the memory section too."""
     documents: list[str] = []
+    cards: set[str] = set()
     turns: set[str] = set()
     keys: list[str] = []
-    cards: set[str] = set()
     for ref in dict.fromkeys(refs):
         if is_hit_ref(ref):
             documents.append(ref)
+        elif is_card_ref(ref):
+            cards.add(ref)
         elif _is_turn(ref):
             turns.add(ref)
         else:

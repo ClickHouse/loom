@@ -4,7 +4,8 @@ its reader is shown it, rendered as Markdown. The address reads the namespace th
 request names and the card now. An address that names no card the reader is shown (one
 that does not exist, one the reader may not see, one of another namespace or in another
 spelling) is read as a document's, so a document an earlier build stored at a
-`catalog://` address stays readable (`card_of`, `get`)."""
+`catalog://` address stays readable (`card_of`, `get`). A card served leaves a
+`catalog_card` read receipt, which the catalogue section's usage prior counts."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from server.knowledge.app import catalog
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.catalog_card import parse_card_uri, rung_text
 from server.knowledge.domain.hidden_text import Served
+from server.memory.app.read_receipts import note_card
 
 CARD_FIELDS_REFUSED = (
     "catalog:// addresses a current catalogue card: include_superseded, known_as_of, "
@@ -50,11 +52,12 @@ def card_of(input: KnowledgeGetInput) -> str | None:
 
 async def get(input: KnowledgeGetInput, name: str) -> KnowledgeGetOutput | None:
     """The card `name` of `input.namespace` (`card_of`) with its whole text to serve
-    (`_served`); None when the reader is shown no card of that name, and `knowledge.get`
-    reads the address as a document."""
+    (`_served`), noted for the answer's read receipt; None when the reader is shown no
+    card of that name, and `knowledge.get` reads the address as a document."""
     card = await catalog.full_card(input.org, input.namespace, name)
     if card is None:
         return None
+    note_card(card.namespace, card.type, card.name)
     content = render_card(card)
     output = KnowledgeGetOutput(
         found=True,

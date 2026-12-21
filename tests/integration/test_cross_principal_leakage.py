@@ -16383,3 +16383,60 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
     assert crowded["entity:service/r-00"] == entity_read.UNRESOLVED
     assert hidden_view is None
     assert shown_view is not None and shown_view.namespace == shown
+
+
+def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
+    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source card of namespace A, named by a nonce, is the first catalogue hit of a
+    search for its name by a reader of A. A reader of B alone, searching B over every
+    namespace it reads or A directly, and a token of another org get no answer that
+    names it: the catalogue section reads only the fan-out's namespaces, and the card
+    reads that order it only the cards the caller is shown."""
+    from server.auth import machines
+    from server.knowledge.app import catalog_admin, catalog_section
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    async def every_replica_current(ch: Any, migration: int) -> bool | None:
+        return True  # this process sends no heartbeat
+
+    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"a-{tag}", f"b-{tag}", f"zq-{_canary()}"
+
+    async def indexed() -> bool:
+        src = KnowledgeSource(
+            org=org,
+            namespace=ns_a,
+            name=name,
+            kind="notion",
+            source_id=str(uuid.uuid4()),
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        await sources.insert_source(src)
+        await catalog_admin.insert_add_card(src, {"description": "The team's plans."})
+        return await catalog_section.refresh_index(org, ns_a)
+
+    assert _in_process.run(indexed)
+
+    def search(token: str, namespace: str, at: str = org) -> httpx.Response:
+        body = {"org": at, "namespace": namespace, "query": name, "namespace_scope": "all_mine"}
+        return _past_own_pace(control_plane_url, token, "search.query", body)
+
+    reader_a = mint_test_token(org=org, namespaces=[ns_a], roles=["viewer"], subject="leak-a")
+    owner = search(reader_a, ns_a)
+    assert owner.status_code == 200, owner.text[:300]
+    assert owner.json()["catalog"]["results"][0]["name"] == name  # the positive control
+    reader_b = mint_test_token(org=org, namespaces=[ns_b], roles=["viewer"], subject="leak-b")
+    foreign = mint_test_token(
+        org=f"{org}-other", namespaces=["*"], roles=["admin"], subject="leak-c"
+    )
+    for label, r in (
+        ("b_own", search(reader_b, ns_b)),
+        ("b_named", search(reader_b, ns_a)),
+        ("other_org", search(foreign, ns_a, f"{org}-other")),
+    ):
+        assert r.status_code in _OK_STATUSES, (label, r.status_code, r.text[:200])
+        assert name not in r.text, label

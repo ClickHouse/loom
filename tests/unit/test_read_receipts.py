@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -22,6 +23,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     DOCUMENT,
     LIST_ENTRY,
     MEMORY,
@@ -2849,6 +2851,191 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
     assert len(asked) == 2
+
+
+# ------------------------------------------------------------------- catalogue card reads
+
+
+def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card served at its address leaves no `catalog_card` receipt under the
+    card it is, or when a card the reader is not shown, whose address is read as a
+    document's, leaves one."""
+    from server.knowledge.api.models_catalog import CatalogCard
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+    from server.knowledge.app import catalog, source_access
+    from server.knowledge.app.read_receipts import receipted_knowledge_get
+    from server.knowledge.domain.catalog_card import card_uri
+    from server.knowledge.store import documents
+
+    async def full_card(org: str, namespace: str, card: str) -> CatalogCard | None:
+        if card != "chat":
+            return None
+        return CatalogCard(
+            name="chat",
+            namespace=namespace,
+            kind="slack",
+            engine="native",
+            owner="namespace",
+            state="current",
+        )
+
+    monkeypatch.setattr(catalog, "full_card", full_card)
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+    monkeypatch.setattr(documents, "get_one", AsyncMock(return_value=None))
+    for name in ("chat", "absent"):
+        _run(
+            receipted_knowledge_get,
+            KnowledgeGetInput(org="o", namespace="n", source_uri=card_uri("n", name)),
+        )
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)]
+
+
+def _auth(**over: Any) -> Any:
+    from server.auth.jwt import AuthInfo
+
+    fields: dict[str, Any] = {
+        "subject": "alice",
+        "org": "o",
+        "namespaces": ("n",),
+        "roles": ("viewer",),
+        "session_id": "sid",
+        "is_service_account": False,
+    }
+    return AuthInfo(**(fields | over))
+
+
+@pytest.fixture
+def card_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Receipts on, a token of `alice` asking as itself, and the store's reads recorded."""
+    from server.auth import context as auth_context
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def reads(org: str, cards: Any, **kw: Any) -> dict[Any, int]:
+        asked.append((org, list(cards), kw))
+        return {("n", "source:chat"): 2}
+
+    monkeypatch.setattr(store, "card_reads", reads)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
+    return asked
+
+
+def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
+    card_reads: list[tuple[Any, ...]],
+) -> None:
+    cards = [("n", "source:chat"), ("n", "source:mail")]
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {("n", "source:chat"): 2}
+    assert card_reads == [("o", cards, {"kind": CATALOG_CARD, "actor": "alice", "days": 30})]
+    assert asyncio.run(rr.card_reads("o", [], days=30)) == {}
+    assert len(card_reads) == 1
+
+
+@pytest.mark.parametrize(
+    "acting",
+    [
+        {"creator": "root"},
+        {"impersonated_by": "operator"},
+        {"agent_principal": "agent:planner"},
+        {"read_user_id": "u1"},
+        {"read_scope": "own_user"},
+    ],
+)
+def test_a_request_that_asks_for_another_reads_no_card_reads(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
+) -> None:
+    """Fails when a request another party makes for the subject, or one that reads as an
+    end user, reads the subject's receipts: they can be another person's reads."""
+    from server.auth import context as auth_context
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    assert card_reads == []
+
+
+def test_no_card_reads_for_a_named_person_or_with_receipts_off(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import unmapped_person
+
+    cards = [("n", "source:chat")]
+    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    monkeypatch.setattr(unmapped_person, "person", lambda: None)
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {}
+    assert card_reads == []
+
+
+def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
+    """The statement reads the asked cards' receipts of one kind, actor and window, a
+    prefix of the sort key each, one row per card at most; none is sent for no card."""
+    ch = _Statements()
+    cards = [("n", "source:chat"), ("m", "source:chat"), ("n", "source:chat")]
+    asyncio.run(store.card_reads("o", cards, kind=CATALOG_CARD, actor="alice", days=30, ch=ch))
+    [(sql, params)] = ch.sent
+    for predicate in (
+        "FROM loom.read_receipts WHERE",
+        "org = {org:String} AND kind = {kind:String}",
+        "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
+        "actor = {actor:String}",
+        "ts >= now() - toIntervalDay({days:UInt16})",
+        "GROUP BY namespace, item_key LIMIT {n:UInt32}",
+    ):
+        assert predicate in sql, predicate
+    assert params == {
+        "org": "o",
+        "kind": CATALOG_CARD,
+        "cards": [("n", "source:chat"), ("m", "source:chat")],
+        "actor": "alice",
+        "days": 30,
+        "n": 2,
+    }
+    empty = store.card_reads("o", [], kind=CATALOG_CARD, actor="alice", days=30, ch=ch)
+    assert asyncio.run(empty) == {}
+    assert len(ch.sent) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
+    """Run against the table: a card's reads are the receipts of the kind, org,
+    namespace and actor asked for, from the window; a card with none is left out."""
+
+    def receipt(key: str, **other: Any) -> str:
+        row = {
+            "ts": "now() - INTERVAL 1 DAY",
+            "org": "'o'",
+            "namespace": "'n'",
+            "kind": f"'{CATALOG_CARD}'",
+            "item_key": f"'{key}'",
+            "operation": "'knowledge.get'",
+            "actor": "'alice'",
+            **other,
+        }
+        return (
+            f"INSERT INTO loom.read_receipts ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+        )
+
+    ch = LocalCH(
+        ddl("read_receipts"),
+        receipt("source:chat"),
+        receipt("source:chat", request_id="'req-2'"),  # a second read
+        receipt("source:mail"),
+        receipt("source:mail", actor="'bob'"),
+        receipt("source:mail", org="'o2'"),
+        receipt("source:mail", namespace="'n2'"),
+        receipt("source:mail", kind=f"'{DOCUMENT}'"),
+        receipt("source:mail", ts="now() - INTERVAL 31 DAY"),
+    )
+    cards = [("n", "source:chat"), ("n", "source:mail"), ("n", "source:none")]
+    found = asyncio.run(
+        store.card_reads("o", cards, kind=CATALOG_CARD, actor="alice", days=30, ch=ch)
+    )
+    assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
 
 
 # ------------------------------------------------------------------- under a reply budget

@@ -72,7 +72,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": None,
-                "catalog": FILTERED,
+                "catalog": None,
             },
         ),
         (
@@ -84,7 +84,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": NO_QUERY,
-                "catalog": FILTERED,
+                "catalog": NO_QUERY,
             },
         ),
         (

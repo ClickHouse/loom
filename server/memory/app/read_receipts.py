@@ -56,6 +56,7 @@ from server.core.read_envelope import Coverage, current_budget
 from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     CODE_CATCH_UP,
     DOCUMENT,
     LIST_ENTRY,
@@ -67,6 +68,7 @@ from server.memory.domain.read_receipts import (
     Notes,
     ReceiptedDocument,
     add_note,
+    card_key,
     every_noted,
     live_receipt_items,
     receipts,
@@ -383,6 +385,14 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
         add_note(notes, SKILL, namespace, name, noted)
 
 
+@_never_fails
+def note_card(namespace: str, card_type: str, name: str) -> None:
+    """Note a catalogue card the running op serves whole, at its `catalog://` address."""
+    notes = _open_notes()
+    if notes is not None and namespace and name:
+        add_note(notes, CATALOG_CARD, namespace, card_key(card_type, name), Noted())
+
+
 # ------------------------------------------------------------------------ the wrapper
 
 
@@ -554,6 +564,38 @@ async def recorded(
     if not settings.read_receipts_enabled or not items:
         return set()
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+
+
+def asks_as_itself() -> bool:
+    """Whether the request asks as its token's subject alone, so the receipts that name
+    the subject are its own principal set's reads: no party acts for another (a delegated
+    token's creator, a bearer acting on the subject's behalf, an end user's agent), and it
+    reads as no end user, under no read scope and for no person a trusted caller named."""
+    from server.auth import unmapped_person
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    acting = auth is not None and (
+        auth.creator
+        or auth.impersonated_by
+        or auth.agent_principal
+        or auth.read_user_id
+        or auth.read_scope
+    )
+    return not acting and not unmapped_person.person()
+
+
+async def card_reads(
+    org: str, cards: Sequence[tuple[str, str]], *, days: int
+) -> dict[tuple[str, str], int]:
+    """How often the caller read each of `cards`, `(namespace, card_key)`, whole in `org`
+    in the last `days` days: its receipts of kind `catalog_card` under its own token
+    subject. Nothing is read, and {} answered, with read receipts off or for a request
+    that does not ask as its subject alone (`asks_as_itself`), whose subject's receipts
+    can be another person's reads. A failed read raises."""
+    if not settings.read_receipts_enabled or not cards or not asks_as_itself():
+        return {}
+    return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
 
 
 # ------------------------------------------------------------- catch-up positions

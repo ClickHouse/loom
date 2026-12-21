@@ -335,7 +335,9 @@ carries its answer's coverage in `args`:
 | `out_coverage_legs`     | Each leg as `leg=state` or `leg=state:reason`, joined by `,` (`memory=searched,knowledge=partial:fanout_limit`), bounded at 400 characters with `,+N` for the rest |
 
 The keys hold leg names, states and reason codes, never a namespace or source name: a
-named live source's leg is `live`. A row marked private holds neither key.
+named live source's leg is `live`. A row marked private holds neither key. A
+`search.query` row whose answer has a `catalog` section also carries
+`out_catalog_hits`, the number of catalogue card hits it served.
 `loom.search.coverage_incomplete` counts the incomplete answers of a search of the
 present by reason ([retrieval quality](#retrieval-quality)); an answer for a past time is
 in these keys only.

@@ -1112,6 +1112,9 @@ type CatalogSearchHit struct {
 	Description Optional[string]   `json:"description,omitempty"`
 	Mode        Optional[string]   `json:"mode,omitempty"`
 	State       string             `json:"state"`
+	SourceURI   *string            `json:"source_uri,omitempty"`
+	Ref         *string            `json:"ref,omitempty"`
+	MatchedBy   *[]string          `json:"matched_by,omitempty"`
 	Evidence    *string            `json:"evidence,omitempty"`
 	Next        Optional[NextCall] `json:"next,omitempty"`
 }

@@ -109,6 +109,7 @@ error, writes none.
 | `code_catch_up` | the scope read                                                                            | the position                                                  | `code.catch_up` with `remember` ([cursors](#catch-up-cursors)) |
 | `list_entry`    | a listed document's source URI (a source's copy: its address in the mirror), a memory key | the revision or version the entry carries, 0 when it has none | each entry of `knowledge.list` and `memory.list`               |
 | `source_copy`   | the copy's address in the mirror that stores it                                           | its revision                                                  | a source's copy `knowledge.get` serves                         |
+| `catalog_card`  | `<card type>:<card name>`                                                                 | 0                                                             | a catalogue card `knowledge.get` serves at its address         |
 | `live_op`       | the operation id, empty for a source's own search                                         | 0                                                             | each live leg an answer served from                            |
 | `live_item`     | the hit's locator (`<namespace>/<source>/<id>`)                                           | 0                                                             | each hit a live leg served                                     |
 
@@ -658,6 +659,18 @@ report states by serving the mark as a hint:
 - With authentication off every caller has the empty subject, so a receipt any caller
   left under the request id marks the hit.
 - With `read_receipts_enabled` off the statement does not run and nothing is marked.
+
+The `catalog` section of `search.query` reads the table for its usage prior
+([catalogue cards](../features/unified-search.md#catalogue-cards)) when
+`search_catalog_usage_prior_weight` is above 0 (`card_reads` in both modules). One
+statement counts the caller's `catalog_card` receipts of the last 30 days in the org it
+searches, for at most 20 `(namespace, item_key)` pairs: the cards the section ranked and
+showed the caller, never a card it cannot read. It matches `actor`, the token's subject,
+so it runs only for a request that asks as that subject alone; a delegated call, one that
+reads as an end user or under a read scope, and one that names a person read no prior.
+Each pair with the window is a range of the sort key. A card read while the request read
+a mirror is in the private store, which the statement does not read, and with
+`read_receipts_enabled` off the statement does not run.
 
 Which runs were served a revision, by its hash:
 

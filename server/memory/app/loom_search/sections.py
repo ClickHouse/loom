@@ -87,13 +87,15 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
 @dataclass(frozen=True)
 class Seen:
     """The refs a request's `exclude` names, by the section that serves them: document
-    hit refs, conversation turn refs, memory keys and catalogue card addresses."""
+    hit refs, conversation turn refs, memory keys, and catalogue card addresses and hit
+    refs."""
 
     documents: tuple[str, ...] = ()
     turns: frozenset[str] = frozenset()
     keys: tuple[str, ...] = ()
-    # The `catalog://` addresses a catalogue hit's `next` reads: a hit whose card the
-    # caller has read is left out.
+    # The `catalog://` addresses a catalogue hit's `next` reads and the refs of catalogue
+    # hits (`card_ref`): a hit whose card the caller has read, or whose ref it names, is
+    # left out.
     cards: frozenset[str] = frozenset()
 
 
@@ -152,8 +154,8 @@ class SearchPlan:
     # The sources `sources` and `kinds` select, resolved once for the sections that
     # honour them; None when the request sends neither.
     selection: SourceSelection | None = None
-    # The refs `exclude` names, which the knowledge, conversation and memory sections
-    # leave out.
+    # The refs `exclude` names, which the knowledge, conversation, memory and catalogue
+    # sections leave out.
     exclude: Seen = Seen()
 
 
