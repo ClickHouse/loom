@@ -377,7 +377,8 @@ def _merge_output(
     hits of both it serves, whose searches' proofs the answer holds. Each search left out
     the copies of the hits it saw; a hit sharing what a hit the other search saw shares
     with its copies (`base_seen`, `extra_seen`: each search's `_seen_copies`) is left out
-    here."""
+    here, and not replaced: each search cut its page to `top_k` before the merge, so the
+    page can hold fewer."""
     from server.knowledge.app.knowledge_search import literal_first, noise_last
 
     own = hit_copies.drop_seen(base.results, (), extra_seen) if extra_seen else base.results

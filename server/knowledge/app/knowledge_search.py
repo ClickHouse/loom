@@ -296,29 +296,34 @@ class _SearchRenderer:
         """The reads of the ranking's head that the page takes before it is cut, at once:
         its documents, filled into `hits` (`hit_documents.fill`, which takes off a copy
         past the withhold bound), for a creation-date filter and for the links, dates and
-        grades `dedupe` compares; for `dedupe` also the archives and grades of its
-        namespaces when the ranking read none (`lmap` None under `include`), and in
-        relevance order the replaces links among its documents. Answers the rows read by
-        stored address (None when none was read), the archives the page serves and the
-        replaced documents' replacers among `hits`."""
+        grades `dedupe` compares; in relevance order, for `dedupe` also the archives and
+        grades of its namespaces when the ranking read none (`lmap` None under
+        `include`), and the replaces links among its documents. An order by date compares
+        neither: its fold keeps the first copy. Answers the rows read by stored address
+        (None when none was read), the archives the page serves and the replaced
+        documents' replacers among `hits`."""
         input = self.input
         dedupe = input.dedupe and self.document_fields
         if not dedupe and not by_creation(input):
             return None, lmap, {}
+        ranked = dedupe and input.order != "recent"
         # The reads below take the head as it is before `fill` takes a copy off it.
         head = list(hits)
 
         async def archives() -> lifecycle_domain.LifecycleMap | None:
-            if not dedupe or lmap is not None or input.lifecycle != "include":
+            if not ranked or lmap is not None or input.lifecycle != "include":
                 return lmap
             return await lifecycle.read(input.org, head, reach_of(input.org))
 
         async def replaced() -> dict[Document, Document]:
-            if not dedupe or input.order == "recent":
-                return {}
-            return await hit_copies.replaced_among_hits(input.org, head)
+            return await hit_copies.replaced_among_hits(input.org, head) if ranked else {}
 
-        return await asyncio.gather(hit_documents.fill(input.org, hits), archives(), replaced())
+        found, lifecycles, replacers = await asyncio.gather(
+            hit_documents.fill(input.org, hits), archives(), replaced()
+        )
+        # A replacer `fill` took off is no hit: it replaces nothing among them.
+        held = {(h.namespace, h.source_uri) for h in hits}
+        return found, lifecycles, {old: new for old, new in replacers.items() if new in held}
 
     def _literal_outcome(self) -> LiteralOutcome | None:
         """What the search's literal passes did (`KnowledgeSearchOutput._literal`)."""

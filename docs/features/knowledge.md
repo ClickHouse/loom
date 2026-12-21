@@ -4399,7 +4399,8 @@ the copy in that place, it takes that copy's ranking (`similarity`, `distance`, 
 a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
 similarity floor keeps a hit when one of its copies clears it. The answer's
 `dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
-when none has one.
+when none has one. A reply a reply budget cuts in its hits leaves the count out, and the
+page that reads on counts the alternates of the hits that page serves.
 
 - **Only what the caller reads.** A copy in a namespace or a mirror the caller does not
   read was never a hit, so it is neither an alternate nor counted.
@@ -4422,9 +4423,11 @@ is left out when its `ref`, or the `ref` of one of its `alternates`, is in the l
 an excluded hit the search found, so a caller who read one copy is not served another:
 in an order by date, where copies fold within a page, and under a
 [code scope](#how-do-agents-search-documents-beside-their-code), where the repository's
-search and the namespace's each find their own excluded hits. A list holds at most
-`search_exclude_max` refs (200 by default); a longer one is refused with 422
-`VALIDATION_FAILED`, `reason` `limit_exceeded`, naming the setting.
+search and the namespace's each find their own excluded hits. Those two searches each cut
+their page before they merge, so a hit the merge leaves out as a copy of an excluded hit
+only the other search found is not replaced, and the page can hold fewer than `top_k`
+hits. A list holds at most `search_exclude_max` refs (200 by default); a longer one is
+refused with 422 `VALIDATION_FAILED`, `reason` `limit_exceeded`, naming the setting.
 
 `collapse_documents: true` keeps each document's best-ranked hit, adds its other
 passages to `siblings_folded` with the chunks of their sections each of those stood for,

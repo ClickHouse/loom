@@ -236,9 +236,10 @@ slash, so a link to one comment of an issue names the issue.
 The knowledge section serves each passage once (`dedupe`, on by default here and off on `knowledge.search`): copies of
 one text, of one link at the same chunk, or of a document another hit's document replaces fold into one hit that lists
 the others in `alternates`, and `knowledge.dedupe_collapsed` counts the alternates of the hits the section serves, by
-`why`. `collapse_documents: true` keeps one hit per document. A replaced document whose replacement is among the hits
-folds into it instead of ranking below it. The hit kept takes the place of the best-ranked copy, and its ranking when the
-two hold the same text, and the similarity floor keeps a hit when one of its copies clears it
+`why`; a reply a reply budget cuts in the section leaves the count out. `collapse_documents: true` keeps one hit per
+document. A replaced document whose replacement is among the hits folds into it instead of ranking below it. The hit
+kept takes the place of the best-ranked copy, and its ranking when the two hold the same text, and the similarity floor
+keeps a hit when one of its copies clears it
 ([copies, seen hits and one hit per document](./knowledge.md#copies-seen-hits-and-one-hit-per-document)). Under a code
 scope the repository's documents fold with the section's other hits: a hit of one search that holds the text or the link
 of the other's folds into it, and a document both find is served once.
@@ -248,7 +249,9 @@ section that serves it:
 
 - a document hit's `ref` (`doc:` and 24 hex digits) to the knowledge section, the scoped repository's documents
   included, which also leaves out a hit one of whose `alternates` is excluded, and with `dedupe` a hit that holds the
-  text or the link of an excluded hit either search found;
+  text or the link of an excluded hit either search found (the two searches each cut their page before they merge, so
+  a hit left out as a copy of an excluded hit only the other found is not replaced, and the section can hold fewer than
+  `top_k` hits);
 - a conversation turn's `ref` (`session:<id>#<n>`) to the conversation section, which asks for one more turn per
   excluded one, up to its bound of 200, and serves at most `top_k`; when every turn it finds is excluded, its
   `empty_note` says so;

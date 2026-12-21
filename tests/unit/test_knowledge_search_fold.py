@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -673,3 +674,50 @@ async def test_a_search_serves_the_replacement_of_a_replaced_hit(
     # Ordered by date, the links are not read.
     await _search(monkeypatch, rows, chunks, dedupe=True, order="recent")
     assert len(asked) == 1
+
+
+async def test_a_replacer_withheld_since_the_legs_ranked_replaces_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the replaces links read on the head before `fill` took a copy off it name
+    # a replacer that is no hit: the replaced document would rank as replaced and lose the
+    # keep to a later copy of its text.
+    from types import SimpleNamespace
+
+    from server.knowledge.app import hit_documents, links_read
+    from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
+
+    async def replaced_among(org: str, docs: list[tuple[str, str]]) -> dict[Any, Any]:
+        return {("team", "docs/old.md"): ("team", "docs/new.md")}
+
+    async def withheld_at(org: str, pairs: Any, **_k: Any) -> Any:
+        return SimpleNamespace(hides=lambda namespace, uri: uri == "docs/new.md")
+
+    monkeypatch.setattr(links_read, "replaced_among", replaced_among)
+    monkeypatch.setattr(hit_documents.copy_freshness, "withheld_at", withheld_at)
+    uris = ("docs/old.md", "docs/new.md", "docs/copy.md")
+    rows = [_row(uri, {}) for uri in uris]
+    chunks = [_chunk("docs/old.md"), _chunk("docs/new.md", at=5), _chunk("docs/copy.md")]
+    out = await _search(monkeypatch, rows, chunks, dedupe=True)
+    assert [h.source_uri for h in out.results] == ["docs/old.md"]
+    assert [(a.source_uri, a.why) for a in out.results[0].alternates] == [
+        ("docs/copy.md", "same_text")
+    ]
+
+
+async def test_a_page_by_date_reads_no_grades_of_its_head_to_fold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when an order by date reads the archives of the whole head for `dedupe`: its
+    # fold keeps the first copy and compares no grade, so only the page's are read.
+    from server.knowledge.app import lifecycle
+    from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
+
+    uris = ("docs/a.md", "docs/b.md", "docs/c.md")
+    rows = [_row(uri, {}) for uri in uris]
+    chunks = [_chunk("docs/a.md"), _chunk("docs/b.md"), _chunk("docs/c.md", at=5)]
+    out = await _search(monkeypatch, rows, chunks, dedupe=True, order="recent", lifecycle="include")
+    assert [h.source_uri for h in out.results] == ["docs/a.md", "docs/c.md"]
+    read = lifecycle.read
+    assert isinstance(read, AsyncMock)
+    assert [len(call.args[1]) for call in read.await_args_list] == [2]

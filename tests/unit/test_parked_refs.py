@@ -1380,9 +1380,9 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     from its chunk again at the parked offsets; one it did not narrow has none. Each keeps
     what ranked it, the chunks of its section folded into it and the glossary name that
     brought it in; a page of a search ordered by date marks its hits unscored. A passage
-    the glossary added is read under the glossary pass's `match: any`, not the request's
-    `match: all`, which its words need not meet."""
-    from server.knowledge.app import parked_reads
+    the glossary added, and each copy it lists, is read under the glossary pass's `match:
+    any`, not the request's `match: all`, which its words need not meet."""
+    from server.knowledge.app import hit_documents, parked_reads
     from server.knowledge.app.search import ChunkHit
     from server.knowledge.domain.search_order import UNSCORED_SOURCE
 
@@ -1411,10 +1411,15 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
         return hits
 
+    async def fill(org: str, hits: list[Any]) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads, "_own_chunks", own)
     monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(hit_documents, "fill", fill)
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    named_copy = {"ns": NS, "uri": "doc://c-copy", "why": "same_text"}
     refs: list[Any] = [
         (
             1,
@@ -1427,7 +1432,16 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
             },
         ),
         (2, {"ns": NS, "uri": "doc://b", "ranked_by": "fusion"}),
-        (3, {"ns": NS, "uri": "doc://c", "ranked_by": "fusion", "glossary_name": "SLO"}),
+        (
+            3,
+            {
+                "ns": NS,
+                "uri": "doc://c",
+                "ranked_by": "fusion",
+                "glossary_name": "SLO",
+                "alternates": [named_copy],
+            },
+        ),
     ]
     input = KnowledgeSearchInput(
         org=ORG, namespace=NS, query="plan", narrow_spans=True, match="all"
@@ -1445,7 +1459,8 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
         ("fusion", 0, "SLO"),
     ]
     assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}
-    assert reads == [("all", [1, 2]), ("any", [3])]
+    assert reads == [("all", [1, 2]), ("any", [3, -1])]
+    assert [a.source_uri for a in named.alternates] == ["doc://c-copy"]
     # A page of a search ordered by date serves its hits unscored, as the search did.
     recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")
     dated, _, _ = await parked_reads.serve_parked_chunks(
