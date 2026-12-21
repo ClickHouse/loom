@@ -101,13 +101,14 @@ async def _synced_page(
     if not rows:
         return SourceListOrgOutput(), None
     spaces = sorted({s.namespace for s in rows})
+    # A connected source's budget is its owner's account connection's: none is read or shown.
+    rated = {s.source_id for s in rows if s.credential_mode != "connected"}
     # A failed state read fails the call, and stops the others: none outlives the answer.
     states, rates, *checks = cast(
         _PageReads,
         await gather_or_cancel(
             store.read_states_of(org, {(s.namespace, s.name): s.source_id for s in rows}),
-            # A connected source's budget is its owner's account connection's: none read here.
-            sync_health.read_rates(org, [s for s in rows if s.credential_mode != "connected"], _OP),
+            sync_health.read_rates(org, [s for s in rows if s.source_id in rated], _OP),
             *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces),
         ),
     )
@@ -132,7 +133,7 @@ async def _synced_page(
                 # not shown the details of (a mirrored, connected or worker one).
                 detail=str(domain.sync_shown(s, detail).get("error", "")),
                 rate=sync_health.rate_view(rates.get(s.source_id), now=now)
-                if rates is not None and s.credential_mode != "connected"
+                if rates is not None and s.source_id in rated
                 else None,
                 can_retry=admin[s.namespace],
             )

@@ -3374,7 +3374,9 @@ page at a time, and reads the page shown again every 30 seconds. Each row shows 
 error under its state, the first 120 characters with the rest behind **Show all**, and an
 open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
 reads the namespaces they administer five at a time with `knowledge.source.list` and
-`live.source.list`, and refreshes the first five.
+`live.source.list`, and refreshes the first five. Those lists carry each source's kind,
+last sync, last error and rate and every live source's engine, but no state, bound,
+breaker or outcomes, so those cells read "—".
 
 ### A recording source
 

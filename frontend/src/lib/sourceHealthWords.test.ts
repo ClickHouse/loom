@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { REASON_WORDS, STATE_WORDS as LEG_WORDS } from "./coverageWords";
 import {
+  boundCell,
   breakerCell,
   breakerReason,
-  freshnessCell,
   LIVE_COLUMNS,
   outcomeSummary,
   outcomeWord,
@@ -14,15 +14,7 @@ import {
 
 describe("columns", () => {
   it("names the synced and the live columns in order, with no in-flight column", () => {
-    expect(SYNCED_COLUMNS).toEqual([
-      "Namespace",
-      "Name",
-      "Kind",
-      "State",
-      "Last synced",
-      "Success age / bound",
-      "Rate",
-    ]);
+    expect(SYNCED_COLUMNS).toEqual(["Namespace", "Name", "Kind", "State", "Last synced", "Bound", "Rate"]);
     expect(LIVE_COLUMNS).toEqual(["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"]);
   });
 });
@@ -36,18 +28,12 @@ describe("stateWords", () => {
   });
 });
 
-describe("freshnessCell", () => {
-  it("reads the success age over the bound", () => {
-    expect(freshnessCell(600, 2_700)).toBe("10m 0s / 45m 0s");
-    expect(freshnessCell(0, 2_700)).toBe("0s / 45m 0s");
-    expect(freshnessCell(3 * 86_400, 2_700)).toBe("3d 0h / 45m 0s");
-  });
-
-  it("reads a dash for a missing age, and the whole cell as a dash with no bound", () => {
-    expect(freshnessCell(null, 2_700)).toBe("— / 45m 0s");
-    expect(freshnessCell(undefined, 2_700)).toBe("— / 45m 0s");
-    expect(freshnessCell(600, null)).toBe("—");
-    expect(freshnessCell(600, 0)).toBe("—");
+describe("boundCell", () => {
+  it("reads the bound as a duration, and a dash with none", () => {
+    expect(boundCell(2_700)).toBe("45m 0s");
+    expect(boundCell(3 * 86_400)).toBe("3d 0h");
+    expect(boundCell(null)).toBe("—");
+    expect(boundCell(0)).toBe("—");
   });
 });
 

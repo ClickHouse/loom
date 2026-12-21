@@ -1,4 +1,4 @@
-// The words of Health → Sources: a source's state and freshness, and a live registration's
+// The words of Health → Sources: a source's state and bound, and a live registration's
 // breaker and outcomes. A leg state and a reason are worded only by the generated coverage
 // module, the one wording of coverage, read through `coverage.` so its STATE_WORDS (leg
 // states) stays apart from this module's (source states). Pure: no request, no view.
@@ -6,15 +6,7 @@ import * as coverage from "./coverageWords";
 import { fmtDuration } from "./duration";
 
 /** The synced sources' columns, in order. A later column shows a field none of these does. */
-export const SYNCED_COLUMNS = [
-  "Namespace",
-  "Name",
-  "Kind",
-  "State",
-  "Last synced",
-  "Success age / bound",
-  "Rate",
-] as const;
+export const SYNCED_COLUMNS = ["Namespace", "Name", "Kind", "State", "Last synced", "Bound", "Rate"] as const;
 /** The live sources' columns, in order. No in-flight count: each process holds its own. */
 export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"] as const;
 
@@ -40,14 +32,10 @@ export function stateWords(state: string): string {
   return own(STATE_WORDS, state) ?? state;
 }
 
-// Seconds in the dashboard's one duration format, an age of 0 included.
-const seconds = (s: number) => (s > 0 ? fmtDuration(s * 1000) : "0s");
-
-/** "<success age> / <bound>": "—" with no bound, and "— / <bound>" while the row carries no
- *  success age. */
-export function freshnessCell(ageS: number | null | undefined, boundS: number | null | undefined): string {
-  if (boundS == null || boundS <= 0) return "—";
-  return `${ageS == null ? "—" : seconds(ageS)} / ${seconds(boundS)}`;
+/** The age a source's copies may reach before it reads as behind, in the dashboard's one
+ *  duration format: "3h 0m"; "—" with none. */
+export function boundCell(boundS: number | null): string {
+  return boundS != null && boundS > 0 ? fmtDuration(boundS * 1000) : "—";
 }
 
 /** A live outcome key, "<state>" or "<state>:<reason>", in the summary sentence's words: the

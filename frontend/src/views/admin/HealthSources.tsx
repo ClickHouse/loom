@@ -21,9 +21,9 @@ import { kindLabel, type KnowledgeSourceRate, type KnowledgeSourceSync } from ".
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
+  boundCell,
   breakerCell,
   DETAIL_CUT,
-  freshnessCell,
   LIVE_COLUMNS,
   outcomeSummary,
   stateWords,
@@ -43,6 +43,8 @@ const NOT_SERVED = "This server does not serve the org-wide source list yet.";
 const LIVE_NOT_SERVED = "This server does not list live sources yet.";
 const LIVE_WINDOW = "Sources with a live read in the last 24 hours or a breaker change in the last 7 days.";
 const LIVE_EMPTY = "No live source ran in the last 24 hours or changed its breaker in the last 7 days.";
+// A namespace's own list holds every live source registered in it, with no window.
+const NS_LIVE_EMPTY = "No live sources in the namespaces you administer.";
 const LIVE_UNREAD = "Live sources could not be read; this table may be missing rows.";
 const RATE_UNREAD = "Upstream rates could not be read; the Rate column shows none.";
 const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
@@ -55,8 +57,7 @@ interface SyncedRow {
   state: string | null;
   detail: string;
   lastSynced: string | null;
-  ageS: number | null | undefined;
-  boundS: number | null | undefined;
+  boundS: number | null;
   rate: KnowledgeSourceRate | null | undefined;
 }
 
@@ -67,22 +68,14 @@ interface LiveRow {
   engine: string;
   breaker: { words: string; since: string | null } | null;
   outcomes: string | null;
-  orgCap: number | null;
 }
-
-/** A `knowledge.source.list` entry's sync block with the health a server that judges it
- *  answers. */
-type JudgedSync = KnowledgeSourceSync & {
-  health?: string;
-  last_success_age_s?: number | null;
-  lag_bound_s?: number | null;
-};
 
 /**
  * Health → Sources: every source's state, last sync, bound and rate, and each live source's
  * breaker and outcomes. An org or platform admin reads the org's pages
  * (`knowledge.source.list_org`); a namespace admin, or an org admin the server refuses, reads
- * each namespace they administer. Both refresh every 30 s while the tab is shown.
+ * each namespace they administer, whose lists carry no state, bound, breaker or outcomes.
+ * Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
   const { org } = useIdentity();
@@ -222,7 +215,6 @@ const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
   state: r.state,
   detail: r.detail,
   lastSynced: r.last_synced_at,
-  ageS: r.last_success_age_s,
   boundS: r.lag_bound_s,
   rate: r.rate,
 });
@@ -233,7 +225,6 @@ const fromOrgLive = (r: OrgSourcePage["live"][number]): LiveRow => ({
   engine: r.engine,
   breaker: breakerCell(r),
   outcomes: outcomeSummary(r.outcomes_24h),
-  orgCap: r.org_cap,
 });
 
 /** One namespace's rows as the namespace path read them. */
@@ -314,7 +305,6 @@ function NamespaceSources({ org }: { org: string }) {
   const liveRead = visible.map((ns) => reads[ns]?.live).filter((l) => l !== undefined);
   const liveAbsent = liveRead.length > 0 && liveRead.every((l) => l === null);
   const live = liveRead.flatMap((l) => l ?? []);
-  const cap = live.find((r) => r.orgCap !== null)?.orgCap ?? null;
   // While namespaces are still read, a table keeps the rows read so far and says so; with
   // none yet it shows its loading rows.
   const shownOrLoading = <T,>(rows: T[]) => (pending && !rows.length ? null : rows);
@@ -346,15 +336,12 @@ function NamespaceSources({ org }: { org: string }) {
         />
         {sources.length > 0 && reading}
       </TableSection>
-      <TableSection title="Live sources" caption={LIVE_WINDOW}>
+      <TableSection title="Live sources">
         {liveAbsent ? (
           <p className="m-0 text-sm text-text-muted">{LIVE_NOT_SERVED}</p>
         ) : (
           <>
-            {cap !== null && live.length > 0 && (
-              <p className="m-0 mb-2 text-sm">{`Each replica runs at most ${cap} of this org's live legs at once.`}</p>
-            )}
-            <LiveTable rows={shownOrLoading(live)} error={error} onRetry={() => read(visible)} empty={LIVE_EMPTY} />
+            <LiveTable rows={shownOrLoading(live)} error={error} onRetry={() => read(visible)} empty={NS_LIVE_EMPTY} />
             {live.length > 0 && reading}
           </>
         )}
@@ -391,37 +378,25 @@ async function readNamespace(
   }
 }
 
+/** A namespace's lists as the tables draw them. `knowledge.source.list` judges no state and
+ *  holds no bound, and `live.source.list` no breaker or outcomes: those cells read a dash. */
 function fromNamespace(
   namespace: string,
   sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
   live: LiveSourceEntry[] | null,
 ): NamespaceRead {
   return {
-    sources: sources.map((s) => {
-      const sync: JudgedSync = s.sync;
-      return {
-        namespace,
-        name: s.name,
-        kind: s.kind,
-        state: sync.health ?? null,
-        detail: sync.error ?? "",
-        lastSynced: sync.last_synced_at || null,
-        ageS: sync.last_success_age_s,
-        boundS: sync.lag_bound_s,
-        rate: s.rate,
-      };
-    }),
-    live:
-      live?.map((r) => ({
-        namespace,
-        name: r.name,
-        engine: r.engine,
-        breaker: r.breaker
-          ? breakerCell({ breaker: r.breaker, opened_at: r.opened_at ?? null, outcomes_24h: r.outcomes_24h ?? {} })
-          : null,
-        outcomes: r.outcomes_24h ? outcomeSummary(r.outcomes_24h) : null,
-        orgCap: r.org_cap ?? null,
-      })) ?? null,
+    sources: sources.map((s) => ({
+      namespace,
+      name: s.name,
+      kind: s.kind,
+      state: null,
+      detail: s.sync.error,
+      lastSynced: s.sync.last_synced_at || null,
+      boundS: null,
+      rate: s.rate,
+    })),
+    live: live?.map((r) => ({ namespace, name: r.name, engine: r.engine, breaker: null, outcomes: null })) ?? null,
   };
 }
 
@@ -537,7 +512,7 @@ function SyncedTable({
           {
             label: (
               <span className="text-xs tabular-nums">
-                {freshnessCell(r.ageS, r.boundS)}
+                {boundCell(r.boundS)}
                 {r.state === "behind" && <span className="text-warn"> · past its bound</span>}
               </span>
             ),

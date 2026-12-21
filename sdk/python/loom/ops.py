@@ -23095,7 +23095,7 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):
-    "Every source of the org in the namespaces you read, a page at a time, for an org"
+    "Every source of the org, a page at a time, for an org admin."
 
     org: Required[str]
     rows: NotRequired[Literal["synced", "live"]]
@@ -23104,7 +23104,7 @@ class KnowledgeSourceListOrgInput(TypedDict, total=False):
 
 
 class KnowledgeSourceListOrgBody(TypedDict, total=False):
-    "Every source of the org in the namespaces you read, a page at a time, for an org"
+    "Every source of the org, a page at a time, for an org admin."
 
     org: NotRequired[str]
     rows: NotRequired[Literal["synced", "live"]]

@@ -18,9 +18,11 @@ LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
 
 
 class SourceListOrgInput(BaseModel):
-    """Every source of the org in the namespaces you read, a page at a time, for an org
-    admin. A synced row is a document source's sync state, last sync, bound and upstream
-    rate; a live row is a live registration's breaker and its outcomes over the last day."""
+    """Every source of the org, a page at a time, for an org admin.
+
+    It lists the namespaces you read. A synced row is a document source's sync state, last
+    sync, bound and upstream rate; a live row is a live registration's breaker and its
+    outcomes over the last day."""
 
     org: str = Field(min_length=1, max_length=128)
     # synced: the document sources; live: the live registrations with a leg in the last

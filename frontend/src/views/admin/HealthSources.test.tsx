@@ -167,7 +167,7 @@ describe("HealthSources for an org admin", () => {
           synced({
             name: "notes",
             state: "paused",
-            last_success_age_s: 2 * 3600,
+            lag_bound_s: null,
             rate: rate({ state: "throttled", rate_limited_24h: 7 }),
           }),
         ],
@@ -186,19 +186,19 @@ describe("HealthSources for an org admin", () => {
       "Google Drive",
       STATE_WORDS.current,
       expect.stringContaining(listTime(ago(10 * 60_000))),
-      "— / 3h 0m",
+      "3h 0m",
       "0.83 req/s",
     ]);
     const faq = cells(await rowOf("Synced sources", "faq"));
     expect(faq[3]).toContain(STATE_WORDS.behind);
     expect(faq[4]).toContain("never");
-    expect(faq[5]).toContain("— / 3h 0m · past its bound");
+    expect(faq[5]).toBe("3h 0m · past its bound");
     // A pause's end reads as the same list time the Library and the source's Overview draw.
     const { container } = render(<ListTime time={until} quiet />);
     expect(faq[6]).toBe(`Paused until ${container.textContent}`);
     const notes = cells(await rowOf("Synced sources", "notes"));
     expect(notes[3]).toContain(STATE_WORDS.paused);
-    expect(notes[5]).toContain("2h 0m / 3h 0m");
+    expect(notes[5]).toBe("—");
     expect(notes[6]).toContain("Throttled · 7 in 24 h");
 
     const warehouse = cells(await rowOf("Live sources", "warehouse"));
@@ -394,9 +394,9 @@ describe("HealthSources for an org admin", () => {
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
     expect(vi.mocked(listKnowledgeSources).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team-a" });
-    expect(
-      await screen.findByText("No live source ran in the last 24 hours or changed its breaker in the last 7 days."),
-    ).toBeInTheDocument();
+    // The namespace's own list holds every live source registered in it, so no window is named.
+    expect(await screen.findByText("No live sources in the namespaces you administer.")).toBeInTheDocument();
+    expect(screen.queryByText(/in the last 24 hours/)).toBeNull();
   });
 });
 
@@ -481,40 +481,27 @@ describe("HealthSources for a namespace admin", () => {
     expect(read.filter((ns) => ns === "ns-5")).toEqual(["ns-5"]);
   });
 
-  it("maps each entry's sync health, error, age, bound and rate, and reads a missing health as a dash", async () => {
+  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do.
+  it("maps each entry's error, last sync and rate, and reads state, bound, breaker and outcomes as a dash", async () => {
     asNamespaceAdmin(["team-a"]);
     const last = ago(2 * 3600_000);
     vi.mocked(listKnowledgeSources).mockResolvedValue({
       sources: [
-        entry(
-          "judged",
-          {
-            health: "behind",
-            error: "http_403",
-            last_synced_at: last,
-            last_success_age_s: 2 * 3600,
-            lag_bound_s: 3 * 3600,
-          },
-          rate({ declared_rps: 5 }),
-        ),
-        entry("older", { last_synced_at: last }),
+        entry("failing", { error: "http_403", last_synced_at: last }, rate({ declared_rps: 5 })),
+        entry("unsynced", {}),
       ],
       enabled: true,
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [{ name: "warehouse", engine: "clickhouse" }] });
     render(<HealthSources />);
-    const judged = cells(await rowOf("Synced sources", "judged"));
-    expect(judged[3]).toContain(`${STATE_WORDS.behind}http_403`);
-    expect(judged[4]).toContain(listTime(last));
-    expect(judged[5]).toContain("2h 0m / 3h 0m · past its bound");
-    expect(judged[6]).toContain("5 req/s");
-    const older = cells(await rowOf("Synced sources", "older"));
-    expect(older[3]).toBe("—");
-    expect(older[5]).toBe("—");
-    expect(older[6]).toBe("—");
-    // A live entry without breaker fields shows a dash in their cells.
-    const warehouse = cells(await rowOf("Live sources", "warehouse"));
-    expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
+    const failing = cells(await rowOf("Synced sources", "failing"));
+    expect(failing[3]).toBe("—http_403");
+    expect(failing[4]).toContain(listTime(last));
+    expect(failing[5]).toBe("—");
+    expect(failing[6]).toBe("5 req/s");
+    expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—"]);
+    expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
+    expect(screen.queryByText(/live legs at once/)).toBeNull();
   });
 
   it("hides the live table with a line where the server does not list live sources", async () => {

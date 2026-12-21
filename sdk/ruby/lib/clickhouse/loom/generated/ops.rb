@@ -2373,7 +2373,7 @@ module ClickHouse
         end
 
         # `knowledge.source.list_org` (org_admin, Idempotency-Key, no replay, experimental).
-        # Every source of the org in the namespaces you read, a page at a time, for an org
+        # Every source of the org, a page at a time, for an org admin.
         # Required: org.
         def source_list_org(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list_org", body, fields, request_options)

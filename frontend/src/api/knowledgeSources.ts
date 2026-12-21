@@ -168,8 +168,6 @@ export interface OrgSourceRow {
   last_synced_at: string | null;
   /** The age its copies may reach before it reads as behind; null with none. */
   lag_bound_s: number | null;
-  /** Seconds since its last successful turn, where the server answers it. */
-  last_success_age_s?: number | null;
   /** The last turn's error as the namespace's readers are shown it; "" for none. */
   detail: string;
   /** Its upstream budget; null when unread, and for a connected source. */
@@ -211,15 +209,10 @@ export function listOrgSources(
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
 }
 
-/** A namespace's live registration, the fields Health → Sources reads: the breaker and the
- *  outcomes where the server answers them. */
+/** A namespace's live registration, the fields Health → Sources reads. */
 export interface LiveSourceEntry {
   name: string;
   engine: string;
-  breaker?: string;
-  opened_at?: string | null;
-  outcomes_24h?: Record<string, number>;
-  org_cap?: number;
 }
 
 /** A namespace's live registrations. */
