@@ -895,19 +895,21 @@ def test_a_mirrored_source_s_list_and_removal_for_good_reach_its_copies_in_the_m
     out = removed.json()
     assert (out["documents_pending"], out["documents_withheld"]) == (0, True)
     assert _live(ch_client, org, copy.mirror, [copy.uri, second]) == []
-    # The privacy records: the exclusion's retirement keeps a record of its own.
+    # The mirror's removal records: a privacy record of each copy under the change, and
+    # the record of the exclusion's own retirement of the first copy.
     records = _query(
         ch_client,
         "SELECT source_uri, kind, cause, state, change_id FROM loom.document_removals FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'privacy' "
-        "ORDER BY source_uri",
+        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_uri, kind",
         org=org,
         ns=copy.mirror,
     )
-    assert [(r["source_uri"], r["kind"], r["cause"], r["state"]) for r in records] == [
-        (u, "privacy", "source_removed", "removed") for u in sorted([copy.uri, second])
+    privacy = ("privacy", "source_removed", "removed", out["change_id"])
+    assert [tuple(r.values()) for r in records] == [
+        (copy.uri, *privacy),
+        (copy.uri, "restorable", "store_retired", "removed", ""),
+        (second, *privacy),
     ]
-    assert {r["change_id"] for r in records} == {out["change_id"]}
 
     def change() -> dict[str, Any]:
         [row] = _query(

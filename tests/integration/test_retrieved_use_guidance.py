@@ -103,7 +103,8 @@ def _but_status(guidance: dict) -> dict:
 
 def _handed(base: str, member: str, org: str, uri: str) -> list[dict]:
     """The use guidance of the copy at `uri` as a `context.pack` knowledge item carries
-    it, then as a `memory.stack` knowledge entry does, each but its lifecycle status."""
+    it, then as a `memory.stack` knowledge entry does, each but its lifecycle status,
+    which both report as `unknown`."""
     from tests.integration.test_assigned_source_turn import QUERY
     from tests.integration.test_source_worker_turn_ch import HOME, _post
 
@@ -121,6 +122,7 @@ def _handed(base: str, member: str, org: str, uri: str) -> list[dict]:
         if e["section"] == "knowledge" and e["memory_key"] == uri
     ]
     assert items and entries, (pack.text[:300], stack.text[:300])
+    assert items[0]["lifecycle"]["status"] == entries[0]["lifecycle"]["status"] == "unknown"
     return [_but_status(items[0]), _but_status(entries[0])]
 
 

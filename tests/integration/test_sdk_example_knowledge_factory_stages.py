@@ -28,6 +28,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 from tests.integration._spawn import loom_server
@@ -86,9 +87,6 @@ WRITES_WHILE_TURNING_ON = 40
 WRITES_BEFORE_THE_SET = 10
 # The word every such note holds, which the reader then searches for.
 TURNING_ON_WORD = "turnstile"
-# The statuses of a write stored live, which a search serves: the notes differ only in
-# their gate's number, so a later one may read as contradicting an earlier one.
-SERVED_STATUSES = frozenset({"active", "conflicted"})
 
 
 @pytest.fixture(scope="module")
@@ -693,6 +691,8 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
 
     await asyncio.gather(writes(), turn_on())
     held = [key for key, after, _ in sent if after]
+    # The notes differ only in their gate's number, so a later one may be stored
+    # `conflicted` with an earlier one, which a search serves as it does `active`.
     served = [key for key, after, status in sent if not after and status in SERVED_STATUSES]
     # Both sides of the answer hold writes: the first ten were answered before the set
     # was sent, and the writer was still sending when its answer returned.
