@@ -6892,7 +6892,7 @@ export interface KnowledgeAddInput {
   session_id?: string;
   source_class?: string | null;
   author_kind?: "" | "bot" | "agent";
-  evidence_class?: "" | "firsthand" | "reported" | "inferred";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
@@ -6986,7 +6986,7 @@ export interface KnowledgeBulkEntry {
   change_note?: string;
   expected_draft_sha256?: string | null;
   author_kind?: "" | "bot" | "agent";
-  evidence_class?: "" | "firsthand" | "reported" | "inferred";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   /** An access list, refused with the whole call (422 VALIDATION_FAILED, reason `access_needs_source`): only an upload to a mirrored source stores one. An entry with */
   access?: AccessListIn | null;
 }
@@ -12530,7 +12530,7 @@ export interface KnowledgeUpsertInput {
   session_id?: string;
   source_class?: string | null;
   author_kind?: "" | "bot" | "agent";
-  evidence_class?: "" | "firsthand" | "reported" | "inferred";
+  evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;

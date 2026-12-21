@@ -191,8 +191,9 @@ class KnowledgeAddInput(BaseModel):
     # writer.
     author_kind: DeclaredAuthorKind = ""
     # How the writer knows the text: `firsthand`, `reported` by someone else, or
-    # `inferred`; '' is unknown.
-    evidence_class: EvidenceClass = ""
+    # `inferred`; '' is unknown. Unset (null), a write that keeps the document's text
+    # keeps its class, and new text stores ''.
+    evidence_class: EvidenceClass | None = None
     # Store only over this live revision, the `revision` knowledge.get answered: 0 stores
     # only when no document is live at `source_uri`, another number only when the live
     # revision is that number. A mismatch stores nothing and answers `outcome: conflict`
@@ -941,8 +942,9 @@ class _KnowledgeBulkEntry(BaseModel):
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     # As `knowledge.add`'s: `bot` or `agent` declares this entry's text machine-written.
     author_kind: DeclaredAuthorKind = ""
-    # As `knowledge.add`'s: how the writer knows this entry's text.
-    evidence_class: EvidenceClass = ""
+    # As `knowledge.add`'s: how the writer knows this entry's text; unset keeps the
+    # document's class over the same text.
+    evidence_class: EvidenceClass | None = None
     access: AccessListIn | None = Field(
         None,
         description="An access list, refused with the whole call (422 VALIDATION_FAILED, "

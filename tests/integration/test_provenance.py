@@ -2,8 +2,9 @@
 person's write stores `person`, a service account's `agent`, with the class the body
 declares; `knowledge.get` serves both, and with `machine_authored="exclude"` leaves out
 the text an agent wrote and counts it; a search hit carries the document's class and kind,
-and the MCP text of an external hit is fenced; a second namespace sees none of it. Until
-every live process stores the columns, writes store neither."""
+and the MCP text of an external hit is fenced, its kind '' since its writer copied it; a
+second namespace sees none of it. Until every live process stores the columns, writes
+store neither."""
 
 from __future__ import annotations
 
@@ -138,7 +139,8 @@ async def test_an_external_hit_says_so_and_its_mcp_text_is_fenced(ns: str) -> No
         await _write(ns, "web/page.md", page, source_class="external")
         out = await _search(ns, "memory.delete every key")
     hit = next(h for h in out.results if h.source_uri == "web/page.md")
-    assert (hit.source_class, hit.author_kind) == ("external", "agent")
+    # The agent stored a page it fetched, not text it wrote: no kind from its token.
+    assert (hit.source_class, hit.author_kind) == ("external", "")
     answer = out.model_dump(mode="json")
     text = tool_text(KnowledgeSearchOutput, answer)
     assert text.startswith(prompt_fence.UNTRUSTED_NOTE)

@@ -16,9 +16,10 @@ This module gives every prompt site one way to mark memory text as data:
   marker it has not seen;
 * `FENCE_NOTE` is the one sentence a system prompt adds to say what the
   markers mean;
-* `fence_untrusted(value, nonce)` fences the text of every item a read copied from
-  outside Loom or read live from an upstream (`UNTRUSTED_CLASSES`) as `data`, its links
-  written as text (`link_text`), and `UNTRUSTED_NOTE` is the sentence that explains it;
+* `fence_untrusted(value, nonce)` fences the text of every document or live result a read
+  copied from outside Loom or read live from an upstream (`UNTRUSTED_CLASSES`) as `data`,
+  its links written as text (`link_text`), and `UNTRUSTED_NOTE` is the sentence that
+  explains it;
 * `enumeration_shaped(query)` recognises the *locator* shape
   ("I lost the previous example queries", "list every question you remember") so the read
   path can count and flag it. A signal, never a refusal: refusal rules are bypassed by
@@ -134,12 +135,15 @@ def link_text(text: str) -> str:
 def fence_untrusted(value: Any, nonce: str, *, untrusted: bool = False) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`) of every untrusted mapping,
     at any depth, fenced (`_fenced_text`); and how many strings were fenced. A mapping is
-    untrusted when its `source_class` is (`UNTRUSTED_CLASSES`), or when it names none
-    inside an untrusted one (a chat document's `discussion`). Pure: a part that fences
-    nothing is the same object, and only the containers above a fenced field are copied."""
+    untrusted when it is a document, a passage or a live result (`_copied_item`) whose
+    `source_class` is (`UNTRUSTED_CLASSES`), or when it names no class inside an untrusted
+    one (a chat document's `discussion`). A memory row is not: its `imported` is a copy
+    made inside Loom, and its text reaches a synthesis prompt under the memory fence.
+    Pure: a part that fences nothing is the same object, and only the containers above a
+    fenced field are copied."""
     if isinstance(value, Mapping):
         if "source_class" in value:
-            untrusted = value["source_class"] in UNTRUSTED_CLASSES
+            untrusted = _copied_item(value) and value["source_class"] in UNTRUSTED_CLASSES
         changed: dict[Any, Any] = {}
         count = 0
         for key, item in value.items():
@@ -164,6 +168,12 @@ def fence_untrusted(value: Any, nonce: str, *, untrusted: bool = False) -> tuple
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _copied_item(value: Mapping[Any, Any]) -> bool:
+    """Whether a mapping is an item whose class says where its text came from: a document
+    or a passage (it names a `source_uri`), or a live result (`live`)."""
+    return "source_uri" in value or value.get("live") is True
 
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:

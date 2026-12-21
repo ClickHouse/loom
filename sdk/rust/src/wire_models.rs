@@ -5268,9 +5268,9 @@ pub struct KnowledgeAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub evidence_class: Option<KnowledgeAddInputEvidenceClass>,
+    pub evidence_class: Option<Option<KnowledgeAddInputEvidenceClass>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -5414,7 +5414,11 @@ impl KnowledgeAddInput {
         self
     }
     pub fn evidence_class(mut self, evidence_class: KnowledgeAddInputEvidenceClass) -> Self {
-        self.evidence_class = Some(evidence_class);
+        self.evidence_class = Some(Some(evidence_class));
+        self
+    }
+    pub fn evidence_class_null(mut self) -> Self {
+        self.evidence_class = Some(None);
         self
     }
     pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
@@ -41770,9 +41774,9 @@ pub struct KnowledgeBulkEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub evidence_class: Option<KnowledgeBulkEntryEvidenceClass>,
+    pub evidence_class: Option<Option<KnowledgeBulkEntryEvidenceClass>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -41874,7 +41878,11 @@ impl KnowledgeBulkEntry {
         self
     }
     pub fn evidence_class(mut self, evidence_class: KnowledgeBulkEntryEvidenceClass) -> Self {
-        self.evidence_class = Some(evidence_class);
+        self.evidence_class = Some(Some(evidence_class));
+        self
+    }
+    pub fn evidence_class_null(mut self) -> Self {
+        self.evidence_class = Some(None);
         self
     }
     pub fn access(mut self, access: AccessListIn) -> Self {
@@ -61203,9 +61211,9 @@ pub struct KnowledgeUpsertInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub evidence_class: Option<KnowledgeUpsertInputEvidenceClass>,
+    pub evidence_class: Option<Option<KnowledgeUpsertInputEvidenceClass>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -61349,7 +61357,11 @@ impl KnowledgeUpsertInput {
         self
     }
     pub fn evidence_class(mut self, evidence_class: KnowledgeUpsertInputEvidenceClass) -> Self {
-        self.evidence_class = Some(evidence_class);
+        self.evidence_class = Some(Some(evidence_class));
+        self
+    }
+    pub fn evidence_class_null(mut self) -> Self {
+        self.evidence_class = Some(None);
         self
     }
     pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {

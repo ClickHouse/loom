@@ -9299,7 +9299,7 @@ type KnowledgeAddInput struct {
 	SessionID           *string                     `json:"session_id,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
 	AuthorKind          *string                     `json:"author_kind,omitempty"`
-	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
+	EvidenceClass       Optional[string]            `json:"evidence_class,omitempty"`
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
@@ -9403,7 +9403,7 @@ type KnowledgeBulkEntry struct {
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
 	AuthorKind          *string                     `json:"author_kind,omitempty"`
-	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
+	EvidenceClass       Optional[string]            `json:"evidence_class,omitempty"`
 	Access              Optional[AccessListIn]      `json:"access,omitempty"`
 }
 
@@ -12381,7 +12381,7 @@ type KnowledgeUpsertInput struct {
 	SessionID           *string                     `json:"session_id,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
 	AuthorKind          *string                     `json:"author_kind,omitempty"`
-	EvidenceClass       *string                     `json:"evidence_class,omitempty"`
+	EvidenceClass       Optional[string]            `json:"evidence_class,omitempty"`
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`

@@ -383,16 +383,21 @@ def _person_behind(actor: str) -> bool:
     return actor == writer_actor() and bool(person_behind(current_auth()))
 
 
-async def writer_author_kind(actor: str, stated: str | None = None) -> str | None:
+async def writer_author_kind(stamp: Mapping[str, str], stated: str | None = None) -> str | None:
     """The author kind of a write's new text before its body declares one (`_plan`):
-    `stated`, the kind a sync states of its item, else `actor`'s, the writer the row
-    records (`actor_author_kind`). None until every live process stores author kinds and
-    evidence classes: an older build's rewrite of a Postgres head drops them. The one read
-    of that gate a write makes: its plan and its settle both take this answer."""
+    `stated`, the kind a sync states of its item; '' for text its writer copied from
+    outside Loom (`stamp`'s class `imported` or `external`); else the kind of `stamp`'s
+    actor, the writer the row records (`actor_author_kind`). None until every live
+    process stores author kinds and evidence classes: an older build's rewrite of a
+    Postgres head drops them. The one read of that gate a write makes: its plan and its
+    settle both take this answer."""
     if not await fleet_at_cached(ifc.PROVENANCE_MIGRATION):
         return None
     if stated is not None:
         return stated
+    if stamp["source_class"] in ifc.UNTRUSTED_CLASSES:
+        return ""
+    actor = stamp["actor"]
     return actor_author_kind(actor, person=_person_behind(actor))
 
 
@@ -701,13 +706,16 @@ def _chunk_marks(
 @dataclass(frozen=True)
 class _Plan:
     """What a write of new text stores over one head: the revision it numbers, the
-    author its rows record, the text's author kind, which a chat's or meeting's turns
-    refine per chunk (None: '' for the row and every chunk), and the writer's evidence
-    class."""
+    author its rows record, the text's author kind ('' unknown) and the writer's evidence
+    class. `refine`: whether a chat's or meeting's turns state each chunk's kind and the
+    row's (`_version_rows`); false while the write decides no kind (before every live
+    process stores them, over a head that holds none), so the row and every chunk store
+    `author_kind`."""
 
     revision: int
     author: dict[str, str]
-    author_kind: str | None = None
+    author_kind: str = ""
+    refine: bool = False
     evidence_class: str = ""
 
 
@@ -723,12 +731,13 @@ def _plan(
     """The plan of writing `body` over `head` as `stamp` (the writer's authorship), once
     the source's locks let it (`_require_source_tags_kept`, `_require_source_metadata_kept`
     raise). `kind`: the writer's author kind (`writer_author_kind`), which text the body
-    declares machine-written replaces, and the body's evidence class with it. A write that
-    keeps a live head's text keeps its kind, and with `keep_kind` (an internal rewrite of
-    the head) its evidence class too, whatever the text. None, before every live process
-    stores them: new text stores neither, and a write that keeps the head's text keeps
-    both. Pure: made on the read before the claim, and again on a head that moved since,
-    under the claim."""
+    declares machine-written replaces, and the body's evidence class with it ('' when it
+    sends none). A write that keeps a live head's text keeps its kind, and its evidence
+    class unless the body sends one; with `keep_kind` (an internal rewrite of the head) it
+    keeps both whatever the text and the body. None, before every live process stores
+    them: new text stores neither, and a write that keeps the head's text keeps both.
+    Pure: made on the read before the claim, and again on a head that moved since, under
+    the claim."""
     author = _author_for(head, body.content, stamp, fresh_sha)
     if body.derived_from is not None:  # the sent list decides the class, whoever wrote the text
         author = {**author, "source_class": _class_of(stamp, body)}
@@ -740,13 +749,16 @@ def _plan(
         if kind is None:
             return _Plan(revision, author)
         declared = provenance.declared_kind(body.author_kind, kind)
-        return _Plan(revision, author, declared, body.evidence_class)
+        return _Plan(revision, author, declared, True, body.evidence_class or "")
     if kind is None:
         # A kind stored past the gate is carried, its turns stating each chunk's again;
         # a head stored before it holds '' and keeps it.
-        return _Plan(revision, author, live.author_kind or None, live.evidence_class)
-    evidence = live.evidence_class if keep_kind else body.evidence_class
-    return _Plan(revision, author, live.author_kind, evidence)
+        return _Plan(
+            revision, author, live.author_kind, bool(live.author_kind), live.evidence_class
+        )
+    sent = None if keep_kind else body.evidence_class
+    evidence = live.evidence_class if sent is None else sent
+    return _Plan(revision, author, live.author_kind, True, evidence)
 
 
 def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEntry) -> str:
@@ -766,8 +778,8 @@ def _proposed(
     """What writing `body` as `stamp` would store, as `write_outcome.is_unchanged` compares
     it with the live document: with `derived_from`, the class the list decides
     (`_class_of`), and the body's evidence class, which a write keeps the head's in place
-    of while `kind` (`writer_author_kind`) is None (`_plan`); a bulk entry carries no
-    original."""
+    of when the body sends none or while `kind` (`writer_author_kind`) is None (`_plan`);
+    a bulk entry carries no original."""
     source_class = _class_of(stamp, body) if body.derived_from is not None else ""
     evidence_class = None if kind is None else body.evidence_class
     if isinstance(body, _KnowledgeBulkEntry):
@@ -909,12 +921,13 @@ def _version_rows(
     person who published it from a draft. `sticky`: the sticky columns the row stores
     in place of `prior`'s (`_moved_settings`). `tag_runs`: the tag-character runs the
     screen removed, which each chunk counts among its document's hidden spans. The
-    plan's author kind is the row's and every chunk's, except where `turn_map` (the
-    text's turns) states its own: then each chunk takes its turns' kind and the row
-    the kind they share (`provenance.chunk_author_kinds`, `turns_author_kind`)."""
+    plan's author kind is the row's and every chunk's, except where the plan refines it
+    and `turn_map` (the text's turns) states its own: then each chunk takes its turns'
+    kind and the row the kind they share (`provenance.chunk_author_kinds`,
+    `turns_author_kind`)."""
     metadata = json.dumps(body.metadata, sort_keys=True)
-    kind, kinds = plan.author_kind or "", None
-    if plan.author_kind is not None and turn_map is not None:
+    kind, kinds = plan.author_kind, None
+    if plan.refine and turn_map is not None:
         kind = provenance.turns_author_kind(turn_map) or kind
         ranges = [(c.char_start, c.char_start + len(c.text)) for c in text.chunks]
         kinds = provenance.chunk_author_kinds(ranges, turn_map, kind)
@@ -1280,7 +1293,7 @@ def proposal_of(
             else ""
         ),
         author_kind="" if kind is None else provenance.declared_kind(body.author_kind, kind),
-        evidence_class="" if kind is None else body.evidence_class,
+        evidence_class="" if kind is None else body.evidence_class or "",
     )
 
 
@@ -1971,7 +1984,7 @@ async def handle_knowledge_upsert(
     input, refused = _with_decisions(input)
     stated = "" if author and author_kind is None else author_kind  # a worker's item: none
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
-    writer_kind = await writer_author_kind(stamp["actor"], stated)
+    writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
     if screened is None:
         if screen_policy is None and rewrite:
@@ -2068,7 +2081,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
-    writer_kind = await writer_author_kind(stamp["actor"])
+    writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
     input, screened = await screened_body(input)
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -3766,7 +3779,7 @@ async def handle_knowledge_bulk_add(
     # the entries it holds as drafts are not embedded.
     judged = await _judged(input, input.entries, priors, stamp["actor"], links)
     kept = [e for e in input.entries if e.source_uri not in judged.refused]
-    writer_kind = await writer_author_kind(stamp["actor"])
+    writer_kind = await writer_author_kind(stamp)
     plans = _bulk_plans(input, kept, priors, stamp, writer_kind)
     await legal_holds.assert_tags_kept(
         org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}

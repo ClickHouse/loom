@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -135,18 +136,24 @@ def test_history_and_replies_ask_for_message_metadata(monkeypatch: pytest.Monkey
     assert all(p["include_all_metadata"] == "true" for _, p in sent)
 
 
+def _marks(*entries: str) -> str:
+    """The entries as a removal records them."""
+    return ",".join(sorted(slack.excluded_mark(e) for e in entries))
+
+
 def test_a_thread_the_list_emptied_is_removed_naming_the_entries_that_emptied_it() -> None:
     from server.knowledge.app import source_sync_slack as sync
 
     t: Any = SimpleNamespace(optout="", exclude_authors=(ANSWER_APP_AUTHOR, BEN, "B0OTHER01"))
     thread = [_app_post(0, "Refunds take five days."), _msg(1, "Thanks", BEN)]
-    named = ("excluded_author", f"{BEN},{ANSWER_APP_AUTHOR}")
+    named = ("excluded_author", _marks(BEN, ANSWER_APP_AUTHOR))
     assert sync._empty_cause(t, thread, None) == named
+    assert BEN not in named[1]  # a member id names a person: only its digest is kept
     assert sync._empty_cause(t, thread, AT - timedelta(days=1)) == named
     # Only the messages retention keeps name entries.
     assert sync._empty_cause(t, thread, AT + timedelta(seconds=30)) == (
         "excluded_author",
-        BEN,
+        _marks(BEN),
     )
     # Nothing left to write at the store, or nothing retention keeps: as before.
     assert sync._empty_cause(t, [], None) == ("store_deleted", "")
@@ -161,7 +168,10 @@ def test_a_message_names_each_entry_that_leaves_it_out() -> None:
         "B0APP0001",
     }
     assert slack.excluding_entries(post, (BEN,)) == frozenset()
-    assert slack.excluded_by([post, _msg(1, "ok", BEN)], (BEN, "B0APP0001")) == f"B0APP0001,{BEN}"
+    named = slack.excluded_by([post, _msg(1, "ok", BEN)], (BEN, "B0APP0001"))
+    assert named == _marks("B0APP0001", BEN)
+    assert slack.excluded_mark(ANSWER_APP_AUTHOR) == ANSWER_APP_AUTHOR
+    assert slack.excluded_mark(BEN) == hashlib.sha256(BEN.encode()).hexdigest()
 
 
 @pytest.mark.parametrize("ready", [True, False])
@@ -200,7 +210,7 @@ def test_a_released_hold_removes_a_thread_while_the_list_still_names_its_authors
 
     monkeypatch.setattr(source_controls, "controls_of", controls_of)
     src: Any = SimpleNamespace(active=True, kind="slack")
-    record: Any = SimpleNamespace(removal_id="r1", rule_id=f"{BEN},{ANSWER_APP_AUTHOR}")
+    record: Any = SimpleNamespace(removal_id="r1", rule_id=_marks(BEN, ANSWER_APP_AUTHOR))
     unnamed: Any = SimpleNamespace(removal_id="r2", rule_id="")
     assert asyncio.run(slack_release.excluded_author(src, [record, unnamed])) == {
         "r1": verdict,

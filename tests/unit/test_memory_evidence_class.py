@@ -142,3 +142,32 @@ def test_before_every_process_stores_the_class_a_restatement_keeps_the_live_one(
     )
     assert asyncio.run(write._evidence_class(body, _row(evidence_class="firsthand"))) == "firsthand"
     assert asyncio.run(write._evidence_class(body, None)) == ""
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_a_bulk_relabel_keeps_the_class_and_the_batch_reads_the_gate_once(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    """An entry that repeats the live value with a new label (here a pin) and states no
+    class keeps the class that value holds, as memory.set's restatement does; a new value
+    states its own. However many entries, the batch reads the gate once."""
+    from tests.unit.test_bulk_rows_carry_labels import _build, _stored
+
+    reads: list[int] = []
+
+    async def fleet(migration: int) -> bool:
+        reads.append(migration)
+        return ready
+
+    monkeypatch.setattr(provenance, "fleet_at_cached", fleet)
+    value = "Alice lives in Berlin"
+    state = await _build(
+        monkeypatch,
+        _stored(value, evidence_class="firsthand"),
+        {"memory_key": "k", "value": value, "pinned": True},
+        {"memory_key": "j", "value": "Bob lives in Rome"},
+        {"memory_key": "i", "value": "Cleo lives in Oslo", "evidence_class": "reported"},
+    )
+    stored = {r["memory_key"]: r["evidence_class"] for r in state.memory_rows}
+    assert stored == {"k": "firsthand", "j": "", "i": "reported" if ready else ""}
+    assert len(reads) == 1

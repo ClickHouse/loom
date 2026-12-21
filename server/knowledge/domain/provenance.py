@@ -10,12 +10,12 @@ text machine-written, never a person's.
 from __future__ import annotations
 
 import bisect
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Literal
 
 from server.core.ifc import MACHINE_AUTHOR_KINDS, machine_authored
-from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.hidden_text import Served
 
 # The kinds a writer may declare of its own text: a downgrade from what Loom decides.
@@ -45,14 +45,19 @@ def declared_kind(declared: str, kind: str) -> str:
     return declared if declared in MACHINE_AUTHOR_KINDS else kind
 
 
+def _shared_kind(turns: Iterable[Turn], default: str) -> str:
+    """The one kind `turns` state, `person` when they state more than one, `default` when
+    none states one."""
+    kinds = {t.author_kind for t in turns} - {""}
+    if not kinds:
+        return default
+    return kinds.pop() if len(kinds) == 1 else "person"
+
+
 def turns_author_kind(turn_map: TurnMap | None) -> str:
     """A chat or meeting document's own kind: the one every turn states, `person` when
     the turns state more than one, '' when none states one (or there is no turn map)."""
-    kinds = {t.author_kind for t in turn_map.turns} if turn_map is not None else set()
-    kinds.discard("")
-    if not kinds:
-        return ""
-    return kinds.pop() if len(kinds) == 1 else "person"
+    return _shared_kind(turn_map.turns if turn_map is not None else (), "")
 
 
 def chunk_author_kinds(
@@ -64,12 +69,7 @@ def chunk_author_kinds(
     without a turn map."""
     if turn_map is None or not turn_map.turns:
         return [document] * len(ranges)
-    out: list[str] = []
-    for start, end in ranges:
-        kinds = {t.author_kind for t in turn_map.overlapping(start, end)}
-        kinds.discard("")
-        out.append(document if not kinds else kinds.pop() if len(kinds) == 1 else "person")
-    return out
+    return [_shared_kind(turn_map.overlapping(start, end), document) for start, end in ranges]
 
 
 def machine_turns(turn_map: TurnMap | None) -> list[tuple[int, int]]:

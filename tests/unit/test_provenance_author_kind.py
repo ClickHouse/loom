@@ -12,7 +12,11 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeUpsertInput
+from server.knowledge.api.models_knowledge import (
+    KnowledgeAddInput,
+    KnowledgeUpsertInput,
+    _KnowledgeBulkEntry,
+)
 from server.knowledge.app import writes
 from server.knowledge.domain import provenance
 from server.knowledge.domain.discussion import Turn, TurnMap
@@ -98,6 +102,11 @@ def test_a_token_no_person_stands_behind_writes_agent_text() -> None:
     assert writes.actor_author_kind("worker:knowledge-source-sync") == ""
 
 
+def _stamp(actor: str) -> dict[str, str]:
+    """A writer's own text, as `actor` writes it."""
+    return {"actor": actor, "source_class": "asserted"}
+
+
 def _personal_token(monkeypatch: pytest.MonkeyPatch, *, personal: bool) -> str:
     """Bind a token minted as a personal one (its own `sa:` subject, read as its creator)
     or as a general service-account token of the same person on a server with sign-in;
@@ -135,9 +144,10 @@ def test_a_personal_token_writes_a_persons_text(
     try:
         actor = _personal_token(monkeypatch, personal=personal)
         assert actor == "process:sa:ada-laptop-1a2b3c"
-        assert asyncio.run(writes.writer_author_kind(actor)) == kind
+        assert asyncio.run(writes.writer_author_kind(_stamp(actor))) == kind
         # Another actor than the request's writer is judged by its own kind alone.
-        assert asyncio.run(writes.writer_author_kind("process:sa:ada-ci-4d5e6f")) == "agent"
+        other = _stamp("process:sa:ada-ci-4d5e6f")
+        assert asyncio.run(writes.writer_author_kind(other)) == "agent"
     finally:
         set_current_auth(None)
 
@@ -150,8 +160,8 @@ def test_no_kind_is_written_before_every_process_stores_it(
         return ready
 
     monkeypatch.setattr(writes, "fleet_at_cached", fleet)
-    kind = asyncio.run(writes.writer_author_kind("process:sa:release-bot"))
-    stated = asyncio.run(writes.writer_author_kind("process:worker", "bot"))
+    kind = asyncio.run(writes.writer_author_kind(_stamp("process:sa:release-bot")))
+    stated = asyncio.run(writes.writer_author_kind(_stamp("process:worker"), "bot"))
     assert (kind, stated) == (("agent", "bot") if ready else (None, None))
 
 
@@ -160,12 +170,46 @@ def _body(**over: Any) -> KnowledgeAddInput:
     return KnowledgeAddInput(**(fields | {"content": "text"} | over))
 
 
+@pytest.mark.parametrize(
+    ("source_class", "body"),
+    [
+        # A service account's bulk load of rows copied from elsewhere.
+        ("imported", _KnowledgeBulkEntry(source_uri="kb://a.md", content="text")),
+        # An agent's store of a page it fetched.
+        ("external", _body()),
+    ],
+)
+def test_text_a_writer_copied_from_outside_loom_takes_no_kind_from_its_token(
+    monkeypatch: pytest.MonkeyPatch,
+    source_class: str,
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+) -> None:
+    """The token decides the kind only of text its writer wrote: copied text stores ''
+    unless the write declares it machine-written."""
+
+    async def fleet(_: int) -> bool:
+        return True
+
+    monkeypatch.setattr(writes, "fleet_at_cached", fleet)
+    stamp = writes.authorship_of(
+        agent="", session_id="", source_class=source_class, actor="process:sa:release-bot"
+    )
+    kind = asyncio.run(writes.writer_author_kind(stamp))
+    assert kind == ""
+    assert writes._plan(None, body, stamp, kind=kind).author_kind == ""
+    declared = body.model_copy(update={"author_kind": "bot"})
+    assert writes._plan(None, declared, stamp, kind=kind).author_kind == "bot"
+    # The same writer's own text is agent text.
+    own = {**stamp, "source_class": "asserted"}
+    assert asyncio.run(writes.writer_author_kind(own)) == "agent"
+
+
 STAMP = {"actor": "human:ada@acme.example.com", "source_class": "asserted"}
 
 
 def test_a_plan_before_the_gate_writes_no_kind_and_no_class() -> None:
     plan = writes._plan(None, _body(author_kind="bot", evidence_class="reported"), STAMP)
-    assert (plan.author_kind, plan.evidence_class) == (None, "")
+    assert (plan.author_kind, plan.refine, plan.evidence_class) == ("", False, "")
     row = build_document_row(
         prior=None, org="acme", namespace="team", source_uri="kb://a.md", content="x", version=1
     )
@@ -200,6 +244,24 @@ def test_a_resave_of_the_same_text_keeps_who_wrote_it() -> None:
     assert (kept.author_kind, kept.evidence_class) == ("bot", "inferred")
 
 
+def test_a_write_that_keeps_the_text_and_sends_no_class_keeps_the_heads() -> None:
+    """A title edit or a sync that never sends the field keeps what the writer stated; ''
+    clears it, and new text that sends none stores ''."""
+    from server.knowledge.domain import write_outcome
+
+    head = _head(evidence_class="firsthand")
+    retitled = writes._plan(head, _body(title="New"), STAMP, kind="person")
+    assert retitled.evidence_class == "firsthand"
+    cleared = writes._plan(head, _body(title="New", evidence_class=""), STAMP, kind="person")
+    assert cleared.evidence_class == ""
+    replaced = writes._plan(head, _body(content="other"), STAMP, kind="person")
+    assert replaced.evidence_class == ""
+    # A guarded resend of the same fields without the class still settles unchanged.
+    assert write_outcome.holds_fields(head, writes._proposed(_body(), STAMP, kind="person"))
+    unset = writes._proposed(_body(evidence_class=""), STAMP, kind="person")
+    assert not write_outcome.holds_fields(head, unset)
+
+
 def test_before_the_gate_a_write_that_keeps_the_text_keeps_its_kind_and_class() -> None:
     """A head stored past the gate keeps its kind and class through a re-save, a title
     edit or an internal rewrite while the gate reads closed (a rollback, an unread
@@ -209,11 +271,12 @@ def test_before_the_gate_a_write_that_keeps_the_text_keeps_its_kind_and_class() 
     assert (resaved.author_kind, resaved.evidence_class) == ("bot", "inferred")
     rewritten = writes._plan(head, _body(content="other"), STAMP, keep_kind=True)
     assert (rewritten.author_kind, rewritten.evidence_class) == ("bot", "inferred")
+    assert resaved.refine and rewritten.refine  # its turns state each chunk's kind again
     replaced = writes._plan(head, _body(content="other", evidence_class="firsthand"), STAMP)
-    assert (replaced.author_kind, replaced.evidence_class) == (None, "")
+    assert (replaced.author_kind, replaced.refine, replaced.evidence_class) == ("", False, "")
     # '' carried is no kind: the turns of a head stored before the gate state none either.
     before = writes._plan(_head(), _body(), STAMP)
-    assert (before.author_kind, before.evidence_class) == (None, "")
+    assert (before.author_kind, before.refine, before.evidence_class) == ("", False, "")
 
 
 @pytest.mark.parametrize("kind", ["person", None])
@@ -255,8 +318,8 @@ def test_only_an_internal_rewrite_keeps_the_heads_kind(
     async def no_links(*_: Any, **__: Any) -> None:
         return None
 
-    async def writer_kind(actor: str, stated: str | None = None) -> str:
-        reads.append(actor)
+    async def writer_kind(stamp: dict[str, str], stated: str | None = None) -> str:
+        reads.append(stamp["actor"])
         return "person"
 
     monkeypatch.setattr(writes, "prepare_text", prepare)

@@ -178,12 +178,14 @@ async def excluded_author(
         controls = await source_controls.controls_of(src)
     except ControlsUnreadable:
         return {r.removal_id: "keep" for r in removals}
-    listed = set(controls.exclude_authors)
+    listed = {slack_domain.excluded_mark(e) for e in controls.exclude_authors}
     return {r.removal_id: _excluded_verdict(r, listed) for r in removals}
 
 
 def _excluded_verdict(r: Removal, listed: set[str]) -> Verdict:
-    named = set(filter(None, r.rule_id.split(",")))  # `slack_domain.excluded_by`
+    """`remove` while `listed` (the source's entries, each as `excluded_mark` records it)
+    holds every entry the record names (`slack_domain.excluded_by`), else `cancel`."""
+    named = set(filter(None, r.rule_id.split(",")))
     return "remove" if named and named <= listed else "cancel"
 
 

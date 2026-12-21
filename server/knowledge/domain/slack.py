@@ -523,12 +523,19 @@ def excluded_author(message: Mapping[str, Any], entries: Collection[str]) -> boo
     return bool(excluding_entries(message, entries))
 
 
+def excluded_mark(entry: str) -> str:
+    """An `exclude_authors` entry as a removal records it: `answer_app` as it is, and a
+    member or bot id, which names a person, as its sha256 (`sha256_text`)."""
+    return entry if entry == ANSWER_APP_AUTHOR else sha256_text(entry)
+
+
 def excluded_by(messages: Sequence[Mapping[str, Any]], entries: Collection[str]) -> str:
     """What left the written messages of `messages` out of a source's copy: the entries of
-    its `exclude_authors` that name their authors (`excluding_entries`), sorted and joined
-    by commas, as the removal of a copy they emptied records them (its `rule_id`)."""
+    its `exclude_authors` that name their authors (`excluding_entries`), each as a removal
+    records it (`excluded_mark`), sorted and joined by commas, as the removal of a copy
+    they emptied records them (its `rule_id`)."""
     named = set().union(*(excluding_entries(m, entries) for m in _written(messages)))
-    return ",".join(sorted(named))
+    return ",".join(sorted(excluded_mark(e) for e in named))
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
@@ -1499,6 +1506,7 @@ __all__ = [
     "day_title",
     "excluded_author",
     "excluded_by",
+    "excluded_mark",
     "excluding_entries",
     "iso_second",
     "listing_sha256",

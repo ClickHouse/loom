@@ -289,7 +289,7 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     fmt = read_format(upload["filename"], upload["content_type"], input.options.format)
     # Decided here, where the uploader's token is read: the worker that publishes the job
     # holds no request.
-    author_kind = await writer_author_kind(author["actor"]) or ""
+    author_kind = await writer_author_kind(author) or ""
     if fmt in MEDIA_FORMATS:
         return await _queue_media(input, upload, author, fmt, author_kind)
     ignored = ["transcription"] if input.transcription is not None else []

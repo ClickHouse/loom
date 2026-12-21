@@ -419,8 +419,8 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
         return result
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
-    t = _turn_of(src, run, result, token, auth, detail, config, now, gate)
-    t.exclude_authors = await _excluded_authors(gate)
+    excluded = await _excluded_authors(gate)
+    t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded)
     await _legs(t)
     if t.archive_kept:
         log.info(
@@ -497,6 +497,7 @@ def _turn_of(
     config: dict[str, Any],
     now: datetime,
     gate: source_gate.Gate,
+    exclude_authors: tuple[str, ...],
 ) -> _Turn:
     return _Turn(
         src=src,
@@ -508,7 +509,7 @@ def _turn_of(
         gate=gate,
         held=gate.held,
         optout=slack_domain.optout_name(gate.controls.optout_reaction),
-        exclude_authors=(),
+        exclude_authors=exclude_authors,
         config=config,
         budget=_turn_budget(run),
         entries=result.kind_state["slack_channels"],

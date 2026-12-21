@@ -128,11 +128,17 @@ def setter_actor() -> str:
     return trust.fold_principal(writer_actor())
 
 
+async def evidence_stored() -> bool:
+    """Whether a write stores the evidence class its writer states: once every live
+    process stores the column (`PROVENANCE_MIGRATION`), since an older build rewriting
+    the row would drop it. A write reads this once."""
+    return await fleet_at_cached(PROVENANCE_MIGRATION)
+
+
 async def stored_evidence_class(declared: str | None) -> str | None:
     """The evidence class a write stores for a writer's `declared` one: as declared once
-    every live process stores the column (`PROVENANCE_MIGRATION`); None, which keeps the
-    row's, when the writer sends none and until then (an older build rewriting the row
-    would drop it, and a row written before holds '')."""
-    if declared is None or not await fleet_at_cached(PROVENANCE_MIGRATION):
+    the column is stored (`evidence_stored`); None, which keeps the row's, when the
+    writer sends none and until then (a row written before holds '')."""
+    if declared is None or not await evidence_stored():
         return None
     return declared

@@ -1343,7 +1343,7 @@ async def _writer_kind(draft: DraftRow) -> str | None:
     (`writes.writer_author_kind`)."""
     from server.knowledge.app import writes
 
-    return await writes.writer_author_kind(draft.actor, draft.author_kind or None)
+    return await writes.writer_author_kind(_author_stamp(draft), draft.author_kind or None)
 
 
 def _author_stamp(draft: DraftRow) -> dict[str, str]:
@@ -1358,7 +1358,8 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
     """The draft as the upsert its publish writes, guarded by its base, with the links and
-    the evidence class its write sent."""
+    the evidence class its write sent: a draft that names none keeps the document's class
+    over the same text."""
     return KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
@@ -1372,7 +1373,7 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         change_note=draft.change_note,
         derived_from=_sent_sources(draft),
         replaces=await _sent_replaces(draft),
-        evidence_class=draft.evidence_class,
+        evidence_class=draft.evidence_class or None,
     )
 
 
