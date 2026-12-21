@@ -140,22 +140,19 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
 
 def test_a_deliveries_batch_moves_the_audit_row_of_the_journal_row_each_points_at() -> None:
     """No foreign key deletes a delivery with its revision: the deliveries' own batch does,
-    first, and each one owing its audit row moves the row its journal row holds, or else
-    the one of the revision an older build wrote, to the outbox. The revisions' batch after
-    it is a plain delete."""
-    deliveries, revisions = org_scope.PG_ORG_BATCHES[:2]
+    first, and each one owing its audit row moves the row its journal row holds to the
+    outbox."""
+    deliveries = org_scope.PG_ORG_BATCHES[0]
     assert deliveries.table == "loom.memory_deliveries" and deliveries.leased
     sql = org_scope._batch_sql(deliveries, ["ns", "7"])
     assert "DELETE FROM loom.memory_deliveries d USING batch b" in sql
-    assert "coalesce(j.payload->'audit', r.audit) AS audit" in sql
+    assert "j.payload->'audit' AS audit" in sql
     assert (
         "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
         "= (gone.org, gone.namespace, gone.seq, gone.committed_at)"
     ) in sql
     assert "INSERT INTO loom.audit_outbox" in sql
     assert "+ $5)" in sql  # the insert bound follows the cursor
-    assert revisions.table == "loom.memory_revisions" and not revisions.leased
-    assert "audit_outbox" not in org_scope._batch_sql(revisions, ["ns", "7"])
 
 
 async def test_a_journal_batch_locks_its_rows_before_it_deletes_them() -> None:
@@ -217,6 +214,30 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
     for conn, batch in ((Conn(0), registry), (Conn(2), org_scope.PG_ORG_BATCHES[0])):
         await org_scope.delete_pg_batch(conn, "acme", batch, None, 100)
         assert len(conn.sent) == 1, batch.table
+
+
+async def test_the_content_keys_batch_counts_a_key_delete_when_it_deleted_keys() -> None:
+    """A decision purge's next call then rewrites the key partition (`key_rewrite`)."""
+    from server.core import key_rewrite
+
+    class Conn:
+        def __init__(self, n: int) -> None:
+            self.n = n
+            self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            self.sent.append((sql, args))
+            return {"n": self.n, "left_s": None, "last": None}
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            self.sent.append((sql, args))
+
+    (keys,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.content_keys"]
+    deleted, none = Conn(2), Conn(0)
+    await org_scope.delete_pg_batch(deleted, "acme", keys, None, 100)
+    await org_scope.delete_pg_batch(none, "acme", keys, None, 100)
+    assert deleted.sent[1:] == [(key_rewrite._COUNT_DELETE, ("acme",))]
+    assert len(none.sent) == 1
 
 
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:

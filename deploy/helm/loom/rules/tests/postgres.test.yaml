@@ -384,7 +384,7 @@ tests:
   - name: a table's transaction ids 1.2 billion old
     interval: 1m
     input_series:
-      - series: loom_pg_table_xid_age_ratio{job="loom/loom.loom",instance="web-1",table="memory_revisions"}
+      - series: loom_pg_table_xid_age_ratio{job="loom/loom.loom",instance="web-1",table="memory_current"}
         values: 1200000000x10
     alert_rule_test:
       - eval_time: 5m
@@ -393,7 +393,7 @@ tests:
           - exp_labels:
               severity: critical
               job: loom/loom.loom
-              table: memory_revisions
+              table: memory_current
             exp_annotations:
               summary: "Postgres transaction ids are a billion old: freezing is falling behind"
               description: Postgres stops taking writes near 2^31 to avoid wraparound.

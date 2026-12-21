@@ -806,6 +806,26 @@ async def delete_code_search_trace_by_user(
     return await _delete_many(_CODE_TRACE_TABLES, org, CODE_CALLER, params, ch)
 
 
+# The pages of cut live results: wide ZSTD rows with no projection, deleted by a
+# lightweight `DELETE FROM` (`LIGHTWEIGHT_PURGE_TABLES`).
+_LIVE_HANDLES = ("loom.live_handles",)
+
+
+async def delete_live_handles_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await _delete_many(_LIVE_HANDLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_live_handles_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The user's stored live result pages: those filed under the user id and those
+    stored with a token of any of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_LIVE_HANDLES, org, CODE_CALLER, params, ch)
+
+
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.
 # Plain MergeTrees, no soft-delete → ALTER DELETE.
 

@@ -207,6 +207,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_live_handles_by_user(org: str, user_id: str) -> int:
+    """The user's stored live result pages: those filed under the user id, and those
+    stored with a token of any of the user's spellings (`CODE_CALLER`)."""
+    return await ledger_steps.delete_live_handles_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_link_suggestions_by_user(org: str, user_id: str) -> int:
     """The suggestions naming a row of the user, or that the user decided or captured under
     any of the user's spellings, and the jobs and rejections of the user."""
@@ -1311,6 +1319,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
+    ("live_handles.delete", ledger_steps.delete_live_handles_by_namespace),
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
@@ -1352,6 +1361,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
+    ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
@@ -1408,8 +1418,13 @@ PG_ONLY_STEPS = frozenset(
         "pg_reports.delete",
         "pg_corrections.delete",
         "pg_person_aliases.delete",
+        "content_keys.rewrite",
     }
 )
+
+# The steps whose transactions delete content keys: `content_keys.rewrite` follows every
+# one, and runs again whenever one does.
+KEY_DELETING_STEPS = frozenset({"pg_memory.delete"})
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -1602,6 +1617,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_user),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # user's namespaces again from what they left.
     ("authority_copy.forget", forget_copy_by_user),
@@ -1704,6 +1722,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # rows: a page of the boot's copy that read one of those has committed its copy by the
     # time this step holds the suite locks.
     ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),

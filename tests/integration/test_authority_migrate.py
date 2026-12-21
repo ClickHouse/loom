@@ -268,9 +268,8 @@ async def _numbered_below_the_floor(ch: Any, org: str) -> dict[str, list[tuple[A
         assert keys == sorted(keys), ns
         assert await _floor(ch, org, ns), ns
         out[ns] = keys
-    for table in ("memory_revisions", "memory_journal"):
-        held = await pg.fetchval(f"SELECT count(*) FROM loom.{table} WHERE org = $1", org)
-        assert held == 0, table
+    held = await pg.fetchval("SELECT count(*) FROM loom.memory_journal WHERE org = $1", org)
+    assert held == 0
     return out
 
 
@@ -1002,7 +1001,6 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
     spellings = await saga_steps.census_spellings(org, "user_id", user)
     before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
     assert before["copy:loom.memory_current"] == 1
-    assert "copy:loom.memory_revisions" not in before
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
     # The step counts the user's head, not the other writer's in that namespace, which go
     # only to be copied again, nor the namespace's journal floor, which goes with them.

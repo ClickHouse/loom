@@ -396,8 +396,8 @@ def test_qualify_guard_forms() -> None:
     assert _unqualified("DROP TABLE IF EXISTS loom.a, _b")
     assert _unqualified("RENAME TABLE loom.a TO loom.b, c TO loom.d")
     assert not _unqualified("RENAME TABLE loom.a TO loom.b, loom.c TO loom.d")
-    assert not _unqualified("ALTER TABLE ONLY loom.memory_revisions ADD COLUMN x int")
-    assert _unqualified("ALTER TABLE ONLY memory_revisions ADD COLUMN x int")
+    assert not _unqualified("ALTER TABLE ONLY loom.memory_deliveries ADD COLUMN x int")
+    assert _unqualified("ALTER TABLE ONLY memory_deliveries ADD COLUMN x int")
     assert not _unqualified("RENAME TABLE loom.tmp TO loom._migrations")
     assert not _unqualified("CREATE TABLE IF NOT EXISTS `loom`.`_x` (a UInt8) ENGINE = Log")
 

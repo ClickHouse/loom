@@ -954,6 +954,26 @@ describe("SourcesList", () => {
     expect(within(row("wiki")).getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
+  // Fails when a source whose field profile changed reads as one whose copies all passed
+  // the field profile it reads through now, or another source shows the badge.
+  it("every reader sees that an assigned source's field profile changed", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED_NOTES, sync: { ...ASSIGNED_NOTES.sync, profile_changed: true } },
+        { ...ASSIGNED_HANDBOOK, sync: { ...ASSIGNED_HANDBOOK.sync, profile_changed: false } },
+        LISTED.sources[0]!,
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "notes" });
+    expect(within(row("notes")).getByText("Field profile changed: rewriting at next full pass")).toBeInTheDocument();
+    expect(row("handbook")).not.toHaveTextContent("profile changed");
+    expect(row("design-docs")).not.toHaveTextContent("profile changed");
+  });
+
   it("a worker source shows its mode and interval", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
     const registered = {

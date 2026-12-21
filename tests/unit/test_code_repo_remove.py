@@ -34,6 +34,7 @@ class _CH:
         self.executed: list[str] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.registry_active = True
+        self.access: dict[str, Any] | None = None  # the namespace's registry row, every column
         self.columns = {
             "code_files": ["org", "namespace", "path"],
             "code_chunks": ["org", "namespace", "chunk_id"],
@@ -52,6 +53,8 @@ class _CH:
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
+        if sql.startswith("SELECT * FROM loom.code_repos"):
+            return self.access
         if "loom.code_repos" in sql:
             return {"n": 1 if self.registry_active else 0}
         if "loom.namespaces" in sql:
@@ -859,15 +862,32 @@ async def test_a_failed_link_clear_stops_the_removal_before_it_deactivates_anyth
     assert plane.registry_active and plane.inserted == [] and plane.sagas == []
 
 
+# A maintainer's access row for the operator entry's namespace.
+_ACCESS = {
+    "org": ORG,
+    "namespace": "code-clickhouse",
+    "classification": "standard",
+    "join_policy": "closed",
+    "row_kind": "access",
+    "active": True,
+}
+
+
 @pytest.mark.asyncio
-async def test_remove_retires_an_operator_entry_with_a_removed_page_row(plane) -> None:
+@pytest.mark.parametrize("access", [None, _ACCESS])
+async def test_remove_retires_an_operator_entry_with_a_removed_page_row(
+    plane, access: dict[str, Any] | None
+) -> None:
     """The entry LOOM_CODE_REPOS_JSON lists is retired like a page entry, and the
     retirement is a removed page row for its namespace: the row every build reads as a
-    namespace no operator entry is listed for."""
+    namespace no operator entry is listed for. Over an access row it keeps that row's join
+    policy, so the journal records the entry going inactive and no widened policy."""
     from datetime import datetime
 
     from server.code.app.index.repo_registry import remote_for
+    from server.core.governance_fields import classify
 
+    plane.access = access
     cfg = repos.repo_for_namespace(ORG, "code-clickhouse")
     assert cfg is not None and cfg.source != "registry"
     out = await admin.handle_code_repo_remove(
@@ -886,10 +906,14 @@ async def test_remove_retires_an_operator_entry_with_a_removed_page_row(plane) -
         "git_remote": cfg.git_remote or remote_for("ClickHouse/ClickHouse"),
         "git_branch": cfg.git_branch,
         "classification": cfg.classification,
+        **({"join_policy": "closed"} if access else {}),
         "row_kind": "page",
         "created_by": "alice@x",
         "active": False,
     }
+    if access:
+        found = classify("loom.code_repos", access, row)
+        assert set(found.restrictive) == {"active"} and not found.widening
     assert isinstance(stamped["created_at"], datetime)
     assert stamped["updated_at"] == stamped["created_at"]
     assert isinstance(stamped["version"], int) and stamped["version"] > 0

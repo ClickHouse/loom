@@ -142,12 +142,14 @@ ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
 # participant's name is a `name:` key too, so the sample is a document where the label
 # speaks when one does: `spoken` holds the bound labels a map's turns speak under, its
 # distinct turn labels lower-cased and trimmed, which matches the Python normalization
-# for most names; a miss only costs the sample. Only bound labels are kept, so memory
-# grows with the candidates, not with every label of the maps read. At most one row a
-# label and source.
+# for most names; a miss only costs the sample. Of several such documents it is the last
+# by address, and rows that tie on count and label come in source order, so the same rows
+# give the same sample whatever order they are read in. Only bound labels are kept, so
+# memory grows with the candidates, not with every label of the maps read. At most one
+# row a label and source.
 LABEL_COUNTS = """SELECT arrayFirst(x -> startsWith(x, 'source:'), d.tags) AS source_tag, label,
        uniqExact(t.source_uri) AS items,
-       argMax(t.source_uri, has(t.spoken, label)) AS sample_uri
+       argMax(t.source_uri, (has(t.spoken, label), t.source_uri)) AS sample_uri
 FROM (
     SELECT source_uri,
            groupUniqArrayArray(arrayFilter(k -> has({labels:Array(String)}, k), speaker_keys))
@@ -166,7 +168,7 @@ INNER JOIN (
     WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL
 ) AS d ON d.source_uri = t.source_uri
 GROUP BY source_tag, label
-ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
+ORDER BY items DESC, label, source_tag LIMIT {per_source:UInt32} BY source_tag"""
 
 # S5 / S5m: live discussion heads whose title or meeting topic holds a needle's words as
 # consecutive words (`title_pattern`), so the LIMIT counts titles that name the person
