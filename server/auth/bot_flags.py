@@ -35,6 +35,18 @@ CLAIM: Final = "bot_flags"
 NARROWING: Final = ("read_only", "grants_only", "acting_for", "require_audience")
 # The narrowing flags this build enforces; a token with any other is refused.
 ENFORCED: Final[frozenset[str]] = frozenset({"grants_only"})
+# The columns of a bot's row that hold its flags and attributes (`machines.FlagColumns`,
+# `to_row`), as both stores name them: booleans, words and lists.
+BOOL_COLUMNS: Final = ("read_only", "grants_only", "require_audience", "public_client")
+LIST_COLUMNS: Final = ("redirect_uris", "reads_as", "audience_groups")
+COLUMNS: Final = (
+    *BOOL_COLUMNS,
+    "grants_only_max_role",
+    "acting_for",
+    "delegation",
+    "client_id_url",
+    *LIST_COLUMNS,
+)
 _BOOLEANS: Final = ("read_only", "grants_only", "require_audience")
 # The words of `grants_only_max_role` and `acting_for`, on a row ('' is the default) and
 # in a claim.
@@ -224,11 +236,7 @@ def refusal(
     if not refuses(auth):
         return None
     if op.returns_content:
-        message = (
-            authz._unnamed_message(auth, op.required_role, org, namespace)
-            if namespace
-            else authz._denied_message(auth, org, "*")
-        )
+        message = authz.missing_namespace_message(auth, op.required_role, org, namespace)
         return BotFlagRefusal(message, reason="grants_only_read")
     return BotFlagRefusal(f"{op.name} is not open to a grants-only bot", reason="grants_only")
 

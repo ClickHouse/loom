@@ -1669,8 +1669,8 @@ class Scenario:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
         it is served by the other, as an unflagged bot's token carries no flag claim, and
         N replaces it, as it refuses to replace only a bot whose row carries a flag; N
-        reports bot flags `pending`, since it enforces only `grants_only`. A base build
-        that registers no such bot is noted, not judged."""
+        reports bot flags `pending`, since it enforces only `grants_only`. N-1 registers
+        the bot on N's schema, and a refusal fails the gate."""
         caps = self.call("N", "ops.capabilities", {})
         self.check(caps.get("bot_flags") == "pending", "N reports bot flags pending")
         operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
@@ -1681,11 +1681,7 @@ class Scenario:
             "namespace_roles": [f"{self.ident['namespace']}=viewer"],
             "generate_key": True,
         }
-        try:
-            created = self.call("N-1", "admin/bots.create", bot, operator)
-        except AssertionError as refusal:
-            print(f"  note  N-1 registers no such bot ({str(refusal).partition(chr(10))[0][:200]})")
-            return
+        created = self.call("N-1", "admin/bots.create", bot, operator)
         listed = self.call("N", "admin/bots.list", {}, operator)
         row = next((b for b in listed.get("bots", []) if b.get("name") == name), {})
         flags = row.get("flags") or {}

@@ -485,7 +485,7 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
 
     def flags_of(row: dict[str, Any] | None) -> dict[str, Any]:
         assert row is not None
-        return {c: row[c] for c in pg_machines.FLAG_COLUMNS}
+        return {c: row[c] for c in bot_flags.COLUMNS}
 
     assert flags_of(await machines.get(name)) == _EVERY_FLAG  # type: ignore[arg-type]
     assert [flags_of(r) for r in await pg_machines.of_issuer(bot["issuer"])] == [_EVERY_FLAG]

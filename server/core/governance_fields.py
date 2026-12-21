@@ -123,8 +123,9 @@ _UNSET: Final = (None, 0)
 _NS_REDO = "namespace.register"
 _SA_REDO = "/v1/me/service_accounts.create"
 _BOT_REDO = "/v1/admin/bots.create"
-# schemas/migrations/318_bot_flags.sql, which adds a bot's flag columns.
-_BOT_FLAGS_SINCE: Final = 318
+# The ClickHouse migration that adds a bot's flag columns, the one constant naming it
+# (schemas/migrations/318_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
+BOT_FLAG_COLUMNS_MIGRATION: Final = 318
 _SETTINGS_REDO = "/v1/admin/settings.set"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
@@ -133,7 +134,7 @@ _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
 
 def _bot_flag(kind: FieldKind, **rule: Any) -> FieldRule:
     """A bot flag column's rule: filed on the bot's org, journalled from its migration."""
-    return FieldRule(kind, "org", _BOT_REDO, since=_BOT_FLAGS_SINCE, **rule)
+    return FieldRule(kind, "org", _BOT_REDO, since=BOT_FLAG_COLUMNS_MIGRATION, **rule)
 
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {

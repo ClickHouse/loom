@@ -573,14 +573,17 @@ From this release `public` is a reserved grant subject, kept for writes. No gran
 written under it, no Loom token or `X-Loom-On-Behalf-Of` header carries it as its subject,
 and no self-signup, org claim or `namespace.register` gives a new account that login
 handle (422 `VALIDATION_FAILED`, reason `public_reserved`). An account whose login handle
-is already `public` signs in to nothing: its tokens are refused as a token for `everyone`
-is. Its subject stays revocable by name (`loom revoke-token --subject public`,
-`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
-still serves. A new grant to its verified email is refused, since it would be written
-under the handle, and so is that person's `namespace.join` where it would write over a row
-the handle holds; the grants it holds keep serving its email, read through the directory
-as before. An instance import and a snapshot restore leave out a grant they would write under
-`public` and count it as `grants_public_reserved`. No migration is involved.
+is already `public` signs in to nothing: a password sign-in answers 403
+`AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
+page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
+tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
+revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
+which ends the tokens a replica of the previous release still serves. A new grant to its
+verified email is refused, since it would be written under the handle, and so is that
+person's `namespace.join` where it would write over a row the handle holds; the grants it
+holds keep serving its email, read through the directory as before. An instance import and
+a snapshot restore leave out a grant they would write under `public` and count it as
+`grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
 account under another handle with the grants the rows hold:

@@ -68,7 +68,6 @@ STORE_READS = frozenset(
         "agent_trusts",
         "export_rows",
         "STEP",
-        "FLAG_COLUMNS",  # the names of the bot's flag columns, which send nothing
         "refuse",  # a check that sends nothing, run before the governance journal
     }
 )

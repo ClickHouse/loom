@@ -106,10 +106,8 @@ def test_each_flag_reads_the_same_from_its_row_and_its_token(
 def test_the_row_a_writer_stores_reads_back_as_the_same_flags(flags: BotFlags) -> None:
     """Fails when a writer of a bot's row stores a flag in words its readers do not read
     back, or leaves out a column the stores write."""
-    from server.auth import pg_machines
-
     row = bot_flags.to_row(flags)
-    assert set(row) == set(pg_machines.FLAG_COLUMNS)
+    assert set(row) == set(bot_flags.COLUMNS)
     assert bot_flags.from_row(row) == flags
 
 
@@ -353,3 +351,15 @@ async def test_a_call_into_another_org_gets_the_tenancy_refusal() -> None:
         )
     assert not isinstance(refused.value, BotFlagRefusal)
     assert "token is for another org" in str(refused.value)
+
+
+def test_the_flag_columns_migration_is_the_file_that_adds_them() -> None:
+    """Fails when the migration the governance journal files a bot's flag columns from is
+    not the one that adds them, as after a renumbered migration."""
+    from pathlib import Path
+
+    from server.core.governance_fields import BOT_FLAG_COLUMNS_MIGRATION
+
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [path] = migrations.glob("*_bot_flags.sql")
+    assert int(path.name.split("_", 1)[0]) == BOT_FLAG_COLUMNS_MIGRATION

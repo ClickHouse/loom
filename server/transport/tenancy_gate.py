@@ -90,8 +90,10 @@ class TenancyMiddleware:
                     else await authenticate_token(token)
                 )
         except AuthUnavailable as e:
-            # Cannot judge the token yet: refused, never passed on unchecked. The caller
-            # gets the error's kind; the text is logged.
+            # Cannot judge the token yet: refused, never passed on unchecked. A refusal with
+            # a reason of its own (`bot_flags_pending`) is told in its fixed words, as every
+            # other surface tells it; for any other the caller gets the error's kind, and the
+            # text is logged.
             from server.observability.metrics import record_auth_refusal
 
             # The assistant's answers count as assistant.ask's requests; the rest are other.
@@ -99,15 +101,19 @@ class TenancyMiddleware:
             record_auth_refusal(e, transport="http", surface=surface)
             from server.auth.bearer import unavailable_reason
 
-            kind = shown_unauthenticated(log, "tenancy middleware", e)
-            message = f"this server cannot judge the token yet ({kind}); retry shortly"
+            reason = unavailable_reason(e)
+            if reason:
+                message = str(e)
+            else:
+                kind = shown_unauthenticated(log, "tenancy middleware", e)
+                message = f"this server cannot judge the token yet ({kind}); retry shortly"
             await _refuse(
                 scope,
                 receive,
                 send,
                 path,
                 503,
-                {"code": "AUTH_UNAVAILABLE", "message": message, **unavailable_reason(e)},
+                {"code": "AUTH_UNAVAILABLE", "message": message, **reason},
                 {"Retry-After": str(e.retry_after_s)},
             )
             return

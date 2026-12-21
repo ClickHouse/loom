@@ -743,13 +743,24 @@ def _unnamed_message(
     no join hint. The restricted gate, and `_claims_refusal` on a closed repository, refuse
     a token whose claim does not cover its namespace in them, so for that token the message
     does not tell the two apart. The words are those of a name the claim does not hold even
-    where it does (a grants-only bot's read, `bot_flags.refusal`), so they never say what
-    the claim holds there."""
+    where it does (a grants-only bot's read, `missing_namespace_message`), so they never
+    say what the claim holds there."""
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
         return _scoped_words(required_role, org, namespace, None)
     return _uncovered_message(auth, org, namespace)
+
+
+def missing_namespace_message(
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str | None
+) -> str:
+    """The words the gate refuses `namespace` in when it does not exist (`_unnamed_message`),
+    and with none named its generic refusal of the org: what a grants-only bot's read is
+    told (`bot_flags.refusal`), so a namespace it holds reads as a missing one."""
+    if namespace:
+        return _unnamed_message(auth, required_role, org, namespace)
+    return _denied_message(auth, org, "*")
 
 
 def _claims_refusal(

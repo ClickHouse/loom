@@ -36,7 +36,7 @@ from typing import Any, TypedDict
 import httpx
 import jwt
 
-from server.auth import pg_machines
+from server.auth import bot_flags, pg_machines
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
@@ -342,7 +342,7 @@ async def listed() -> list[dict[str, Any]]:
         return await get_client().query_all(
             f"SELECT name, org, ns_roles, public_keys != '' AS has_key, issuer, audience, claims, "
             f"agent_claim, jwks_uri, max_token_s, max_agents, max_access_token_s, "
-            f"platform_admin, {', '.join(pg_machines.FLAG_COLUMNS)}, active, updated_by, "
+            f"platform_admin, {', '.join(bot_flags.COLUMNS)}, active, updated_by, "
             f"updated_at FROM {TABLE} FINAL ORDER BY name"
         )
 

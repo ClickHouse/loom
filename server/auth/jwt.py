@@ -1024,9 +1024,14 @@ def _read_scope_claim(decoded: dict[str, Any]) -> str:
 
 
 def _creator_claim(decoded: dict[str, Any]) -> str:
+    """The account a delegated token was made from, whose live grants cap it; '' for any
+    other token. A creator no token may carry as its subject (`subject_refusal`) ends the
+    token, as it ends the creator's own."""
     creator = decoded.get("creator") or ""
     if not isinstance(creator, str):
         raise TokenError("claim 'creator' must be a string")
+    if creator and (refused := subject_refusal(creator)):
+        raise TokenError(f"claim 'creator': {refused}")
     return creator
 
 

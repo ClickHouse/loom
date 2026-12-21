@@ -14,7 +14,16 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from server.auth import agents, attempts, issuer_keys, machines, oauth, pg_machines, revocation
+from server.auth import (
+    agents,
+    attempts,
+    bot_flags,
+    issuer_keys,
+    machines,
+    oauth,
+    pg_machines,
+    revocation,
+)
 from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
@@ -378,9 +387,9 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
     assert machines._machine(rows[-1])["platform_admin"] is platform_admin
     assert machines._machine(rows[-1])["max_access_token_s"] == 86400
     # Every flag column is written as the bot holds it.
-    assert {c: rows[-1][c] for c in pg_machines.FLAG_COLUMNS} == {
+    assert {c: rows[-1][c] for c in bot_flags.COLUMNS} == {
         c: _FLAGGED[c]  # type: ignore[literal-required]
-        for c in pg_machines.FLAG_COLUMNS
+        for c in bot_flags.COLUMNS
     }
 
 
@@ -423,9 +432,9 @@ def _ch_row(m: machines.Machine) -> dict[str, Any]:
 
 def test_a_row_without_the_flag_columns_reads_as_an_unflagged_bot() -> None:
     """A row an older build wrote, or one from before the columns, is a bot with no flag."""
-    old = {k: v for k, v in _ch_row(_FLAGGED).items() if k not in pg_machines.FLAG_COLUMNS}
+    old = {k: v for k, v in _ch_row(_FLAGGED).items() if k not in bot_flags.COLUMNS}
     m = machines._machine(old)
-    assert {c: m[c] for c in pg_machines.FLAG_COLUMNS} == {  # type: ignore[literal-required]
+    assert {c: m[c] for c in bot_flags.COLUMNS} == {  # type: ignore[literal-required]
         "read_only": False,
         "grants_only": False,
         "require_audience": False,
@@ -445,10 +454,10 @@ def test_one_flagged_bot_reads_the_same_from_either_store() -> None:
     boolean and text[]) differs from the other's, which would serve the bot wider."""
     from_ch = machines._machine(_ch_row(_FLAGGED))
     stored = pg_machines._columns({**_ch_row(_FLAGGED), "updated_at": "2026-01-01"})
-    assert all(type(stored[c]) is bool for c in pg_machines._FLAG_BOOLS)
+    assert all(type(stored[c]) is bool for c in bot_flags.BOOL_COLUMNS)
     assert all(
         type(stored[c]) is list and all(type(v) is str for v in stored[c])
-        for c in pg_machines._FLAG_LISTS
+        for c in bot_flags.LIST_COLUMNS
     )
     from_pg = machines._machine({**stored, "ns_roles": [tuple(r) for r in stored["ns_roles"]]})
     assert from_ch == from_pg == _FLAGGED
@@ -468,10 +477,9 @@ def test_both_stores_list_every_flag_and_write_every_flag_column(
     """Fails when the listing `loom bot list` and `bots.list` read, from either store,
     leaves a flag out, which would show a flagged bot as unflagged, or when the Postgres
     writes and the upgrade's copy leave a flag column out."""
-    from server.auth import bot_flags
     from tests.unit.schema_ddl import column_names
 
-    flags = set(pg_machines.FLAG_COLUMNS)
+    flags = set(bot_flags.COLUMNS)
     assert len(flags) == 11 and flags <= set(column_names("machine_identities"))
     assert flags <= set(pg_machines.COLUMNS)
 
@@ -534,9 +542,9 @@ def test_a_release_and_a_disable_keep_the_flags_of_the_row(monkeypatch) -> None:
         ([("triage", "writer"), ("docs", "viewer")], 0),
     ]
     for row in saved:
-        assert {c: row[c] for c in pg_machines.FLAG_COLUMNS} == {
+        assert {c: row[c] for c in bot_flags.COLUMNS} == {
             c: _FLAGGED[c]  # type: ignore[literal-required]
-            for c in pg_machines.FLAG_COLUMNS
+            for c in bot_flags.COLUMNS
         }
 
 

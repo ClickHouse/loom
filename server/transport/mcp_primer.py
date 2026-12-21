@@ -621,8 +621,11 @@ INITIALIZE_OP = "mcp.initialize"
 
 async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
     """One agent_events row for an authenticated `initialize` whose
-    instructions inlined the profile. Best effort: the
+    instructions inlined the profile; none for a grants-only bot, whose handshake
+    inlines none (`_profile_section`). Best effort: the
     handshake never fails on telemetry."""
+    if _reads_nothing(auth):
+        return
     try:
         defaults = await _caller_defaults(auth, client_name)
         _emit_mcp_event(

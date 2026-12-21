@@ -58,6 +58,20 @@ def test_no_loom_token_carries_it_as_its_subject() -> None:
     assert principals.subject_refusal("public") == principals.RESERVED_SUBJECT
 
 
+def test_no_token_made_from_one_it_carried_is_served() -> None:
+    """Fails when a token delegated from an account named `public` before the upgrade
+    keeps verifying: the admin grant of a namespace it registers goes to its creator, so it
+    would be written under `public`."""
+    from server.auth.jwt import TokenError, verify_token
+
+    for creator in ("public", "Public"):
+        child = mint_token("sa:helper", "acme", ["team"], ["writer"], creator=creator)
+        with pytest.raises(TokenError, match="claim 'creator'.*reserved subject public"):
+            verify_token(child)
+    kept = mint_token("sa:helper", "acme", ["team"], ["writer"], creator="ann")
+    assert verify_token(kept).creator == "ann"
+
+
 @pytest.mark.parametrize("namespace", ["col-launch", "team"])
 @pytest.mark.parametrize("subject", ["public", " Public "])
 def test_no_grant_names_it(namespace: str, subject: str) -> None:

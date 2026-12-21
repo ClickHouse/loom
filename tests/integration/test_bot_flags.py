@@ -7,8 +7,8 @@ into the token's claim (`server/auth/bot_flags.py`):
   with a 30-second retry before anything is read or any ledger row written, on HTTP and
   MCP;
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
-  of a namespace that does not exist, and its ledger row names the refusal; every other
-  call is refused 403 `grants_only`;
+  of a namespace that does not exist, its ledger row names the refusal, and it writes no
+  read receipt; every other call is refused 403 `grants_only`;
 - `public` is no grant subject and no name self-signup gives, and a grant an older
   account of that handle holds stays its person's, through their verified email, until
   it is revoked.
@@ -213,8 +213,9 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
 ) -> None:
     """Fails when a grants-only bot's read of a namespace it holds admin on is answered
     apart from one of a namespace that does not exist, when it is served any other call,
-    or when its ledger row does not say why it was refused. Its twin, saved without the
-    flag, writes the namespace, so the refusal is the flag's."""
+    when its ledger row does not say why it was refused, or when it leaves a read receipt.
+    Its twin, saved without the flag, writes and reads the namespace, so the refusal is the
+    flag's."""
     base, org = control_plane_url, unique_org("bot-grants")
     held, missing = f"vault-{_hex()}", f"nope-{_hex()}"
 
@@ -279,6 +280,25 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
 
     rows = wait_until(ledgered, max_wait=30, description="the refused reads' ledger rows")
     assert rows == {rid: (op, "grants_only_read") for rid, op in refused.items()}
+
+    def receipted(ids: list[str]) -> list[str]:
+        """The request ids among `ids` a read receipt names, in either receipt table."""
+        rows = ch_client.query(
+            " UNION ALL ".join(
+                f"SELECT request_id FROM {table} WHERE org = {{org:String}}"
+                " AND request_id IN {ids:Array(String)}"
+                for table in ("loom.read_receipts", "loom.read_receipts_private")
+            ),
+            parameters={"org": org, "ids": ids},
+        ).result_rows
+        return [r[0] for r in rows]
+
+    # Receipts are written for served items alone. The twin's read of the same key is
+    # served, so once its receipt is in, a receipt a refused read wrote would be too.
+    served = f"flags-{uuid.uuid4().hex}"
+    assert _post(base, twin, "memory.get", fact, request_id=served).status_code == 200
+    wait_until(lambda: receipted([served]) or None, max_wait=30, description="a served receipt")
+    assert receipted(list(refused)) == []
 
     for op, body in (
         ("grants.create", {"org": org, "namespace": held, "subject": "bob", "role": "viewer"}),
