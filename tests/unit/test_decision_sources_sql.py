@@ -235,9 +235,9 @@ async def test_the_erasure_form_counts_the_keys_left_with_no_edge(ch: KeptCH) ->
     assert left == [{"memory_key": "decision:j"}]
 
 
-@pytest.mark.parametrize("cause", ["retention", "erasure"])
+@pytest.mark.parametrize(("cause", "heads"), [("retention", ["deleted"]), ("erasure", [])])
 async def test_a_deleted_edge_goes_inside_the_derived_rows_path(
-    ch: KeptCH, census_guard: Callable[[Any], None], cause: str
+    ch: KeptCH, census_guard: Callable[[Any], None], cause: str, heads: list[str]
 ) -> None:
     """A purge confirms its keys inside `decision.purge`, whose tables do not hold the
     lineage: the store enters `store.derived` for the edge delete of either form."""
@@ -246,7 +246,7 @@ async def test_a_deleted_edge_goes_inside_the_derived_rows_path(
     census_guard(ch)
     with governance_journal.not_journalled("decision.purge"):
         assert await store.set_edge_state([edge], state="deleted", cause=cause, ch=ch) == 1
-    assert [h["state"] for h in await _heads(ch)] == (["deleted"] if cause == "retention" else [])
+    assert [h["state"] for h in await _heads(ch)] == heads
 
 
 async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: KeptCH) -> None:
