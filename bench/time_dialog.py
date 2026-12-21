@@ -696,6 +696,10 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def main_async(args: argparse.Namespace) -> int:
+    if args.skip_write and not args.namespace_salt:
+        # Only a salted store is kept; an unsalted one is bench, which the gc retires.
+        print("--skip-write needs the --namespace-salt its write run used", file=sys.stderr)
+        return 2
     rows_in = json.loads(Path(args.data).read_text())
     if args.tasks:
         keep = {t.strip() for t in args.tasks.split(",") if t.strip()}
