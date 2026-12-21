@@ -12,7 +12,7 @@ the receipts are the app layer's (`server.assistant.app.tools.Receipt`).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from functools import reduce
 from typing import Any, Final, Protocol
 
@@ -89,9 +89,10 @@ class ReceiptView(Protocol):
 def search_filters(op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """The filters of `op`'s `SEARCH_FILTERS` that `arguments` set, by name, each list as
     its distinct strings in sorted order, each path prefix stripped as the search strips
-    it, and `date` only when it is `created` beside a window, the one case the search
-    compares it, so two calls that select the same documents hold the same filters; none
-    for an op not in the table."""
+    it, each bound of the window that reads as an instant in UTC ISO form, and `date`
+    only when it is `created` beside a window, the one case the search compares it, so
+    two calls that select the same documents hold the same filters; none for an op not
+    in the table."""
     out: dict[str, Any] = {}
     for name in SEARCH_FILTERS.get(op, ()):
         value = arguments.get(name)
@@ -100,6 +101,8 @@ def search_filters(op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
             if name == "uri_prefix":
                 strings = (v.strip() for v in strings)
             value = sorted({v for v in strings if v})
+        elif name in ("since", "until") and (instant := _utc(value)) is not None:
+            value = instant.isoformat()
         if value not in (None, [], ""):
             out[name] = value
     if out.get("date") != "created" or not ("since" in out or "until" in out):
@@ -162,10 +165,16 @@ def _window(filters: Mapping[str, Any]) -> str:
 def _day(value: Any) -> str:
     """An instant the search accepted, as its UTC date; as sent when it does not read as
     one."""
+    instant = _utc(value)
+    return str(value) if instant is None else instant.date().isoformat()
+
+
+def _utc(value: Any) -> datetime | None:
+    """`value` as an instant in UTC; None when it does not read as one."""
     try:
-        return _INSTANT.validate_python(value).astimezone(UTC).date().isoformat()
+        return _INSTANT.validate_python(value).astimezone(UTC)
     except PydanticValidationError:
-        return str(value)
+        return None
 
 
 def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
@@ -173,19 +182,20 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     summary view; None when none carries a block that reads as `Coverage`.
 
     A leg takes the entry that falls furthest short of a whole read (`_LEG_RANK`), with
-    its reason and details, the hits summed, the longest time and the union of the
-    namespaces. A source takes its worst state, the earliest sync and the largest lag
-    bound; a name is unique only in its namespace, so a block can list several sources
-    of one name, and the name keeps as many entries as the block that lists it most
-    often, each block's worst joined with the worst held. The withheld and trimmed
-    counts take each reason's largest count, never a sum, since two searches can count
-    one copy. Gaps and source notes are each kept once.
-    The counts a summary view keeps in place of names (`sources_current`, `sources_more`,
-    `source_notes_more`) take the largest count among the blocks, since the names they
-    stand for are gone, so `sources_current` can overstate: a source one block counts as
-    current and another lists as behind is both counted and listed. `delegation` and
-    `facet_counts_scope` are kept when every block holds the same one. A block that was
-    not complete keeps the union incomplete."""
+    its reason and details, the hits summed and the longest time; its namespaces join
+    only those of the entries with the same state and reason. A source takes its worst
+    state, the earliest sync and the largest lag bound; a name is unique only in its
+    namespace, so a block can list several sources of one name, and the name keeps as
+    many entries as the block that lists it most often, each block's worst joined with
+    the worst held. The withheld and trimmed counts take each reason's largest count,
+    never a sum, since two searches can count one copy. Gaps and source notes are each
+    kept once. The counts a summary view keeps in place of names (`sources_current`,
+    `sources_more`, `source_notes_more`, a leg's `namespaces_more`) take the largest
+    count among the blocks, since the names they stand for are gone, so
+    `sources_current` can overstate: a source one block counts as current and another
+    lists as behind is both counted and listed. `delegation` and `facet_counts_scope`
+    are kept when every block holds the same one. A block that was not complete keeps
+    the union incomplete."""
     blocks = [c for r in receipts if r.op in UNION_OPS and (c := _block(r.result)) is not None]
     if not blocks:
         return None
@@ -254,13 +264,13 @@ def _leg_rank(leg: LegCoverage) -> int:
 
 def _leg(held: LegCoverage, more: LegCoverage) -> LegCoverage:
     worse = more if _leg_rank(more) > _leg_rank(held) else held
-    return worse.model_copy(
-        update={
-            "hits": _sum(held.hits, more.hits),
-            "ms": larger(held.ms, more.ms),
-            "namespaces": _union(held.namespaces, more.namespaces),
-        }
-    )
+    update: dict[str, Any] = {"hits": _sum(held.hits, more.hits), "ms": larger(held.ms, more.ms)}
+    # The namespaces are those the reason concerns, so only an entry with the same state
+    # and reason adds its own; the count of names a summary view cut takes the largest.
+    if (held.state, held.reason) == (more.state, more.reason):
+        update["namespaces"] = _union(held.namespaces, more.namespaces)
+        update["namespaces_more"] = larger(held.namespaces_more, more.namespaces_more)
+    return worse.model_copy(update=update)
 
 
 def _by_name(sources: Iterable[SourceCoverage]) -> dict[str, list[SourceCoverage]]:

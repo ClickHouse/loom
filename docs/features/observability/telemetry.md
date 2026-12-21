@@ -340,6 +340,13 @@ named live source's leg is `live`. A row marked private holds neither key.
 present by reason ([retrieval quality](#retrieval-quality)); an answer for a past time is
 in these keys only.
 
+An `assistant.ask` row, the op's and the assistant chat route's alike, carries both keys
+for the union of the coverage blocks the answer's searches returned, and
+`out_searched_count`, how many distinct sets of filters its document searches used
+([what an answer searched](../../architecture/assistant.md#what-an-answer-searched)).
+A failed answer's row carries them for the searches it made before it failed. A
+mirrored answer's row is marked and holds none of them.
+
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
 handler's trace snapshot, including inline lesson reads. Concurrent spans can

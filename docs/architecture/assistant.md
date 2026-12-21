@@ -191,17 +191,19 @@ server accepted, never from the answer's text:
   `knowledge.search` and `insights.query` calls returned, in the summary view, or null
   when none returned one. A leg takes the entry that falls furthest short of a whole
   read, with its reason, the hits summed and the longest time; a skip the request
-  narrowed falls short of nothing. A source takes its worst state, its earliest sync and
-  its largest lag bound. A source name is unique only in its namespace, so a block that
-  reads several namespaces can list one name more than once: the name keeps as many
-  entries as the block that lists it most often, each block's worst joined with the
-  worst held. Withheld and trimmed counts take each reason's largest count,
-  never the sum, as two searches can withhold the same item. The counts a block's
-  summary view keeps in place of names, `sources_current`, `sources_more` and
-  `source_notes_more`, take the largest count among the blocks, as the names are gone,
-  so `sources_current` can overstate: a source one block counts as current and another
-  lists as behind is both counted and listed. A source to connect is noted once, and the
-  union is incomplete when any block was.
+  narrowed falls short of nothing. The namespaces a leg names are those its reason
+  concerns, so only entries of the same state and reason join theirs. A source takes its
+  worst state, its earliest sync and its largest lag bound. A source name is unique only
+  in its namespace, so a block that reads several namespaces can list one name more than
+  once: the name keeps as many entries as the block that lists it most often, each
+  block's worst joined with the worst held. Withheld and trimmed counts take each
+  reason's largest count, never the sum, as two searches can withhold the same item. The
+  counts a block's summary view keeps in place of names, `sources_current`,
+  `sources_more`, `source_notes_more` and a leg's `namespaces_more`, take the largest
+  count among the blocks, as the names are gone, so `sources_current` can overstate: a
+  source one block counts as current and another lists as behind is both counted and
+  listed. A source to connect is noted once, and the union is incomplete when any block
+  was.
 
 The answer's ledger row, the op's and the chat route's alike, carries
 `out_searched_count`, `out_coverage_complete` and `out_coverage_legs`
@@ -327,11 +329,13 @@ offered and may send, hidden ones included; an op without a row offers the commo
 inputs its schema shows. An input outside them is refused as outside the tool's schema.
 The search's description tells the model to name only a source a hit's
 `synced_from.name` gave: the search refuses any other as `unknown_source`, which ends the
-answer. A repository's file names no source: its hit's `synced_from` is `repo:<id>` of
-kind `repo_file`, a name no registered source can have, so the description sends the
-model to `uri_prefix` `repo-doc:<id>:`, the start of each of that repository's file
-addresses. A search repeats an earlier one, and is refused as a repeat, only with the same
-normalized query and the same filters, a list's values in any order: another `top_k`, a
+answer. A repository's file names no source and no kind: its hit's `synced_from` is
+`repo:<id>` of kind `repo_file`, a name and a kind no registered source has, so a
+`sources` filter naming it is refused and a `kinds` filter naming it selects nothing.
+The description sends the model to `uri_prefix` `repo-doc:<id>:`, the start of each of
+that repository's file addresses. A search repeats an earlier one, and is refused as a
+repeat, only with the same normalized query and the same filters, a list's values in
+any order and a window's bounds in any spelling of their instants: another `top_k`, a
 filter sent empty or a `date` without a window searches the same again. A page of its
 hits serves the search whose reply named it, whatever else the call carries, so a page
 call is a repeat only of the same page, by its handle, and the page a reply's `cut.next`

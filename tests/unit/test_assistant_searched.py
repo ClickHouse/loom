@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from starlette.responses import JSONResponse, Response
 
-from server.assistant.api.models import AssistantAskInput, AssistantAskOutput
+from server.assistant.api.models import AssistantAskInput
 from server.assistant.app import ask, ledger_facts, routes, runtime, tools
 from server.assistant.domain.searched import (
     ALL_SOURCES,
@@ -23,7 +23,6 @@ from server.assistant.domain.searched import (
     search_filters,
     searched,
 )
-from server.auth.context import set_current_auth
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import request_work
 from server.core.errors import AssistantUpstreamError
@@ -39,8 +38,10 @@ from server.knowledge.domain.card_tags import REPO_PREFIX
 from server.knowledge.domain.source_fields import REPO_FILE_KIND
 from server.llm import agent as model
 from server.observability.event_args import coverage_columns, request_work_columns
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_OP_INPUTS
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
+from tests.unit.nesting_transports import wire
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
@@ -206,9 +207,18 @@ def test_a_search_is_named_by_the_filters_its_op_takes() -> None:
     assert searched([receipt]) == ["all sources (under docs/)"]
 
 
+def test_a_window_bound_is_held_as_its_instant_in_utc() -> None:
+    """Spellings of one instant select the same documents, so they hold one filter; a
+    bound that reads as no instant is kept as sent, and the search refuses it."""
+    spellings = ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+00:00", "2026-01-01T05:00:00+05:00")
+    held = {search_filters("knowledge.search", {"since": s})["since"] for s in spellings}
+    assert held == {"2026-01-01T00:00:00+00:00"}
+    assert search_filters("knowledge.search", {"until": "soon"}) == {"until": "soon"}
+
+
 def test_the_date_a_window_compares_is_a_filter_only_beside_a_window() -> None:
     """`date` selects nothing without `since` or `until`, and `modified` is the default."""
-    since = "2026-01-01T00:00:00Z"
+    since = "2026-01-01T00:00:00+00:00"
     assert search_filters("knowledge.search", {"since": since, "date": "created"}) == {
         "since": since,
         "date": "created",
@@ -307,6 +317,43 @@ def test_a_leg_takes_the_entry_that_falls_furthest_short_of_a_whole_read() -> No
         ["b"],
     )
     assert "Partly searched: documents (too many namespaces)." in union.summary
+
+
+def _unread(reason: str, *names: str, more: int | None = None) -> LegCoverage:
+    return LegCoverage(
+        leg="knowledge",
+        state="partial",
+        reason=reason,
+        hits=1,
+        namespaces=[*names],
+        namespaces_more=more,
+    )
+
+
+def test_a_legs_namespaces_are_those_its_reason_concerns() -> None:
+    """A leg's namespaces name what its reason concerns: an entry of another state or
+    reason keeps its names to itself, and entries of one state and reason join theirs,
+    with the largest count of names a summary view cut."""
+    timeout = LegCoverage(leg="knowledge", state="unavailable", reason="timeout")
+    fanout = _search(_block(_unread("fanout_limit", "acme-archive", more=2)))
+    for receipts in ([fanout, _search(_block(timeout))], [_search(_block(timeout)), fanout]):
+        union = coverage_union(receipts)
+        assert union is not None
+        assert [(g.state, g.reason, g.namespaces, g.namespaces_more) for g in union.legs] == [
+            ("unavailable", "timeout", None, None)
+        ]
+    ceiling = _search(_block(_unread("scope_ceiling", "acme-notes")))
+    union = coverage_union([fanout, ceiling])
+    assert union is not None
+    assert [(g.reason, g.namespaces, g.namespaces_more) for g in union.legs] == [
+        ("fanout_limit", ["acme-archive"], 2)
+    ]
+    more = _search(_block(_unread("fanout_limit", "acme-notes", more=3)))
+    union = coverage_union([fanout, ceiling, more])
+    assert union is not None
+    assert [(g.reason, g.namespaces, g.namespaces_more) for g in union.legs] == [
+        ("fanout_limit", ["acme-archive", "acme-notes"], 3)
+    ]
 
 
 def test_a_narrowed_skip_falls_short_of_nothing() -> None:
@@ -484,20 +531,21 @@ TWO_SEARCHES = [
 
 
 def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`POST /v1/assistant.ask` through the real router: the row the transport writes
+    joins the work bag's facts to its projection of the answer, and neither part holds
+    the source the answer's `searched` names."""
     _answering_model(monkeypatch, TWO_SEARCHES)
-
-    async def asked() -> tuple[AssistantAskOutput, dict[str, str]]:
-        work = request_work.begin()
-        set_current_auth(_caller())
-        question = AssistantAskInput(org=ORG, namespace=NS, question="When do deploys freeze?")
-        return await ask.handle_assistant_ask(question), request_work_columns(work)
-
-    out, columns = asyncio.run(asked())
-    assert out.searched == [ALL_SOURCES, "team-wiki"]
-    assert columns["out_searched_count"] == "2"
-    assert columns["out_coverage_complete"] == "true"
-    assert columns["out_coverage_legs"] == "memory=searched,knowledge=searched"
-    assert "team-wiki" not in json.dumps(columns)
+    op = OPERATIONS_BY_NAME["assistant.ask"]
+    rows: list[Any] = []
+    question = {"org": "o", "namespace": "n", "question": "When do deploys freeze?"}
+    r = wire(monkeypatch, [op], rows).post(op, question)
+    assert r.status_code == 200 and r.json()["searched"] == [ALL_SOURCES, "team-wiki"]
+    (row,) = rows
+    assert row.args["out_searched_count"] == "2"
+    assert row.args["out_coverage_complete"] == "true"
+    assert row.args["out_coverage_legs"] == "memory=searched,knowledge=searched"
+    assert "out_coverage" not in row.args and "out_searched" not in row.args
+    assert "team-wiki" not in json.dumps(row.args)
 
 
 @pytest.mark.parametrize("stream", [True, False])
@@ -570,9 +618,10 @@ def test_a_document_search_offers_exactly_its_row() -> None:
 def test_a_repository_file_is_narrowed_to_by_its_address_not_by_a_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A repository's file names no source: its hit's `synced_from.name` is `repo:<id>`,
-    which no registered source can have, so the description sends the model to the start
-    of the file's address in `uri_prefix`, which the search runs."""
+    """A repository's file names no source and no kind: its hit's `synced_from` is
+    `repo:<id>` of kind `repo_file`, which no registered source has, so the description
+    sends the model to the start of the file's address in `uri_prefix`, which the search
+    runs."""
     (described,) = tools.Tools("acme", "acme-handbook", "t", "r").descriptors({"knowledge.search"})
     description = described["function"]["description"]
     for named in (f"`{REPO_FILE_KIND}`", f"`{REPO_PREFIX}<id>`", f"`{ADDRESS_ROOT}<id>:`"):
@@ -653,6 +702,20 @@ def test_a_search_naming_the_same_sources_in_another_order_is_a_repeat(
         for again in (["b", "a"], ["a", "b", "a"]):
             with pytest.raises(AssistantUpstreamError, match="repeated"):
                 await tool.call(SEARCH, {"query": "freeze", "sources": again}, origin="model_tool")
+
+    asyncio.run(scenario())
+    assert len(sent) == 1
+
+
+def test_a_window_bound_spelled_another_way_is_a_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool, sent = _calls(monkeypatch)
+
+    async def scenario() -> None:
+        call = {"query": "freeze", "since": "2026-01-01T00:00:00Z"}
+        await tool.call(SEARCH, call, origin="model_tool")
+        again = {**call, "since": "2026-01-01T05:00:00+05:00"}
+        with pytest.raises(AssistantUpstreamError, match="repeated"):
+            await tool.call(SEARCH, again, origin="model_tool")
 
     asyncio.run(scenario())
     assert len(sent) == 1
