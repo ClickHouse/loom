@@ -182,7 +182,9 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes.
+# Every row and original of a document's versions: what a purge of them deletes. Below a
+# floor that includes the link, alias and facet keys the owner no longer asserts and the
+# extractor audit samples of the purged revisions.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
@@ -193,6 +195,13 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_link_targets",
     "loom.document_open_marks",
     "loom.knowledge_held_items",
+    "loom.item_links",
+    "loom.item_link_ends",
+    "loom.address_aliases",
+    "loom.address_alias_owners",
+    "loom.document_facets",
+    "loom.document_facet_items",
+    "loom.link_audit_labels",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
@@ -512,8 +521,17 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the decision proposals that quote the document.
-        _DOCUMENT_PURGE | {"loom.decision_proposals"},
+        # A whole purge also takes the rows no revision dates: the address's ingestions,
+        # drafts, marks and derivation records, and the decision proposals that quote it.
+        _DOCUMENT_PURGE
+        | {
+            "loom.knowledge_ingestions",
+            "loom.document_drafts",
+            "loom.document_marks",
+            "loom.document_mark_events",
+            "loom.item_derivations",
+            "loom.decision_proposals",
+        },
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),

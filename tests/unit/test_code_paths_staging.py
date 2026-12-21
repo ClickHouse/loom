@@ -2,8 +2,8 @@
 `loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a batch
 row reads back as written, a namespace's newest batch and the batches that wait to be
 applied are found, a batch its sender left waits no longer and is ended with its parts,
-the parts of an org's waiting batches are counted in bytes, and a part is found by number
-with its hash."""
+the parts of an org's waiting batches are counted in bytes, a part is found by number
+with its hash, and the parts' delete runs inside its governance journal path."""
 
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ import pytest
 
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, paths_staging
+from server.core import governance_journal
 from server.core.datetimes import naive_utc_now
+from server.erasure.store import census
 from tests.unit import clickhouse_local
 
 pytestmark = pytest.mark.skipif(
@@ -230,6 +232,27 @@ async def test_a_left_batch_is_marked_failed_and_its_parts_deleted(repo: CodeRep
     assert await repo.paths_parts_received(ORG, "code-y", elsewhere) == [0]
     assert await repo.left_paths_batches(ORG, NS, **after) == []
     assert (await repo.get_paths_batch(ORG, NS, complete) or {})["status"] == "pending"
+
+
+async def test_a_left_batch_s_parts_are_deleted_inside_a_journal_path(
+    repo: CodeRepo, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard, which sees every statement as `CHClient.execute` sends it and refuses a
+    delete from a content table outside its path, lets the parts' delete through."""
+    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
+    ch: Any = repo._ch
+    send = ch.execute
+
+    async def execute(sql: str, *args: Any, **kw: Any) -> None:
+        governance_journal.observe_statement(sql)
+        await send(sql, *args, **kw)
+
+    monkeypatch.setattr(ch, "execute", execute)
+    left = await _batch(repo, 1, parts=2)
+    await _part(repo, left, 0)
+    found = await repo.left_paths_batches(ORG, NS, **_window(T0 + timedelta(seconds=5)))
+    await repo.drop_paths_batches(ORG, NS, found, "VALIDATION_FAILED: left")
+    assert await repo.paths_parts_received(ORG, NS, left) == []
 
 
 async def test_a_purge_reads_which_namespaces_hold_a_state_row_or_a_batch(
