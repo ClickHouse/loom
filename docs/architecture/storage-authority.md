@@ -434,9 +434,10 @@ dropped. Each step waits `lock_timeout = '100ms'` at most for its lock, so a com
 behind it waits no longer, and is tried five times; a step still refused is left to the next
 process that migrates, since every writer sets the column.
 
-The journal holds each commit's payload, which only a redaction rewrites, partitioned by
-the hour of `committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition,
-so a commit whose hour has no partition fails. A server's boot adds the missing ones
+The journal holds each commit's payload, which only a redaction or a user erasure's
+verifier rewrite (`pg_verified_by.scrub`) changes, partitioned by the hour of
+`committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition, so a commit
+whose hour has no partition fails. A server's boot adds the missing ones
 (`pg_journal.prepare`), and refuses to start when its current hour's partition cannot be
 added. The `pg_journal_partitions` worker, which runs under the Postgres authority only,
 keeps the partitions of the current hour and the 48 after it, on the Postgres clock, each with insert-triggered autovacuum off
@@ -1212,22 +1213,23 @@ sections from ClickHouse with no barrier.
 
 A lane claims each delivery under a new token and a lease of
 `LOOM_PG_PUBLISH_LEASE_SECONDS` (5), renewed before each send, so a send starts no insert
-past its lease, an erasure waits out those leases, a redaction's fence ends them, and a
-target is cleared only under the claim's token. A commit's delivery has no sender before
-the first claim, so that claim's completion deletes it at once; one a claim took over from
-another sender stays settled until the retention sweep has waited that sender out. A
-writer that writes ClickHouse rows of its own under its commit's lease (a copy's
-follow-ups, `lifecycle.insert_versions_over_heads`) is its deliveries' first holder, for
-`LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the lanes when it is done. It sends
-none of their memory or audit rows: once every follow-up returned, none of its inserts can
-still land, so its lease ends the insert bound ago and the lane sends their audit rows at
-once. The lane's claim takes a token past the writer's (`pg_memory.FIRST_TOKEN`), and a
-completion cannot tell a hand-over from a takeover by that token, so the delivery stays
-settled for the insert bound after the send even when nothing of the writer's is left to
-wait for. A send ClickHouse refuses goes again in halves by namespace, then claim by claim,
-so a row it keeps refusing holds back only its own commit. A commit's stub
-(`embedding_dim = 0`) goes only once the commit's rows have landed, since the embedding
-worker fills a stub by the head ClickHouse holds.
+past its lease, an erasure waits out those leases, the fence of a redaction or of a user
+erasure's verifier rewrite (`pg_verified_by.scrub`), which both rewrite rows in place,
+ends them, and a target is cleared only under the claim's token. A commit's delivery has
+no sender before the first claim, so that claim's completion deletes it at once; one a
+claim took over from another sender stays settled until the retention sweep has waited
+that sender out. A writer that writes ClickHouse rows of its own under its commit's lease
+(a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its deliveries' first
+holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the lanes when it is
+done. It sends none of their memory or audit rows: once every follow-up returned, none of
+its inserts can still land, so its lease ends the insert bound ago and the lane sends
+their audit rows at once. The lane's claim takes a token past the writer's
+(`pg_memory.FIRST_TOKEN`), and a completion cannot tell a hand-over from a takeover by
+that token, so the delivery stays settled for the insert bound after the send even when
+nothing of the writer's is left to wait for. A send ClickHouse refuses goes again in
+halves by namespace, then claim by claim, so a row it keeps refusing holds back only its
+own commit. A commit's stub (`embedding_dim = 0`) goes only once the commit's rows have
+landed, since the embedding worker fills a stub by the head ClickHouse holds.
 
 Read-your-writes: `memory.get` and the other point reads answer from Postgres, current
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
@@ -2280,6 +2282,19 @@ lock for those two statements only; a request that meets the lock answers
 `IDEMPOTENT_IN_PROGRESS` and retries. It then deletes the answers claimed before that
 time, which the census also counts; a retry that takes over a fenced claim restarts its
 `created_at`, so its answer is not residue.
+
+Two steps of a user erasure rewrite rows of any writer in place rather than remove the
+user's own: `pg_verified_by.scrub` writes `<erased>` where a memory head or journal row
+names the user as its verifier, and `documents.tombstone` (`scrub_pg_document_people`)
+where a document head or owed row names the user in a people column. Neither is paged.
+Each is one transaction that locks, by key, every head of the organization naming the
+user, then those rows' deliveries, and holds the locks until it commits: the verifier step
+scans the journal before it locks, and under the locks reads and rewrites only by key and
+by seq. A commit of one of those heads, such as another writer's update of a memory the
+user checked or of a document that names the user, waits for that transaction; a commit
+of any other head does not. The hold grows with the number of heads naming the user, not
+with the scope, so a user who checked or is named in many rows holds those writers'
+commits for the length of the rewrite.
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
 take it: the delivery pass publishes the outbox once no publisher of those rows can

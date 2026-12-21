@@ -345,6 +345,7 @@ def _handle(
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
     monkeypatch.setattr(handler, "CodeRepo", lambda: ChunkRepo())
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     if literal_cut:

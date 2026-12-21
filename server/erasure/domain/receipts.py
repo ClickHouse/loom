@@ -230,6 +230,7 @@ _PREFIX_LABELS: Final = (
     ("decisions:", "purged decisions"),
     ("notes:", "rule notes"),
     ("events:", "event rows"),
+    ("verified_by:", "verifier attestations"),
 )
 
 
@@ -237,12 +238,14 @@ def store_label(key: str) -> str:
     """The words for a receipt's store key: `STORE_LABELS`, else a table's name made
     readable (`loom.knowledge_chunks` reads "Knowledge chunks", `loom.code_pr_history`
     "Code pull request history", a Postgres table's gets " (live memory store)"), and a
-    key of one kind of a table's rows names the kind."""
+    key of one kind of a table's rows names the kind, after a comma when the table's words
+    already end in parentheses."""
     if key in STORE_LABELS:
         return STORE_LABELS[key]
     for prefix, kind in _PREFIX_LABELS:
         if key.startswith(prefix):
-            return f"{store_label(key.removeprefix(prefix))} ({kind})"
+            table = store_label(key.removeprefix(prefix))
+            return f"{table}, {kind}" if table.endswith(")") else f"{table} ({kind})"
     postgres = key.startswith("pg:")
     name = key.removeprefix("pg:").removeprefix("loom.")
     words = " ".join(_WORDS.get(w, w) for w in name.split("_") if w)

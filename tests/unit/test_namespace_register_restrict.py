@@ -343,6 +343,34 @@ async def test_a_refused_restriction_keeps_no_check(world: _World) -> None:
     assert request_work.handler_checks() == {}
 
 
+async def test_a_refused_restriction_says_why_a_held_platform_admin_does_not_count(
+    world: _World,
+) -> None:
+    """A third-party client's session holds platform_admin without wielding it. Refused on
+    its own role with the person's direct admin grant in place, it would pass wielding the
+    role, so the refusal ends with the note. The same session with a `*` claim is refused
+    wielding it too, and a writer holds no such role: neither refusal has the note."""
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    world.sign_in(roles=(Role.PLATFORM_ADMIN,), session_id="family-1")
+
+    with pytest.raises(AuthInsufficientError) as held:
+        await h.admit_restrict(asked, _stored())
+    world.sign_in(roles=(Role.PLATFORM_ADMIN,), session_id="family-1", namespaces=("*",))
+    with pytest.raises(AuthInsufficientError) as unnamed:
+        await h.admit_restrict(asked, _stored())
+    world.sign_in(roles=(Role.WRITER,))
+    with pytest.raises(AuthInsufficientError) as plain:
+        await h.admit_restrict(asked, _stored())
+
+    lock_out = "with this token you would lose access"
+    assert held.value.message.endswith(f"{lock_out}. {authz.UNWIELDED_NOTE}")
+    assert unnamed.value.message.endswith(lock_out)
+    assert plain.value.message.endswith(lock_out)
+    assert {held.value.extra["reason"], plain.value.extra["reason"]} == {"restrict_would_lock_out"}
+
+
 def test_mcp_refuses_the_restriction_and_names_the_cli() -> None:
     """Without the field, `namespace.register` over MCP is unchanged."""
     from server.identity.api.ops_namespace import namespace_register
