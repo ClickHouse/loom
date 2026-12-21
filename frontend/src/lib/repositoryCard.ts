@@ -1,4 +1,5 @@
-import type { CodeRepoSummary, InheritanceBlockedBy } from "../api";
+import type { CodeRepoSetAccessResult, CodeRepoSummary, InheritanceBlockedBy, InheritancePreview } from "../api";
+import { ApiError } from "./errors";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
   feedUnfilled,
@@ -384,6 +385,74 @@ export function inheritanceLine(
     default:
       return null;
   }
+}
+
+/** Why a branch's Inherit trunk access switch is off and disabled, when a grant would lift
+ *  it: only the `field` block, on a restricted repository. Other blocks have the reason line. */
+export const INHERIT_NEEDS_GRANT = "Only an org admin with a direct admin grant on this branch can turn this on";
+
+/** The repository's trunk branch: the row whose namespace is its `primary_namespace`, else
+ *  the facet's primary. A call on it reaches every branch that takes its readers. */
+export function trunkOf(facet: Pick<CodeFacet, "branches" | "primary">): CodeRepoSummary {
+  return facet.branches.find((b) => b.namespace === b.primary_namespace) ?? facet.primary;
+}
+
+/** The branches of a repository that keep their own readers, which a trunk change leaves. */
+export function keepsOwnReaders(branches: readonly CodeRepoSummary[]): CodeRepoSummary[] {
+  return branches.filter((b) => b.inheritance === "off");
+}
+
+/**
+ * Whether the person may flip a branch's Inherit trunk access switch, and the note a
+ * disabled one carries: off is the branch admin's; on, the branch admin's on a standard
+ * repository and `may_turn_on_inheritance` on a restricted one.
+ */
+export function inheritSwitch(
+  b: Pick<
+    CodeRepoSummary,
+    | "my_role"
+    | "classification"
+    | "inherits_trunk_access"
+    | "inheritance"
+    | "inheritance_blocked_by"
+    | "may_turn_on_inheritance"
+  >,
+): { on: boolean; enabled: boolean; note: string } {
+  const on = b.inheritance === "inherits" || b.inheritance === "from_upgrade";
+  if (b.my_role !== "admin") return { on, enabled: false, note: "" };
+  if (on) return { on, enabled: true, note: "" };
+  if (b.inheritance_blocked_by !== "field") return { on, enabled: false, note: "" };
+  if (b.classification !== "restricted" || b.may_turn_on_inheritance) return { on, enabled: true, note: "" };
+  return { on, enabled: false, note: INHERIT_NEEDS_GRANT };
+}
+
+/** The dialog sentence before a restricted branch takes its trunk's readers. */
+export function inheritancePreviewMessage(branch: string, preview: InheritancePreview, changed: boolean): string {
+  const n = preview.direct_grant_holders;
+  const who = `${n} ${n === 1 ? "person" : "people"} with a direct grant on the trunk ${preview.trunk} would read ${branch}.`;
+  return changed ? `The trunk's readers changed since the last preview. ${who}` : who;
+}
+
+/** Whether a confirm was refused because the trunk's grants changed since its preview. */
+export function previewChanged(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.detail.reason === "preview_changed";
+}
+
+/** The toast after an access change on `b`: a trunk call names how many branches took it. */
+export function accessChangeSummary(
+  b: Pick<CodeRepoSummary, "repo" | "branch">,
+  out: Pick<CodeRepoSetAccessResult, "classification" | "join_policy" | "applied_to" | "inheritance_turned_off">,
+  trunk: boolean,
+): string {
+  const head = `${b.repo}${trunk ? "" : ` @ ${b.branch}`}: ${out.classification}, ${out.join_policy}`;
+  const follows = "every process follows within a minute";
+  if (out.inheritance_turned_off) return `${head} — ${b.branch} no longer takes its trunk's readers; ${follows}`;
+  if (!trunk) return `${head}; ${follows}`;
+  // A server without branch inheritance changed the trunk alone.
+  if (out.applied_to === undefined) return `${head} — branches were not changed; repeat once the upgrade completes`;
+  const n = out.applied_to.length;
+  const also = n ? ` and the ${n} branch${n === 1 ? "" : "es"} that take its readers` : "";
+  return `${head} — the trunk${also}; ${follows}`;
 }
 
 /**

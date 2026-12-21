@@ -121,6 +121,23 @@ async def test_a_trunk_lists_only_the_branches_that_take_its_readers(world: _Wor
     assert found.inheriting_branches(ORG, [TRUNK, DEV, "team"]) == {TRUNK: (DEV,)}
 
 
+async def test_a_trunk_change_finds_its_branches_before_the_fleet_runs_the_release(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.set_access` on a trunk would leave out a branch that takes
+    its readers while the gate does not apply inheritance yet: that branch would stay
+    wider than its trunk once it does."""
+    monkeypatch.setattr(inheritance_state, "_applied", False)
+    assert await identity_directory.trunk_branches(ORG, TRUNK) == ((DEV,), (OLD, SHUT))
+    assert identity_directory.trunk_entry(ORG, DEV).namespace == TRUNK
+    assert identity_directory.trunk_entry(ORG, TRUNK) is None
+    # A branch has no branches, and a trunk without any reads no snapshot.
+    world.down = True
+    assert await identity_directory.trunk_branches(ORG, DEV) == ((), ())
+    with pytest.raises(ClassificationUnavailable):
+        await identity_directory.trunk_branches(ORG, TRUNK)
+
+
 async def test_code_repos_states_each_branchs_inheritance(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

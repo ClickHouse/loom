@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { CodeRepoSummary } from "../api";
+import { ApiError } from "./errors";
 import {
+  accessChangeSummary,
   branchState,
   buildCards,
   buildCodeFacet,
   buildRecordFacet,
+  INHERIT_NEEDS_GRANT,
   inheritanceLine,
+  inheritancePreviewMessage,
+  inheritSwitch,
+  keepsOwnReaders,
   leavable,
   maintainsOutOfScope,
   primaryAction,
@@ -13,6 +19,8 @@ import {
   retireAllSummary,
   retireAllTargets,
   retireMessage,
+  previewChanged,
+  trunkOf,
   verbForState,
   waiting,
 } from "./repositoryCard";
@@ -497,5 +505,101 @@ describe("inheritanceLine", () => {
   it("shows no line on a trunk, or from a server without inheritance", () => {
     expect(inheritanceLine({ inheritance: "" })).toBeNull();
     expect(inheritanceLine({})).toBeNull();
+  });
+});
+
+describe("inheritSwitch", () => {
+  const admin = { my_role: "admin" as const, classification: "standard" as const };
+  it("lets a branch admin turn it off, and on where the field alone blocks it", () => {
+    expect(inheritSwitch({ ...admin, inheritance: "inherits" })).toEqual({ on: true, enabled: true, note: "" });
+    expect(inheritSwitch({ ...admin, inheritance: "from_upgrade" })).toEqual({ on: true, enabled: true, note: "" });
+    expect(inheritSwitch({ ...admin, inheritance: "off", inheritance_blocked_by: "field" })).toEqual({
+      on: false,
+      enabled: true,
+      note: "",
+    });
+  });
+
+  it("on a restricted repository needs may_turn_on_inheritance, and says so only for the field", () => {
+    const restricted = { ...admin, classification: "restricted" as const, inheritance: "off" as const };
+    expect(
+      inheritSwitch({ ...restricted, inheritance_blocked_by: "field", may_turn_on_inheritance: true }).enabled,
+    ).toBe(true);
+    expect(inheritSwitch({ ...restricted, inheritance_blocked_by: "field" })).toEqual({
+      on: false,
+      enabled: false,
+      note: INHERIT_NEEDS_GRANT,
+    });
+    for (const blocked of ["classification", "join_policy", "undecided", "unknown"] as const)
+      expect(inheritSwitch({ ...restricted, inheritance_blocked_by: blocked })).toEqual({
+        on: false,
+        enabled: false,
+        note: "",
+      });
+  });
+
+  it("is never enabled for a reader", () => {
+    expect(inheritSwitch({ my_role: "viewer", inheritance: "inherits" }).enabled).toBe(false);
+  });
+});
+
+describe("a trunk access change", () => {
+  const trunk = branch({
+    repo: "acme/widgets",
+    namespace: "code-widgets",
+    branch: "main",
+    primary_namespace: "code-widgets",
+  });
+  const kept = branch({ ...trunk, namespace: "code-widgets-1-0", branch: "1.0", inheritance: "off" });
+  const taking = branch({ ...trunk, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" });
+
+  it("finds the trunk by its namespace, and the branches a trunk change leaves", () => {
+    expect(trunkOf({ branches: [kept, trunk, taking], primary: kept }).namespace).toBe("code-widgets");
+    expect(trunkOf({ branches: [kept], primary: kept }).namespace).toBe("code-widgets-1-0");
+    expect(keepsOwnReaders([trunk, kept, taking]).map((b) => b.branch)).toEqual(["1.0"]);
+  });
+
+  it("says how many branches took it, and that an older server changed the trunk alone", () => {
+    const out = { classification: "standard" as const, join_policy: "approval" as const };
+    expect(accessChangeSummary(trunk, { ...out, applied_to: ["a", "b"] }, true)).toBe(
+      "acme/widgets: standard, approval — the trunk and the 2 branches that take its readers; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, { ...out, applied_to: [] }, true)).toBe(
+      "acme/widgets: standard, approval — the trunk; every process follows within a minute",
+    );
+    expect(accessChangeSummary(trunk, out, true)).toBe(
+      "acme/widgets: standard, approval — branches were not changed; repeat once the upgrade completes",
+    );
+  });
+
+  it("says when a branch change set it apart from its trunk", () => {
+    const out = { classification: "restricted" as const, join_policy: "approval" as const };
+    expect(accessChangeSummary(taking, { ...out, inheritance_turned_off: true }, false)).toBe(
+      "acme/widgets @ 1.1: restricted, approval — 1.1 no longer takes its trunk's readers; every process follows within a minute",
+    );
+    expect(accessChangeSummary(taking, out, false)).toBe(
+      "acme/widgets @ 1.1: restricted, approval; every process follows within a minute",
+    );
+  });
+});
+
+describe("the inheritance preview", () => {
+  it("counts who would read the branch, and says when the trunk's readers changed", () => {
+    const preview = { trunk: "code-widgets", direct_grant_holders: 1, preview_sha256: "h" };
+    expect(inheritancePreviewMessage("1.0", preview, false)).toBe(
+      "1 person with a direct grant on the trunk code-widgets would read 1.0.",
+    );
+    expect(inheritancePreviewMessage("1.0", { ...preview, direct_grant_holders: 4 }, true)).toBe(
+      "The trunk's readers changed since the last preview. 4 people with a direct grant on the trunk code-widgets would read 1.0.",
+    );
+  });
+
+  it("tells a changed preview from another refusal", () => {
+    const refusal = (status: number, reason: string) =>
+      new ApiError({ status, code: "PRECONDITION_FAILED", detail: { reason } });
+    expect(previewChanged(refusal(409, "preview_changed"))).toBe(true);
+    expect(previewChanged(refusal(409, "other"))).toBe(false);
+    expect(previewChanged(refusal(422, "preview_changed"))).toBe(false);
+    expect(previewChanged(new Error("x"))).toBe(false);
   });
 });
