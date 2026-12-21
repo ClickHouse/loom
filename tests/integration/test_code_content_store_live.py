@@ -167,8 +167,6 @@ async def test_a_pinned_branch_reads_its_rows_as_it_read_the_store(
 ) -> None:
     """The view written as rows of its own answers as the view did, and the store is not
     needed to read it."""
-    from server.code.store.index.rows import version_now
-
     monkeypatch.setattr(repos, "_content_stores", {(ORG, "shared4"): STORE})
     rows = [_row("shared4", i, "a.py", 1 + 5 * i, t) for i, t in enumerate(["alpha", "beta"])]
     await write_chunk_rows(repo, ORG, "shared4", new=rows)
@@ -178,10 +176,7 @@ async def test_a_pinned_branch_reads_its_rows_as_it_read_the_store(
     )
     assert (await repo._ch.query_one(own, {"o": ORG}))["n"] == 0
 
-    assert (
-        await content_store.own_chunk_rows(repo, ORG, "shared4", "loom.code_chunks", version_now())
-        == 2
-    )
+    assert await content_store.own_chunk_rows(repo, ORG, "shared4", "loom.code_chunks", STORE) == 2
 
     monkeypatch.setattr(repos, "_content_stores", {})
     assert (await repo._ch.query_one(own, {"o": ORG}))["n"] == 2

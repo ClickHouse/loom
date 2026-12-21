@@ -311,7 +311,11 @@ async def test_a_pinned_branch_goes_on_indexing_under_its_own_name(
     monkeypatch.setattr(CodeRepo, "insert_code_repo_row", insert_row)
     monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
     monkeypatch.setattr(
-        reg, "live_row", AsyncMock(return_value={"org": main.org, "namespace": main.namespace})
+        reg,
+        "live_row",
+        AsyncMock(
+            return_value={"org": main.org, "namespace": main.namespace, "content_store": STORE}
+        ),
     )
     pin_cfg = repo_config(
         org=main.org, namespace=main.namespace, repo=main.repo, content_store=STORE
