@@ -20011,7 +20011,7 @@ class SqlAccessGrant(TypedDict, total=False):
 
 
 class InstanceAbsorbInput(TypedDict, total=False):
-    "Queue an absorb of another deployment's orgs, read from its stores: a plan, a pass"
+    "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
 
     from_clickhouse: Required[str]
     clickhouse_password: NotRequired[str]
@@ -20024,7 +20024,7 @@ class InstanceAbsorbInput(TypedDict, total=False):
 
 
 class InstanceAbsorbBody(TypedDict, total=False):
-    "Queue an absorb of another deployment's orgs, read from its stores: a plan, a pass"
+    "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
 
     from_clickhouse: Required[str]
     clickhouse_password: NotRequired[str]
