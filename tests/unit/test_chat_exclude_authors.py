@@ -7,12 +7,14 @@ from __future__ import annotations
 import asyncio
 import functools
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.clients import slack as client
-from server.knowledge.domain import slack
+from server.core import ifc
+from server.knowledge.domain import removals, slack
 from server.knowledge.domain import source_controls as sc
 from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, ANSWER_APP_EVENT, Person
 
@@ -131,3 +133,48 @@ def test_history_and_replies_ask_for_message_metadata(monkeypatch: pytest.Monkey
     asyncio.run(client.replies("fixture-token", CID, ts))
     assert [m for m, _ in sent] == ["conversations.history", "conversations.replies"]
     assert all(p["include_all_metadata"] == "true" for _, p in sent)
+
+
+def test_a_thread_the_list_emptied_is_removed_as_an_excluded_author() -> None:
+    from server.knowledge.app import source_sync_slack as sync
+
+    t: Any = SimpleNamespace(optout="")
+    thread = [_app_post(0, "Refunds take five days.")]
+    assert sync._empty_cause(t, thread, None) == "excluded_author"
+    assert sync._empty_cause(t, thread, AT - timedelta(days=1)) == "excluded_author"
+    # Nothing left to write at the store, or nothing retention keeps: as before.
+    assert sync._empty_cause(t, [], None) == "store_deleted"
+    assert sync._empty_cause(t, thread, AT + timedelta(days=1)) == "retention"
+    assert removals.MECHANISM_OF_CAUSE["excluded_author"] == "privacy_exclusion"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_turn_leaves_authors_out_only_once_every_process_stores_author_kinds(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    from server.knowledge.app import source_sync_slack as sync
+
+    async def fleet(migration: int) -> bool:
+        assert migration == ifc.PROVENANCE_MIGRATION
+        return ready
+
+    monkeypatch.setattr(sync, "fleet_at_cached", fleet)
+    gate: Any = SimpleNamespace(controls=sc.Controls(SID))
+    got = asyncio.run(sync._excluded_authors(gate))
+    assert got == ((ANSWER_APP_AUTHOR,) if ready else ())
+
+
+@pytest.mark.parametrize(("authors", "verdict"), [((ANSWER_APP_AUTHOR,), "remove"), ((), "cancel")])
+def test_a_released_hold_removes_a_thread_while_the_source_still_leaves_authors_out(
+    monkeypatch: pytest.MonkeyPatch, authors: tuple[str, ...], verdict: str
+) -> None:
+    from server.knowledge.app import slack_release, source_controls
+
+    async def controls_of(src: Any) -> sc.Controls:
+        return sc.Controls(SID, exclude_authors=authors)
+
+    monkeypatch.setattr(source_controls, "controls_of", controls_of)
+    src: Any = SimpleNamespace(active=True, kind="slack")
+    record: Any = SimpleNamespace(removal_id="r1")
+    assert asyncio.run(slack_release.excluded_author(src, [record])) == {"r1": verdict}
+    assert asyncio.run(slack_release.excluded_author(None, [record])) == {"r1": "remove"}

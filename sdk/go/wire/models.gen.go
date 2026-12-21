@@ -22580,6 +22580,7 @@ type SnapshotMemoryRow struct {
 	ContentSHA256              *string          `json:"content_sha256,omitempty"`
 	Actor                      *string          `json:"actor,omitempty"`
 	SourceClass                *string          `json:"source_class,omitempty"`
+	EvidenceClass              *string          `json:"evidence_class,omitempty"`
 	SourceResourceID           *string          `json:"source_resource_id,omitempty"`
 	VerifiedBy                 *string          `json:"verified_by,omitempty"`
 	VerifiedAt                 Optional[string] `json:"verified_at,omitempty"`

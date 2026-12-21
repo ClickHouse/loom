@@ -87,17 +87,27 @@ def test_a_writer_may_declare_its_text_machine_written_never_a_persons() -> None
         )
 
 
-def test_a_machine_identity_writes_agent_text_and_anyone_else_a_persons() -> None:
+def test_a_token_no_person_stands_behind_writes_agent_text() -> None:
     assert writes.actor_author_kind("process:sa:release-bot") == "agent"
+    assert writes.actor_author_kind("process:sa:release-bot", person=True) == "agent"
+    assert writes.actor_author_kind("process:ingest-pipeline") == "agent"
     assert writes.actor_author_kind("human:ada@acme.example.com") == "person"
-    assert writes.actor_author_kind("process:ingest-pipeline") == "person"
     assert writes.actor_author_kind("") == ""
+    assert writes.actor_author_kind("worker:knowledge-source-sync") == ""
 
 
-def test_a_synced_item_takes_only_a_kind_its_upstream_states() -> None:
-    assert provenance.synced_author_kind("bot") == "bot"
-    assert provenance.synced_author_kind("robot") == ""
-    assert provenance.synced_author_kind(None) == ""
+def test_a_personal_token_writes_a_persons_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.auth import context, own_namespace
+
+    monkeypatch.setattr(writes, "writer_actor", lambda: "process:tok-ada")
+    monkeypatch.setattr(context, "current_auth", lambda: object())
+    monkeypatch.setattr(own_namespace, "person_behind", lambda auth: "ada@acme.example.com")
+    assert writes.actor_author_kind("process:tok-ada", person=True) == "person"
+    assert writes._person_behind("process:tok-ada")
+    # Another actor than the request's writer is judged by its own kind alone.
+    assert not writes._person_behind("process:tok-ben")
+    monkeypatch.setattr(own_namespace, "person_behind", lambda auth: "")
+    assert not writes._person_behind("process:tok-ada")
 
 
 @pytest.mark.parametrize("ready", [True, False])
@@ -153,3 +163,31 @@ def test_a_resave_of_the_same_text_keeps_who_wrote_it() -> None:
     assert (plan.author_kind, plan.evidence_class) == ("bot", "firsthand")
     kept = writes._plan(head, _body(content="other"), STAMP, kind="person", keep_kind=True)
     assert (kept.author_kind, kept.evidence_class) == ("bot", "inferred")
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_resent_class_settles_as_the_class_the_write_stores(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    """Before every process stores classes the head holds '' and the write would store ''
+    again: a resend of the same text settles unchanged, whatever class it sends."""
+    from server.knowledge.domain import write_outcome
+
+    async def fleet(_: int) -> bool:
+        return ready
+
+    monkeypatch.setattr(writes, "fleet_at_cached", fleet)
+    written = asyncio.run(writes._class_written("reported"))
+    assert written == ("reported" if ready else "")
+    head = DocumentRow(
+        org="acme",
+        namespace="team",
+        source_uri="kb://a.md",
+        doc_id="00000000-0000-4000-8000-000000000001",
+        content="text",
+        version=1,
+        ingested_at=WHEN,
+        evidence_class="",
+    )
+    proposed = writes._proposed(_body(evidence_class=written), STAMP)
+    assert write_outcome.holds_fields(head, proposed) is not ready

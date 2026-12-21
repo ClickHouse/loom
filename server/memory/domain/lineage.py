@@ -72,6 +72,7 @@ REMOVAL_CAUSES: Final = (
     "optout",
     "erasure",
     "credential_revoked",
+    "excluded_author",
     "unknown",
 )
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")

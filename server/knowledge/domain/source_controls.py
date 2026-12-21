@@ -38,6 +38,9 @@ PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
 PREVIEW_BUCKET = timedelta(minutes=5)  # not a setting: how finely a preview's as_of is kept
 SCOPES = ("discussions", "all")
+# The kinds whose sync leaves the authors of `Controls.exclude_authors` out of its copies:
+# the chat kind. Another kind neither takes the list nor shows it.
+AUTHORED_KINDS = frozenset({"slack"})
 DISCUSSION_TYPES = frozenset({"meeting_transcript", "slack_thread", "slack_channel_day"})
 ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a discussion
 NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly

@@ -400,6 +400,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models:_SnapshotGrantRow.granted_by": "id",
     "server.identity.api.models:_SnapshotMemoryRow.conflict_with": "id",
     "server.identity.api.models:_SnapshotMemoryRow.duplicate_of": "id",
+    "server.identity.api.models:_SnapshotMemoryRow.evidence_class": "enum",
     "server.identity.api.models:_SnapshotMemoryRow.grounding": "enum",
     "server.identity.api.models:_SnapshotMemoryRow.locked_by": "id",
     "server.identity.api.models:_SnapshotMemoryRow.on_expire": "enum",

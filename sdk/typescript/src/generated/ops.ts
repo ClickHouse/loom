@@ -9725,7 +9725,7 @@ export interface KnowledgeRestoreOutput {
   restored: boolean;
   reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
   moved_to?: string;
-  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed" | "excluded_author";
   purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
@@ -18276,6 +18276,7 @@ export interface SnapshotMemoryRow {
   content_sha256?: string;
   actor?: string;
   source_class?: string;
+  evidence_class?: string;
   source_resource_id?: string;
   verified_by?: string;
   verified_at?: string | null;

@@ -156,22 +156,33 @@ def kind_of(row: DocumentRow) -> discussion.Kind | Literal[""]:
     return discussion.discussion_kind(json_object(row.metadata))
 
 
+async def turn_map_of(org: str, row: DocumentRow, *, with_turns: bool) -> discussion.TurnMap | None:
+    """The turn map of `row`'s revision, its turns only `with_turns`; None for none. As the
+    row was read: a replica that has the row but not yet its map would read a revision
+    just written as `section`. A failed read raises."""
+    key = (row.namespace, row.source_uri, row.revision)
+    with own_write_reads():
+        found = await discussion_turns.turn_maps_many(org, [key], with_turns=with_turns)
+    return found.get(key)
+
+
 async def document_discussion(
-    org: str, row: DocumentRow, *, include_turns: bool, start: int = 0
+    org: str,
+    row: DocumentRow,
+    *,
+    include_turns: bool,
+    start: int = 0,
+    read: asyncio.Future[discussion.TurnMap | None] | None = None,
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision; with `include_turns`, the page of
     its turns from index `start` (`turns_start`). None for a document that is no meeting
-    or chat; `section` with no turns for one whose revision has no map. A failed map read
-    raises."""
+    or chat; `section` with no turns for one whose revision has no map. The map is the one
+    `read` holds, a read of it with its turns that the caller started, else read here. A
+    failed map read raises."""
     kind = kind_of(row)
     if not kind:
         return None
-    key = (row.namespace, row.source_uri, row.revision)
-    # As the row was read: a replica that has the row but not yet its map would read
-    # a revision just written as `section`.
-    with own_write_reads():
-        found = await discussion_turns.turn_maps_many(org, [key], with_turns=include_turns)
-    tm = found.get(key)
+    tm = await (read or turn_map_of(org, row, with_turns=include_turns))
     by = transcribed_by_out(media.transcribed_by_of(row.format, json_object(row.metadata)))
     if tm is None:
         return DiscussionDocument(

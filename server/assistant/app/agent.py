@@ -218,8 +218,8 @@ def _append(
     Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
-    rest of its result as `details`, fenced; its `content` stays whole, for the context
-    bound."""
+    rest of its result as `details`, all built from the fenced result; its `content`
+    stays whole, for the context bound."""
     message: dict[str, Any] = {
         "role": "assistant",
         "content": "",
@@ -236,13 +236,9 @@ def _append(
             "content": json.dumps(fenced, ensure_ascii=False),
         }
         if sends_search_results:
-            sent, details = documents(receipt.op, receipt.result)
+            sent, details = documents(receipt.op, fenced)
             if sent:
-                rest, _ = prompt_fence.fence_untrusted(json.loads(details), nonce)
-                tool_message |= {
-                    "search_results": sent,
-                    "details": json.dumps(rest, ensure_ascii=False),
-                }
+                tool_message |= {"search_results": sent, "details": details}
         messages.append(tool_message)
 
 

@@ -60,6 +60,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
+    AUTHORED_KINDS,
     CHANGE_CAUSES,
     CHANGE_STATES,
     CHANGES_WINDOW,
@@ -699,7 +700,9 @@ def _view(
         store_check=check_view,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
-        exclude_authors=list(controls.exclude_authors) if admin and src.kind == "slack" else None,
+        exclude_authors=(
+            list(controls.exclude_authors) if admin and src.kind in AUTHORED_KINDS else None
+        ),
     )
 
 

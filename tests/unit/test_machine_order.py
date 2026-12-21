@@ -4,8 +4,13 @@ order; the order is applied before the page is cut."""
 
 from __future__ import annotations
 
-from server.knowledge.api.models_knowledge import _SearchHit
+import pytest
+
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
+from server.knowledge.app import knowledge_search
 from server.knowledge.app.knowledge_search import machine_order
+from server.knowledge.app.repo_docs import merge_hits
+from server.knowledge.domain.search_cursor import PageEdge
 
 
 def _hit(n: int, kind: str = "") -> _SearchHit:
@@ -52,7 +57,19 @@ def test_an_unknown_kind_is_not_a_machine() -> None:
     assert machine_order(hits, "exclude") == hits
 
 
-def test_a_persons_hit_below_ten_machine_hits_is_on_the_first_page() -> None:
-    ranked = [_hit(n, "bot") for n in range(1, 11)] + [_hit(11, "person")]
-    page = machine_order(ranked, "demote")[:10]
-    assert _uris(page)[0] == "kb://11.md"
+RANKED = [_hit(n, "bot") for n in range(1, 11)] + [_hit(11, "person")]
+
+
+@pytest.mark.parametrize(("mode", "first"), [("demote", "kb://11.md"), ("include", "kb://1.md")])
+def test_a_persons_hit_below_ten_machine_hits_is_on_the_first_page(mode: str, first: str) -> None:
+    query = KnowledgeSearchInput(
+        org="acme", namespace="team", query="refunds", top_k=10, machine_authored=mode
+    )
+    page, cursor = knowledge_search._page(query, RANKED, PageEdge())
+    assert len(page) == 10 and _uris(page)[0] == first and cursor is None
+
+
+def test_the_repository_merge_orders_before_its_cut() -> None:
+    page = merge_hits(RANKED[:5], RANKED[5:], 10, "demote")
+    assert len(page) == 10 and _uris(page)[0] == "kb://11.md"
+    assert _uris(merge_hits(RANKED[:5], RANKED[5:], 10, "exclude")) == ["kb://11.md"]

@@ -6284,8 +6284,9 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, or `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies), `purged_at` when it
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack
+source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
+source removes a thread only authors it leaves out wrote), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers

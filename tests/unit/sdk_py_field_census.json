@@ -157,7 +157,6 @@
   "knowledge.add::original_filename": 1,
   "knowledge.add::source_class": 1,
   "knowledge.formats::reply_chars": 1,
-  "knowledge.get::machine_authored": 1,
   "knowledge.get::reply_item_offset": 1,
   "knowledge.get::reply_offset": 1,
   "knowledge.get::reply_set": 1,

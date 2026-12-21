@@ -2,9 +2,9 @@
 and of each of its chunks, and the kinds a writer may declare. Pure: no I/O.
 
 An author kind is '' (unknown), `person`, `bot` or `agent`. A synced item takes the kind
-its upstream states: each turn's for a chat or meeting, else the item's own, else ''. A
-direct write takes `agent` for a machine identity's token and `person` for any other, and
-a writer may declare its text machine-written, never a person's.
+its upstream states of each turn of a chat or meeting, else ''. A direct write takes
+`person` for a person's token and `agent` for any other, and a writer may declare its
+text machine-written, never a person's.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import Literal
 
 from server.core.ifc import MACHINE_AUTHOR_KINDS, machine_authored
-from server.knowledge.domain.discussion import AUTHOR_KINDS, TurnMap
+from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.hidden_text import Served
 
 # The kinds a writer may declare of its own text: a downgrade from what Loom decides.
@@ -26,8 +26,8 @@ MachineAuthored = Literal["demote", "include", "exclude"]
 
 
 def writer_kind(*, machine_principal: bool, known: bool) -> str:
-    """The author kind of a direct write's text: `agent` for a machine identity's token,
-    `person` for any other, '' when no token names the writer (`known` false)."""
+    """The author kind of a direct write's text: `agent` for a token no person stands
+    behind, `person` for a person's, '' when no token names the writer (`known` false)."""
     if not known:
         return ""
     return "agent" if machine_principal else "person"
@@ -37,12 +37,6 @@ def declared_kind(declared: str, kind: str) -> str:
     """`kind` unless the writer declares its text machine-written (`bot` or `agent`): a
     writer may only downgrade what Loom decides, never declare a person's text."""
     return declared if declared in MACHINE_AUTHOR_KINDS else kind
-
-
-def synced_author_kind(stated: object) -> str:
-    """The author kind of a synced item as its upstream states it: one of AUTHOR_KINDS,
-    else ''."""
-    return stated if isinstance(stated, str) and stated in AUTHOR_KINDS else ""
 
 
 def turns_author_kind(turn_map: TurnMap | None) -> str:
@@ -132,7 +126,6 @@ __all__ = [
     "chunk_author_kinds",
     "declared_kind",
     "machine_turns",
-    "synced_author_kind",
     "turns_author_kind",
     "without_ranges",
     "writer_kind",

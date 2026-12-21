@@ -51258,6 +51258,8 @@ pub enum KnowledgeRestoreOutputPurgeCause {
     CredentialRevoked,
     #[serde(rename = "source_removed")]
     SourceRemoved,
+    #[serde(rename = "excluded_author")]
+    ExcludedAuthor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90519,6 +90521,12 @@ pub struct SnapshotMemoryRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub evidence_class: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub source_resource_id: Option<String>,
     #[serde(
         default,
@@ -90787,6 +90795,7 @@ impl SnapshotMemoryRow {
             content_sha256: None,
             actor: None,
             source_class: None,
+            evidence_class: None,
             source_resource_id: None,
             verified_by: None,
             verified_at: None,
@@ -90857,6 +90866,10 @@ impl SnapshotMemoryRow {
     }
     pub fn source_class(mut self, source_class: impl Into<String>) -> Self {
         self.source_class = Some(source_class.into());
+        self
+    }
+    pub fn evidence_class(mut self, evidence_class: impl Into<String>) -> Self {
+        self.evidence_class = Some(evidence_class.into());
         self
     }
     pub fn source_resource_id(mut self, source_resource_id: impl Into<String>) -> Self {
@@ -91527,6 +91540,8 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub actor: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_source_class")]
     pub source_class: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_evidence_class")]
+    pub evidence_class: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_source_resource_id")]
     pub source_resource_id: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_by")]
@@ -128407,6 +128422,9 @@ fn default_namespace_snapshot_output_snapshot_memory_row_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_evidence_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_source_resource_id() -> String {

@@ -363,14 +363,31 @@ def _author_for(
     return author
 
 
-def actor_author_kind(actor: str) -> str:
+def actor_author_kind(actor: str, *, person: bool = False) -> str:
     """The author kind of text `actor` (`kind:subject`) writes itself: `agent` for a
-    machine identity's subject (`machines.is_machine_subject`), `person` for any other,
-    '' for an actor that names no subject (a pipeline's)."""
+    machine identity's subject (`machines.is_machine_subject`) and for a token that stands
+    for no person (`process:<subject>`) unless `person` says one stands behind it,
+    `person` for a person's (`human:<subject>`), '' for an actor that names no subject (a
+    pipeline's)."""
     subject = trust.subject_of(actor)
-    return provenance.writer_kind(
-        machine_principal=is_machine_subject(subject), known=bool(subject)
-    )
+    machine = is_machine_subject(subject) or (actor.startswith(trust.PROCESS_PREFIX) and not person)
+    return provenance.writer_kind(machine_principal=machine, known=bool(subject))
+
+
+async def _class_written(sent: str) -> str:
+    """The evidence class a write that sends `sent` stores: none until every live process
+    stores classes (`writer_author_kind`), so until then a write settles as one that sends
+    none (`_proposed`)."""
+    return sent if not sent or await fleet_at_cached(ifc.PROVENANCE_MIGRATION) else ""
+
+
+def _person_behind(actor: str) -> bool:
+    """Whether `actor` is the request's writer and a person stands behind its credential
+    (`own_namespace.person_behind`: a sign-in, a personal token's creator)."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import person_behind
+
+    return actor == writer_actor() and bool(person_behind(current_auth()))
 
 
 async def writer_author_kind(actor: str, stated: str | None = None) -> str | None:
@@ -380,7 +397,9 @@ async def writer_author_kind(actor: str, stated: str | None = None) -> str | Non
     older build's rewrite of a Postgres head drops them."""
     if not await fleet_at_cached(ifc.PROVENANCE_MIGRATION):
         return None
-    return actor_author_kind(actor) if stated is None else stated
+    if stated is not None:
+        return stated
+    return actor_author_kind(actor, person=_person_behind(actor))
 
 
 def _require_source_tags_kept(
@@ -742,7 +761,8 @@ def _proposed(
 ) -> write_outcome.Proposed:
     """What writing `body` as `stamp` would store, as `write_outcome.is_unchanged` compares
     it with the live document: with `derived_from`, the class the list decides
-    (`_class_of`); a bulk entry carries no original."""
+    (`_class_of`), and the body's evidence class, which the handler cleared when the write
+    stores none (`_class_written`); a bulk entry carries no original."""
     source_class = _class_of(stamp, body) if body.derived_from is not None else ""
     if isinstance(body, _KnowledgeBulkEntry):
         return write_outcome.Proposed(
@@ -1917,14 +1937,15 @@ async def handle_knowledge_upsert(
     stored document (a speaker erasure's, a rechunk's, a reindex's, an instance
     import's), screened with no `screen_policy` under that of the source its tags name,
     where a refuse policy masks (`screening.owner_policy`). `author_kind`: the kind a sync
-    states of its item ('' unknown); None takes the writer's, and a worker's turn its
-    item's; a rewrite (`stamp`, `rewrite`) keeps the head's. None is a field of the op.
+    states of its item ('' unknown, as for a worker's item); None takes the writer's; a
+    rewrite (`stamp`, `rewrite`) keeps the head's. None is a field of the op.
     """
     _refuse_upsert_args(input, stamp, author, moved_from)
-    input = input.model_copy(update={"metadata": folded_metadata(input)})
+    written = await _class_written(input.evidence_class)
+    input = input.model_copy(update={"metadata": folded_metadata(input), "evidence_class": written})
     input, refused = _with_decisions(input)
-    if author and author_kind is None:  # a worker's item, as a sync's
-        author_kind = provenance.synced_author_kind(input.metadata.get("author_kind"))
+    if author and author_kind is None:  # a worker's item, as a sync's, states no kind
+        author_kind = ""
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
     input = await _building_on_draft(input, stamp)
     if screened is None:
@@ -2018,7 +2039,8 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
     address is retired, as an upsert retires it."""
-    input = input.model_copy(update={"metadata": folded_metadata(input)})
+    written = await _class_written(input.evidence_class)
+    input = input.model_copy(update={"metadata": folded_metadata(input), "evidence_class": written})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
     input = await _building_on_draft(input, stamp)
@@ -3686,7 +3708,13 @@ async def handle_knowledge_bulk_add(
     org, ns = input.org, input.namespace
     drafted = await _draft_links(org, ns, stamp, input.entries)
     folded = [
-        e.model_copy(update={"metadata": folded_metadata(e), **drafted.get(e.source_uri, {})})
+        e.model_copy(
+            update={
+                "metadata": folded_metadata(e),
+                "evidence_class": await _class_written(e.evidence_class),
+                **drafted.get(e.source_uri, {}),
+            }
+        )
         for e in input.entries
     ]
     folded, screens = await _screened_entries(org, ns, folded)

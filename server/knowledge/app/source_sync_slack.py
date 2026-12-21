@@ -68,9 +68,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
+from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import ifc, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -262,6 +263,8 @@ class _Turn:
     held: HeldSet
     # The opt-out reaction's name; '' when none is set.
     optout: str
+    # The authors whose messages the turn leaves out (`_excluded_authors`).
+    exclude_authors: tuple[str, ...]
     config: dict[str, Any]
     budget: PassBudget
     entries: dict[str, dict[str, Any]]
@@ -417,6 +420,7 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
     t = _turn_of(src, run, result, token, auth, detail, config, now, gate)
+    t.exclude_authors = await _excluded_authors(gate)
     await _legs(t)
     if t.archive_kept:
         log.info(
@@ -474,6 +478,15 @@ REACTIONS_LOST = (
 )
 
 
+async def _excluded_authors(gate: source_gate.Gate) -> tuple[str, ...]:
+    """The authors the source leaves out of its copies (`Controls.exclude_authors`): none
+    until every live process runs the provenance migration, so a build that copies their
+    messages and one that leaves them out never rewrite each other's copies of a thread."""
+    if not await fleet_at_cached(ifc.PROVENANCE_MIGRATION):
+        return ()
+    return gate.controls.exclude_authors
+
+
 def _turn_of(
     src: KnowledgeSource,
     run: sync.Pass,
@@ -495,6 +508,7 @@ def _turn_of(
         gate=gate,
         held=gate.held,
         optout=slack_domain.optout_name(gate.controls.optout_reaction),
+        exclude_authors=(),
         config=config,
         budget=_turn_budget(run),
         entries=result.kind_state["slack_channels"],
@@ -1936,10 +1950,13 @@ def _within(messages: list[dict[str, Any]], cutoff: datetime | None) -> list[dic
 
 def _empty_cause(t: _Turn, messages: list[dict[str, Any]], cutoff: datetime | None) -> str:
     """Why a thread with no message left to write is removed: deleted at the store when
-    none is written, else every message is past retention, the opt-out reaction on its
+    none is written; an author the source leaves out wrote every message retention keeps
+    (`excluded_author`); else every message is past retention, the opt-out reaction on its
     first message ahead of retention."""
-    if cutoff is None or not slack_domain.shape(messages)[0]:
+    if not slack_domain.shape(messages)[0]:
         return "store_deleted"
+    if slack_domain.shape(_within(messages, cutoff))[0]:
+        return "excluded_author"  # `_render` left out every message it kept
     if t.optout and t.optout in slack_domain.reaction_names(messages[0]):
         return "optout"
     return "retention"
@@ -1960,7 +1977,7 @@ async def _render(
     excluded author started keeps the replies others wrote."""
     kept = _within(messages, cutoff)
     people = await t.users.resolve(slack_domain.mentioned(kept))
-    excluded = t.gate.controls.exclude_authors
+    excluded = t.exclude_authors
     rendered = slack_domain.render(
         kept,
         item_type=item_type,
@@ -2059,6 +2076,8 @@ async def _day_item(
         return True
     rendered = await _render(t, cid, kept, "slack_channel_day", "")
     if rendered is None:
+        if prior is not None and slack_domain.shape(kept)[0]:
+            t.remove(uri, cause="excluded_author")  # it left out every message it kept
         return True
     listing = "" if slack_domain.mentioned(kept) & t.users.failed else key
     write = functools.partial(

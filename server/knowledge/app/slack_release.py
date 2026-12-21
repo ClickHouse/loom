@@ -22,6 +22,10 @@ Registered at import for the release leg of `knowledge_source_governance`
   source is gone (the duty to delete outlives the source). Once that clock stopped (a
   rotation, a token that passed, a refusal with another word), it is kept (`cancel`),
   even when a newer clock runs: that one's purge hands the document again once it is due.
+- `excluded_author`: a thread every message of which an author the source leaves out
+  wrote (`exclude_authors`) is removed while the source still leaves authors out, and
+  when the source is gone; once its list is empty the thread is kept (`cancel`), as the
+  next pass would write it again.
 """
 
 from __future__ import annotations
@@ -159,10 +163,27 @@ def _revoked_verdict(r: Removal, since: datetime | None) -> Verdict:
     return "remove"
 
 
+async def excluded_author(
+    src: KnowledgeSource | None, removals: Sequence[Removal]
+) -> dict[str, Verdict]:
+    """Remove each record unless an active Slack source has since emptied its
+    `exclude_authors` (`cancel`); `keep` (asked next pass) when the controls cannot be
+    read. No Slack request."""
+    if src is None or not src.active or src.kind != "slack":
+        return {r.removal_id: "remove" for r in removals}
+    try:
+        controls = await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return {r.removal_id: "keep" for r in removals}
+    verdict: Verdict = "remove" if controls.exclude_authors else "cancel"
+    return {r.removal_id: verdict for r in removals}
+
+
 hold_release.register("slack", "store_deleted", store_deleted)
 hold_release.register("slack", "channel_change", channel_change)
 hold_release.register("slack", "optout", optout)
 hold_release.register("slack", "credential_revoked", credential_revoked)
+hold_release.register("slack", "excluded_author", excluded_author)
 
 
-__all__ = ["channel_change", "credential_revoked", "optout", "store_deleted"]
+__all__ = ["channel_change", "credential_revoked", "excluded_author", "optout", "store_deleted"]

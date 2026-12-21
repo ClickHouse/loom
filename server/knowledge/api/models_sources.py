@@ -1936,9 +1936,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "value a pattern matches whole is kept as written. [] clears them; null leaves them "
         "as stored.",
     )
-    exclude_authors: (
-        list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern, max_length=64)]] | None
-    ) = Field(
+    exclude_authors: list[Annotated[str, Field(pattern=EXCLUDE_AUTHOR_RE.pattern)]] | None = Field(
         None,
         max_length=EXCLUDE_AUTHORS_MAX,
         description="Namespace admins only, for a chat source, sent with no other change but "

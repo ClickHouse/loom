@@ -2455,15 +2455,13 @@ async def _update(
 
 
 _SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
-# The kinds whose sync leaves excluded authors' messages out of its copies: the chat kind.
-_AUTHORED_KINDS = frozenset({"slack"})
 
 
 async def _set_screening(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     """Set the source's secret policy, allow patterns and excluded authors (a chat source's
-    alone: 400 for another kind), for a namespace administrator, sent with no other change,
+    alone: 422 for another kind), for a namespace administrator, sent with no other change,
     once every live replica screens with them and, for the authors, stores author kinds
     (503 `rollout_incomplete` before: an older build's controls write would drop them).
     Each pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
@@ -2478,7 +2476,7 @@ async def _set_screening(
             reason="screening_alone",
         )
     authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
-    if authors is not None and src.kind not in _AUTHORED_KINDS:
+    if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
         raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
     await _require_source_admin(input.org, input.namespace)
     await source_controls.require_controls_fleet()

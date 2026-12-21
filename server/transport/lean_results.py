@@ -192,10 +192,10 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     sentence when the answer carries the block, so a reader of the text alone sees what
     the answer covers first. The text of an item copied from outside Loom or read live is
     fenced with a nonce drawn for the call (`prompt_fence.fence_untrusted`), and the
-    sentence that says what the fence means leads the block; `structuredContent`, which
-    clients parse, is left as it is. Non-ASCII text is written as itself, as
-    `structuredContent` carries it, except what renders as nothing or breaks a line
-    (`json_literal`)."""
+    sentence that says what the fence means leads the block; `structuredContent` is fenced
+    only for a client whose model reads it (`fence_structured`). Non-ASCII text is written
+    as itself, as `structuredContent` carries it, except what renders as nothing or breaks
+    a line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
     text = json_literal(fenced, default=str)
     name = coverage_field(output_model)
@@ -806,11 +806,29 @@ def lean_search_result(
 # client may surface only the text.
 SINGLE_CHANNEL_AGENTS: frozenset[str] = frozenset({"codex"})
 STRUCTURED_POINTER = "Result in structuredContent."
+# Clients whose model reads `structuredContent`: Claude Code hands its model that half
+# alone, and a single-channel client prints it. Other clients parse it, so theirs is left
+# as the op answers it.
+STRUCTURED_READERS: frozenset[str] = frozenset({"claude-code", *SINGLE_CHANNEL_AGENTS})
+
+
+def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
+    """A `tools/call` answer for a client whose model reads `structuredContent`
+    (`STRUCTURED_READERS`): that half with the text of each item copied from outside Loom
+    or read live fenced under a nonce drawn for the call, as the text block is
+    (`tool_text`); the MCP primer says what the fence means. Unchanged otherwise."""
+    result = resp.get("result")
+    if agent not in STRUCTURED_READERS or not isinstance(result, dict) or result.get("isError"):
+        return resp
+    nonce = prompt_fence.new_nonce()
+    fenced, count = prompt_fence.fence_untrusted(result.get("structuredContent"), nonce)
+    return {**resp, "result": {**result, "structuredContent": fenced}} if count else resp
 
 
 def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
-    that reads the whole result (`SINGLE_CHANNEL_AGENTS`)."""
+    that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
+    that leads a text block which fenced an item (`tool_text`)."""
     if agent not in SINGLE_CHANNEL_AGENTS:
         return resp
     result = resp.get("result")
@@ -818,6 +836,10 @@ def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
         return resp
     if not result.get("structuredContent") or not isinstance(result.get("content"), list):
         return resp
-    if any(c.get("type") != "text" for c in result["content"] if isinstance(c, dict)):
+    content = [c for c in result["content"] if isinstance(c, dict)]
+    if any(c.get("type") != "text" for c in content):
         return resp  # images / resources ride only in content
-    return {**resp, "result": {**result, "content": [{"type": "text", "text": STRUCTURED_POINTER}]}}
+    note = prompt_fence.UNTRUSTED_NOTE
+    fenced = bool(content) and str(content[0].get("text", "")).startswith(note)
+    text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
+    return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

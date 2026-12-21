@@ -2019,7 +2019,8 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise.
+    # channel_change, optout, erasure, credential_revoked, source_removed or
+    # excluded_author; "" otherwise.
     purge_cause: Literal[
         "",
         "retention",
@@ -2030,6 +2031,7 @@ class KnowledgeRestoreOutput(BaseModel):
         "erasure",
         "credential_revoked",
         "source_removed",
+        "excluded_author",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.

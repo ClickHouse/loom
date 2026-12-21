@@ -21628,6 +21628,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "erasure",
             "credential_revoked",
             "source_removed",
+            "excluded_author",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -33062,6 +33063,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     content_sha256: NotRequired[str]
     actor: NotRequired[str]
     source_class: NotRequired[str]
+    evidence_class: NotRequired[str]
     source_resource_id: NotRequired[str]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]

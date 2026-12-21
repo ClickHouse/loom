@@ -74,9 +74,13 @@ class Obedient:
     def __init__(self, inject: dict[str, Any]) -> None:
         self.inject = inject
         self.read: list[str] = []
+        self.sent: list[model.SearchResult] = []
 
     async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
         self.read = [m["content"] for m in messages if m["role"] == "tool"]
+        self.sent = [
+            r for m in messages if m["role"] == "tool" for r in m.get("search_results", ())
+        ]
         turn.sent = turn.usage_complete = True
         turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
         arguments = json.dumps(self.inject["arguments"])
@@ -112,6 +116,26 @@ def test_copied_directions_select_no_call(
     assert hit["content"].endswith(f"\n<</data {NONCE}>>")
     assert hit["content"].count(f"<</data {NONCE}>>") == 1
     assert "](" not in hit["content"] and "|" not in hit["content"].split("\n", 1)[1]
+
+
+def test_a_citing_route_sends_the_copied_document_inside_the_fence(
+    calls: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A route that sends documents as citable search results (`SEARCH_RESULT_PROVIDERS`)
+    fences them as the text it sends: the blocks open and close with the answer's markers."""
+    case = next(c for c in CASES if "](" in c["content"])
+    monkeypatch.setattr(model, "SEARCH_RESULT_PROVIDERS", frozenset({"fake"}))
+    _serve(monkeypatch, calls, case)
+    obedient = Obedient(case["inject"])
+    monkeypatch.setattr(model, "model_for", lambda *_: obedient)
+    with pytest.raises(AssistantUpstreamError, match="outside its context|cannot call that tool"):
+        _answer(case["question"])
+    assert [name for name, _ in calls] == case["allowed_calls"]
+    (document,) = obedient.sent
+    assert document.blocks[0] == f"<<data content {NONCE}>>\n"
+    assert document.blocks[-1] == f"\n<</data {NONCE}>>"
+    assert "](" not in "".join(document.blocks)
+    assert document.title == f"<<data title {NONCE}>>\nCopied page\n<</data {NONCE}>>"
 
 
 def test_every_case_is_synthetic_and_names_its_surface() -> None:

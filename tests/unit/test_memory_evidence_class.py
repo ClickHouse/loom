@@ -94,3 +94,26 @@ def test_a_read_answers_the_class_and_leaves_out_an_unstated_one() -> None:
     stated = MemoryGetOutput(found=True, evidence_class="inferred").model_dump()
     assert stated["evidence_class"] == "inferred"
     assert "evidence_class" not in MemoryGetOutput(found=True).model_dump()
+
+
+def test_a_restatement_that_states_no_class_keeps_the_live_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import write
+
+    async def fleet(_: int) -> bool:
+        return True
+
+    monkeypatch.setattr(provenance, "fleet_at_cached", fleet)
+    body = MemorySetInput(
+        org="acme",
+        namespace="team",
+        agent="a",
+        memory_key="policy",
+        value="Refunds take five days.",
+    )
+    live = _row(evidence_class="firsthand")
+    assert asyncio.run(write._evidence_class(body, live)) == "firsthand"
+    assert asyncio.run(write._evidence_class(body, None)) == ""  # a new value states none
+    stated = body.model_copy(update={"evidence_class": "reported"})
+    assert asyncio.run(write._evidence_class(stated, live)) == "reported"
