@@ -51,8 +51,8 @@ NO_RESUME = {
 # with the reads they serve with none.
 PAGES_ITSELF = {
     "knowledge.get": (
-        "a read at a past time (`known_as_of`, `revision`) is not paged: the transport cuts "
-        "it past its budget with no continuation"
+        "a read at a past time (`known_as_of`, `revision`) is not paged: past its budget the "
+        "transport cuts its `content`, or its `passages` from the end, with no continuation"
     ),
 }
 # The shapes declared on the ops a client reads most, as the transport cuts them.

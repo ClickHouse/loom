@@ -755,7 +755,8 @@ def test_a_document_that_changed_between_two_pages_stops_the_read(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a page that read another version of the text is printed after the
-    pages before it, which it does not join, or when the read exits 0."""
+    pages before it, which it does not join, when the read exits 0, or when the stop
+    names the changed text's length beside an offset in the text the printed pages read."""
     follow = {"source_uri": "a.md", "namespace": "team", "reply_offset": 4, "reply_set": "a" * 32}
     pages = [
         _page_of("one ", 10, 30, {"op": "knowledge.get", "arguments": follow}),
@@ -765,7 +766,7 @@ def test_a_document_that_changed_between_two_pages_stops_the_read(
     assert _docs(capsys, "cat", "a.md", "--chars", "10:", "--reply-chars", "300") == (
         2,
         "one \n",
-        "loom docs cat: a.md: stopped at character 14 of 31: the document changed between "
+        "loom docs cat: a.md: stopped at character 14 of 30: the document changed between "
         "two pages, which do not join; read it again\n",
     )
 

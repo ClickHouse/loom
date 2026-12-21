@@ -367,6 +367,7 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
     pages: list[dict[str, Any]] = []
     said: list[str] = []
     served, tail, why = 0, "", ""
+    total: int | None = None  # the length of the text the joined pages read
     try:
         async with aclosing(
             agent.knowledge.get_pages(
@@ -383,6 +384,7 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
                 if doc.get("set_changed"):  # its text does not join the pages before it
                     why = CLI_TEXT["cli.files.changed"]
                     break
+                total = doc.get("body_total")
                 content = str(doc.get("content") or "")
                 served += len(content)
                 if content and not args.json:
@@ -402,15 +404,15 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             sys.stdout.write("\n")
         print_note_lines(said)
     if why:
-        return _stopped(args.address, pages, served, why)
+        at = int((pages[0].get("range") or {}).get("char_start") or 0) + served
+        return _stopped(args.address, at, total, why)
     return EXIT_OK if served else EXIT_NEGATIVE
 
 
-def _stopped(target: str, pages: Sequence[Mapping[str, Any]], served: int, why: str) -> int:
-    """Say on standard error where a read that stopped short stopped in the text (the
-    first page's start and the characters printed after it) and `why`; exit 2."""
-    at = int((pages[0].get("range") or {}).get("char_start") or 0) + served
-    total = pages[-1].get("body_total")
+def _stopped(target: str, at: int, total: int | None, why: str) -> int:
+    """Say on standard error where a read that stopped short stopped (`at`: the first
+    page's start and the characters printed after it) in the `total` characters of the
+    text its printed pages read, and `why`; exit 2."""
     if total is None:  # a server a release behind says no length
         warn("cli.files.stopped_at", address=target, at=at, why=why)
     else:

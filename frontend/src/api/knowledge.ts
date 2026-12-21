@@ -847,7 +847,8 @@ export interface ReplyCut {
 export interface KnowledgeDocument {
   found: boolean;
   source_uri: string;
-  /** The namespace that holds the document read; absent from an older server. */
+  /** The namespace the document is read in (for a mirrored copy, the reader's); absent
+   *  from an older server. */
   namespace?: string | null;
   title?: string | null;
   /** The whole text, or the span or page `range` names. */

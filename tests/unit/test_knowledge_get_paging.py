@@ -1,7 +1,9 @@
 """knowledge.get past its reply budget: each page fits the budget, following each page's
 `cut.next` as given reads the span to its end, the pages of a whole read join to the text
 byte for byte and only the last says it is complete; a continuation of a changed document
-says so; a budget too small for any text is refused with the least that serves a page."""
+says so; a budget too small for any text is refused with the least that serves a page. The
+transport's guard cuts what still does not fit, a page or a read it does not page, without
+a refusal, says the cut answer is partial and records a page's cut on the ledger row."""
 
 from __future__ import annotations
 
@@ -14,16 +16,21 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.domain import units
+from server.core import request_work
 from server.core.errors import ReplyBudgetTooSmallError
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import Coverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import (
     CharRange,
+    DocumentPassage,
     KnowledgeGetInput,
     KnowledgeGetOutput,
     LineRange,
 )
+from server.knowledge.api.ops_knowledge import knowledge_get
 from server.knowledge.app import document_reads, source_access
 from server.knowledge.store import documents
+from server.observability import metrics
+from server.transport.reply_budget import Measure, fit_answer, fit_reply
 
 URI = "docs/handbook.md"
 # Text outside ASCII costs 6 characters a code point as the reply is measured.
@@ -31,6 +38,8 @@ TEXT = "".join(
     f"Section {n}: the café rota for shift {n} starts at the north gate.\n" for n in range(1, 400)
 )
 BUDGET = len(TEXT) // 3
+# The transport's measure over MCP.
+MCP = Measure(whole=units.reply_chars, ascii=True)
 
 
 def _row(content: str = TEXT, doc_id: str = "22222222-2222-4222-8222-222222222222") -> Any:
@@ -79,6 +88,20 @@ async def _chain(budget: int, **fields: Any) -> list[KnowledgeGetOutput]:
         assert call.op == "knowledge.get" and len(pages) < 50
         pages.append(await _read(budget, **call.arguments))
     return pages
+
+
+async def _guarded(payload: dict[str, Any], budget: int) -> dict[str, Any]:
+    """`payload` as the transport sends it under `budget`, fitted by knowledge.get's shape."""
+    assert knowledge_get.reply_shape is not None
+    fitted = await fit_reply(
+        payload,
+        ReplyBudget(budget, "call"),
+        op="knowledge.get",
+        args={"source_uri": URI},
+        shape=knowledge_get.reply_shape,
+        measure=MCP,
+    )
+    return fitted.payload
 
 
 def _measure(page: KnowledgeGetOutput) -> int:
@@ -177,3 +200,65 @@ async def test_ten_thousand_lines_are_served_a_page_at_a_time(reads: dict[str, A
 async def test_with_no_budget_a_read_is_never_cut(reads: dict[str, Any]) -> None:
     out = await _read(None)
     assert (out.content, out.truncated, out.cut, out.complete) == (TEXT, False, None, True)
+
+
+async def test_a_page_the_transport_still_cuts_says_it_is_partial(reads: dict[str, Any]) -> None:
+    """Fails when a page that said `complete` is cut by the transport, past what the
+    page left for the fields added after it (`ignored_args`), and still says so."""
+    reads["own"] = _row(TEXT[:3_000])
+    page = await _read(BUDGET, reply_chars=BUDGET)
+    assert (page.complete, page.evidence, page.cut) == (True, "complete", None)
+    payload = {**page.model_dump(mode="json"), "ignored_args": [f"stray_{n}" for n in range(400)]}
+    assert MCP.whole(payload) > BUDGET
+    sent = await _guarded(payload, BUDGET)
+    assert TEXT.startswith(sent["content"]) and len(sent["content"]) < 3_000
+    assert sent["truncated"] is True and sent["cut"]["clipped"] == 1
+    assert (sent["complete"], sent["evidence"]) == (False, "partial")
+
+
+async def test_a_read_at_a_past_time_held_as_passages_is_cut_not_refused() -> None:
+    """A read at a past time of a document changed since answers the passages of then,
+    which knowledge.get does not page. Fails when the transport, past the budget, cuts
+    a short text instead of the passages and refuses the answer with fields a past-time
+    read cannot narrow by."""
+    passages = [
+        DocumentPassage(chunk_idx=n, content=f"Passage {n}: " + "the rota. " * 300, doc_version=9)
+        for n in range(30)
+    ]
+    answer = KnowledgeGetOutput(
+        found=True,
+        source_uri=URI,
+        title="Handbook",
+        as_recorded="identified",
+        passages=passages,
+        history_coverage=Coverage(complete=True, summary="the passages recorded then"),
+    ).model_dump(mode="json")
+    assert MCP.whole(answer) > 48_000
+    sent = await _guarded(answer, 48_000)
+    assert sent["title"] == "Handbook" and 0 < len(sent["passages"]) < 30
+    assert sent["passages"] == answer["passages"][: len(sent["passages"])]
+    assert sent["truncated"] is True and sent["cut"]["dropped"] == 30 - len(sent["passages"])
+    assert "next" not in sent["cut"] and MCP.whole(sent) <= 48_000
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _guarded(answer, 500)
+    assert refused.value.extra["narrow"] == ["chars", "lines"]
+
+
+async def test_a_paged_read_records_its_cut_on_the_ledger_row(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page knowledge.get cut itself, which then fits the budget, leaves the
+    ledger row's cut empty and the reply cut uncounted."""
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(metrics, "record_reply_cut", lambda *labels: counted.append(labels))
+    bag = request_work.begin()
+    asked = KnowledgeGetInput(org="acme", namespace="team", source_uri=URI, reply_chars=BUDGET)
+    with bind_budget(ReplyBudget(BUDGET, "call")):
+        page = await document_reads.handle_knowledge_get(asked)
+        payload = page.model_dump(mode="json")
+        fitted = await fit_answer(
+            knowledge_get, page, payload, input_obj=asked, auth=None, measure=MCP
+        )
+    assert fitted.payload is payload and fitted.cut is None
+    assert (bag.reply_chars, bag.reply_cut) == (BUDGET, "reply_budget:0:0")
+    assert counted == [("self", "reply_budget")]

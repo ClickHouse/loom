@@ -36,7 +36,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.evidence import TextRange
-from server.core.read_envelope import Cut, CutReason, NextCall, ReplyBudget, current_budget
+from server.core.read_envelope import Cut, NextCall, ReplyBudget, current_budget
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
@@ -1091,7 +1091,7 @@ async def _fetched(
             note_document(
                 input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
             )
-        output = _get_output(row, input.source_uri, include_hidden=input.include_hidden)
+        output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
         return row, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
@@ -1104,6 +1104,7 @@ async def _fetched(
         mirrored=True,
         namespace=checked.admitted.namespace,
         include_hidden=input.include_hidden,
+        paged=True,
     )
     output._source_copy = ReceiptedDocument(
         row.namespace, row.source_uri, row.revision, source_id(row.source_uri, row.tags)
@@ -1407,11 +1408,13 @@ def _get_output(
     mirrored: bool = False,
     namespace: str = "",
     include_hidden: bool = False,
+    paged: bool = False,
 ) -> KnowledgeGetOutput:
     """The answer of a read of `row`, held in `namespace` (a mirrored copy's, which is
     the reader's; '' for the row's own): the one place a row's text is served, without the
-    passages the original hid unless `include_hidden` (a person's read), whole until
-    `_fit_page` serves the span and page asked."""
+    passages the original hid unless `include_hidden` (a person's read). The text is
+    whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
+    and counts the controls of that page alone."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
@@ -1447,8 +1450,8 @@ def _get_output(
         source_modified_at=date,
         hidden_omitted=s.omitted,
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
-        bidi_controls=len(invisible_chars.BIDI.findall(s.text)),
-        hidden_passages=_passages_out(s.passages),
+        bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
+        hidden_passages=[] if paged else _passages_out(s.passages),
     )
     output._hidden_cuts = s.cuts
     output._served = s
@@ -1481,8 +1484,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     if served is None:
         return
     text, total = served.text, len(served.text)
-    feeds = doc_lines.line_feeds(text)
-    req = _page_request(input, total, feeds)
+    req = _page_request(input, text)
     if input.reply_set is not None and input.reply_set != fetch_page.version_digest(
         output.doc_id or "", text
     ):
@@ -1492,7 +1494,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     output.content = page.content
     output.hidden_passages = _passages_out(_in_span(served.passages, page))
     output.bidi_controls = len(invisible_chars.BIDI.findall(page.content))
-    output.range = _served_range(feeds, page)
+    output.range = _served_range(text, page)
     output.complete = req.start == 0 and page.end == total and not output.set_changed
     output.evidence = "complete" if output.complete else "partial"
     if page.end < req.end:
@@ -1501,7 +1503,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         first = input.reply_set or fetch_page.version_digest(output.doc_id or "", text)
         output.truncated = True
         output.cut = Cut(
-            reason=_cut_reason(budget),
+            reason=budget.cut_reason,
             remaining=req.end - page.end,
             next=_next_call(input, page.end - req.start, first),
         )
@@ -1516,8 +1518,9 @@ def _planned(
 ) -> fetch_page.Page:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
     `output` is measured; with no budget, the rest of the span."""
-    if budget.chars is None or budget.bound_by is None:
+    if budget.chars is None:
         return fetch_page.plan_page(text, req, None)
+    assert budget.bound_by is not None  # a budget that holds chars names what set it
     room = budget.chars - _without_text(output, input, req) - fetch_page.PAGE_MARGIN_CHARS
     try:
         return fetch_page.plan_page(text, req, room)
@@ -1530,31 +1533,32 @@ def _planned(
         ) from None
 
 
-def _page_request(
-    input: KnowledgeGetInput, total: int, feeds: Sequence[int]
-) -> fetch_page.PageRequest:
-    """The span the read asks for of a text of `total` characters whose line feeds are at
-    `feeds`, each end stopped at the text's end, and how far earlier pages read it."""
-    offset = input.reply_offset or 0
+def _page_request(input: KnowledgeGetInput, text: str) -> fetch_page.PageRequest:
+    """The span the read asks for of `text`, each end stopped at the text's end, and how
+    far earlier pages read it. Only a `lines` read finds the text's line feeds."""
+    offset, total = input.reply_offset or 0, len(text)
     if input.chars is not None:
         end = total if input.chars.end is None else min(input.chars.end, total)
         return fetch_page.PageRequest(min(input.chars.start, total), end, offset=offset)
     if input.lines is not None:
+        feeds = doc_lines.line_feeds(text)
         start, end = doc_lines.line_span(feeds, total, input.lines.start, input.lines.end)
         return fetch_page.PageRequest(start, end, by_lines=True, offset=offset)
     return fetch_page.PageRequest(0, total, offset=offset)
 
 
-def _served_range(feeds: Sequence[int], page: fetch_page.Page) -> TextRange:
-    """Where the page lies in the text whose line feeds are at `feeds`, its lines
-    numbered by `doc_lines.line_of`; no lines for a page of no text."""
+def _served_range(text: str, page: fetch_page.Page) -> TextRange:
+    """Where the page lies in `text`, its lines numbered as `doc_lines.line_of` numbers
+    them (a line feed belongs to the line it ends), by counting line feeds; no lines for a
+    page of no text."""
     if page.end <= page.start:
         return TextRange(char_start=page.start, char_end=page.end)
+    first = text.count("\n", 0, page.start) + 1
     return TextRange(
         char_start=page.start,
         char_end=page.end,
-        line_start=doc_lines.line_of(feeds, page.start),
-        line_end=doc_lines.line_of(feeds, page.end - 1),
+        line_start=first,
+        line_end=first + text.count("\n", page.start, page.end - 1),
     )
 
 
@@ -1562,8 +1566,8 @@ def _without_text(
     output: KnowledgeGetOutput, input: KnowledgeGetInput, req: fetch_page.PageRequest
 ) -> int:
     """What the answer takes without its text, as `units.reply_chars` measures a reply:
-    with every passage of the span at its offset in the text, and the longest `range`
-    and `cut` the read can name."""
+    with every passage of the span at its offset in the text, and the longest `range`,
+    count of controls and `cut` the read can name."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
@@ -1575,6 +1579,7 @@ def _without_text(
                 [p for p in passages if p.end > req.start and p.start < req.end]
             ),
             "range": TextRange(char_start=total, char_end=total, line_start=lines, line_end=lines),
+            "bidi_controls": total,
             "complete": False,
             "evidence": "partial",
             "truncated": True,
@@ -1587,10 +1592,6 @@ def _without_text(
         }
     )
     return units.reply_chars(skeleton.model_dump(mode="json"))
-
-
-def _cut_reason(budget: ReplyBudget) -> CutReason:
-    return "transport_ceiling" if budget.bound_by == "transport_ceiling" else "reply_budget"
 
 
 def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:

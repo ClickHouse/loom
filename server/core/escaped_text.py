@@ -1,10 +1,12 @@
 """A text's length as JSON writes it, and the longest run of a text whose JSON fits a
 room, found without writing any candidate run whole.
 
-With `ascii` every character outside printable ASCII is escaped (6 characters, 12 for one
-past the Basic Multilingual Plane), as `json.dumps` writes by default and MCP's
-`units.reply_chars` measures a reply; without it such a character is written as itself, as
-compact HTTP JSON writes it. Lengths leave out the two quotes.
+A length is the one `json.dumps` writes, without the two quotes. A quote, a backslash and
+a control character below U+0020 are escaped either way, in 2 characters (`\\"`, `\\\\`,
+`\\b`, `\\f`, `\\n`, `\\r`, `\\t`) or else 6. With `ascii` every other character outside
+printable ASCII is escaped too, in 6 characters, or 12 for one past the Basic Multilingual
+Plane, as `json.dumps` writes by default and MCP's `units.reply_chars` measures a reply;
+without it such a character is written as itself, as compact HTTP JSON writes it.
 """
 
 from __future__ import annotations

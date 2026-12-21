@@ -5051,7 +5051,7 @@ break where it can, and never between a carriage return and its line feed; a pag
 document changes between two pages, the later pages say `set_changed: true` and
 `complete: false`: the pages do not join, so read it again. A page with `truncated: true`
 and no `cut.next` ends the read short: an answer that still did not fit was cut by the
-transport, which names no continuation. An HTTP call that sends no `reply_chars` gets
+transport, which names no continuation and says `complete: false`. An HTTP call that sends no `reply_chars` gets
 the whole span in one answer, and a budget too small for any text is refused with
 `reason: "reply_budget_too_small"` and the least budget that serves a page.
 

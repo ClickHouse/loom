@@ -878,6 +878,12 @@ class ReplyBudget:
     # The call's `reply_chars` when a lower bound won; the reply names the clamp.
     clamped_from: int | None = None
 
+    @property
+    def cut_reason(self) -> CutReason:
+        """The reason a reply cut to this budget names: the transport's ceiling, or a
+        bound the call or its connection set."""
+        return "transport_ceiling" if self.bound_by == "transport_ceiling" else "reply_budget"
+
 
 NO_BUDGET: Final = ReplyBudget()
 _BUDGET: ContextVar[ReplyBudget] = ContextVar("loom_reply_budget", default=NO_BUDGET)

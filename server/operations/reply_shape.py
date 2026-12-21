@@ -28,8 +28,9 @@ from server.operations.base import MCP_HIDDEN
 REPLY_CHARS_WIRE_MAX: Final = 1_000_000
 
 # items: lists dropped from the end, at most one item clipped. rows: trailing rows dropped,
-# with no continuation. ranges: a text field cut. self: the handler fits itself and the
-# transport only guards. whole: never cut, refused when it does not fit.
+# with no continuation. ranges: a text field cut. self: the handler fits itself, and an
+# answer that still does not fit is cut as one of an op that declares no shape. whole:
+# never cut, refused when it does not fit.
 ShapeKind = Literal["items", "rows", "ranges", "self", "whole"]
 # (the call's arguments, the handler's answer, items or characters kept) -> the call that
 # reads the rest, or None when there is none.

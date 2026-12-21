@@ -1,14 +1,14 @@
 """One page of a `knowledge.get` read: the span the call asks for, from where earlier
 pages stopped, cut to what the reply budget leaves for its text. Pure: no I/O.
 
-A page's text is measured as JSON writes it with every character outside printable ASCII
-escaped (`escaped_text`, `units.reply_chars`' measure), which is never less than either
-transport sends, so a fitted page fits the MCP text and the HTTP body alike. A cut ends
-after the last line feed of the page's second half, else after its last space or tab, and
-never between a carriage return and its line feed; a page of `lines` ends after its last
-whole line, or inside a line only when that one line does not fit. The pages of a span
-join, with nothing between them, to the one answer a read with no budget serves. Offsets
-count characters (code points), as `content` and `range` do.
+A page's text is measured as `json.dumps` writes it by default, escaping every character
+outside printable ASCII (`escaped_text`, `units.reply_chars`' measure), which is never less
+than either transport sends, so a fitted page fits the MCP text and the HTTP body alike. A
+cut ends after the last line feed of the page's second half, else after its last space or
+tab, and never between a carriage return and its line feed; a page of `lines` ends after
+its last whole line, or inside a line only when that one line does not fit. The pages of a
+span join, with nothing between them, to the one answer a read with no budget serves.
+Offsets count characters (code points), as `content` and `range` do.
 """
 
 from __future__ import annotations

@@ -11,13 +11,15 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   (`PARKERS`), else the shape's resume hook. A field rendered from a list the cut
   shortened or clipped in (`ReplyShape.derived`) is left out.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
-- `ranges` cuts its text field, and `self` (an op that fits itself) is cut the same way
-  only when its answer still does not fit.
+- `ranges` cuts its text field.
+- `self` (an op that fits itself) is cut only when its answer still does not fit, as a
+  read op that declares no shape is, and refused with the fields it declares.
 - `whole` is never cut: an answer that does not fit is refused.
 
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`). A cut an
-answer already carries (`cut`) is merged with the fit's, never replaced.
+answer already carries (`cut`) is merged with the fit's, never replaced, and an answer
+that says it holds a whole text (`complete`) says it holds part of it once cut.
 
 A cut keeps at least one item, clipped or whole, or one character of a range: a reply that
 cannot is refused with `ReplyBudgetTooSmallError`, which names the least budget that serves
@@ -253,6 +255,10 @@ class _Fit:
         if rendered is not None:
             merged["next"] = rendered
         out = {**payload, "truncated": True, "cut": merged}
+        if out.get("evidence") == "complete":
+            # A fetch's proof that its pages cover the whole text (`FetchEvidence`) no
+            # longer holds of what a cut leaves.
+            out.update(complete=False, evidence="partial")
         if self.shape.resume_field is not None:
             field, argument = self.shape.resume_field
             out[field] = next_call.arguments.get(argument) if next_call is not None else None
@@ -303,15 +309,16 @@ async def fit_reply(
     size = measure.whole(payload)
     if size <= budget.chars:
         return Fitted(payload)
-    if shape.kind == "items" and not shape.paths:
-        shape = _measured_shape(payload, measure)
+    if shape.kind == "self" or (shape.kind == "items" and not shape.paths):
+        # An answer its op did not fit (a read it does not page) is cut where it is largest.
+        shape = dataclasses.replace(_measured_shape(payload, measure), narrow=shape.narrow)
     bound_by = budget.bound_by
     assert bound_by is not None  # a budget that holds chars names what set it
     fit = _Fit(
         payload=payload,
         bound_by=bound_by,
         chars=budget.chars,
-        reason="transport_ceiling" if bound_by == "transport_ceiling" else "reply_budget",
+        reason=budget.cut_reason,
         op=op,
         arguments=args,
         shape=shape,
@@ -556,12 +563,12 @@ def _text_field(payload: dict[str, Any], shape: ReplyShape) -> str | None:
 
 async def _fit_range(fit: _Fit) -> Fitted:
     """The text field cut to what the rest of the reply leaves, with the hook's
-    continuation (none for an op that fits itself)."""
+    continuation when the shape has one."""
     key = _text_field(fit.payload, fit.shape)
     if key is None:
         raise fit.refuse(fit.measure.whole(fit.payload))
     text: str = fit.payload[key]
-    resume = fit.shape.resume if fit.shape.kind == "ranges" else None
+    resume = fit.shape.resume
     cut = Cut(reason=fit.reason, clipped=1)
     placeholder = fit.placeholder() if resume is not None else None
     base = fit.measure.whole(fit.with_cut({**fit.payload, key: ""}, cut, placeholder))
@@ -602,8 +609,9 @@ async def fit_answer(
 ) -> Fitted:
     """`payload`, the reply a transport sends for `result`, fitted to the request's budget
     by `op`'s shape, with the parker `PARKERS` names for it. The ledger row records the
-    budget and the cut (`request_work.note_reply`), and a cut is counted. A reply that is no
-    object, or of an op with no shape, is sent as it is."""
+    budget and the cut, the fit's or else the one an op that fits itself made
+    (`request_work.note_reply`), and a cut is counted. A reply that is no object, or of an
+    op with no shape, is sent as it is."""
     budget, shape = current_budget(), shape_of(op)
     if budget.chars is None or shape is None or not isinstance(payload, dict):
         return Fitted(payload)
@@ -620,9 +628,19 @@ async def fit_answer(
         result=result,
         render=render,
     )
-    if fitted.cut is not None:
-        request_work.note_reply(budget.chars, ledger_cut(fitted.cut))
+    cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
+    if cut is not None:
+        request_work.note_reply(budget.chars, ledger_cut(cut))
         metrics.record_reply_cut(
-            shape.kind if op.reply_shape is not None else "default", fitted.cut.reason
+            shape.kind if op.reply_shape is not None else "default", cut.reason
         )
     return fitted
+
+
+def _own_cut(payload: dict[str, Any]) -> Cut | None:
+    """The cut an answer carries, without its continuations, which the transport has
+    rendered for the connection in a form `NextCall` does not read."""
+    own = payload.get("cut")
+    if not isinstance(own, dict):
+        return None
+    return Cut.model_validate({k: v for k, v in own.items() if k not in ("next", "next_live")})
