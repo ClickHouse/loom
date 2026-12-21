@@ -133,7 +133,7 @@ const stillTrue = (events: HTMLElement) => within(events).getByRole("button", { 
  *  delete, is refused with 409; a write with none after a delete stores a live row again. A
  *  tag or expiry write stores its tags, its expiry and the recheck time it sends; one that
  *  sends no time, an attestation and a pin confirm the time (`CONFIRMED`); new text gets a
- *  new hash; a pin stores the kept tags it is sent, or else its tags. An undecided row's
+ *  new hash, which the write answers; a pin stores the kept tags it is sent, or else its tags. An undecided row's
  *  kept tags are its tags without `decision:proposed`, with `source_role:user`; a pin of
  *  them or an attestation decides it, and a decided row reads none. `hold`, `holdWrite`,
  *  `holdVerify` and `holdPin` keep the next read, write, attestation or pin out until the
@@ -166,7 +166,7 @@ function serve(start: MemoryDetail) {
         : {};
     const text = value === stored.value ? {} : { value, content_sha256: `${stored.content_sha256}+` };
     stored = { ...stored, ...keep(opts.tags ?? []), ...kept, ...expiry, ...text };
-    return { version: 4, pinned: stored.pinned };
+    return { version: 4, pinned: stored.pinned, content_sha256: stored.content_sha256 ?? undefined };
   };
   const attest = (sha?: string) => {
     check(sha);
@@ -936,7 +936,7 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.getByText("ops")).toBeVisible();
   });
 
-  it("refuses a tag added while an edit's save is out, as the text it read changed", async () => {
+  it("writes a tag added while an edit's save is out with the text the save wrote", async () => {
     const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
     await openDrawer(plain);
     const row = serve(plain);
@@ -950,19 +950,60 @@ describe("MemoryInspector recheck due", () => {
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
     await new Promise((r) => setTimeout(r, 20));
     land();
-    // The tag edit goes after the save, and its read finds the saved text: it is refused
-    // and said, never written under the old text.
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
-        "This memory changed since it was opened. Check the current content, then try again.",
-        "info",
-      ),
-    );
-    expect(api.setMemory).toHaveBeenCalledTimes(1);
-    expect(row.stored()).toMatchObject({ value: "PR #4127 merged; the release is unblocked", tags: ["release"] });
+    // The tag edit goes after the save, and its read finds the text the save wrote: it
+    // restates that text, never the old one.
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls[1].slice(2)).toEqual([
+      "PR #4127 merged; the release is unblocked",
+      expect.objectContaining({ tags: ["release", "ops"], ifMatchSha256: "abc+" }),
+    ]);
+    expect(row.stored()).toMatchObject({
+      value: "PR #4127 merged; the release is unblocked",
+      tags: ["release", "ops"],
+    });
     expect(await screen.findByText("PR #4127 merged; the release is unblocked")).toBeVisible();
-    expect(screen.queryByText("ops")).toBeNull();
+    await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
   });
+
+  // A pin and an expiry change made while the save is out restate the saved text too.
+  for (const [action, choose] of [
+    [
+      "a pin",
+      async () => {
+        await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+        const menu = await screen.findByRole("menu", { name: "More actions" });
+        await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin" }));
+      },
+    ],
+    [
+      "an expiry change",
+      async () => {
+        await userEvent.click(screen.getByRole("button", { name: "Change" }));
+        await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+      },
+    ],
+  ] as const)
+    it(`restates the text an edit's save wrote for ${action} made while the save is out`, async () => {
+      const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+      await openDrawer(plain);
+      const row = serve(plain);
+      await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+      const box = screen.getByLabelText("Memory value");
+      await userEvent.clear(box);
+      await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+      const land = row.holdWrite(); // the save
+      await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+      await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+      await choose();
+      await new Promise((r) => setTimeout(r, 20));
+      land();
+      await waitFor(() =>
+        expect(row.stored()).toMatchObject(action === "a pin" ? { pinned: true } : { expires_at: "in 3600 s" }),
+      );
+      expect(row.stored()).toMatchObject({ value: "PR #4127 merged; the release is unblocked", tags: ["release"] });
+      expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
+    });
 
   it("reads a memory it comes back to after the tag write still out for it", async () => {
     const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook lives in the wiki", tags: [] };
@@ -1041,34 +1082,123 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.getByText("ops")).toBeVisible();
   });
 
-  it("saves an undecided memory as decided when a person attested it while the save waited", async () => {
+  it("refuses the save of an undecided memory that a Verify decided while the save waited, keeping a tag written before", async () => {
     const undecided: MemoryDetail = {
       ...MARKED,
       events: [],
+      memory_type: "preference",
       verification: "none",
       verified_by: "",
       verified_at: null,
       stage: "undecided",
-      tags: ["coding", "decision:proposed", "source_role:assistant"],
-      kept_tags: ["coding", "source_role:assistant", "source_role:user"],
+      tags: ["source:codex", "source_role:assistant"],
+      kept_tags: ["source:codex", "source_role:assistant", "source_role:user"],
     };
     await openDrawer(undecided);
     const row = serve(undecided);
+    const land = row.holdWrite(); // ops's write
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     const box = screen.getByLabelText("Memory value");
     await userEvent.clear(box);
     await userEvent.type(box, "PR #4127 merged; the release is unblocked");
-    const attest = row.holdVerify();
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     await userEvent.click(
       within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
     );
-    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
-    attest();
-    // The attested row reads no kept tags: the save sends the ones the drawer showed.
+    land();
+    // The attestation decided the row, which then reads no kept tags: the save that would
+    // decide it is refused and said, and the editor keeps the text for another try.
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).toHaveBeenCalledTimes(1);
+    expect(row.stored()).toMatchObject({
+      value: undecided.value,
+      stage: "decided",
+      tags: ["source:codex", "source_role:assistant", "ops"],
+    });
+    expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
+  });
+
+  it("refuses a save whose read answers after the memory was deleted", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const answer = row.hold(); // the save's read
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(row.stored().found).toBe(false));
+    cleanup();
+    answer();
+    // The read answers the row as it was before the delete; the save holds to the text the
+    // editor opened on, so the tombstone refuses it and no live row comes back.
     await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.tags).toEqual(undecided.kept_tags);
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.ifMatchSha256).toBe("abc");
+    await waitFor(() =>
+      expect(toastWithId).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+        expect.any(ApiError),
+      ),
+    );
+    expect(row.stored()).toMatchObject({ found: false, value: plain.value });
+  });
+
+  it("refuses a save over text another writer saved after the editor opened, though the drawer read it since", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    row.change({ value: "the release waits on the security review", content_sha256: "def" });
+    // A tag edit finds the other text: it is refused, and the drawer reads the row again.
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    vi.mocked(toast).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+    expect(row.stored().value).toBe("the release waits on the security review");
+  });
+
+  it("refuses a save when the read before it fails", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    vi.mocked(api.getMemory).mockRejectedValueOnce(new Error("network"));
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+    expect(row.stored().value).toBe(plain.value);
+    expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
   });
 
   it("refuses a save that waited in turn when the memory was deleted meanwhile", async () => {

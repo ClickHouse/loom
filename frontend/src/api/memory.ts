@@ -257,7 +257,7 @@ export async function setMemory(
      *  with 409 `PRECONDITION_FAILED`. */
     ifMatchSha256?: string;
   } = {},
-): Promise<{ version: number; pinned: boolean }> {
+): Promise<{ version: number; pinned: boolean; content_sha256?: string }> {
   const body: Record<string, unknown> = {
     ...id,
     memory_key: key,
@@ -280,7 +280,8 @@ export async function setMemory(
   if (opts.recheckAt) body.recheck_at = opts.recheckAt;
   if (opts.recheckAfterSeconds) body.recheck_after_seconds = opts.recheckAfterSeconds;
   if (opts.ifMatchSha256) body.if_match_sha256 = opts.ifMatchSha256;
-  return post<{ version: number; pinned: boolean }>("/v1/memory.set", body);
+  // `content_sha256` is the hash of the text written.
+  return post<{ version: number; pinned: boolean; content_sha256?: string }>("/v1/memory.set", body);
 }
 
 /** The source classes a write may declare (`server.memory.domain.provenance`); the

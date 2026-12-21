@@ -454,6 +454,11 @@ export function MemoryInspector({
   // Whether the editor is open now, for a save that answers after its render.
   const editOpen = useRef(false);
   editOpen.current = editing;
+  // The hash of the text the editor opened on, which its save holds the row to.
+  const editedSha = useRef<string | undefined>(undefined);
+  // The text this drawer's last save wrote over the text it held, by hash: a write in turn
+  // after it restates the saved text (`keptRecheck`).
+  const savedOver = useRef<{ memoryId?: string; from?: string; to: string } | null>(null);
   const [draft, setDraft] = useState("");
   // "Keep it undecided" on the edit of an undecided row: the save rewords the idea and
   // leaves it undecided. Unticked whenever the form opens.
@@ -1515,6 +1520,7 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     formSession.current += 1;
     setEditFrom(null);
+    editedSha.current = detail.content_sha256 ?? undefined;
     setDraft(formatValue(detail.value));
     setKeepUndecided(false);
     setDraftRefused(false);
@@ -1538,14 +1544,18 @@ export function MemoryInspector({
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
   // checked: it sends the row's own time back, which keeps it where it is. The row is read
   // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
-  // that fails, finds another row of the key or other text of this one refuses the change.
-  // The write carries the text's hash, so text changed after that read refuses it too. A
-  // cadence always has a time. Answers the fields the write keeps, and the row and tags the
-  // read found.
-  const keptRecheck = async (d: MemoryDetail) => {
+  // that fails, finds another row of the key or other text than `sha` (the text `d` holds)
+  // refuses the change. The text this drawer's own save wrote over it is not other text: the
+  // write restates the row the read found. The write carries the text's hash, so text
+  // changed after that read refuses it too. A cadence always has a time. Answers the fields
+  // the write keeps, and the row and tags the read found.
+  const keptRecheck = async (d: MemoryDetail, sha = d.content_sha256) => {
     const now = await readMemory().catch(() => null);
-    if (!now?.found || now.memory_id !== d.memory_id || now.content_sha256 !== d.content_sha256)
-      throw new Error(CHANGED_SINCE);
+    const saved = savedOver.current;
+    const text =
+      now?.content_sha256 === sha ||
+      (saved?.memoryId === d.memory_id && saved.from === sha && saved.to === now?.content_sha256);
+    if (!now?.found || now.memory_id !== d.memory_id || !text) throw new Error(CHANGED_SINCE);
     return {
       kept: {
         recheckAt: now.recheck_at,
@@ -1590,7 +1600,7 @@ export function MemoryInspector({
       const now = await keptRecheck(detail);
       kept = now.kept;
       sent = change(now.tags ?? []);
-      return setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+      return setMemory(rowIdentity(identity, detail), memoryKey, now.row.value, {
         memoryType: detail.memory_type || "semantic",
         tags: sent,
         charLimit: detail.char_limit ?? undefined,
@@ -1660,7 +1670,7 @@ export function MemoryInspector({
     try {
       await queueWrite(async () => {
         const now = await keptRecheck(detail);
-        return setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+        return setMemory(rowIdentity(identity, detail), memoryKey, now.row.value, {
           memoryType: detail.memory_type || "semantic",
           tags: now.tags,
           // ttlSeconds=null is "Never expire" — clearExpiry overrides any
@@ -1709,23 +1719,29 @@ export function MemoryInspector({
         }
       }
       // In turn with the drawer's other writes (`queueWrite`): a tag edit made while the save
-      // is out is written after it, and refused there when the text it read changed.
+      // is out is written after it, over the saved text.
       const decides = !!detail.kept_tags?.length && !keepUndecided;
+      const from = editedSha.current;
       const saved = await queueWrite(async () => {
         // The row as the writes before it left it: its tags, which a scope, a pin or a failed
-        // tag edit may have changed, go with the new text. A read that finds the row gone or
-        // another row of the key refuses the save; one that fails leaves the shown tags.
-        const now = await readMemory().catch(() => null);
-        if (now && (!now.found || now.memory_id !== detail.memory_id)) throw new Error(CHANGED_SINCE);
+        // tag edit may have changed, go with the new text. A read that fails, or finds the row
+        // gone, another row of the key or other text than the editor opened on, refuses the
+        // save, and the write holds the row to that text: a delete after the read refuses it.
+        const now = (await keptRecheck(detail, from)).row;
         // The person read the text and saved it: that decides a row that reads undecided by
-        // its tags, unless they kept it undecided to reword the idea only. A row a person
-        // attested since reads no kept tags: the drawer's stand.
-        const kept = now?.kept_tags?.length ? now.kept_tags : detail.kept_tags;
-        return setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
+        // its tags, unless they kept it undecided to reword the idea only. A row decided since
+        // (a person attested it) reads no kept tags: what the save keeps is theirs to say
+        // again, so it is refused and the row read again.
+        if (decides && !now.kept_tags?.length) throw new Error(CHANGED_SINCE);
+        const r = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
           memoryType: detail.memory_type || "semantic",
-          tags: decides && kept?.length ? kept : (now ?? detail).tags,
+          tags: decides ? now.kept_tags : now.tags,
           charLimit: detail.char_limit ?? undefined,
+          ifMatchSha256: now.content_sha256 || undefined,
         });
+        if (r.content_sha256)
+          savedOver.current = { memoryId: detail.memory_id, from: now.content_sha256, to: r.content_sha256 };
+        return r;
       });
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
       // a note's `since` reads, so a note raised after this write still shows.
