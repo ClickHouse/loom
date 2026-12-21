@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import re
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2807,7 +2808,7 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
             org="o",
             namespace="docs",
             source_uri=uri,
-            doc_id=uri,
+            doc_id=str(uuid.uuid5(uuid.NAMESPACE_URL, uri)),
             content="text",
             version=1,
             user_id="bo",
