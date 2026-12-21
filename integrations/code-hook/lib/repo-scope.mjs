@@ -74,6 +74,27 @@ const HOST_ALIASES = {
   "altssh.bitbucket.org": "bitbucket.org",
 };
 
+// A square bracket, written or percent-encoded.
+const BRACKET = /[[\]]|%5[bd]/i;
+// The brackets of the host in a value `readReference` read: after the scheme
+// of a URL, whose user info the reader has cut, or after the logins of
+// `login@host:path`, and before a port, a path or the end of the value.
+const HOST_IN_BRACKETS = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:[^@/\s[\]]+@)*)(\[[^[\]]*\])(?=[:/]|$)/i;
+
+/** Whether a git remote holds a square bracket anywhere but around its host,
+ *  written or percent-encoded: in the user info of a URL, which
+ *  `readReference` cuts, in its path, or beside the host. git reads the host
+ *  of a remote by its brackets wherever they stand, and the server takes no
+ *  such remote (`parse_remote` in server/code/domain/index/remote.py), so it
+ *  is the remote of no index entry. Each pattern is anchored at the start of
+ *  the value or reads it once, with no nested repeat. */
+export function bracketOutsideHost(remoteUrl) {
+  const remote = String(remoteUrl || "");
+  if (!BRACKET.test(remote)) return false;
+  const host = readReference(remote).match(HOST_IN_BRACKETS);
+  return !host || BRACKET.test(remote.replace(host[1], ""));
+}
+
 /** `host/path` of a git remote's URL, lower-cased, without scheme, user, port
  *  or `.git`: `git@host:owner/name.git`, `ssh://git@host:7999/owner/name` and
  *  `https://host/owner/name` give one answer: the key the server gives the
@@ -88,10 +109,12 @@ const HOST_ALIASES = {
  *  `[2001:db8::1]/owner/name` and `https://[2001:0db8::1]/owner/name` gives
  *  `[2001:0db8::1]/owner/name`. "" for
  *  a local path, for anything that names no host, for a remote longer than a
- *  reference may be, and for a path that holds an `@`: a remote that is a
- *  candidate has none in its path (`identityParts`), so the text before the
- *  `:` is no host. */
+ *  reference may be, for one that holds a square bracket anywhere but around
+ *  its host (`bracketOutsideHost`), and for a path that holds an `@`: a remote
+ *  that is a candidate has none in its path (`identityParts`), so the text
+ *  before the `:` is no host. */
 export function remoteAt(remoteUrl) {
+  if (bracketOutsideHost(remoteUrl)) return "";
   const url = readReference(remoteUrl);
   // `[user@]host:path`; a host of one letter is a Windows drive, and one in
   // brackets ends at its `]`.
@@ -453,8 +476,10 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * login, and one longer than a reference may be is no candidate. Neither is a
  * remote or a configured repository with no repository identity: a path on
  * the machine, or an `@`, a `?` or a `#`, written or percent-encoded, or a
- * `\` in a part of its reduction. Nor is a configured name of two parts with
- * an `@` in its first and no `:` before its `/` (`configuredParts`).
+ * `\` in a part of its reduction. Nor is a remote that holds a square bracket
+ * anywhere but around its host (`bracketOutsideHost`), or a configured name
+ * of two parts with an `@` in its first and no `:` before its `/`
+ * (`configuredParts`).
  * The answer is what one lookup takes (`withinLookup`), so every caller names
  * the candidates that are asked about.
  */
@@ -510,7 +535,7 @@ function gitRemotes(root) {
   const out = [];
   for (const r of ordered) {
     const slug = repoSlug(r.url);
-    if (!slug || out.some((c) => c.slug === slug)) continue;
+    if (!slug || bracketOutsideHost(r.url) || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
     out.push({
       slug,

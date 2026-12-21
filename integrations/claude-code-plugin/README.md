@@ -704,7 +704,9 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   host included, in an index the session's token reads, on the Loom the
   session talks to. A host written in brackets is that host, in a URL as in
   `git@[2001:db8::1]:owner/name.git`, and its address is compared as written,
-  lower-cased, so the origin and the entry's remote spell it the same way. An
+  lower-cased, so the origin and the entry's remote spell it the same way. A
+  remote that holds a square bracket anywhere but around its host, written or
+  percent-encoded, names no host and is no candidate for the lookup. An
   index Loom matches to the checkout any other way is
   another repository's, and under `auto` the prompt is not sent to it: the
   `upstream` remote's or another remote's, a fork's parent's, the one

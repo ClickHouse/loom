@@ -745,10 +745,89 @@ test("a checkout whose origin names a host in brackets is matched to its index e
   // without, is no URL, so it names no host.
   assert.equal(remoteAt("https://[v1.made-up]/acme/api.git"), "");
   assert.equal(remoteAt("ssh://git@[v1.made-up:2222]/acme/api.git"), "");
-  // A `[` that no `]` closes right before the `:` opens no host in brackets:
-  // the host ends at the first `:`.
-  assert.equal(remoteAt("git@[2001:db8::1]x:acme/api.git"), "[2001/db8::1]x:acme/api");
-  assert.equal(remoteAt("git@[2001:db8::1:acme/api.git"), "[2001/db8::1:acme/api");
+  // After a login the brackets hold any text, as the remote spells it.
+  assert.equal(remoteAt("git@[v1.made-up]:acme/api.git"), "[v1.made-up]/acme/api");
+  // None of the three origins finds the entry: each names another host than
+  // the entry's, the two URLs by their reduction.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brackets-"));
+  for (const url of [
+    "https://[v1.made-up]/acme/api.git",
+    "ssh://git@[v1.made-up:2222]/acme/api.git",
+    "git@[v1.made-up]:acme/api.git",
+  ]) {
+    const { post } = server([listed]);
+    const dir = checkout([["origin", `'${url}'`]]);
+    const { entry } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
+    assert.equal(entry.indexed, false, url);
+  }
+  // A `[` that no `]` closes right before the `:` opens no host in brackets
+  // and stands outside one: the remote names no host.
+  assert.equal(remoteAt("git@[2001:db8::1]x:acme/api.git"), "");
+  assert.equal(remoteAt("git@[2001:db8::1:acme/api.git"), "");
+});
+
+test("a remote with a square bracket outside the brackets of its host names no host and is no candidate", async () => {
+  // The entries a lookup lists for `acme/api`: on the address, and on each of
+  // the two names.
+  const entry = (repo, key) => ({
+    repo,
+    org: "o",
+    namespace: "code-api",
+    branch: "main",
+    source: "registry",
+    repo_key: key,
+  });
+  const rows = [
+    entry("[2001:db8::1]/acme/api", "[2001:db8::1]/acme/api"),
+    entry("git.example/acme/api", "git.example/acme/api"),
+    entry("v1.made-up/acme/api", "v1.made-up:2222/acme/api"),
+  ];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brackets-"));
+  const lookup = async (url) => {
+    const dir = checkout([["origin", `'${url}'`]]);
+    const { calls, post } = server(rows);
+    const { entry: found, remotes } = await lookupIndexedRepo(dir, {
+      env: NO_OVERRIDE,
+      token: "t",
+      post,
+      tmp,
+      cache: false,
+    });
+    const asked = calls.filter(([op]) => op === "code.repos").length;
+    return [remotes.map((r) => r.at), asked, found.indexed, Boolean(found.own)];
+  };
+  for (const url of [
+    // In the user info of a URL, written or percent-encoded.
+    "ssh://git@[git.example]@[2001:db8::1]/acme/api.git",
+    "ssh://git%40%5Bgit.example%5D@[2001:db8::1]/acme/api.git",
+    "ssh://ci@[v1.made-up]@[2001:db8::1]/acme/api.git",
+    "ssh://]@[2001:db8::1/acme/api.git",
+    "ssh://%5Bv1.made-up%5D@git.example/acme/api.git",
+    "ssh://git%40%5Bv1.made-up%5D@git.example/acme/api.git",
+    "ssh://[git.example]@v1.made-up:2222/acme/api.git",
+    // In the path, of a URL and of `login@host:path`.
+    "ssh://[2001:db8::1]/acme@[v1.made-up]/api.git",
+    "ssh://git@git.example/acme@[v1.made-up]/api.git",
+    "ssh://git.example/acme%40%5Bv1.made-up%5D/api.git",
+    "git@git.example:acme@[v1.made-up]:api.git",
+    "https://git.example/acme/api%5D.git",
+    // Beside the host.
+    "https://git.example[2001:db8::1]/acme/api.git",
+  ]) {
+    assert.equal(remoteAt(url), "", url);
+    assert.deepEqual(await lookup(url), [[], 0, false, false], url);
+  }
+  // The same remotes without the bracket are read, and each finds its own entry.
+  for (const [url, at] of [
+    ["ssh://git@[2001:db8::1]/acme/api.git", "[2001:db8::1]/acme/api"],
+    ["ssh://ci@corp@[2001:db8::1]/acme/api.git", "[2001:db8::1]/acme/api"],
+    ["ci@corp@[2001:db8::1]:acme/api.git", "[2001:db8::1]/acme/api"],
+    ["ssh://git%40corp@git.example/acme/api.git", "git.example/acme/api"],
+    ["git@git.example:acme/api.git", "git.example/acme/api"],
+    ["ssh://git@v1.made-up:2222/acme/api.git", "v1.made-up/acme/api"],
+  ]) {
+    assert.deepEqual(await lookup(url), [[at], 1, true, true], url);
+  }
 });
 
 /** The parts of a URL's user info that `value`, as JSON, holds. */

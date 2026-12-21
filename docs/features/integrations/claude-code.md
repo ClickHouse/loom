@@ -1995,7 +1995,9 @@ index, so the switches act as follows:
     alias of the SSH configuration (`git@work:owner/name`) is not recognised, and a host
     written in brackets is that host, in a URL as in `git@[2001:db8::1]:owner/name.git`,
     with its address compared as written, lower-cased, so the origin and the entry's
-    remote spell it the same way; `/clickhouse-loom:loom-status` shows the host it read.
+    remote spell it the same way. A remote that holds a square bracket anywhere but
+    around its host, written or percent-encoded, names no host and is no candidate
+    for the lookup; `/clickhouse-loom:loom-status` shows the host it read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose
