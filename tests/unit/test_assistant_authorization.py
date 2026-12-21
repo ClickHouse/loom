@@ -81,9 +81,11 @@ def world(monkeypatch):
             reads_as_creator=False,
             session_protection=False,
             answer_mirrors=False,
+            traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["answer_mirrors"] = answer_mirrors
+            w.delegated["traffic_class"] = traffic_class
             return "answer-token"
 
     async def delegate(parent, **kw):
@@ -180,7 +182,23 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "ends_with_session": True,
         "minted": ("alice", "loom-assistant"),
         "answer_mirrors": False,
+        "traffic_class": None,
     }
+
+
+def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
+    """A claimed class decides the answer, and the namespace row would decide its tool
+    calls without one; a worker's class is never minted."""
+    from server.observability.traffic_class import SOURCE_CLAIM, set_current_traffic_class
+
+    async def opened(cls: str) -> Any:
+        set_current_traffic_class(cls, SOURCE_CLAIM)
+        return await runtime.open_answer(_caller(), ORG, NS)
+
+    asyncio.run(opened("bench"))
+    assert world.delegated["traffic_class"] == "bench"
+    asyncio.run(opened("background"))
+    assert world.delegated["traffic_class"] is None
 
 
 def test_the_cap_check_is_the_assistants_share_and_fails_closed(world: _World) -> None:
@@ -935,7 +953,7 @@ def test_with_auth_off_the_answers_tool_calls_run_in_the_answers_class(
         return await runtime.answer_token(you, ORG, NS)
 
     assert verify_token(asyncio.run(minted("bench"))).traffic_class == "bench"
-    assert verify_token(asyncio.run(minted(""))).traffic_class == ""
+    assert verify_token(asyncio.run(minted("background"))).traffic_class == ""
 
 
 def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
