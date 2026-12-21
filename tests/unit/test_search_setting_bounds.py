@@ -16,7 +16,7 @@ from server.core.errors import LimitExceededError
 from server.knowledge.api.models_docset import SOURCE_FILTER_WIRE_MAX
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
-from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
+from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX, check_search_limits
 from server.memory.api.models_loom_search import SearchInput
 from server.settings import Settings, settings
 
@@ -70,3 +70,23 @@ def test_a_knowledge_search_past_a_setting_is_refused_naming_it(
             setting,
         )
         assert detail["limit"] == limit and setting in refused.value.message
+
+
+def test_a_count_one_past_its_setting_is_refused_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a list longer than `search_sources_max`, or a `top_k` past
+    `search_top_k_max`, passes, when one at the setting is refused, or when the refusal
+    does not name the setting."""
+    monkeypatch.setattr(settings, "search_sources_max", 2)
+    check_search_limits(top_k=settings.search_top_k_max, sources=["a", "b"], kinds=["c", "d"])
+    for top_k, sources, kinds, field in (
+        (settings.search_top_k_max + 1, [], [], "top_k"),
+        (5, ["a", "b", "c"], [], "sources"),
+        (5, [], ["a", "b", "c"], "kinds"),
+    ):
+        with pytest.raises(LimitExceededError) as refused:
+            check_search_limits(top_k=top_k, sources=sources, kinds=kinds)
+        detail = refused.value.to_detail()
+        assert detail["field"] == field and detail["reason"] == "limit_exceeded"
+        assert detail["setting"] in refused.value.message

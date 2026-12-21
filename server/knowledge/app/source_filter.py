@@ -21,11 +21,10 @@ import difflib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from server.core.errors import NEAREST_SOURCES_MAX, LimitExceededError, unknown_source
+from server.core.errors import NEAREST_SOURCES_MAX, unknown_source
 from server.knowledge.app import mirrors
 from server.knowledge.domain.sources import KnowledgeSource, has_home, home
 from server.knowledge.store import sources as store
-from server.settings import settings
 
 
 @dataclass(frozen=True)
@@ -38,19 +37,6 @@ class SourceSelection:
     homes: tuple[tuple[str, str], ...]
     # The namespaces they are registered on.
     namespaces: frozenset[str]
-
-
-def check_limits(*, top_k: int, sources: Sequence[str], kinds: Sequence[str]) -> None:
-    """Refuse a `top_k` past `search_top_k_max`, or more `sources` or `kinds` than
-    `search_sources_max`, each naming its setting."""
-    if top_k > (cap := settings.search_top_k_max):
-        raise LimitExceededError(field="top_k", setting="search_top_k_max", limit=cap, sent=top_k)
-    cap = settings.search_sources_max
-    for field, sent in (("sources", sources), ("kinds", kinds)):
-        if len(sent) > cap:
-            raise LimitExceededError(
-                field=field, setting="search_sources_max", limit=cap, sent=len(sent)
-            )
 
 
 async def resolve(
@@ -69,7 +55,7 @@ async def resolve(
     none it holds no copy to keep."""
     if not sources and not kinds:
         return None
-    active = await store.active_sources_in(org, list(readable))
+    active = await store.selectable_sources_in(org, readable)
     if refuse:
         names = sorted({s.name for s in active})
         known = set(names)
@@ -87,4 +73,4 @@ async def resolve(
     return SourceSelection(chosen, tuple(homes), frozenset(s.namespace for s in chosen))
 
 
-__all__ = ["SourceSelection", "check_limits", "resolve"]
+__all__ = ["SourceSelection", "resolve"]

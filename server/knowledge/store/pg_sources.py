@@ -158,6 +158,22 @@ async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> l
     return [dict(r) for r in found]
 
 
+async def selection_rows(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active rows of `namespaces`, by namespace and name, with the columns
+    `sources.selectable_sources_in` reads: no config, secret, item or option."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        f"credential_mode FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        "AND active ORDER BY namespace, name",
+        org,
+        names,
+    )
+    return [dict(r) for r in found]
+
+
 async def org_page(
     org: str, scope: pg.Scope, after: tuple[str, str], *, limit: int
 ) -> list[dict[str, Any]]:

@@ -76,6 +76,7 @@ from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.document_review import ReviewRules
+from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -589,7 +590,7 @@ class SearchRequest:
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
-    source_filter.check_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
+    check_search_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):

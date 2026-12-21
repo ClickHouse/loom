@@ -235,12 +235,12 @@ def knowledge_input(
     input: SearchInput,
     namespace_scope: Literal["this", "all_mine"],
     *,
-    order: Order | None = None,
+    order: Order,
     cursor: str | None = None,
 ) -> KnowledgeSearchInput:
     """The `knowledge.search` input the knowledge section of `input` searches with, over
-    `namespace_scope`, in `order` (the one `input` is served in when not given), from
-    `cursor` when given; a parked page reads its document refs under the same filters."""
+    `namespace_scope`, in `order`, from `cursor` when given; a parked page reads its
+    document refs under the same filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
     return KnowledgeSearchInput(
@@ -264,7 +264,7 @@ def knowledge_input(
         sources=list(input.sources),
         kinds=list(input.kinds),
         date=input.date,
-        order=order or served_order(input).order,
+        order=order,
         cursor=cursor,
     )
 

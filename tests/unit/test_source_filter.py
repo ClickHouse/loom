@@ -13,11 +13,10 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import LimitExceededError, ValidationError, unknown_source
+from server.core.errors import ValidationError, unknown_source
 from server.knowledge.app import source_filter
 from server.knowledge.app.search import HybridSearchQuery, _filters
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
-from server.settings import settings
 from server.transport.mcp_refusals import refusal_result
 
 ORG = "acme"
@@ -58,12 +57,12 @@ REGISTRY = [
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
-    """The store's active sources, read as `active_sources_in` reads them: only those of
+    """The store's active sources, read as `selectable_sources_in` reads them: only those of
     the namespaces it is asked for, a mirrored one naming no mirror; and the live mirrors
     of the namespaces asked for (`MIRRORS`)."""
     rows = list(REGISTRY)
 
-    async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
+    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
         assert org == ORG
         return [s for s in rows if s.namespace in namespaces]
 
@@ -71,7 +70,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
         assert org == ORG
         return {ns: MIRRORS[ns] for ns in namespaces if ns in MIRRORS}
 
-    monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
     monkeypatch.setattr(source_filter.mirrors, "live_mirrors", live)
     return rows
 
@@ -125,10 +124,10 @@ def test_another_orgs_source_in_a_namespace_of_the_same_name_is_unknown(
     or its kind, or named among the suggestions."""
     rows = [_source("team-wiki"), dataclasses.replace(_source("partner-wiki"), org="globex")]
 
-    async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
+    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
         return [s for s in rows if s.org == org and s.namespace in namespaces]
 
-    monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
     refused = _refusal(["partner-wiki"])
     detail = refused.to_detail()
     assert (detail["reason"], detail["index"]) == ("unknown_source", 0)
@@ -222,20 +221,3 @@ def test_a_later_page_selects_what_is_left_of_its_sources(
     assert [s.name for s in left.sources] == ["team-wiki"]
     assert _resolve(["team-docs"], refuse=False).homes == ()
     _refusal(["team-docs"])
-
-
-def test_a_list_past_its_setting_is_refused_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a list longer than `search_sources_max`, or a `top_k` past
-    `search_top_k_max`, passes, or the refusal does not name the setting."""
-    monkeypatch.setattr(settings, "search_sources_max", 2)
-    source_filter.check_limits(top_k=settings.search_top_k_max, sources=["a", "b"], kinds=[])
-    for top_k, sources, kinds, field in (
-        (settings.search_top_k_max + 1, [], [], "top_k"),
-        (5, ["a", "b", "c"], [], "sources"),
-        (5, [], ["a", "b", "c"], "kinds"),
-    ):
-        with pytest.raises(LimitExceededError) as refused:
-            source_filter.check_limits(top_k=top_k, sources=sources, kinds=kinds)
-        detail = refused.value.to_detail()
-        assert detail["field"] == field and detail["reason"] == "limit_exceeded"
-        assert detail["setting"] in refused.value.message

@@ -4,9 +4,10 @@ source filter keeps the documents of the sources it names and skips the sections
 none, a source the caller cannot read is refused as one that does not exist, a creation
 window leaves out and counts the documents that record no creation time, a listing serves
 every document of its source newest first page by page, with and without a reply budget,
-and says when the listing changed, a literal search by date lists the same documents on
-both ops, `top_k` past its setting is refused over HTTP and clamped over MCP, and a search
-by date serves the options it cannot honour off and names them.
+and says when the listing changed, a page after a revoked grant serves none of that
+namespace's documents, a literal search by date lists the same documents on both ops,
+`top_k` past its setting is refused over HTTP and clamped over MCP, and a search by date
+serves the options it cannot honour off and names them.
 
 A source's documents carry `source:<name>`, as its syncs tag them; the source is
 registered where the server keeps it (`_sources.put_source`) and synced a minute ago
@@ -26,7 +27,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import minted_identity, past_rate_limit
+from tests.integration._resources import minted_identity, past_rate_limit, unique_org
 from tests.integration._sources import put_source
 from tests.integration.test_search_coverage import _synced
 
@@ -357,6 +358,81 @@ async def test_a_listing_says_whether_it_changed_since_its_first_page(
         )
         third = await page(second)
         assert (_uris(third["knowledge"]), third.get("set_changed")) == (["doc/0"], True)
+
+
+async def test_a_listing_page_after_a_revoked_grant_serves_none_of_that_namespace(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The reader lists by date, at `top_k` 4, its own namespace and one a grant lets it
+    read, which holds the four newest documents, under a reply budget that parks the hits
+    it cuts. The grant is revoked before the next page. Fails when that page serves a
+    document of the revoked namespace, does not count its parked refs
+    `changed_since_page`, does not go on with the documents the reader still reads, or
+    does not say the listing changed."""
+    org, tag = unique_org("listing-grant"), uuid.uuid4().hex[:6]
+    home, shared, reader = f"home-{tag}", f"shared-{tag}", f"reader-{tag}"
+
+    def token(subject: str, namespaces: list[str], role: str) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=[role], subject=subject, is_service_account=False
+        )
+
+    grant = {"org": org, "namespace": shared, "subject": reader}
+    first = {
+        "org": org,
+        "namespace": home,
+        "query": "tide",
+        "order": "recent",
+        "namespace_scope": "all_mine",
+        "sections": ["knowledge"],
+        "bodies": "none",
+        "top_k": 4,
+    }
+    newest = [f"doc/shared-{n}" for n in (3, 2, 1, 0)]
+    async with (
+        _client(control_plane_url, token("owner", ["*"], "org_admin")) as owner,
+        _client(control_plane_url, token(reader, [home], "viewer")) as http,
+    ):
+        for ns in (home, shared):
+            await _post(
+                owner, "namespace.register", {"org": org, "namespace": ns, "owner_email": "owner"}
+            )
+        home_docs = [_entry(f"doc/home-{n}", "tide", n) for n in range(3)]
+        await _write(owner, {"org": org, "namespace": home}, home_docs)
+        shared_docs = [_entry(f"doc/shared-{n}", "tide", 10 + n) for n in range(4)]
+        await _write(owner, {"org": org, "namespace": shared}, shared_docs)
+        await _post(owner, "grants.create", {**grant, "role": "viewer"})
+
+        async def listed() -> Any:
+            # A write is searchable once its insert lands, and a grant reaches each
+            # process at its next read of the grants.
+            out = await _post(http, "search.query", first)
+            return out if _uris(out["knowledge"]) == newest else None
+
+        full = await eventually(listed, max_wait=30, description="the shared documents list")
+        last = json.dumps(full["knowledge"]["results"][-1], separators=(",", ":"))
+        budget = len(json.dumps(full, separators=(",", ":"))) - len(last)
+        cut = await _post(http, "search.query", {**first, "reply_chars": budget})
+        parked = len(newest) - len(_uris(cut["knowledge"]))
+        assert parked >= 1 and "cut" not in cut["knowledge"], cut
+        await _post(owner, "grants.revoke", grant)
+
+        async def revoked() -> bool:
+            body = {"org": org, "namespace": shared, "query": "tide"}
+            return (await _send(http, "knowledge.search", body)).status_code == 403
+
+        await eventually(revoked, max_wait=30, description="the revoke is read")
+        arguments = {**cut["cut"]["next"]["arguments"], "reply_chars": 200_000}
+
+        async def readable() -> Any:
+            page = await _post(http, "search.query", arguments)
+            return None if page.get("abstain_code") == "page_expired" else page
+
+        second = await eventually(readable, max_wait=30, description="the page is readable")
+    assert second.get("set_changed") is True, second
+    assert _uris(second["knowledge"]) == [f"doc/home-{n}" for n in (2, 1, 0)]
+    assert (second["coverage"].get("withheld") or {}).get("changed_since_page") == parked
+    assert "doc/shared" not in json.dumps(second)
 
 
 async def test_a_literal_search_by_date_lists_the_same_documents_on_both_ops(

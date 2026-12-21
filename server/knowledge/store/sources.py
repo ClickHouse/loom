@@ -155,6 +155,9 @@ _COVERAGE_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
     "worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json"
 )
+# What a search's source filter selects a source by (`source_filter.resolve`): its
+# address, kind and access. No config, secret, item or option is read.
+_SELECTION_COLUMNS = "org, namespace, name, source_id, kind, source_kind, access, credential_mode"
 
 
 async def crawl_approval_page(
@@ -535,6 +538,26 @@ async def coverage_sources_in(
         )
         if len(rows) >= limit:
             break
+    return [_source(r) for r in rows]
+
+
+async def selectable_sources_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces`, by namespace and name, with only what a search's
+    source filter selects them by (`_SELECTION_COLUMNS`): their config, secrets, items and
+    options are left empty. One statement, whose namespaces bind in parameters that each
+    fit one form field (`ch_params.one_of`), however many the caller reads."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.selection_rows(org, namespaces)]
+    within, bound = ch_params.one_of("namespace", namespaces, "names")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_SELECTION_COLUMNS} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {within} AND active ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
     return [_source(r) for r in rows]
 
 

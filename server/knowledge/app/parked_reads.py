@@ -318,8 +318,6 @@ async def written_since(
         tokens=words,
         source_homes=request.sources.homes if request.sources is not None else (),
     )
-    if not query.tokens and query.docset.contains is None and not query.list_all:
-        return False
     ch = get_client()
     where, params = await search._where(query, ch)
     sql, bound = source_candidates.recent_statement(

@@ -7,6 +7,7 @@ reads it again, and the read is twice as deep so the page still fills; a `source
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -194,14 +195,14 @@ async def test_a_filter_that_selects_no_source_reads_no_chunk(
     reads the order statement or a chunk, or answers anything but an empty page."""
     registry = [_source("team-wiki"), _source("unhomed-docs", access=MIRRORED_ACCESS)]
 
-    async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
+    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
         return [s for s in registry if s.namespace in namespaces]
 
     async def no_mirror(org: str, namespaces: list[str]) -> dict[str, str]:
         return {}
 
     ch = _world(monkeypatch, [_row("new", 9)], dated={"new"})
-    monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
     monkeypatch.setattr(source_filter.mirrors, "live_mirrors", no_mirror)
     out = await ks.handle_knowledge_search(_input(**fields))
     assert out.results == [] and out.next_cursor is None
@@ -220,13 +221,13 @@ async def test_a_selected_source_past_the_namespace_limit_is_read(
         *(_source(f"wiki-{n}", namespace=f"ns-{n}") for n in range(3)),
     ]
 
-    async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
+    async def active(org: str, namespaces: Sequence[str], **_k: Any) -> list[KnowledgeSource]:
         return [s for s in registry if s.namespace in namespaces]
 
     async def fan_out(_input: Any) -> tuple[list[str], list[str]]:
         return ["team", "ns-0", "ns-1"], ["ns-2", "ops"]
 
-    monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", active)
     monkeypatch.setattr(ks, "_search_scope", fan_out)
     scope = await ks.resolve_scope(_input(sources=["ops-wiki"]))
     assert (scope.namespaces, scope.skipped) == (("ops",), ())

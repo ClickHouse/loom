@@ -81,6 +81,7 @@ CALLS: dict[str, Call] = {
     ),
     "active_sources_in": lambda ch: sources.active_sources_in(ORG, [NS], ch=ch),
     "coverage_sources_in": lambda ch: sources.coverage_sources_in(ORG, [NS], limit=5, ch=ch),
+    "selectable_sources_in": lambda ch: sources.selectable_sources_in(ORG, [NS], ch=ch),
     "collection_sources": lambda ch: sources.collection_sources(
         ORG, hidden=["c/x"], limit=5, ch=ch
     ),
@@ -247,6 +248,26 @@ def test_names_by_id_binds_a_summarys_5000_sources_in_parameters_that_each_fit(
     assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
     assert [i for value in bound.values() for i in value] == ids
     assert all(f"toString(source_id) IN {{{name}:Array(String)}}" in sent.sql for name in bound)
+
+
+def test_a_source_filter_binds_every_readable_namespace_in_parameters_that_each_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whole, 5,000 namespace names are past the server's default field limit of 128 KiB,
+    and a search whose filter bound them as one parameter would fail. Fails too when the
+    read takes a source's config, secrets, items or options to match names and kinds."""
+    _clickhouse_alone(monkeypatch)
+    namespaces = [f"team-{i:05d}-{'x' * 24}" for i in range(5000)]
+    assert len(format_bind_value(namespaces).encode()) > 128 * 1024
+    ch = RecordingCH(strict=False)
+    asyncio.run(sources.selectable_sources_in(ORG, namespaces, ch=ch))
+    (sent,) = ch.calls
+    bound = {name: value for name, value in sent.params.items() if name.startswith("names")}
+    assert len(bound) > 1
+    assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+    assert [ns for value in bound.values() for ns in value] == namespaces
+    held = ("config_json", "items_json", "credential_enc", "secret_enc", "options_json", "approval")
+    assert not any(column in sent.sql for column in held)
 
 
 @pytest.mark.parametrize(

@@ -988,12 +988,9 @@ def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
 async def _changed(request: SearchRequest, read: ReadPlan, note: RecentNote) -> bool | None:
     """Whether the listing `note` continues changed since its first page, as the search
     `request` reads it now under the source access `read`: its scope digests otherwise,
-    or a document it lists was written since; None when that cannot be told, as when the
-    first page searched no documents or the check could not read."""
+    or a document it lists was written since; None when the check could not read."""
     from server.knowledge.app import parked_reads
 
-    if not note.scope:
-        return None  # the first page searched no documents: no scope to compare
     if parked_reads.scope_digest(request) != note.scope:
         return True
     try:

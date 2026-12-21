@@ -17,7 +17,7 @@ from server.core.read_envelope import (
 )
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
-from server.knowledge.app import source_filter
+from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -117,7 +117,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.page.strip():
         served = continued_order(input, "relevance")
     else:
-        source_filter.check_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
+        check_search_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
         served = served_order(input)
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
