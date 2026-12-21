@@ -623,7 +623,9 @@ class CorrectionListItem(BaseModel):
     plan_items: int = Field(default=0, description="Changes in the plan; 0 with no plan.")
     applied_items: int = Field(default=0, description="Changes of the plan that are applied.")
     opened_by: str
-    report_ids: list[str] = Field(default_factory=list)
+    # The knowledge reports the correction was opened on, each about a document or a
+    # memory a reader's permission governs.
+    report_ids: Annotated[list[str], CONTENT] = Field(default_factory=list)
     attempt: int
     cost_usd: float = 0
     interrupted: bool = Field(

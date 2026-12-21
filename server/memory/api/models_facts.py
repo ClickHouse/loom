@@ -106,7 +106,7 @@ class FactRow(BaseModel):
     current: bool = True
     # Why `current` is false ("identity: <subject> is the same entity as <name>"); null
     # when it is true.
-    not_current_reason: str | None = None
+    not_current_reason: Annotated[str | None, CONTENT] = None
 
 
 class SourceRef(BaseModel):

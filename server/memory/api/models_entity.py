@@ -105,9 +105,9 @@ class DecisionView(BaseModel):
     actor: str
     decided_at: datetime
     # Who revoked it, when and why; null while it is in force.
-    revoked_by: Annotated[str | None, CONTENT] = None
+    revoked_by: str | None = None
     revoked_at: datetime | None = None
-    revoke_reason: str | None = None
+    revoke_reason: Annotated[str | None, CONTENT] = None
 
 
 class EntityDecideInput(BaseModel):
@@ -151,7 +151,7 @@ class EntityDecideOutput(BaseModel):
     # What to do next, in words.
     next: str = ""
     # Whether each name has stored rows.
-    known: dict[str, bool] = Field(default_factory=dict)
+    known: Annotated[dict[str, bool], CONTENT] = Field(default_factory=dict)
     # The decision in force on a repeat and on a dry run of one already in force, the
     # latest revoked one on a repeated revoke, the one written on a commit.
     decision: DecisionView | None = None

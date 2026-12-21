@@ -47,15 +47,14 @@ from server.operations.content_census import NOT_CONTENT
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 # The read ops whose answers must stay content, so no review of their fields can take
-# them out of what a reader's permission governs. stewardship.get, code.first_build and
-# knowledge.corrections.list are reads too, but answer only ids, states, versions and
-# times.
+# them out of what a reader's permission governs.
 REQUIRED_CONTENT_OPS = frozenset({
     "search.query", "knowledge.search", "knowledge.list", "knowledge.get", "knowledge.query",
     "insights.query", "memory.search", "memory.get", "memory.get_by_id", "memory.list",
     "memory.history", "memory.record.query", "memory.record.history", "memory.ask",
-    "context.pack", "code.search", "code.read", "code.grep", "code.backport_gap",
-    "code.backport_gaps", "conflicts.list", "namespace.guide_get", "assistant.ask",
+    "context.pack", "code.search", "code.read", "code.grep", "code.first_build",
+    "code.backport_gap", "code.backport_gaps", "conflicts.list", "namespace.guide_get",
+    "knowledge.corrections.list", "stewardship.get", "assistant.ask",
     # A card describes a mirrored source's items; live rows are upstream content.
     "knowledge.catalog", "live.query",
 })  # fmt: skip
@@ -76,7 +75,6 @@ CODE_NO_CONTENT: Mapping[str, str] = {
     "code.calibrate": "answers the search thresholds measured on the index",
     "code.coverage": "answers what the index covers: languages, tiers and times",
     "code.coverage.unwatch": "answers the commit and the inbox no longer watched",
-    "code.first_build": "answers the build a commit first shipped in, by version and hash",
     "code.hook_events": "answers how many hook events were recorded or dropped",
     "code.outcome": "answers whether the outcome was recorded",
     "code.refresh": "answers the head commit before and after",
@@ -213,6 +211,8 @@ _Notes = typing_extensions.TypeAliasType("_Notes", list[Annotated[str, CONTENT]]
 class _Outer(_Parent):
     items: list[_Inner]
     by_key: dict[str, _Inner]
+    weights: dict[str, float]
+    by_rank: dict[int, float]
     again: _Inner | None = None
     lines: list[Annotated[str, CONTENT]]
     scores: Annotated[list[float], CONTENT]
@@ -244,6 +244,9 @@ def test_the_walker_reads_tags_names_rules_and_nesting() -> None:
         "title": ("content", "name"),
         "items[].text": ("content", "name"),
         "items[].note": ("content", "tag"),
+        # a mapping's keys are text as much as its values are
+        "by_key": ("not_content", "id"),
+        "weights": ("unclassified", ""),
         "lines": ("content", "tag"),
         "scores": ("content", "tag"),
         "loose": ("unclassified", ""),

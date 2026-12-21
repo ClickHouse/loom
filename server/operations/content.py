@@ -13,12 +13,13 @@ op's output model is classified, in this order:
 
 A field is string-like when a leaf of its type is not one known to hold no text:
 numbers, booleans, times, ids, enums and `Literal` values carry none, while `str`,
-`bytes`, `Any`, a reference that does not resolve and any other type count as text. The
-walk goes into nested pydantic models and TypedDicts, and a record that allows keys it
-does not declare has them classified as one more field, `*`. A tag marks a field of any
-type, rows of numbers included. `Operation.returns_content` is derived from this, never
-declared. `path` is in neither name rule, so each code file path is judged where it is
-declared.
+`bytes`, `Any`, a reference that does not resolve and any other type count as text. A
+mapping's keys are leaves as much as its values, so a map of counts keyed by labels is
+classified like a list of the labels. The walk goes into nested pydantic models and
+TypedDicts, and a record that allows keys it does not declare has them classified as one
+more field, `*`. A tag marks a field of any type, rows of numbers included.
+`Operation.returns_content` is derived from this, never declared. `path` is in neither
+name rule, so each code file path is judged where it is declared.
 """
 
 from __future__ import annotations
@@ -137,8 +138,8 @@ Verdict = Literal["content", "not_content", "unclassified"]
 class FieldVerdict:
     # "<module>:<qualname>.<field>" of the model that declares the field
     key: str
-    # dotted from the walked model, a list's or set's items as `[]` and a mapping's
-    # values as `{}`: "results[].snippet"
+    # dotted from the walked model, a list's or set's items as `[]` and a mapping's keys
+    # and values as `{}`: "results[].snippet"
     path: str
     verdict: Verdict
     # "tag", "name", or the reason of a census entry or name rule; "" when unclassified
@@ -237,8 +238,8 @@ def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
     elif origin in _QUALIFIERS:
         _scan(get_args(tp)[0], suffix, shape)
     elif origin in _MAPPINGS or tp in _MAPPINGS:
-        args = get_args(tp)
-        _scan(args[1] if len(args) == 2 else Any, suffix + "{}", shape)
+        for arg in get_args(tp) or (Any, Any):  # the key type, then the value type
+            _scan(arg, suffix + "{}", shape)
     elif origin in _SEQUENCES or tp in _SEQUENCES:
         for arg in get_args(tp) or (Any,):
             if arg is not Ellipsis:

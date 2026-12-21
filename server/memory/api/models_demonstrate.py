@@ -47,7 +47,7 @@ class MemoryDemonstrateOutput(BaseModel):
     # The labelled examples used, nearest first, at most `k`.
     demonstrations: list[DemonstrationRow]
     # label -> normalised similarity-weighted vote (sums to 1 when any)
-    votes: dict[str, float] = Field(default_factory=dict)
+    votes: Annotated[dict[str, float], CONTENT] = Field(default_factory=dict)
     # The label with the largest vote; "" when no labelled example was found.
     predicted_label: Annotated[str, CONTENT] = ""
     # The top vote minus the runner-up (votes sum to 1); 1.0 when only one label voted.

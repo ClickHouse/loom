@@ -912,7 +912,8 @@ class RunRow(ProjectedRow):
     # result held up.
     grade: str = ""
     grade_source: str = ""
-    grade_reason: str = ""
+    # Why the grade was given, in the grader's words.
+    grade_reason: Annotated[str, CONTENT] = ""
     grade_ref: str = ""
     graded_at: str = ""
     memories_used: list[str] = Field(default_factory=list)

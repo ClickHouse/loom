@@ -215,7 +215,7 @@ class CodeBisectCandidatesOutput(BaseModel):
     patterns: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # IDF over the issue corpus per pattern — what each is worth in the ranking; absent
     # when the vocabulary was not read
-    pattern_weights: dict[str, float] = Field(default_factory=dict)
+    pattern_weights: Annotated[dict[str, float], CONTENT] = Field(default_factory=dict)
     # file | directory | patterns — how wide the candidate set was drawn
     scope: str = "file"
     # Which frameless wideners bounded the scan — patterns | component | fix_candidate —
@@ -963,7 +963,7 @@ class CodeFirstBuildOutput(BaseModel):
     mirror_known: bool = False
     # {kind named|carrier|own, check_start_time, version, docker_tag, minor_version,
     #  git_ref, pull_request_number, commit_sha, base_sha}
-    first_build: dict[str, Any] = Field(default_factory=dict)
+    first_build: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # hours from the merge (or commit) to the first carrying run
     lag_hours: float | None = None
     # runs started after it inside the window (later bases not individually checked)
@@ -975,9 +975,9 @@ class CodeFirstBuildOutput(BaseModel):
     # How many candidate run bases the window held.
     candidates_total: int = 0
     # the PR's own head builds, oldest first (≤ 8)
-    own_builds: list[dict[str, Any]] = Field(default_factory=list)
+    own_builds: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # mirror branches whose head contains the sha, and the namespaces on them
-    containing_branches: list[str] = Field(default_factory=list)
+    containing_branches: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The repository's namespaces whose branch contains the commit.
     containing_namespaces: list[str] = Field(default_factory=list)
     # the lowest release-branch namespace containing it, else the own branch's
