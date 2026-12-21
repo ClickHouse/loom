@@ -196,8 +196,12 @@ snapshot it builds.
    record's address: each declared alias as `external_key` and each lookup alias as
    `lookup_form`. The record rows follow.
 
-A key given twice in one batch is counted as `duplicate_key`. The answer counts what was written,
-what was unchanged, what was refused by reason (`foreign_origin` included) and what was dropped.
+Before the lease, each record is checked against the spec the write read, which may not be the
+one the record was built from: a key the key pattern does not match, an attribute or match key of
+a name the spec does not declare, a person key where the spec declares no contact match key, or an
+alias of another kind is counted as `spec_mismatch` and not written. A key given twice in one batch is
+counted as `duplicate_key`. The answer counts what was written, what was unchanged, what was
+refused by reason (`foreign_origin` included) and what was dropped.
 
 ## The entity hash key
 
@@ -233,12 +237,14 @@ addresses and answers each with its targets, the record addresses it names:
 2. One read of `loom.address_aliases` by the addresses' keys finds the entity alias rows in
    those namespaces, at most 32 per address by namespace and canonical address. An address with
    more is cut there and the answer carries `entity_aliases_capped`.
-3. Point reads of the records by `(namespace, kind, key)` serve every target: the address's own
-   key, and each alias row's canonical address. A record retired more than
+3. A read per kind, on the sort key and in chunks of keys, binds the kind's readable namespaces
+   and the keys of every target: each address's own key and each alias row's canonical address.
+   An alias row's target counts only in the alias row's namespace. A record retired more than
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
 
 One target reached by its own key or a declared alias is `exact`; one reached only by a lookup
-alias is `verified`; both are `strong`. Several targets are `tied`, each a `lead`; none is
+alias is `verified`; both are `strong`. Several targets are `tied`, each a `lead`, at most 10 by
+address; a tie past that is cut there and the answer carries `entity_targets_capped`. None is
 `unresolved`. `describe` serves one record and the records joined to it, the others of its
 namespace and kind that hold one of its match keys (at most 8, one hop). `joined` answers the
 same for a list of addresses.

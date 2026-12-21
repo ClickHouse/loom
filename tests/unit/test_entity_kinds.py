@@ -1,7 +1,8 @@
 """Entity kinds and the records of a kind, pure: the spec checks, a stored spec read back,
 the record a write stores (no contact in clear, only declared attributes, match values
-as keyed hashes with lookup aliases), the digest that decides whether a record changed,
-the tie rule, and the refusal of an entity address where only names are decided."""
+as keyed hashes with lookup aliases), a record fitting only the spec and kind it was
+built for, the digest that decides whether a record changed, the tie rule, and the
+refusal of an entity address where only names are decided."""
 
 from __future__ import annotations
 
@@ -147,6 +148,26 @@ def test_a_contact_value_is_kept_only_as_its_person_key() -> None:
     assert r.match_keys == (keyed_hash.contact_match_key("email", h),)
     assert r.lookup_aliases == ()
     assert "example.com" not in json.dumps([r.match_keys, r.person_keys, r.attributes])
+
+
+def test_a_record_fits_the_spec_and_kind_it_was_built_for_only() -> None:
+    service = ek.record_input(
+        "acme",
+        "service",
+        SERVICE,
+        key="billing",
+        aliases=["entity:service/payments"],
+        match_values={"ticket": ["BILL"]},
+        attributes={"team": "payments", "tier": "1"},
+    )
+    person = ek.record_input(
+        "acme", "person", PERSON, key="ada", match_values={"email": ["ada@example.com"]}
+    )
+    assert ek.fits_spec("service", SERVICE, service) and ek.fits_spec("person", PERSON, person)
+    assert not ek.fits_spec("host", SERVICE, service)
+    assert not ek.fits_spec("service", SERVICE.model_copy(update={"context": []}), service)
+    no_contact = [ek.MatchKeySpec(name="email")]
+    assert not ek.fits_spec("person", PERSON.model_copy(update={"match_keys": no_contact}), person)
 
 
 @pytest.mark.parametrize(

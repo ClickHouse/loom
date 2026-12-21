@@ -209,17 +209,17 @@ async def warn_collection_named_namespaces() -> list[str]:
 
 async def boot_reports() -> None:
     """The boot's steps that log what they find and never stop it, but for a failed read of
-    the schema ledger: the migrations this build does not carry, the namespaces named like
-    collections, and the entity hash key's load."""
+    the schema ledger: the migrations this build does not carry and the namespaces named
+    like collections."""
     await warn_newer_schema()
     await warn_collection_named_namespaces()
-    await load_entity_key()
 
 
 async def load_entity_key() -> None:
-    """Load the deployment's entity hash key, drawing it when no replica has
-    (`server.memory.app.entity_key`). A failure is logged, not fatal: every write and read
-    that hashes an entity value loads it again first."""
+    """Load the deployment's entity hash key, or draw and store it under a cluster lease
+    when no replica has (`server.memory.app.entity_key`), waiting for that lease while
+    another replica holds it. A failure is logged, not fatal: every write and read that
+    hashes an entity value loads it again first."""
     from server.memory.app import entity_key
 
     try:

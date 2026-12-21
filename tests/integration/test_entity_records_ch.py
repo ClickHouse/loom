@@ -1,11 +1,10 @@
 """Entity records on the real schema, in this process: a write reads back whole, with the
 alias rows its records own in both alias tables; FINAL serves a record's newest version
 and keeps its first sighting; the key read serves every record of a batch past one
-resolution's addresses; the match-key read takes its bloom index and the alias read its
-key prefix; and a namespace erasure leaves no record.
+resolution's addresses; the key read takes the sort key, the match-key read its bloom
+index and the alias read its key prefix; and a namespace erasure leaves no record.
 
-A defect these fail on: a bind the server refuses (the `Array(Tuple(...))` refs, the
-`UInt64` alias keys), a record row missing a column or carrying a value in clear, an
+A defect these fail on: a bind the server refuses (the `UInt64` alias keys), a record row missing a column or carrying a value in clear, an
 alias row in one table only, an older version served after a newer one, a key read cut
 short, a full scan where an index should prune, and a record an erasure leaves.
 
@@ -151,12 +150,11 @@ async def test_final_serves_the_newest_version_and_the_key_read_serves_every_rec
     org, ns = unique_org("entity-records"), "eng"
     register_kind(ch_client, org, ns)
     keys = [f"svc-{i:03}" for i in range(600)]
-    first = [(ns, "service", "svc-000")]
     async with _in_process.stores():
         await put(org, ns, *(service(org, k) for k in keys))
-        [before] = await store.by_keys(org, first, history_days=30)
+        [before] = await store.by_keys(org, [ns], "service", ["svc-000"], history_days=30)
         await put(org, ns, service(org, "svc-000", names=["Billing v2"]))
-        got = await store.by_keys(org, [(ns, "service", k) for k in keys], history_days=30)
+        got = await store.by_keys(org, [ns, "ops"], "service", keys, history_days=30)
     assert sorted(r.key for r in got) == keys
     [newest] = [r for r in got if r.key == "svc-000"]
     assert (before.names, newest.names) == ((), ("Billing v2",))
@@ -170,7 +168,7 @@ async def test_final_serves_the_newest_version_and_the_key_read_serves_every_rec
 
 
 @pytest.mark.usefixtures("writable")
-async def test_the_match_key_and_alias_reads_take_their_indexes(ch_client: Any) -> None:
+async def test_the_key_match_key_and_alias_reads_take_their_indexes(ch_client: Any) -> None:
     org, ns = unique_org("entity-records"), "eng"
     register_kind(ch_client, org, ns)
     held = [service(org, f"svc-{i:02}", match_values={"ticket": [f"T{i % 3}"]}) for i in range(9)]
@@ -198,6 +196,17 @@ async def test_the_match_key_and_alias_reads_take_their_indexes(ch_client: Any) 
         limit=2,
     )
     assert "idx_match_keys" in plan, plan
+    plan = explain(
+        store._BY_KEYS,
+        org=org,
+        nss=[ns],
+        kind="service",
+        keys=["svc-00"],
+        history_days=30,
+        limit=1,
+    )
+    primary = plan.split("PrimaryKey", 1)[1].split("Granules", 1)[0]
+    assert "namespace" in primary and "kind" in primary, plan
     plan = explain(
         link_store.ENTITY_ALIASES_BY_KEY,
         org=org,

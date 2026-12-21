@@ -253,6 +253,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     for task in await boot.start_cell_gate():
         track(task)
     await boot.boot_reports()
+    await boot.load_entity_key()
     # Nothing here writes a column a migration just added while another process
     # still carries its version writes by the older column lists.
     from server.core import rmt_carry

@@ -2,12 +2,14 @@
 text, the owners read decides, the row builder fills every column, a key read serves
 every record asked for and a match-key read bounds each key's holders alone; a write
 waits for the fleet and the link writers, refuses what no record of the kind can be and
-an actor holding a contact, holds the kind's lease, refuses a key another origin owns
-live, stores only new or changed records with their aliases first, and keeps a record's
-first sighting."""
+an actor holding a contact, refuses a record its kind's stored spec does not take, holds
+the kind's lease around the owners read so two origins racing for one key cannot both
+write it, refuses a key another origin owns live, stores only new or changed records
+with their aliases first, and keeps a record's first sighting."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
@@ -91,7 +93,7 @@ async def test_the_owners_read_decides_in_order_on_the_sort_key() -> None:
 
 async def test_every_served_read_applies_the_history_window() -> None:
     ch = RecordingCH().on("FROM loom.entity_records FINAL", [])
-    await store.by_keys("acme", [("eng", "service", "billing")], history_days=30, ch=ch)  # type: ignore[arg-type]
+    await store.by_keys("acme", ["eng"], "service", ["billing"], history_days=30, ch=ch)  # type: ignore[arg-type]
     await store.by_match_keys(
         "acme",
         ["eng"],
@@ -104,7 +106,10 @@ async def test_every_served_read_applies_the_history_window() -> None:
     by_keys, by_match = ch.statements("FROM loom.entity_records FINAL")
     for stmt in (by_keys, by_match):
         assert store.LIVE_WINDOW in stmt.sql and stmt.params["history_days"] == 30
-    assert "(namespace, kind, key) IN" in by_keys.sql
+    assert (
+        "namespace IN {nss:Array(String)} AND kind = {kind:String} AND key IN {keys:Array(String)}"
+        in by_keys.sql
+    )
     assert "hasAny(match_keys, {mks:Array(String)})" in by_match.sql
     assert "LIMIT {limit:UInt32} BY mk" in by_match.sql
     assert by_match.params["limit"] == 9
@@ -131,18 +136,22 @@ def _row(ns: str, key: str, **over: Any) -> dict[str, Any]:
 
 
 async def test_a_key_read_serves_every_record_asked_for() -> None:
-    """More refs than one resolution's addresses, in chunks: each chunk's limit is its
-    own refs, which FINAL on the sort key never exceeds, and nothing is cut after."""
+    """More keys than one resolution's addresses, in chunks: each statement binds the
+    namespaces once and a chunk of keys, never their product, and its limit is the
+    namespaces times its keys, which FINAL on the sort key never exceeds."""
 
     def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert params["limit"] == len(params["refs"])
-        return [_row(ns, k) for ns, _kind, k in params["refs"]]
+        assert params["limit"] == len(params["nss"]) * len(params["keys"])
+        return [_row(ns, k) for ns in params["nss"] for k in params["keys"]]
 
     ch = RecordingCH().on("FROM loom.entity_records FINAL", held)
-    refs = [(f"ns-{i % 7}", "service", f"service-{i:04}-{'x' * 40}") for i in range(1_500)]
-    got = await store.by_keys("acme", refs, history_days=30, ch=ch)  # type: ignore[arg-type]
+    nss = [f"ns-{i}" for i in range(7)]
+    keys = [f"service-{i:04}-{'x' * 40}" for i in range(1_500)]
+    got = await store.by_keys("acme", nss[::-1], "service", keys, history_days=30, ch=ch)  # type: ignore[arg-type]
     assert len(ch.calls) > 1
-    assert sorted((r.namespace, r.kind, r.key) for r in got) == sorted(refs)
+    assert all(c.params["nss"] == nss for c in ch.calls)
+    assert sorted(k for c in ch.calls for k in c.params["keys"]) == keys
+    assert sorted((r.namespace, r.key) for r in got) == sorted((n, k) for n in nss for k in keys)
 
 
 async def test_a_match_key_read_bounds_the_holders_of_each_key_alone() -> None:
@@ -174,7 +183,8 @@ async def test_a_match_key_read_bounds_the_holders_of_each_key_alone() -> None:
 
 async def test_a_read_with_nothing_to_find_sends_no_statement() -> None:
     ch = RecordingCH()
-    assert await store.by_keys("acme", [], history_days=30, ch=ch) == []  # type: ignore[arg-type]
+    assert await store.by_keys("acme", [], "service", ["k"], history_days=30, ch=ch) == []  # type: ignore[arg-type]
+    assert await store.by_keys("acme", ["eng"], "service", [], history_days=30, ch=ch) == []  # type: ignore[arg-type]
     assert (
         await store.by_match_keys("acme", [], "service", ["k"], history_days=1, limit=1, ch=ch)  # type: ignore[arg-type]
         == {}
@@ -186,8 +196,10 @@ async def test_a_read_with_nothing_to_find_sends_no_statement() -> None:
 
 
 class Records:
-    """loom.entity_records as the writer sees it: the newest row per key, and every alias
-    assertion and insert in order."""
+    """loom.entity_records as the writer sees it: the newest row per key, and every lease,
+    owners read, alias assertion and insert in order. The lease is one lock, as the
+    cluster lease is across replicas, and the owners read answers what the table held
+    when it was sent, a turn of the loop later."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
@@ -199,6 +211,7 @@ class Records:
         self.sources: list[str] = []
         self.leases: list[str] = []
         self.busy = False
+        self.lock = asyncio.Lock()
 
         async def fleet_at_cached(migration: int) -> bool:
             assert migration == ENTITY_RECORDS_MIGRATION
@@ -216,11 +229,14 @@ class Records:
         async def owners(
             org: str, ns: str, kind: str, keys: Sequence[str], **_: Any
         ) -> dict[str, store.Owner]:
-            return {
+            self.events.append(("owners", sorted(keys)))
+            held = {
                 k: store.Owner(r["origin"], r["state"], r["digest"], r["first_seen"], r["version"])
                 for k, r in self.rows.items()
                 if k in keys
             }
+            await asyncio.sleep(0)
+            return held
 
         async def insert(rows: Sequence[dict[str, Any]], **_: Any) -> None:
             self.events.append(("insert", [r["key"] for r in rows]))
@@ -242,10 +258,11 @@ class Records:
         async def cluster_lease(name: str, **_: Any) -> AsyncIterator[None]:
             if self.busy:
                 raise leases.LeaseBusy(name, "replica-b")
-            self.events.append(("lease", name))
-            self.leases.append(name)
-            yield
-            self.events.append(("released", name))
+            async with self.lock:
+                self.events.append(("lease", name))
+                self.leases.append(name)
+                yield
+                self.events.append(("released", name))
 
         monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
@@ -268,7 +285,8 @@ class Records:
         return app.put_records("acme", ns, kind, origin, rows, actor=actor, source_class="external")
 
     def writes(self) -> list[tuple[str, Any]]:
-        """The alias assertions and inserts, in order, without the lease events."""
+        """The alias assertions and inserts, in order, without the lease and owners
+        events."""
         return [e for e in self.events if e[0] in ("aliases", "insert")]
 
 
@@ -318,6 +336,7 @@ async def test_a_write_holds_the_kinds_lease_and_a_busy_one_answers_a_retry(
 ) -> None:
     await records.put([_record("billing")])
     name = app.lease_name("acme", "eng", "service")
+    assert [e[0] for e in records.events] == ["lease", "owners", "aliases", "insert", "released"]
     assert records.events[0] == ("lease", name) and records.events[-1] == ("released", name)
     assert name != app.lease_name("acme", "eng", "host") != app.lease_name("acme", "ops", "service")
     records.events.clear()
@@ -328,15 +347,24 @@ async def test_a_write_holds_the_kinds_lease_and_a_busy_one_answers_a_retry(
     assert records.events == [] and records.rows["billing"]["names"] == []
 
 
-async def test_of_two_origins_writing_one_new_key_the_second_is_refused(
+async def test_of_two_origins_writing_one_new_key_at_once_the_second_is_refused(
     records: Records,
 ) -> None:
-    """The second write runs once the first releases the lease, so its owners read sees
-    the first's row: it is refused and named, and asserts no alias for the key."""
-    first = await records.put([_record("billing")], origin="stream:directory")
-    second = await records.put([_record("billing", aliases=["entity:service/pay"])])
+    """Both writes start together, and each owners read answers a turn later. The second
+    waits for the lease the first holds through its insert, so its owners read sees the
+    first's row: it is refused and named, and asserts no alias for the key. Without the
+    lease both reads would find the key free and both would write it."""
+    first, second = await asyncio.gather(
+        records.put([_record("billing")], origin="stream:directory"),
+        records.put([_record("billing", aliases=["entity:service/pay"])]),
+    )
     assert (first.written, second.written) == (1, 0)
     assert second.refused_foreign_origin == ("billing",)
+    assert records.rows["billing"]["origin"] == "stream:directory"
+    assert [e[0] for e in records.events] == [
+        *("lease", "owners", "aliases", "insert", "released"),
+        *("lease", "owners", "released"),
+    ]
     assert [owned for kind, owned in records.writes() if kind == "aliases"] == [
         {"entity:service/billing": []}
     ]
@@ -407,6 +435,49 @@ async def test_a_key_given_twice_in_one_write_is_counted_once(records: Records) 
     out = await records.put([_record("billing"), _record("billing", names=["Other"])])
     assert out.written == 1 and out.refused == {"duplicate_key": 1}
     assert records.rows["billing"]["names"] == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "spec", "fields"),
+    [
+        pytest.param("service", {"key_pattern": ".+"}, {"key": "Billing"}, id="key-off-pattern"),
+        pytest.param(
+            "service",
+            {"identity_attributes": ["tier", "owner"]},
+            {"attributes": {"owner": "payments"}},
+            id="undeclared-attribute",
+        ),
+        pytest.param(
+            "service",
+            {"match_keys": [{"name": "ticket"}, {"name": "repo"}]},
+            {"match_values": {"repo": ["billing-svc"]}},
+            id="undeclared-match-key",
+        ),
+        pytest.param(
+            "service",
+            {"match_keys": [{"name": "ticket", "contact": True}], "person": True},
+            {"match_values": {"ticket": ["ada@example.com"]}},
+            id="person-key-with-no-contact-key",
+        ),
+        pytest.param("host", {}, {"aliases": ["entity:host/pay"]}, id="alias-of-another-kind"),
+        pytest.param(
+            "host", {}, {"match_values": {"ticket": ["BILL"]}}, id="lookup-of-another-kind"
+        ),
+    ],
+)
+async def test_a_record_the_stored_spec_does_not_take_is_refused(
+    records: Records, kind: str, spec: dict[str, Any], fields: dict[str, Any]
+) -> None:
+    """A record built from a spec the kind no longer has, or for another kind, is
+    counted and never written: the write checks each record against the spec it read."""
+    built = EntitySpec.model_validate(SERVICE.model_dump() | spec)
+    stale = ek.record_input("acme", kind, built, **({"key": "billing"} | fields))
+    out = await records.put([stale, _record("search")])
+    assert (out.written, out.refused) == (1, {"spec_mismatch": 1})
+    assert set(records.rows) == {"search"}
+    assert [owned for what, owned in records.writes() if what == "aliases"] == [
+        {"entity:service/search": []}
+    ]
 
 
 async def test_a_large_write_asserts_and_inserts_chunk_by_chunk(

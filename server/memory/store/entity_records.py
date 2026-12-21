@@ -61,12 +61,13 @@ _OWNERS: Final = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND key IN {keys:Array(String)}"
 )
-# (namespace, kind, key) completes the sort key, so FINAL serves at most one row per ref:
-# the limit, bound to a chunk's refs, never cuts a record asked for.
+# (namespace, kind, key) completes the sort key, so FINAL serves at most one row per
+# namespace and key: the limit, bound to the namespaces times a chunk's keys, never cuts a
+# record asked for.
 _BY_KEYS: Final = (
     f"SELECT {_RECORD} FROM {TABLE} FINAL "
-    "WHERE org = {org:String} "
-    "AND (namespace, kind, key) IN {refs:Array(Tuple(String, String, String))} "
+    "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
+    "AND key IN {keys:Array(String)} "
     f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
 # A row per held match key, at most `limit` holders of each, so one key's many holders
@@ -185,21 +186,31 @@ async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None)
 
 async def by_keys(
     org: str,
-    refs: Sequence[tuple[str, str, str]],
+    namespaces: Sequence[str],
+    kind: str,
+    keys: Sequence[str],
     *,
     history_days: int,
     ch: _CHClient | None = None,
 ) -> list[EntityRecord]:
-    """The served records of `refs`, (namespace, kind, key) each, all of them: point
-    reads on the sort key, one per chunk of refs."""
-    if not refs:
+    """The served records of `kind` in `namespaces` whose key is one of `keys`, all of
+    them: point reads on the sort key, one per chunk of keys."""
+    if not namespaces or not keys:
         return []
     client = ch or _default_client()
+    nss = sorted(set(namespaces))
     out: list[EntityRecord] = []
-    for part in ch_params.chunks(sorted(set(refs))):
+    for part in ch_params.chunks(sorted(set(keys))):
         rows = await client.query_all(
             _BY_KEYS,
-            params={"org": org, "refs": part, "history_days": history_days, "limit": len(part)},
+            params={
+                "org": org,
+                "nss": nss,
+                "kind": kind,
+                "keys": part,
+                "history_days": history_days,
+                "limit": len(nss) * len(part),
+            },
         )
         out += (_record(r) for r in rows)
     return out

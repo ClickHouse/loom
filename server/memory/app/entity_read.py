@@ -33,6 +33,7 @@ from server.operations.base import Role
 from server.settings import settings
 
 MAX_ADDRESSES: Final = 500  # not a setting: one resolve call's addresses; callers batch
+TARGETS_MAX: Final = 10  # not a setting: the tied records one resolution names
 JOINED_MAX: Final = 8  # not a setting: the records one record lists as joined
 
 Outcome = Literal["exact", "verified", "suggested", "tied", "unresolved"]
@@ -40,7 +41,8 @@ Outcome = Literal["exact", "verified", "suggested", "tied", "unresolved"]
 
 @dataclass(frozen=True)
 class Resolution:
-    # canonical record addresses
+    # canonical record addresses, at most TARGETS_MAX: the first by address of a tie
+    # past it, noted `identity: entity_targets_capped`
     targets: tuple[str, ...]
     strength: Literal["strong", "lead"] | None
     outcome: Outcome
@@ -91,15 +93,28 @@ def _parsed(addresses: Iterable[str]) -> dict[str, EntityRef]:
 
 
 async def _records(
-    org: str, refs: Iterable[tuple[str, str, str]]
+    org: str, readable: Mapping[str, Sequence[str]], keys: Mapping[str, Iterable[str]]
 ) -> dict[tuple[str, str], list[EntityRecord]]:
-    """(kind, key) -> the served records of `refs`, one per namespace."""
-    found = await store.by_keys(
-        org, sorted(set(refs)), history_days=settings.knowledge_entity_catalog_history_days
-    )
+    """(kind, key) -> the served records of each kind's `keys` in its `readable`
+    namespaces, one per namespace: one key read per kind."""
     out: dict[tuple[str, str], list[EntityRecord]] = defaultdict(list)
-    for r in found:
-        out[(r.kind, r.key)].append(r)
+    for kind, ks in keys.items():
+        for r in await store.by_keys(
+            org,
+            readable.get(kind, ()),
+            kind,
+            list(ks),
+            history_days=settings.knowledge_entity_catalog_history_days,
+        ):
+            out[(kind, r.key)].append(r)
+    return out
+
+
+def _keys(refs: Iterable[EntityRef]) -> dict[str, set[str]]:
+    """kind -> the keys of `refs` of that kind."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for ref in refs:
+        out[ref.kind].add(ref.key)
     return out
 
 
@@ -107,8 +122,8 @@ async def resolve(org: str, addresses: Sequence[str]) -> dict[str, Resolution]:
     """Each entity address among `addresses` resolved to the records it names: by its
     own key or a record's declared alias (`exact`), or by a record's lookup alias, the
     address of one of its verified match values (`verified`); several records are each a
-    lead (`tied`), none `unresolved`. Another address is absent from the answer.
-    ValueError past MAX_ADDRESSES."""
+    lead (`tied`, the first TARGETS_MAX by address), none `unresolved`. Another address
+    is absent from the answer. ValueError past MAX_ADDRESSES."""
     if len(addresses) > MAX_ADDRESSES:
         raise ValueError(f"resolve takes at most {MAX_ADDRESSES} addresses")
     parsed = _parsed(addresses)
@@ -119,13 +134,9 @@ async def resolve(org: str, addresses: Sequence[str]) -> dict[str, Resolution]:
     by_key: dict[int, list[str]] = defaultdict(list)
     for a in parsed:
         by_key[key(org, a)].append(a)
-    aliases = await entity_alias_rows(org, list(by_key), namespaces)
-    # address -> {(namespace, target ref): exact?}
-    wanted: dict[str, dict[tuple[str, EntityRef], bool]] = defaultdict(dict)
-    for a, ref in parsed.items():
-        for ns in readable[ref.kind]:
-            wanted[a][(ns, ref)] = True
-    for row in aliases:
+    # address -> {(namespace, target ref): exact?}, the records its alias rows name
+    aliased: dict[str, dict[tuple[str, EntityRef], bool]] = defaultdict(dict)
+    for row in await entity_alias_rows(org, list(by_key), namespaces):
         target = parse_address(row.canonical_address)
         if target is None or row.namespace not in readable.get(target.kind, ()):
             continue
@@ -133,15 +144,19 @@ async def resolve(org: str, addresses: Sequence[str]) -> dict[str, Resolution]:
         spot = (row.namespace, target)
         for a in by_key.get(row.alias_key, ()):
             if canonical(a) == row.alias_address:  # not another address of the same key
-                wanted[a][spot] = wanted[a].get(spot, False) or exact
+                aliased[a][spot] = aliased[a].get(spot, False) or exact
+    # Every namespace of a target's kind is read for its key; a record an alias row did
+    # not name is left below.
     held = await _records(
-        org, ((ns, t.kind, t.key) for spots in wanted.values() for ns, t in spots)
+        org,
+        readable,
+        _keys([*parsed.values(), *(t for spots in aliased.values() for _ns, t in spots)]),
     )
     out: dict[str, Resolution] = {}
-    for a in parsed:
-        # target address -> whether a key or a declared alias reached it
-        targets: dict[str, bool] = {}
-        for (ns, t), exact in wanted[a].items():
+    for a, ref in parsed.items():
+        # target address -> whether its own key or a declared alias reached it
+        targets = dict.fromkeys((r.address for r in held.get((ref.kind, ref.key), ())), True)
+        for (ns, t), exact in aliased[a].items():
             for r in held.get((t.kind, t.key), ()):
                 if r.namespace == ns:
                     targets[r.address] = targets.get(r.address, False) or exact
@@ -153,7 +168,9 @@ def _outcome(targets: Mapping[str, bool]) -> Resolution:
     if not targets:
         return UNRESOLVED
     if len(targets) > 1:
-        return Resolution(tuple(sorted(targets)), "lead", "tied")
+        if len(targets) > TARGETS_MAX:
+            degradations.partial("identity", "entity_targets_capped")
+        return Resolution(tuple(sorted(targets)[:TARGETS_MAX]), "lead", "tied")
     [(address, exact)] = targets.items()
     return Resolution((address,), "strong", "exact" if exact else "verified")
 
@@ -166,8 +183,8 @@ async def describe(org: str, address: str, *, namespace: str | None = None) -> R
     if ref is None:
         return None
     held = [ns for ns in await kind_namespaces(org, ref.kind) if namespace in (None, ns)]
-    refs = [(ns, ref.kind, ref.key) for ns in await _readable(org, held)]
-    found = (await _records(org, refs)).get((ref.kind, ref.key))
+    readable = {ref.kind: await _readable(org, held)}
+    found = (await _records(org, readable, _keys([ref]))).get((ref.kind, ref.key))
     if not found:
         return None
     r = max(found, key=lambda r: (r.last_seen, r.namespace))
@@ -226,10 +243,7 @@ async def joined(org: str, addresses: Sequence[str]) -> dict[str, list[str]]:
     if not parsed:
         return {}
     readable = await _kind_readable(org, (ref.kind for ref in parsed.values()))
-    held = await _records(
-        org,
-        ((ns, ref.kind, ref.key) for ref in parsed.values() for ns in readable[ref.kind]),
-    )
+    held = await _records(org, readable, _keys(parsed.values()))
     links = await _joined(org, [r for found in held.values() for r in found])
     return {
         a: sorted(

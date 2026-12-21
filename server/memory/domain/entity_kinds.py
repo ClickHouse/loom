@@ -42,7 +42,6 @@ from server.erasure.domain.person_hash import person_hash
 from server.knowledge.domain.addresses import (
     ENTITY_KEY_CHARS_MAX,
     ENTITY_SCHEME,
-    KIND_RE,
     EntityRef,
     canonical,
     entity_address,
@@ -54,9 +53,8 @@ from server.memory.domain.entity_blocking import name_keys
 # schemas/migrations/321_entity_records.sql: no record or spec is written until every live
 # replica runs it.
 ENTITY_RECORDS_MIGRATION: Final = 321
-KIND_NAME: Final = KIND_RE
 FIELD_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
-_FIELD: Final = r"^[a-z][a-z0-9_]{0,31}$"
+_FIELD: Final = f"^{FIELD_NAME.pattern}$"
 # not settings: each bounds one record's row
 KEY_CHARS_MAX: Final = ENTITY_KEY_CHARS_MAX
 NAMES_MAX: Final = 16
@@ -423,6 +421,25 @@ def _aliases(kind: str, own: str, aliases: Sequence[str], dropped: Counter[str])
         if a != own:
             kept.add(a)
     return tuple(sorted(kept))
+
+
+def fits_spec(kind: str, spec: EntitySpec, record: RecordInput) -> bool:
+    """Whether `spec` and `kind` take `record` as `record_input` built it: a key the key
+    pattern matches in full, attributes and match keys of declared names, person keys only
+    where a contact match key is declared (a person kind's alone, as `validate_spec`
+    holds), and aliases of `kind` alone. A writer checks a record against the spec it
+    read, which may not be the one the record was built from."""
+    allowed = set(spec.identity_attributes) | set(spec.context)
+    declared = {m.name for m in spec.match_keys}
+    own = f"{ENTITY_SCHEME}{kind}/"
+    return (
+        _key_matcher(spec.key_pattern).fullmatch(record.key) is not None
+        and all(name in allowed for name, _ in record.attributes)
+        and all(mk.partition(":")[0] in declared for mk in record.match_keys)
+        and (not record.person_keys or any(m.contact for m in spec.match_keys))
+        and all(a.startswith(own) for a in record.lookup_aliases)
+        and all((ref := parse_entity(a)) is None or ref.kind == kind for a in record.aliases)
+    )
 
 
 def digest(record: RecordInput) -> str:

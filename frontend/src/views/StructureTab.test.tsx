@@ -1261,6 +1261,21 @@ describe("StructureTab team vocabulary", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    it("offers no entity kind on a type no entity address can name, and says why", async () => {
+      listed(term("entity_type", "Build Host"));
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("Build Host");
+      await userEvent.click(within(row).getByRole("button", { name: "Actions for Build Host" }));
+      const item = await screen.findByRole("menuitem", { name: "Add entity kind" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription(
+        "Only a type named in lower-case letters, digits and underscores, starting with a letter, can be an entity kind.",
+      );
+      await userEvent.click(item);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it("re-registers a type's status without sending its spec", async () => {
       listed(term("entity_type", "person", { entity: spec }));
       signIn("admin");

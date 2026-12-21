@@ -1,6 +1,7 @@
 """Resolving entity addresses: an address's own key or a record's declared alias reaches
-its record exactly, a lookup alias reaches it as verified, several records tie and none
-leaves it unresolved, whatever the number of records a batch reaches; only namespaces of
+its record exactly, a lookup alias reaches it as verified, several records tie (at most
+TARGETS_MAX, a cut noted) and none leaves it unresolved, whatever the number of records a
+batch reaches, the key read binding each kind's namespaces and keys apart; only namespaces of
 the kind the caller may read are bound into the reads, one whose grant cannot be checked
 is left out and noted, an address's alias rows are bounded per address and a cut is
 noted, and a record describes itself with the records joined to it by a verified key,
@@ -60,7 +61,8 @@ class World:
         self.kinds: dict[str, tuple[str, ...]] = {"service": ("eng", "ops", "secret")}
         self.reach: dict[str, bool | None] = {"eng": True, "ops": True, "secret": False}
         self.alias_reads: list[list[str]] = []
-        self.key_reads: list[list[tuple[str, str, str]]] = []
+        # (namespaces, kind, keys) of each key read
+        self.key_reads: list[tuple[list[str], str, list[str]]] = []
         self.windows: list[int] = []
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
@@ -76,11 +78,15 @@ class World:
             return [a for a in self.aliases if a.alias_key in keys and a.namespace in readable]
 
         async def by_keys(
-            org: str, refs: Sequence[tuple[str, str, str]], *, history_days: int
+            org: str, namespaces: Sequence[str], kind: str, keys: Sequence[str], **kw: Any
         ) -> list[EntityRecord]:
-            self.key_reads.append(list(refs))
-            self.windows.append(history_days)
-            return [r for r in self.records if (r.namespace, r.kind, r.key) in set(refs)]
+            self.key_reads.append((list(namespaces), kind, list(keys)))
+            self.windows.append(kw["history_days"])
+            return [
+                r
+                for r in self.records
+                if r.namespace in namespaces and r.kind == kind and r.key in keys
+            ]
 
         async def by_match_keys(
             org: str, namespaces: Sequence[str], kind: str, mks: Sequence[str], **kw: Any
@@ -153,13 +159,38 @@ async def test_two_records_one_address_reaches_tie_as_leads(world: World) -> Non
     )
 
 
+async def test_a_tie_past_its_bound_names_the_first_targets_and_is_noted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    world.records.append(_record("eng", "billing"))
+    for i in range(entity_read.TARGETS_MAX):  # 11 records, its own key's among them
+        world.records.append(_record("ops", f"billing-{i:02}"))
+        world.alias(
+            "ops",
+            "entity:service/billing",
+            f"entity:service/billing-{i:02}",
+            AliasReason.LOOKUP_FORM,
+        )
+    got = await entity_read.resolve("acme", ["entity:service/billing"])
+    tied = ["entity:service/billing"] + [f"entity:service/billing-{i:02}" for i in range(9)]
+    assert got["entity:service/billing"] == entity_read.Resolution(tuple(tied), "lead", "tied")
+    assert noted == [("identity", "entity_targets_capped")]
+    noted.clear()
+    world.records.pop()
+    got = await entity_read.resolve("acme", ["entity:service/billing"])
+    assert len(got["entity:service/billing"].targets) == entity_read.TARGETS_MAX
+    assert noted == []
+
+
 async def test_a_namespace_the_caller_cannot_read_is_never_bound(world: World) -> None:
     world.records += [_record("secret", "billing")]
     world.alias("secret", "entity:service/pay", "entity:service/billing", AliasReason.EXTERNAL_KEY)
     got = await entity_read.resolve("acme", ["entity:service/billing", "entity:service/pay"])
     assert set(got.values()) == {entity_read.UNRESOLVED}
     assert world.alias_reads == [["eng", "ops"]]
-    assert all(ns != "secret" for refs in world.key_reads for ns, _k, _key in refs)
+    assert world.key_reads and all("secret" not in nss for nss, _kind, _keys in world.key_reads)
 
 
 async def test_a_grant_that_cannot_be_checked_is_left_out_and_noted(
@@ -224,7 +255,8 @@ async def test_a_batch_reaching_more_than_500_records_resolves_every_address(
     """The key read serves every readable hit, however many: 400 addresses reach 600
     records, the last of them (by namespace and key) included, so an address held only
     there resolves, and one with its key's record there and a lookup alias elsewhere
-    stays tied instead of resolving strongly to the alias's record."""
+    stays tied instead of resolving strongly to the alias's record. The read binds the
+    kind's namespaces once and the keys once, never their product."""
     world.kinds["service"] = ("eng", "ops")
     keys = [f"svc-{i:03}" for i in range(400)]
     world.records += [_record("eng", k) for k in keys[:200]] + [_record("ops", k) for k in keys]
@@ -233,12 +265,15 @@ async def test_a_batch_reaching_more_than_500_records_resolves_every_address(
     stored = {(r.namespace, r.kind, r.key): _stored(r) for r in world.records}
 
     def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = [stored[tuple(ref)] for ref in params["refs"] if tuple(ref) in stored]
-        return rows[: params["limit"]]
+        refs = [(ns, params["kind"], k) for ns in params["nss"] for k in params["keys"]]
+        return [stored[ref] for ref in refs if ref in stored][: params["limit"]]
 
-    RecordingCH().on("FROM loom.entity_records FINAL", held).install(monkeypatch)
+    ch = RecordingCH().on("FROM loom.entity_records FINAL", held).install(monkeypatch)
     monkeypatch.setattr(store, "by_keys", STORED_BY_KEYS)
     got = await entity_read.resolve("acme", [f"entity:service/{k}" for k in keys])
+    reads = ch.statements("FROM loom.entity_records FINAL")
+    assert all(r.params["nss"] == ["eng", "ops"] for r in reads)
+    assert sorted(k for r in reads for k in r.params["keys"]) == sorted([*keys, "billing"])
     assert len(got) == 400
     for k in keys[:399]:
         assert got[f"entity:service/{k}"] == entity_read.Resolution(

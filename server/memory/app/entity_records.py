@@ -39,6 +39,7 @@ from server.memory.domain.entity_kinds import (
     RecordInput,
     address_of,
     digest,
+    fits_spec,
 )
 from server.memory.store import entity_records as store
 
@@ -58,8 +59,9 @@ class PutResult:
     unchanged: int
     # keys another live origin owns, not written (at most FOREIGN_NAMED_MAX named)
     refused_foreign_origin: tuple[str, ...]
-    # records refused, by reason: `duplicate_key` for a key given again in one write,
-    # `foreign_origin` for every key another live origin owns
+    # records refused, by reason: `spec_mismatch` for one the kind's spec does not take
+    # (`fits_spec`), `duplicate_key` for a key given again in one write, `foreign_origin`
+    # for every key another live origin owns
     refused: Mapping[str, int]
     # values `record_input` left out of the records, by reason (`contact`, `address_invalid`)
     dropped: Mapping[str, int]
@@ -75,14 +77,15 @@ async def put_records(
     actor: str,
     source_class: str,
 ) -> PutResult:
-    """Store `origin`'s records of `kind` in `namespace` that are new or changed. A key
-    another origin owns live is refused and named; a retired one is taken over and keeps
-    its first sighting. Raises OverloadedError (`rollout_incomplete`) until every live
-    replica stores entity records and links, and while another write of the kind in the
-    namespace keeps its lease; ValidationError for a mirror's or a code store's
-    namespace, a kind with no spec, a person kind, an origin of another form, an actor
-    holding a contact (a pipeline writes records, never a person's address) or more than
-    PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot load."""
+    """Store `origin`'s records of `kind` in `namespace` that are new or changed. A record
+    the kind's stored spec does not take is refused, whatever spec built it; a key another
+    origin owns live is refused and named; a retired one is taken over and keeps its first
+    sighting. Raises OverloadedError (`rollout_incomplete`) until every live replica
+    stores entity records and links, and while another write of the kind in the namespace
+    keeps its lease; ValidationError for a mirror's or a code store's namespace, a kind
+    with no spec, a person kind, an origin of another form, an actor holding a contact (a
+    pipeline writes records, never a person's address) or more than PUT_ROWS_MAX rows; and
+    EntityKeyUnavailable while the entity hash key cannot load."""
     if not (
         await machines.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
         and await item_links_write.links_open()
@@ -125,7 +128,9 @@ async def put_records(
     distinct: dict[str, RecordInput] = {}
     for r in rows:
         dropped.update(r.dropped)
-        if r.key in distinct:
+        if not fits_spec(kind, spec, r):
+            refused["spec_mismatch"] += 1
+        elif r.key in distinct:
             refused["duplicate_key"] += 1
         else:
             distinct[r.key] = r

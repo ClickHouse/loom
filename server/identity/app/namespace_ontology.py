@@ -64,9 +64,9 @@ from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
+from server.knowledge.domain.addresses import KIND_RE
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
-    KIND_NAME,
     EntitySpec,
     stored_spec,
     validate_spec,
@@ -245,7 +245,7 @@ def _check_entity(input: NamespaceRegisterOntologyInput) -> None:
         )
     if input.entity is None:
         return
-    if not KIND_NAME.fullmatch(input.name):
+    if not KIND_RE.fullmatch(input.name):
         raise ValidationError(
             "an entity kind's name is lower-case letters, digits and underscores, starting "
             "with a letter, at most 64 characters",

@@ -73,7 +73,7 @@ import {
 import { BusyButton } from "../components/ui/BusyButton";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
-import { EntityKindEditor, entitySummary } from "./EntityKindEditor";
+import { EntityKindEditor, entityKindNamed, entitySummary } from "./EntityKindEditor";
 import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
@@ -1229,13 +1229,14 @@ const TermRow = memo(function TermRow({
           ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
           : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
   // An entity type's entity kind, added or edited from the row's menu beside a pending term's
-  // Reject, so the row keeps one inline action.
+  // Reject, so the row keeps one inline action. On a type whose name no entity address can
+  // hold, the item is unavailable with that reason: no field of the editor could fix it.
   const menu: RowMenuItem[] = [
     ...(e.kind === "entity_type"
       ? [
           {
             label: docsText(e.entity ? "ui.structure.entity_edit" : "ui.structure.entity_add"),
-            reason: registerReason,
+            reason: registerReason ?? (entityKindNamed(e.name) ? null : docsText("ui.structure.entity_name_invalid")),
             onSelect: () => onEditKind(e),
           },
         ]

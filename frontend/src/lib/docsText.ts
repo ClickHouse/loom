@@ -628,6 +628,8 @@ export const DOCS_TEXT = {
   "ui.structure.entity_kind": "Entity kind",
   "ui.structure.entity_add": "Add entity kind",
   "ui.structure.entity_edit": "Edit entity kind",
+  "ui.structure.entity_name_invalid":
+    "Only a type named in lower-case letters, digits and underscores, starting with a letter, can be an entity kind.",
   "ui.structure.entity_summary": "Key {pattern}",
   "ui.structure.entity_match_keys": "match keys {keys}",
   "ui.structure.entity_contact": "contact",

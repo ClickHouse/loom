@@ -313,6 +313,12 @@ export function EntityKindEditor({
   );
 }
 
+/** Whether an entity address can hold `name` as its kind, so the type can take a spec: the
+ *  server refuses any other name (`kind_name_invalid`). */
+export function entityKindNamed(name: string): boolean {
+  return /^[a-z][a-z0-9_]{0,63}$/.test(name);
+}
+
 /** The line a row shows under an entity type with a spec: its key pattern, its match keys
  *  (a contact key tagged) and its context. */
 export function entitySummary(spec: EntitySpec): string {
