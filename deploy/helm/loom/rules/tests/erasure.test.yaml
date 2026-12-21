@@ -36,3 +36,86 @@ tests:
       - eval_time: 100m
         alertname: LoomErasureCompactionBehind
         exp_alerts: []
+  - name: a saga failed at every reading for 15 minutes fires, one the next resume clears does not
+    interval: 1m
+    input_series:
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-1",scope_type="namespace",state="failed"}
+        values: 0 1x5 0x3 1x20
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-1",scope_type="namespace",state="in_progress"}
+        values: 0x29
+      - series: loom_erasure_saga_oldest_in_flight_seconds{job="loom/loom.loom",instance="web-1",scope_type="namespace"}
+        values: 0x29
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomErasureBehind
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomErasureBehind
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomErasureBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              scope_type: namespace
+            exp_annotations:
+              summary: "An erasure failed or is overdue"
+              description: An erasure saga of scope type namespace has been recorded failed for 15 minutes, or one has been in progress for more than a day since its request. Read the saga ids from erasure.list (state failed or in_progress) and resume each as the runbook says.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomerasurebehind
+  - name: a new lease holder's first failed readings start no window, and fire once failed for 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-1",scope_type="namespace",state="failed"}
+        values: 0x9 stale
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-2",scope_type="namespace",state="failed"}
+        values: _x10 1x17
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: LoomErasureBehind
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: LoomErasureBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              scope_type: namespace
+            exp_annotations:
+              summary: "An erasure failed or is overdue"
+              description: An erasure saga of scope type namespace has been recorded failed for 15 minutes, or one has been in progress for more than a day since its request. Read the saga ids from erasure.list (state failed or in_progress) and resume each as the runbook says.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomerasurebehind
+  - name: a saga in progress for 25 hours fires, one for 23 hours does not
+    interval: 1m
+    input_series:
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-1",scope_type="user_id",state="failed"}
+        values: 0x5
+      - series: loom_erasure_saga_oldest_in_flight_seconds{job="loom/loom.loom",instance="web-1",scope_type="user_id"}
+        values: 90000+60x5
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-1",scope_type="speaker",state="failed"}
+        values: 0x5
+      - series: loom_erasure_saga_oldest_in_flight_seconds{job="loom/loom.loom",instance="web-1",scope_type="speaker"}
+        values: 82800+60x5
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoomErasureBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              scope_type: user_id
+            exp_annotations:
+              summary: "An erasure failed or is overdue"
+              description: An erasure saga of scope type user_id has been recorded failed for 15 minutes, or one has been in progress for more than a day since its request. Read the saga ids from erasure.list (state failed or in_progress) and resume each as the runbook says.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomerasurebehind
+  - name: no failed and no in-flight saga does not fire
+    interval: 1m
+    input_series:
+      - series: loom_erasure_sagas_ratio{job="loom/loom.loom",instance="web-1",scope_type="namespace",state="failed"}
+        values: 0x20
+      - series: loom_erasure_saga_oldest_in_flight_seconds{job="loom/loom.loom",instance="web-1",scope_type="namespace"}
+        values: 0x20
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomErasureBehind
+        exp_alerts: []

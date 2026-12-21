@@ -1337,6 +1337,8 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_RESULT_MAX_BYTES` | `int` | `67108864` | live | Most bytes of row JSON Loom reads for one live call; reading stops there and the call reads cut_off: bytes. A call also stops at its process's bound on the live rows it holds, a 32nd of the process's memory share. |
 | `LOOM_LIVE_HANDLE_TTL_S` | `int` | `900` | live | Seconds the stored rest of a live result cut to its reply budget can be paged; a request may ask for less with handle_ttl_s, whose wire bound is this maximum. |
 | `LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG` | `int` | `1073741824` | live | Most bytes of row JSON one organization's unexpired live handles hold; past it, a cut call stores no handle and answers its cut with no next. |
+| `LOOM_LIVE_SQL_ENABLED` | `bool` | `False` | live | Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off, every ad hoc call reads refused: sql_disabled. |
+| `LOOM_LIVE_SQL_APPROVAL_ROLE` | `'admin' \| 'org_admin'` | `'admin'` | live | Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin. Raised to org_admin, it turns off every switch a namespace admin turned on. |
 | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
@@ -2266,8 +2268,9 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds the shared outbound HTTP clients wait to open a connection. |
 | `LOOM_HTTP_CLIENT_MAX_CONNECTIONS` | `int` | `100` |  | Connections each shared outbound HTTP client keeps open at most, so one misbehaving downstream cannot exhaust the process's sockets. |
 | `LOOM_HTTP_CLIENT_MAX_KEEPALIVE_CONNECTIONS` | `int` | `20` |  | Idle connections each shared outbound HTTP client keeps for reuse. |
-| `LOOM_OUTBOUND_HOSTS_ALLOWLIST` | `str` | `''` | live | Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here. |
-| `LOOM_OUTBOUND_HOSTS_MODE` | `'off' \| 'report' \| 'enforce'` | `'off'` | live | off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check. |
+| `LOOM_OUTBOUND_HOSTS_ALLOWLIST` | `str` | `''` | live | Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. While outbound_hosts_implicit is true, endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here. |
+| `LOOM_OUTBOUND_HOSTS_MODE` | `'off' \| 'report' \| 'enforce'` | `'off'` | live | off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list unless outbound_hosts_implicit is false, and waits until every process checks as this one does. |
+| `LOOM_OUTBOUND_HOSTS_IMPLICIT` | `bool` | `True` | live | true: endpoint settings' hosts, the inference gateway's and an approved live source's are listed too. false: only the allowlist and loopback are; waits until every process reads it. |
 
 ### Timeouts, budgets and caches
 

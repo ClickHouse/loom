@@ -34,7 +34,14 @@ def effective_auth(auth: AuthInfo, on_behalf_of: str) -> AuthInfo:
     a header the bearer may not send: a trusted caller acts for a subject a
     Loom token may carry (`subject_refusal`), so never for a grant principal
     (only an end-user issuer signs those) and never for `-`, which stands for
-    no caller: read as no header, the call would run with the bearer's own reach."""
+    no caller: read as no header, the call would run with the bearer's own reach.
+
+    A bot whose flags read `acting_for: strict` acts for the subject as a token the
+    subject delegated would: its own roles stay the ceiling and the subject's live
+    grants decide inside it (`authz._check_delegated`), where no grant is no access but
+    for an org-readable code repository inside those roles, read with no grant as anyone
+    in the org reads it. `ceiling_bound` keeps every repository read inside the roles. It
+    does so with its own token only, never a delegated one."""
     from server.settings import settings
 
     on_behalf_of = on_behalf_of.strip()
@@ -43,7 +50,20 @@ def effective_auth(auth: AuthInfo, on_behalf_of: str) -> AuthInfo:
     refused = subject_refusal(on_behalf_of)
     if refused:
         raise PermissionError(f"a trusted caller acts for a Loom subject: {refused}")
-    return dataclasses.replace(auth, subject=on_behalf_of, impersonated_by=auth.subject)
+    if auth.bot_flags.acting_for != "strict":
+        return dataclasses.replace(auth, subject=on_behalf_of, impersonated_by=auth.subject)
+    if auth.creator:
+        raise PermissionError(
+            "a strict caller acts for a person with its own token, not a delegated one"
+        )
+    # Mirrors read as nobody: `reader_subject` sees `impersonated_by`.
+    return dataclasses.replace(
+        auth,
+        subject=on_behalf_of,
+        impersonated_by=auth.subject,
+        creator=on_behalf_of,
+        ceiling_bound=True,
+    )
 
 
 def personal_namespace(auth: AuthInfo | None, org: str, namespace: str) -> str:

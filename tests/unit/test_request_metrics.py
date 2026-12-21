@@ -435,7 +435,7 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
 ) -> None:
     """Fails when a bot refused for its flags is counted as a bad or an unchecked token, the
     latter a server fault: a flag this server does not enforce, a grants-only bot's call
-    and its content read each have their own reason."""
+    (the person erasure's included) and its content read each have their own reason."""
     from starlette.requests import Request
 
     from server.auth.bearer import verify_bearer_header
@@ -444,7 +444,9 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     from server.transport import gates, http
 
     monkeypatch.setattr(revocation, "_loaded", True)
-    pending = mint_token("sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"read_only": True})
+    pending = mint_token(
+        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
+    )
     headers = [(b"authorization", f"Bearer {pending}".encode())]
     with pytest.raises(HTTPException) as e:
         await http._extract_auth(Request({"type": "http", "headers": headers}))
@@ -455,13 +457,13 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     assert (e.value.status_code, e.value.detail["reason"]) == (403, "grants_only")
     auth = verify_token(granter)
     target = gates.Target("acme", "shop", "shop", "shop")
-    for name in ("memory.search", "ops.capabilities"):
+    for name in ("memory.search", "ops.capabilities", "erasure.speaker_preview"):
         with pytest.raises(BotFlagRefusal):
             gates.bot_flags_gate(OPERATIONS_BY_NAME[name], auth, target, transport="mcp")
     for reason, surface, n in (
         ("bot_flags_pending", "op", 1),
         ("grants_only", "other", 1),
-        ("grants_only", "op", 1),
+        ("grants_only", "op", 2),
         ("grants_only_read", "op", 1),
         ("unavailable", "op", 0),
         ("invalid", "op", 0),

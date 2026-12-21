@@ -67,6 +67,8 @@ class Delegated:
     saves_to: str = ""
     # The parent's bot flags: a child narrows as its bot does.
     bot_flags: BotFlags = NO_FLAGS
+    # The parent's `ceiling_bound`: a child of a strict bot's call reads within its roles.
+    ceiling_bound: bool = False
 
     @property
     def ttl_days(self) -> int:
@@ -113,6 +115,7 @@ class Delegated:
             saves_to=self.saves_to or None,
             traffic_class=traffic_class,
             bot_flags=to_claim(self.bot_flags),
+            ceiling_bound=self.ceiling_bound,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -134,6 +137,7 @@ class Delegated:
             creator=self.creator,
             saves_to=self.saves_to,
             bot_flags=self.bot_flags,
+            ceiling_bound=self.ceiling_bound,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -261,6 +265,7 @@ async def delegate(
         creator=creator,
         is_service_account=is_service_account,
         bot_flags=parent.bot_flags,
+        ceiling_bound=parent.ceiling_bound,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.

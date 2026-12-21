@@ -1,6 +1,7 @@
 """`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
 and cancelled, its held values listed, released or purged, a Zoom source's recording links
-turned on or off, and a Slack source's opt-out reaction set or cleared.
+turned on or off, a Slack source's opt-out reaction set or cleared, and the catalogue's
+cards printed with their lint findings.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -13,15 +14,16 @@ turned on or off, and a Slack source's opt-out reaction set or cleared.
   loom sources links --namespace legal --name board-calls --on
   loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\
       --confirm eng-chat
+  loom sources catalog --namespace eng --lint
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
-caller may read of the source; every other command needs a namespace admin. A change that
-deletes stored documents is previewed first and confirmed with the source's name and the
-preview's hash; turning recording links on and setting an opt-out reaction are confirmed
-with the source's name. Adding a
-source, its items or channels, and letting an excluded document back in are the server
-CLI's `loom knowledge source` (in the server package and image; it reaches a remote server
-with --server-url and a minted token).
+caller may read of the source, and `catalog` the cards of the sources the caller reads;
+every other command needs a namespace admin. A change that deletes stored documents is
+previewed first and confirmed with the source's name and the preview's hash; turning
+recording links on and setting an opt-out reaction are confirmed with the source's name.
+Adding a source, its items or channels, and letting an excluded document back in are the
+server CLI's `loom knowledge source` (in the server package and image; it reaches a remote
+server with --server-url and a minted token).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_source_held, cli_source_rules
+from loom import cli_catalog, cli_output, cli_source_held, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
@@ -164,7 +166,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
         help="one source's retention, exclusion rules and held values, previewed and "
-        "confirmed, and a Zoom source's links",
+        "confirmed, a Zoom source's links, and the catalogue's cards",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -247,6 +249,7 @@ def add_parser(sub: Any) -> None:
     _add_optout_reaction(cmds)
     cli_source_rules.add_parser(cmds, _common)
     cli_source_held.add_parser(cmds, _common)
+    cli_catalog.add_parser(cmds)
 
 
 def _add_optout_reaction(cmds: Any) -> None:
@@ -1053,6 +1056,8 @@ async def _optout_confirmed(
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
+    if args.sources_cmd == "catalog":
+        return cli_catalog.run(args, base_url)
     if args.sources_cmd == "rules":
         return cli_source_rules.run(args, base_url)
     if args.sources_cmd == "held":

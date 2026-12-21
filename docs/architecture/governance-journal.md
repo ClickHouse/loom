@@ -159,6 +159,11 @@ content table. The whole-only deletes of a document purge (`document_purge._whol
 are held to `knowledge.document_purge`'s tables by the strict-guard cases in
 `tests/unit/test_document_purge_store.py`.
 
+The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
+in the caller's pair) are held to `decision.purge`'s tables by
+`tests/unit/test_decision_purge_coverage.py` and the strict-guard case in
+`tests/unit/test_decision_purge.py`.
+
 ## Governance field changes
 
 Every write of a governance table runs through `governance_journal.governed_write(table,

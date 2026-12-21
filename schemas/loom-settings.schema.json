@@ -4989,6 +4989,20 @@
           "type": "integer",
           "description": "Most live sources one namespace may hold; another add is refused."
         },
+        "live_sql_approval_role": {
+          "default": "admin",
+          "enum": [
+            "admin",
+            "org_admin"
+          ],
+          "type": "string",
+          "description": "Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin. Raised to org_admin, it turns off every switch a namespace admin turned on."
+        },
+        "live_sql_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off, every ad hoc call reads refused: sql_disabled."
+        },
         "llm_anthropic_effort": {
           "default": "",
           "type": "string",
@@ -7669,7 +7683,12 @@
         "outbound_hosts_allowlist": {
           "default": "",
           "type": "string",
-          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
+          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. While outbound_hosts_implicit is true, endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
+        },
+        "outbound_hosts_implicit": {
+          "default": true,
+          "type": "boolean",
+          "description": "true: endpoint settings' hosts, the inference gateway's and an approved live source's are listed too. false: only the allowlist and loopback are; waits until every process reads it."
         },
         "outbound_hosts_mode": {
           "default": "off",
@@ -7679,7 +7698,7 @@
             "enforce"
           ],
           "type": "string",
-          "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check."
+          "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list unless outbound_hosts_implicit is false, and waits until every process checks as this one does."
         },
         "password_link_ttl_seconds": {
           "default": 86400,

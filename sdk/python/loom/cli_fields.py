@@ -269,7 +269,9 @@ def _apply(op: str, body: dict[str, Any], token: str, given: set[str], stdin_tak
     if raw.startswith("@"):
         if raw == "@-":
             if stdin_taken:
-                raise FieldError("standard input can be read once: by --data - or by one field")
+                raise FieldError(
+                    "standard input can be read once: by one option given - or by one field"
+                )
             stdin_taken = True
         raw, source = _read(name, raw[1:])
     if as_json:

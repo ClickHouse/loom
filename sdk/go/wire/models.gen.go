@@ -5594,6 +5594,17 @@ type ConversationUpdateOutput struct {
 	UpdatedAt   Optional[string]   `json:"updated_at,omitempty"`
 }
 
+// CopyReachedOut is a model used by Loom operations.
+type CopyReachedOut struct {
+	Store   string           `json:"store"`
+	Label   *string          `json:"label,omitempty"`
+	Residue *int64           `json:"residue"`
+	Rows    Optional[int64]  `json:"rows,omitempty"`
+	Step    *string          `json:"step,omitempty"`
+	GoneBy  Optional[string] `json:"gone_by,omitempty"`
+	Note    *string          `json:"note,omitempty"`
+}
+
 // CopyRule is a model used by Loom operations.
 type CopyRule struct {
 	RuleID        string                     `json:"rule_id"`
@@ -7506,6 +7517,7 @@ type ErasureRequestOutput struct {
 	Residue                      *map[string]int64               `json:"residue,omitempty"`
 	VerifiedAt                   Optional[string]                `json:"verified_at,omitempty"`
 	Census                       Optional[map[string]int64]      `json:"census,omitempty"`
+	CopiesReached                Optional[[]CopyReachedOut]      `json:"copies_reached,omitempty"`
 	HeldSkipped                  Optional[int64]                 `json:"held_skipped,omitempty"`
 	WaitingOnHolds               Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                 Optional[bool]                  `json:"holds_partial,omitempty"`
@@ -7570,6 +7582,7 @@ type ErasureStatusOutput struct {
 	Residue                       *map[string]int64               `json:"residue,omitempty"`
 	VerifiedAt                    Optional[string]                `json:"verified_at,omitempty"`
 	Census                        Optional[map[string]int64]      `json:"census,omitempty"`
+	CopiesReached                 Optional[[]CopyReachedOut]      `json:"copies_reached,omitempty"`
 	StorageClearAt                Optional[string]                `json:"storage_clear_at,omitempty"`
 	Purge                         *bool                           `json:"purge,omitempty"`
 	SourcesWithoutReader          Optional[[]SourceWithoutReader] `json:"sources_without_reader,omitempty"`
@@ -12728,7 +12741,9 @@ type LiveCallEstimate struct {
 // LiveCallIn is a model used by Loom operations.
 type LiveCallIn struct {
 	ID           Optional[string]            `json:"id,omitempty"`
-	Op           string                      `json:"op"`
+	Op           Optional[string]            `json:"op,omitempty"`
+	Source       Optional[string]            `json:"source,omitempty"`
+	SQL          Optional[string]            `json:"sql,omitempty"`
 	Params       *map[string]json.RawMessage `json:"params,omitempty"`
 	Fields       Optional[[]string]          `json:"fields,omitempty"`
 	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
@@ -12761,6 +12776,8 @@ type LiveCallResult struct {
 	Estimate         Optional[LiveCallEstimate]           `json:"estimate,omitempty"`
 	Hint             Optional[string]                     `json:"hint,omitempty"`
 	OperationDigest  Optional[string]                     `json:"operation_digest,omitempty"`
+	StatementDigest  Optional[string]                     `json:"statement_digest,omitempty"`
+	Generated        *bool                                `json:"generated,omitempty"`
 	Rewrite          Optional[map[string]json.RawMessage] `json:"rewrite,omitempty"`
 	Receipt          Optional[LiveReceipt]                `json:"receipt,omitempty"`
 }
@@ -12943,6 +12960,7 @@ type LiveSourceAddInput struct {
 	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
 	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
 	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+	AdHocSQL        Optional[bool]              `json:"ad_hoc_sql,omitempty"`
 }
 
 // LiveSourceAddOutput is the response from live.source.add.
@@ -13052,6 +13070,7 @@ type LiveSourceRow struct {
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
 	PendingSpec     *string                     `json:"pending_spec,omitempty"`
 	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
+	AdHocSQL        *bool                       `json:"ad_hoc_sql,omitempty"`
 	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
 	Host            Optional[string]            `json:"host,omitempty"`
 	Login           Optional[string]            `json:"login,omitempty"`
@@ -13063,6 +13082,8 @@ type LiveSourceRow struct {
 	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
 	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
 	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+	AdHocSQLStored  Optional[bool]              `json:"ad_hoc_sql_stored,omitempty"`
+	AdHocSQLOff     Optional[string]            `json:"ad_hoc_sql_off,omitempty"`
 }
 
 // LiveSourceRowHTTPResponse is a model used by Loom operations.
@@ -13086,6 +13107,7 @@ type LiveSourceRowHTTPResponse struct {
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
 	PendingSpec     *string                     `json:"pending_spec,omitempty"`
 	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
+	AdHocSQL        *bool                       `json:"ad_hoc_sql,omitempty"`
 	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
 	Host            Optional[string]            `json:"host,omitempty"`
 	Login           Optional[string]            `json:"login,omitempty"`
@@ -13097,6 +13119,8 @@ type LiveSourceRowHTTPResponse struct {
 	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
 	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
 	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+	AdHocSQLStored  Optional[bool]              `json:"ad_hoc_sql_stored,omitempty"`
+	AdHocSQLOff     Optional[string]            `json:"ad_hoc_sql_off,omitempty"`
 }
 
 // LiveSourceSetSpecInput is the request to live.source.set_spec.

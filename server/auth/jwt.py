@@ -162,14 +162,17 @@ class AuthorizationClaims:
     subject: str  # effective subject (post-impersonation if any)
     org: str
     namespaces: tuple[str, ...]  # readable namespaces (the `namespaces` claim)
-    roles: tuple[Role, ...]  # the `roles` claim as minted; checks count `wielded_roles`
+    # The `roles` claim as minted, at viewer on a `read_only` token (`bot_flags`); checks
+    # count `wielded_roles`.
+    roles: tuple[Role, ...]
     is_service_account: bool
     # `ns_write` claim. Empty => writable wherever readable. Set => the only
     # scope new rows may be written to, so read-down inheritance is safe (a
     # child token reads its parent's namespace but cannot write into it).
     write_namespaces: tuple[str, ...] = ()
     # `ns_roles` claim: per-namespace effective role (namespace -> role name),
-    # capped at the minter's live grant at mint time. When set, it is the
+    # capped at the minter's live grant at mint time (and read at viewer on a
+    # `read_only` token, `bot_flags`). When set, it is the
     # AUTHORITATIVE per-namespace role — a flat `roles` does not apply to
     # every namespace in the claim (that would let a reader token write).
     # Empty => flat token: fall back to flat `roles` + grant lookup. A flat
@@ -227,6 +230,11 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # `ceiling_bound` claim: the token's own roles bound every read of its creator's, a
+    # code repository's included, which a delegated token otherwise reads through its
+    # creator's grant alone (`authz._check_delegated`). Set for a strict bot acting for a
+    # person (`gateway.effective_auth`) and carried to the tokens it mints.
+    ceiling_bound: bool = False
     # The bridge fixes the caller's session-protection promise for one answer.
     session_protection: bool = False
     # A marked answer's fixed mirror admission, separate from its caller's promise.
@@ -246,7 +254,8 @@ class AuthorizationClaims:
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
     # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
-    # (server/auth/bot_flags.py); NO_FLAGS for every other token.
+    # (server/auth/bot_flags.py); NO_FLAGS for every other token. A `read_only` one holds
+    # `roles` and `ns_roles` at viewer (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
@@ -387,6 +396,7 @@ def mint_token(
     saves_to: str | None = None,
     issued_at: int | None = None,
     bot_flags: Mapping[str, Any] | None = None,
+    ceiling_bound: bool = False,
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -412,6 +422,8 @@ def mint_token(
     a path that read the revocations before minting passes the time it took
     before that read, so a revocation that landed after it still postdates
     the token. `bot_flags` is a bot's claim (`bot_flags.to_claim`), left out when None.
+    `ceiling_bound`: the token's roles bound every read of its creator's
+    (`AuthorizationClaims.ceiling_bound`).
     """
     refused = subject_refusal(subject)
     if refused:
@@ -461,6 +473,7 @@ def mint_token(
     for name, value in (
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
+        ("ceiling_bound", ceiling_bound),
     ):
         if _bool_claim({name: value}, name):
             payload[name] = True
@@ -563,13 +576,20 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         _check_org_admin_kept(decoded, org)
     _check_org_scim(decoded, org)
     exp = decoded.get("exp")
+    flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
+    ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
+    if flags.read_only:
+        # The claim alone makes the token read-only, whichever build minted it: every role
+        # it names is served at viewer, and an entry that names no role still confers none.
+        roles = [Role.VIEWER] if roles else []
+        ns_roles = [(ns, "viewer" if grant_role(r) is not None else r) for ns, r in ns_roles]
 
     return AuthInfo(
         subject=sub,
         org=org,
         namespaces=tuple(_str_list(decoded, "namespaces")),
         write_namespaces=tuple(_str_list(decoded, "ns_write")),
-        ns_roles=tuple((str(k), str(v)) for k, v in ns_roles_claim.items()),
+        ns_roles=tuple(ns_roles),
         roles=tuple(roles),
         is_service_account=_bool_claim(decoded, "sa"),
         read_scope=_read_scope_claim(decoded),
@@ -585,10 +605,11 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
+        ceiling_bound=_bool_claim(decoded, "ceiling_bound"),
         saves_to=_optional_str_claim(decoded, "saves_to"),
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
-        bot_flags=bot_flags.from_claim(decoded.get(bot_flags.CLAIM)),
+        bot_flags=flags,
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -741,6 +762,7 @@ _NOT_FOR_END_USERS = (
     "parents",
     "capture_origin",
     "bot_flags",
+    "ceiling_bound",
 )
 
 

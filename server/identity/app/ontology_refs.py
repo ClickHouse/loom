@@ -26,7 +26,7 @@ from server.code.app.index import erasing
 from server.code.app.repo_scope import repositories_by_id, retired_code_namespace
 from server.code.domain.index.repos import registry_unread, repo_for_namespace
 from server.core import governance_journal, leases, org_registry
-from server.core.ch import decision_reads, sequential_reads
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.identity.app.code_refs import ResolvedRef, resolve_stored
 from server.identity.domain.code_refs import ref_key, split_stored
@@ -45,13 +45,15 @@ OWED_PREFIX: Final = "owed/"
 # the reconcile pass's cursor: JSON [org, namespace] of the first namespace a pass that ran
 # out of time did not reach, where the next pass starts; '' once a pass reached them all
 RECONCILE_START: Final = "reconcile/start"
-# not settings: a writer's lease is renewed while held, so its TTL is only the takeover
-# wait once its holder died; its block is a read and an insert
+# not a setting: a writer's lease is renewed while held, so its TTL is the takeover wait
+# once its holder died, and how long a repository stays held after a block that raised
+# once it had sent an insert; its block is a read and an insert
 WRITER_LEASE_TTL_S: Final = 30
-# the most a register waits for a repository's lease before it leaves owed items: a
-# waiting writer polls at most every 2 s (leases._POLL_MAX_S)
+# not a setting: a register waits out another writer's block (a read and an insert),
+# never a follow slice: past it it leaves owed items, which the slice that holds the
+# lease settles
 REGISTER_LEASE_WAIT_S: Final = 2.0
-# the erasure step's wait: longer than one follow slice
+# not a setting: the erasure step's wait, longer than one follow slice
 PURGE_LEASE_WAIT_S: Final = 60.0
 # what the rows the reconcile pass inserts are written as: no register named them
 REFS_WORKER_ACTOR: Final = "worker:ontology-code-refs"
@@ -443,16 +445,6 @@ async def reconcile(result: RefsReconcileResult, *, until: float) -> None:
         await code.write_worker_cursors({RECONCILE_START: cut}, namespace=CURSOR_NS)
 
 
-async def _added_again(org: str, cns: str) -> bool:
-    """Whether the registry holds an active repository under `cns` now, asked once its
-    lease is held: it may have been added again since the pass's read. A decision
-    statement: a wrong "no" deletes an active repository's rows."""
-    from server.code.app.index.repo_registry import registered
-
-    with decision_reads():
-        return await registered(org, cns)
-
-
 async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     """Delete the rows and owed items of each listed code namespace whose retirement the
     registry holds, under its lease, after one registry read made now that sees every
@@ -461,7 +453,7 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     repository added again since, so it deletes nothing and says so in `result.errors`;
     neither does an unread registry. A namespace registered again by the time its lease
     is held is left."""
-    from server.code.app.index.repo_registry import read_registry
+    from server.code.app.index.repo_registry import read_registry, registered
 
     listed = set(await store.code_namespaces(live=False)) | await owed_code_namespaces()
     unconfigured = sorted(
@@ -483,7 +475,9 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
             async with leases.cluster_lease(
                 lease_name(org, cns), ttl_s=WRITER_LEASE_TTL_S, wait_s=0
             ):
-                if await erasing.being_erased(org, cns) or await _added_again(org, cns):
+                # asked again here, by a read of the store: the repository may have been
+                # added again since the pass's read
+                if await erasing.being_erased(org, cns) or await registered(org, cns):
                     continue
                 # `code.repo.remove` or `code.repo.remove_all` recorded the removal before
                 # it wrote the retirement.

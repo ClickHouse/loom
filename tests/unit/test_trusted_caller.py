@@ -162,6 +162,57 @@ async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: 
     }
 
 
+def _strict(**kw: Any) -> AuthInfo:
+    from dataclasses import replace
+
+    from server.auth.bot_flags import BotFlags
+
+    return replace(_auth(), bot_flags=BotFlags(acting_for="strict"), **kw)
+
+
+def test_a_strict_caller_acts_for_a_person_within_its_own_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict bot acting for a person reads past that person's grants (no
+    `creator`: the gate would admit by the bot's own claim) or past its own roles."""
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    bot = _strict()
+    acting = gateway.effective_auth(bot, " alice@example.com ")
+    assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
+    assert (acting.creator, acting.ceiling_bound) == ("alice@example.com", True)
+    assert (acting.namespaces, acting.roles, acting.ns_roles) == (
+        bot.namespaces,
+        bot.roles,
+        bot.ns_roles,
+    )
+
+
+def test_an_attribution_caller_acts_for_a_person_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    acting = gateway.effective_auth(_auth(), "alice@example.com")
+    assert (acting.subject, acting.impersonated_by) == ("alice@example.com", "sa:gateway")
+    assert (acting.creator, acting.ceiling_bound) == ("", False)
+
+
+def test_a_strict_caller_acts_for_nobody_with_a_delegated_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import gateway
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "sa:gateway")
+    with pytest.raises(PermissionError, match="with its own token, not a delegated one"):
+        gateway.effective_auth(_strict(creator="bob"), "alice@example.com")
+    # Without the header a strict caller is itself.
+    assert gateway.effective_auth(_strict(creator="bob"), "").subject == "sa:gateway"
+
+
 def test_agent_event_carries_impersonated_by() -> None:
     """The audit row serializes the field for the agent_events column."""
     from datetime import UTC, datetime
