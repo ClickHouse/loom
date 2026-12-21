@@ -262,6 +262,24 @@ async def test_under_postgres_a_pass_cut_within_an_org_rewrites_for_the_batches_
     assert ran.after == ["acme", "team", second.address_sha256, second.removal_id]
 
 
+async def test_under_postgres_no_batch_starts_past_the_smaller_deadline_share(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """Fails when an org's batches start until 80% of the deadline under Postgres: the rest
+    then holds the org's key rewrite and the records of every batch it purged, and a pass
+    cancelled there writes none of them and purges them all again."""
+    monkeypatch.setattr(worker.pg, "enabled", lambda: True)
+    for n in range(16):
+        removals.add_removed("acme", f"ns{n:02d}", _uris(f"n{n}", 5), clock.now())
+    purge.batch_seconds = 60
+    events = _journal(monkeypatch, removals, purge)
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    assert len(purge.calls) == 8 and events.count(("rewrite", "acme")) == 1
+    assert ran.outcome["stopped"] == "deadline" and ran.behind
+    assert ran.after[1] == "ns07"
+
+
 async def test_under_clickhouse_alone_each_batch_is_recorded_before_the_next_and_none_rewrites(
     monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
 ) -> None:

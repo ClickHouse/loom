@@ -1581,9 +1581,9 @@ def _egress_problems(st: HealthState) -> list[Problem]:
 def _pg_repack_problems(st: HealthState) -> list[Problem]:
     """An `error` while this process cannot rewrite a table of keys under the Postgres
     authority: an org's content key partition, which its erasures and its decision and
-    document purges rewrite, and `loom.answer_keys`, which every erasure rewrites. Each of
-    them fails at that step while the table holds deleted keys, which stay readable in its
-    dead rows."""
+    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
+    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
+    readable in its dead rows."""
     if not st.pg_repack_unusable:
         return []
     return [

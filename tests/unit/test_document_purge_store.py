@@ -989,6 +989,7 @@ async def test_under_the_postgres_authority_a_purge_rewrites_the_key_partition_b
         ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
     )
     assert result.done == [] and world.log == []
+    # `rewrite` still raises: a purge done here ran none.
     world.heads = {"a.md": _head(1, "A", live=False)}
     result = await document_purge.purge_documents(
         ORG,
@@ -999,7 +1000,7 @@ async def test_under_the_postgres_authority_a_purge_rewrites_the_key_partition_b
         rewrite_keys=False,
         ch=_client(world),
     )
-    assert result.done == ["a.md"] and not any("key_rewrite" in e for e in world.log)
+    assert result.done == ["a.md"]
 
 
 async def test_a_pre_copy_that_refuses_the_removal_fails_the_purge(

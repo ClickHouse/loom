@@ -3,7 +3,7 @@ it, and of the table of answer keys after an erasure deleted an org's (storage-a
 "Content keys").
 
 A deleted key stays in its partition's dead row until the partition is rewritten, and a key
-that can still be read opens the ciphertext the erasure left in freed pages and backups.
+that can still be read opens the ciphertext its delete left in freed pages and backups.
 `rewrite` runs `pg_repack` on the partition, which copies the live rows to a new file while
 writes go on, then swaps it in and drops the old file. Only a copy that starts after the
 delete committed leaves the key behind. Every erasure or purge transaction that deletes keys
@@ -23,7 +23,7 @@ Given up at its start, it exits 0 having changed nothing; given up at its swap, 
 tables, the copy holding the old file. So a run has rewritten the partition when the
 partition's file changed, whatever its exit code. What a run left is dropped, under the
 partition's lock only while its trigger is still on it, and a rewrite tries a few times
-before it raises: the erasure is not done until it has run.
+before it raises: the erasure or purge that asked is not done until it has run.
 """
 
 from __future__ import annotations
@@ -133,7 +133,7 @@ async def rewrite(org: str) -> None:
     in it when this is called, unless a finished rewrite's copy already left them out."""
     table, owed, covered = await pg.fetchrow(_COUNTS, org)
     if await _rewrite(table, owed, covered):
-        log.info("content keys: %s rewritten for an erasure of org %s", table, org)
+        log.info("content keys: %s rewritten for org %s", table, org)
 
 
 async def rewrite_answer_keys() -> None:

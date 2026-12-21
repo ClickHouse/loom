@@ -19,16 +19,16 @@ ClickHouse.
   replay answers).
 - The `pg_repack` 1.5.3 extension in the database, which an administrator installs and
   creates (`CREATE EXTENSION pg_repack`). Loom rewrites with it a table of keys that holds
-  deleted keys: every erasure rewrites the table of answer keys, and an erasure, a decision
-  purge or a document purge rewrites the org's content key partition. Document purges run in
-  the privacy purge worker, a source's sync and governance, held-item and opt-out purges and
-  a speaker's erasure. Each fails at that rewrite until `pg_repack` can run
-  ([content keys](../architecture/storage-authority.md#content-keys)). A role that is not a
-  superuser runs it once the administrator grants it `USAGE, CREATE ON SCHEMA repack` and
-  `SELECT ON ALL TABLES IN SCHEMA repack`. Loom's image carries the client of that version;
-  a process run from source needs `pg_repack` 1.5.3 on its `PATH`. Each boot compares the
-  client with the database's extension, and `/v1/health` reports `pg_repack_unusable` while
-  they differ or the role cannot read it.
+  deleted keys: a user, namespace or org erasure rewrites the table of answer keys, and an
+  erasure, a decision purge or a document purge rewrites the org's content key partition.
+  Document purges run in the privacy purge worker, a source's sync and governance, held-item
+  and opt-out purges and a speaker's erasure. Each fails at that rewrite until `pg_repack`
+  can run ([content keys](../architecture/storage-authority.md#content-keys)). A role that
+  is not a superuser runs it once the administrator grants it
+  `USAGE, CREATE ON SCHEMA repack` and `SELECT ON ALL TABLES IN SCHEMA repack`. Loom's image
+  carries the client of that version; a process run from source needs `pg_repack` 1.5.3 on
+  its `PATH`. Each boot compares the client with the database's extension, and `/v1/health`
+  reports `pg_repack_unusable` while they differ or the role cannot read it.
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).
 - The role may create temporary tables (`TEMP` on the database; an owner can by default):

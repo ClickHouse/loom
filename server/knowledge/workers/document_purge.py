@@ -23,11 +23,14 @@ namespace never holds back every org after it in the walk. A walk that ends with
 batch waits the interval before it reads that batch's records again.
 
 **Bounds.** At most `MAX_BATCHES` batches a pass, and none started past `BUDGET_SHARE`
-of the pass deadline. Before each batch the pass reads `system.mutations` and ends while a
-purged table's mutation is unfinished, as `knowledge_retired_purge` does: from the first
-batch on, its own unwaited postings delete is left out. A pass cut by its batch bound,
-its page or its deadline leaves its cursor at the last batch handled and marks itself
-behind, a failed batch or not, so the next pass runs
+of the pass deadline, or `PG_BUDGET_SHARE` under the Postgres authority. The rest of the
+deadline holds the batch in hand and, under Postgres, its org's key rewrite and the records
+of every batch the org purged in the pass: a pass cancelled there writes none of those
+records and keeps its cursor from before the org's first batch. Before each batch the pass
+reads `system.mutations` and ends while a purged table's mutation is unfinished, as
+`knowledge_retired_purge` does: from the first batch on, its own unwaited postings delete is
+left out. A pass cut by its batch bound, its page or its deadline leaves its cursor at the
+last batch handled and marks itself behind, a failed batch or not, so the next pass runs
 `knowledge_document_purge_behind_interval_seconds` later; one stopped by another
 writer's mutation keeps its cursor and waits its interval.
 
@@ -74,6 +77,9 @@ MAX_BATCHES: Final = 16  # not a setting: bounds the statements one pass sends
 PAGE: Final = MAX_BATCHES * BATCH_DOCUMENTS + 1  # the extra record tells a full page
 # The share of the pass deadline spent starting batches: the rest is for the one in hand.
 BUDGET_SHARE: Final = 0.8  # not a setting: derived from the pass deadline
+# Under Postgres the rest also holds the org's key rewrite (under a minute for a 2 GB
+# partition) and the residue read, records and audit rows of each batch it purged.
+PG_BUDGET_SHARE: Final = 0.5  # not a setting: derived from the pass deadline
 # The finished-records selection runs at most this often unless the last one filled its page.
 # not a setting: that selection reads every org's records whole
 SWEEP_EVERY_S: Final = 6 * 3600
@@ -301,8 +307,8 @@ async def _record(batch: _Purged, pass_id: str) -> tuple[int, int, int]:
     return len(purged), unpurged, batch.deferred
 
 
-def _failed(e: Exception, org: str, namespace: str, left: int) -> int:
-    """A batch that raised, noted on the pass, with its `left` addresses, whose records stay
+def _note_failed(e: Exception, org: str, namespace: str, left: int) -> None:
+    """Note a batch that raised on the pass, with its `left` addresses, whose records stay
     `removed` for the next walk."""
     pass_context.note_failure(e, "document purge batch")
     log.warning(
@@ -312,7 +318,6 @@ def _failed(e: Exception, org: str, namespace: str, left: int) -> int:
         type(e).__name__,
     )
     metrics.record_document_purge(purged=0, left=left)
-    return left
 
 
 async def _purge_or_left(org: str, namespace: str, group: list[Removal], pass_id: str) -> _Purged:
@@ -322,7 +327,8 @@ async def _purge_or_left(org: str, namespace: str, group: list[Removal], pass_id
     # PassStopped is a BaseException and passes through.
     except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
         left = len({r.source_uri for r in group})
-        return _Purged(org, namespace, left=_failed(e, org, namespace, left))
+        _note_failed(e, org, namespace, left)
+        return _Purged(org, namespace, left=left)
 
 
 async def _record_or_left(
@@ -339,7 +345,8 @@ async def _record_or_left(
         except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
             failed = e
     left = len({r.source_uri for r in batch.group}) - batch.more
-    return 0, _failed(failed, batch.org, batch.namespace, left), batch.deferred
+    _note_failed(failed, batch.org, batch.namespace, left)
+    return 0, left, batch.deferred
 
 
 def _runs(batches: Sequence[Batch]) -> list[list[Batch]]:
@@ -415,7 +422,8 @@ async def run_pass() -> dict[str, Any]:
     with record_pass(WORKER) as rec, governance_journal.not_journalled("knowledge.document_purge"):
         # First, so a pass that returns early still publishes it.
         metrics_gauges.set_purge_lag(await removals_store.oldest_removed_age_s())
-        until = time.monotonic() + pass_deadline_seconds(WORKER) * BUDGET_SHARE
+        share = PG_BUDGET_SHARE if pg.enabled() else BUDGET_SHARE
+        until = time.monotonic() + pass_deadline_seconds(WORKER) * share
         after, swept = _cursor(pass_context.resume_cursor())
         due = await removals_store.due_for_purge(after, PAGE)
         batches = _batches(due[: PAGE - 1])
@@ -424,7 +432,7 @@ async def run_pass() -> dict[str, Any]:
         postings_sent = False
         pass_id = "p_" + uuid.uuid4().hex[:12]
         for run in _runs(batches[:MAX_BATCHES]):
-            purged: list[_Purged] = []
+            batches_done: list[_Purged] = []
             for (org, namespace), group in run:
                 pass_context.check_stop()
                 if time.monotonic() >= until:
@@ -434,12 +442,12 @@ async def run_pass() -> dict[str, Any]:
                     stopped = "mutations"
                     break
                 postings_sent = True
-                purged.append(await _purge_or_left(org, namespace, group, pass_id))
+                batches_done.append(await _purge_or_left(org, namespace, group, pass_id))
                 last = group[-1]
                 after = (org, namespace, last.address_sha256, last.removal_id)
-            if purged:
-                counts.update(await _record_run(purged, pass_id))
-                handled += len(purged)
+            if batches_done:
+                counts.update(await _record_run(batches_done, pass_id))
+                handled += len(batches_done)
                 pass_context.set_cursor(_encode(after, swept))
             if stopped:
                 break
