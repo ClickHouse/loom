@@ -6680,7 +6680,7 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 596),
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 598),
      `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
      their field rows' copies (rule 553), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
@@ -12878,7 +12878,12 @@ in ClickHouse as before.
      and answers `namespace.try_ontology` with the 404 of a route it does not have,
      which `loom ontology try` prints as "this server cannot try a prompt yet" (a dry
      run of `loom ontology set` prints no line then); `loom ontology list` prints `-`
-     under DELIVERED for an answer without the field. Each replica compiles a
+     under DELIVERED for an answer without the field. On N-1's 404, N's dashboard
+     hides Try a prompt and the term dialog's line, and on answers without `delivery`
+     and `delivered` it shows no delivery note, marks no row delivered and says a save
+     as "Saved {name}." (`frontend/src/views/structure/TryPrompt.test.tsx`,
+     `frontend/src/flows/TermDialog.test.tsx`,
+     `frontend/src/views/StructureTab.test.tsx`). Each replica compiles a
      namespace's vocabulary in its own process memory, keyed by a generation only its
      own register or confirm of the namespace moves, so after a register on one replica
      another serves the terms it compiled before for up to
@@ -12952,8 +12957,72 @@ in ClickHouse as before.
      jobs nor `job_headers`, and the bucket's lifecycle rule expires their objects.
      `tests/integration/test_code_paths_jobs_pg.py` checks the jobs; the mixed-version gate
      does not check this rule.
+594. **A Slack source that reads private channels** (`320_slack_private_channels_gate.sql`,
+     no statement; `sources.SLACK_PRIVATE_MIGRATION`). N stores a `slack` source with
+     `kind_options.private_channels` and `audience_attested`, and with
+     `private_channels.access: "members"` as a mirrored row (`access: "mirrored"`) whose
+     copies, state and listing rows live in the namespace's mirror, each copy's address
+     ending in `#<source_id>`. N-1 writes `options_json` without `kind_options` when it
+     rewrites a row, which would turn a private source into a public one. So N adds such
+     a source only once `machines.fleet_at` says every live replica runs the migration:
+     until then a call that sends either option answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, and a dry run answers. The new
+     channel statuses (`channel_public`, `not_a_channel`) and channel keys
+     (`members_read_at`, `members_count`, `acl_state`) are read by N only, and N-1 keeps
+     channel keys it does not know. A public source's notice text is unchanged, so a
+     confirmed notice keeps matching its recorded hash. `namespace.register`'s
+     `classification: "restricted"` needs no gate: it writes an existing column with an
+     existing value, which N-1 reads, enforces and carries forward through every
+     settings write. An N-1 replica that receives the field names it in `ignored_args`
+     and stores nothing, and `loom namespace set` exits 1. Rolled back to N-1 with
+     private sources stored: N-1 never turns a member-access row (its `mirror_synced`
+     names no `slack` row and `served` needs namespace access), and a namespace-access
+     row's turn checks the token against the public scope set, which refuses the
+     private one (`scope_refused`) and ends `credential_invalid`, writing and retiring
+     nothing. The member-access copies' listing ages past
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, after which they admit nobody. N-1's list
+     and inspect have no per-viewer filter for a private source: they show its items,
+     follow patterns included, and a namespace-access source's channel entries (names and
+     read positions) to every viewer of its namespace, so an operator who rolls back
+     removes the private sources first, or accepts that the namespace's viewers see which
+     channels they read.
+     `tests/unit/test_slack_private_options.py` checks the gate; the mixed-version gate
+     does not check this rule.
 
-594. **A user erasure rewrites the user's name on other writers' documents in a step of
+595. **The catalogue's document sets, its followed and waiting channels, and its
+     cursor** (no migration; the kinds `sets`, `pushed` and `repo_set` and the
+     followed channels' item rows of `loom.knowledge_source_stats`; the
+     `knowledge.catalog` field `cursor`): N counts a namespace's document sets into rows
+     of no source (`source_id` `''`) of the three new kinds, written only past rule
+     541's fleet gate. N-1 reads the table by the ids of its own sources, so it never
+     reads them, and its namespace erasure deletes them with the namespace's other rows,
+     since that statement selects by namespace alone. N's refresh also writes a follow
+     item's channels as item rows: each one it reads, and each one waiting for its
+     notice with `confirmation` `pending_notice` and `pending_since`. While both builds
+     refresh, a source's standing item generation is the one its last refresh wrote,
+     whichever build's governance leader ran it, and each build rewrites the other's,
+     since their item digests differ. N-1 lists N's rows as plain items: the followed
+     channels one by one, and a waiting channel among them: in full to a platform admin
+     and by name to a namespace admin who may read the source's listing
+     (`access.admin_reads_listing`, never for a connected source) where the source is
+     mirrored (no count row admits another reader) or reads private channels (N marks
+     such a channel's row private), and in full to every reader where the source is shown
+     to every reader of the namespace and reads no private channels. N
+     reading a generation N-1 wrote finds no followed or waiting channel, so the card
+     has no `pending_notice` and no follow line until N's next refresh of the source, at
+     most one refresh period (`catalog_stats.REFRESH_AFTER_S`) after the leader runs N.
+     N-1 names `cursor` in `ignored_args` and answers the first page again, and
+     `APPLIED_FIELDS` lists the field, so each SDK raises its not-applied error rather
+     than loop. A cursor holds a position, the first page's time and two digests,
+     nothing of the replica that made it, so any replica of N reads on from it. A
+     rollback leaves the set rows, which the reverted build never reads, and lists the
+     followed and waiting channels of a standing generation as plain items until its
+     next refresh replaces the generation; the table's TTL removes the rest.
+     `tests/unit/test_catalog_sets.py`, `tests/unit/test_catalog_stats.py` and
+     `tests/unit/test_catalog_cards.py` check N's side; the mixed-version gate checks a
+     catalogue chain read on by the other replica of N, and N-1's answer to N's cursor.
+
+596. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after the external backends and every delete but the removal from a
@@ -12983,7 +13052,7 @@ in ClickHouse as before.
      and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-595. **A replay after a Postgres restore rewrites an erased user's name on the restored
+597. **A replay after a Postgres restore rewrites an erased user's name on the restored
      heads and owed rows of other writers' documents**
      (`loom reconcile --restored postgres` and
      `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
@@ -13011,7 +13080,7 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-596. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+598. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
      `141_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
@@ -13034,7 +13103,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-597. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+599. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
      no stored form, no step name): in a held namespace of a namespace erasure's scope
      N's step deletes the catalog row of each original whose bytes are gone and that no
@@ -13051,7 +13120,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-598. **The time of a knowledge head's first commit** (`first_committed_at` on
+600. **The time of a knowledge head's first commit** (`first_committed_at` on
      `loom.knowledge_heads`, Postgres migration `142_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no
@@ -13085,6 +13154,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
+  one's `next` by the other process of this build (this build, then N+1, then this
+  build), serves the whole answer's sets once and in order, and a base build sent this
+  build's cursor reads on as this build does or names `cursor` in `ignored_args`
+  (`catalog_cursor_across`, rule 595; skipped where the base build has no catalogue);
 - this build lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers `loom_fetch` as an

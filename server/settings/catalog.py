@@ -3465,6 +3465,9 @@ class KnowledgeSettings(BaseModel):
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
+    # Let an admin of a restricted namespace add a slack source that reads private
+    # channels. Off refuses every private-channel option and stops private sources' turns.
+    knowledge_slack_private_channels_enabled: bool = False
 
     # Path to the operator's source worker routes file. Empty disables the worker directory.
     # Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres.

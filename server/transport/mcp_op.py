@@ -592,6 +592,16 @@ _PERSON_FIELD_INSTEAD = {
         "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
+    "audience_attested": (
+        "A person states that a namespace's readers are its private channels' intended "
+        "audience, in the dashboard (Add a source, Private channels) or with `loom knowledge "
+        "source add --namespace <ns> --name <source> --private-channels namespace "
+        f"--audience-attested`. {_NO_WORKAROUND}"
+    ),
+    "classification": (
+        "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
+        f"classification=restricted --apply`. {_NO_WORKAROUND}"
+    ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
         "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "

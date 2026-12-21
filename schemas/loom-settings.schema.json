@@ -4401,6 +4401,11 @@
           "type": "string",
           "description": "What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document."
         },
+        "knowledge_slack_private_channels_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Let an admin of a restricted namespace add a slack source that reads private channels. Off refuses every private-channel option and stops private sources' turns."
+        },
         "knowledge_source_absent_share_max": {
           "default": 0.1,
           "maximum": 1.0,

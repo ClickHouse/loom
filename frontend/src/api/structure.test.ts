@@ -9,11 +9,13 @@ import {
   listOntology,
   listOntologyNames,
   listRecordSchemas,
+  previewOntologyEntry,
   queryRecords,
   recordConflicts,
   refFiles,
   refSymbols,
   registerOntologyTerm,
+  tryOntology,
 } from "./structure";
 import type { OntologyEntry } from "./structure";
 import { NotAppliedError } from "../lib/notApplied";
@@ -44,7 +46,9 @@ describe("structure client", () => {
         { kind: "relation_verb", name: "works_at", status: "pending", description: "", cardinality: "one" },
       ],
     });
-    const entries = await listOntology(id);
+    const { entries, delivery } = await listOntology(id);
+    // A server that does not deliver terms says nothing of delivery.
+    expect(delivery).toBeNull();
     expect(post).toHaveBeenCalledWith("/v1/namespace.list_ontology", { ...id, status: null }, undefined);
     expect(entries.map((e) => [e.name, e.status])).toEqual([
       ["Customer", "accepted"],
@@ -69,12 +73,41 @@ describe("structure client", () => {
     ];
     const degraded = ["identity: repo_registry_unread (the repository registry did not read)"];
     post.mockResolvedValueOnce({ entries: listed, degraded });
-    expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([true, false]);
+    expect((await listOntology(id)).entries.map((e) => e.code_refs_unread)).toEqual([true, false]);
     post.mockResolvedValueOnce({ entries: listed });
-    expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([false, false]);
+    expect((await listOntology(id)).entries.map((e) => e.code_refs_unread)).toEqual([false, false]);
     // The create dialog's folded match opens for editing too ("Open {term}").
     post.mockResolvedValueOnce({ entries: listed, degraded });
     expect((await listOntologyNames(id, ["customers"])).map((e) => e.code_refs_unread)).toEqual([true, false]);
+  });
+
+  it("passes on whether agents are told the namespace's terms", async () => {
+    const delivery = { enabled: true, deliverable: 12, capped: 2 };
+    post.mockResolvedValueOnce({ entries: [{ kind: "entity_type", name: "Customer", status: "accepted" }], delivery });
+    expect((await listOntology(id)).delivery).toEqual(delivery);
+  });
+
+  // Fails if a try sends a field the op does not take, or a preview sends anything beside its
+  // entry (the op refuses an entry sent with a prompt or a file path).
+  it("tries a prompt and a file, and previews a term's line with its entry alone", async () => {
+    const preview = { line: "- customer — A paying account.", tokens: 9, code: "none", delivered: true };
+    post.mockResolvedValueOnce({ matched: [], skipped: [], enabled: true, entries: 1, budget_tokens: 250 });
+    post.mockResolvedValueOnce({ enabled: true, budget_tokens: 250, preview });
+    await tryOntology(id, { prompt: "why is the customer count off?", filePath: "src/a.py", repo: "repo:0a1b2c3d4e" });
+    const entry = {
+      kind: "entity_type",
+      name: "customer",
+      status: "accepted",
+      description: "A paying account.",
+    } as const;
+    expect(await previewOntologyEntry(id, entry)).toEqual({ preview, budget_tokens: 250 });
+    expect(post.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      [
+        "/v1/namespace.try_ontology",
+        { ...id, prompt: "why is the customer count off?", file_path: "src/a.py", repo: "repo:0a1b2c3d4e" },
+      ],
+      ["/v1/namespace.try_ontology", { ...id, entry }],
+    ]);
   });
 
   // Fails if a server that ignores `names` (which answers every term) is read as names held.

@@ -644,14 +644,18 @@ async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[di
     return [dict(r) for r in found]
 
 
-def _served(scope: str) -> str:
+def _served(scope: str, *, mirrored_slack: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
-    heads, inside."""
+    (`sources._served_states`): the registry's filters, `scope` and the namespace
+    heads, inside. `mirrored_slack` also admits a shared mirrored Slack source."""
+    slack = (
+        f" OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack')" if mirrored_slack else ""
+    )
     return f"""
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
-    WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+    WHERE org = $1 AND active AND (access = '{NAMESPACE_ACCESS}'{slack})
+      AND credential_mode = 'shared'
       AND NOT {WORKER_HISTORY} AND {NOT_RESERVED_PG}
       AND NOT EXISTS (
           SELECT 1 FROM loom.namespaces n
@@ -676,7 +680,7 @@ LIMIT $4
 # The served sources whose oldest followed channel waits for its notice since $3 or earlier
 # (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
 # upstream string's NUL or lone surrogate escape), so only the small object
-# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# `follow_pending_oldest` ({id, name, since}; {since} alone for private channels) is cast:
 # the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
 def _notice_waiting(scope: str) -> str:
     return f"""
@@ -684,7 +688,7 @@ SELECT s.namespace, s.name,
        coalesce(o.oldest ->> 'id', '') AS channel_id,
        coalesce(o.oldest ->> 'name', '') AS channel_name,
        o.oldest ->> 'since' AS waiting_since,
-       count(*) OVER () AS waiting{_served(scope)}
+       count(*) OVER () AS waiting{_served(scope, mirrored_slack=True)}
 CROSS JOIN LATERAL (
     SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
 ) o

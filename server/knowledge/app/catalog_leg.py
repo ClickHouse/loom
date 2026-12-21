@@ -265,7 +265,7 @@ async def _refresh_visit(owner: Owner, counted: catalog_stats.Counted | None) ->
                 if fresh is None or fresh.source is None:
                     return False
                 written = await catalog_stats.refresh(
-                    fresh.source, now=utc_now(), counted=counted, read_counts=False
+                    fresh.source, counted=counted, read_counts=False
                 )
                 return written > 0
 
@@ -490,6 +490,6 @@ async def in_turn(src: KnowledgeSource, *, pass_end: float) -> None:
     try:
         with query_tag(catalog_stats.ROUTE):
             if await catalog_stats.require_stats_fleet():
-                await catalog_stats.refresh(src, now=utc_now())
+                await catalog_stats.refresh(src)
     except Exception:  # noqa: BLE001 — the turn's record stands; the next turn refreshes
         pass_context.note_failure(RuntimeError("SYNC_FAILED"), "catalog refresh")

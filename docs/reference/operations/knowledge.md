@@ -127,7 +127,7 @@ Soft-delete multiple documents by source_uri, in one commit.
 
 ## `knowledge.catalog`
 
-Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is.
+Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is, then the repository and pushed document sets.
 
 `POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · stable
 
@@ -142,6 +142,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `fields` | `list[Literal['items', 'mode', 'capabilities', 'clocks', 'data_sets', 'card_lint', 'lifecycle', 'pending_notice', 'rate', 'cost_30d', 'contract', 'progress', 'probe', 'mode_advice']]` | *(computed)* | Optional card parts to fill; [] fills every part, and a part left out is not read. |
 | `include_items` | `bool` | `True` | Whether each card lists its items; true by default. |
 | `lint` | `bool` | `False` | Namespace admins only: add the stored card's lint findings to each card. |
+| `cursor` | `str \| None` | `None` | The `cursor` of an earlier answer's `next`: reads on after the last entry it served. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -152,7 +153,11 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
-| `sources` | `list[CatalogCard]` | One card a source, in namespace and name order. |
+| `sources` | `list[CatalogCard]` | One card a source, then a registration, in namespace and name order. |
+| `repository_sets` | `list[CatalogCard]` | One card a repository's document set, in namespace and name order; [] when `sources` names any, `kinds` names kinds but not `repository`, or `fields` leaves `items` out. |
+| `pushed_sets` | `list[PushedSet]` | Each namespace's largest pushed sets, the most documents first; [] when `sources` or `kinds` names any or `fields` leaves `items` out. |
+| `summary` | `list[str]` | One line a source whose items are not listed one by one, such as "<namespace>/<source>: follows 500 channels". |
+| `next` | `NextCall \| None` | The call that reads on when the answer was cut; the same as `cut.next`. |
 
 ## `knowledge.citations.check`
 
@@ -1686,6 +1691,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
+| `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
 
 ## `knowledge.source.list_org`
 
