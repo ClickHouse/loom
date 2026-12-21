@@ -874,10 +874,10 @@ async def test_stale_groups_left_record_no_listing(
 async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a crawl source's copy outlives its rolling window, or when the turn's
-    unchanged-file shortcut fetches a copy that is not due: a copy derived at the clock's
-    start is skipped 25 days on and derived again 26 days on (a 28-day window, a 48-hour
-    margin), and the versions below the new head are purged with their vectors."""
+    """Fails when a crawl source's copy is not derived again within its window, or when
+    the turn's unchanged-file shortcut fetches a copy that is not due: a copy derived at
+    the clock's start is skipped 25 days on and derived again 26 days on (a 28-day window,
+    a 48-hour margin), and the versions below the new head are purged with their vectors."""
     from server.knowledge.app.document_state import HeadFacts
 
     start = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
@@ -908,6 +908,9 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
     async def heads(org: str, ns: str, keys: Any) -> dict[str, HeadFacts]:
         written = [row["source_uri"] for row in world.document_writes]
         return {u: HeadFacts(1, False, None, "-", "d", written.count(u), {}, ()) for u in keys}
+
+    async def nobody_else(*_a: Any, **_k: Any) -> set[str]:
+        return set()  # every version below the head is this source's
 
     async def purge(org: str, ns: str, uris: Any, **kw: Any) -> Any:
         purges.append((list(uris), kw["below_revision"], kw["vectors"]))
@@ -943,6 +946,7 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
     monkeypatch.setattr(sync, "utc_now", lambda: now["at"])
     monkeypatch.setattr(sync.store, "every_copy", stored)
     monkeypatch.setattr(sync.document_state, "head_facts", heads)
+    monkeypatch.setattr(sync.store, "written_by_others", nobody_else)
     monkeypatch.setattr(sync.document_purge, "purge_documents", purge)
     await _register(world)
     assert world.source is not None

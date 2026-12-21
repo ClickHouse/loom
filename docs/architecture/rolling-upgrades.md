@@ -13395,11 +13395,12 @@ in ClickHouse as before.
      before the same gate, so every live process reads it once one does. The purge
      queue `rolling_purge_below` is a sync-state map; under the Postgres authority its
      entries are rows of `loom.cursor_entries`, which N-1 never reads once the gate has
-     passed. **Named break:** past the gate every existing Drive source becomes
-     `rolling(28)`, its decision mining stops, and the copies derived before
-     `rolling_since` are derived again over the window's first days, each embedded again
-     and charged as any sync write. A rollback leaves the stamps and the state keys,
-     which N-1 ignores; a copy N purged below its head is not restored.
+     passed. **Named break:** from N's deploy no Drive source is mined (N-1 still mines
+     during the rollout), and past the gate every existing Drive source's `rolling(28)`
+     window starts its clock: the copies derived before `rolling_since` are derived again
+     over the window's first days, each embedded again and charged as any sync write. A
+     rollback leaves the stamps and the state keys, which N-1 ignores; a copy N purged
+     below its head is not restored.
      `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
      gate does not check this rule.
 

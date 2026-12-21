@@ -573,7 +573,7 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
-  /** gdrive: how many days each derived copy is kept; absent from an older server. */
+  /** gdrive: the rolling window in days; absent from an older server. */
   rolling_days?: number | null;
   /** gdrive: whether a copy is derived again before its window ends; absent from an older
    *  server. */
@@ -635,24 +635,24 @@ export function hasMiningSwitch(
   return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
 }
 
-/** The least and most days a rolling Drive source keeps each derived copy without a terms
- *  attestation, and the window of one that sets none. */
+/** The least and most days of a rolling Drive source's window, and the window of one that
+ *  sets none. */
 export const ROLLING_DAYS_MIN = 2;
 export const ROLLING_DAYS_MAX = 30;
 export const ROLLING_DEFAULT_DAYS = 28;
-export const ROLLING_DAYS_LABEL = "Keep derived copies (days)";
-export const ROLLING_DAYS_HELP = `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days, at most ${ROLLING_DAYS_MAX}. A copy older than this is removed.`;
-export const ROLLING_DAYS_PROBLEM = `Keep derived copies ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days.`;
-export const ROLLING_REDERIVE_LABEL = "Re-derive before they expire";
+export const ROLLING_DAYS_LABEL = "Rolling window (days)";
+export const ROLLING_DAYS_HELP = `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days. Each copy is derived again before it is this old.`;
+export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days.`;
+export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
 export const ROLLING_REDERIVE_HELP =
-  "On: each copy is fetched and derived again before its window ends. Off: it is removed instead, and comes back when its file changes.";
+  "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a rolling source has no mining switch. */
 export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
-/** What a connected or crawl Drive source keeps: the defaults, which it cannot change. */
-export const ROLLING_DEFAULT_LINE = `Copies kept ${ROLLING_DEFAULT_DAYS} days and re-derived before they expire: the default for this source type`;
+/** A connected or crawl Drive source's window: the defaults, which it cannot change. */
+export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
-/** Whether a source keeps each derived copy only for its rolling window: every Drive source
- *  the sync writes, not one assigned to a worker subject. */
+/** Whether a source derives each copy again within a rolling window: every Drive source the
+ *  sync writes, not one assigned to a worker subject. */
 export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): boolean {
   return s.kind === "gdrive" && !s.worker_subject;
 }
@@ -667,7 +667,7 @@ export function rollingChoice(
   return { days, rederive: s.kind_options?.rolling_rederive !== false };
 }
 
-/** Whether the days field holds a window a source without an attestation may keep. */
+/** Whether the days field holds a window a source may set. */
 export function rollingDaysValid(text: string): boolean {
   const t = text.trim();
   if (!/^\d+$/.test(t)) return false;
@@ -675,8 +675,8 @@ export function rollingDaysValid(text: string): boolean {
   return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
 }
 
-/** What a rolling source keeps, for its details: its window, whether copies are derived
- *  again, and how many were; a connected or crawl source's defaults. "" for any other. */
+/** A rolling source's window, for its details: whether copies are derived again within it,
+ *  and how many were; a connected or crawl source's defaults. "" for any other. */
 export function rollingLine(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
     sync?: { rederived_total?: number } | null;
@@ -686,9 +686,8 @@ export function rollingLine(
   const choice = rollingChoice(s);
   const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
-  const days = `${fmtInt(choice.days)} ${choice.days === 1 ? "day" : "days"}`;
-  const then = choice.rederive ? "and re-derived before they expire" : "then removed";
-  return `Copies kept ${days} ${then}${count}`;
+  if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
+  return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */

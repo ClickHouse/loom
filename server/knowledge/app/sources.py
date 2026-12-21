@@ -2990,14 +2990,14 @@ def _registered(
 
 # Why a rolling source is not mined: a decision outlives the copy it was mined from.
 _ROLLING_MINED = (
-    "mine_decisions: a rolling Drive source's copies are kept at most rolling_days days "
-    "under its terms, so its documents are not mined for decisions"
+    "mine_decisions: a rolling Drive source's copies are derived again within its "
+    "rolling_days window and a decision would outlive them, so its documents are not mined"
 )
 
 
-def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: dict[str, Any]) -> bool:
-    """Whether a source added with `options` is mined: as sent, and off for a rolling
-    source, which refuses it sent on."""
+def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any]) -> bool:
+    """Whether a source added with `options` is mined, as the add stores it and its audit
+    row records it: as sent, and off for a rolling source, which refuses it sent on."""
     if rolling.window_of(kind, options) is None:
         return input.mine_decisions
     if input.mine_decisions and "mine_decisions" in input.model_fields_set:
@@ -3008,7 +3008,7 @@ def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: dict[str, 
 def _require_mined(
     src: KnowledgeSource,
     mine_decisions: bool | None,
-    kind_options: KnowledgeSourceKindOptions | None = None,
+    kind_options: KnowledgeSourceKindOptions | None,
 ) -> None:
     """Refuse turning mining on for a source this build never mines (`domain.mines`),
     a rolling source among them, judged with the `kind_options` the call sends."""
@@ -4259,9 +4259,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "items": response["items"],
         "include": response["include"],
         "config": response["config"],
-        # As stored: a rolling source is not mined (`_mined_on_add`).
-        "mine_decisions": input.mine_decisions
-        and rolling.window_of(response["kind"], sent_options(input.kind_options)) is None,
+        # As stored: the add passed `_mined_on_add`'s check.
+        "mine_decisions": _mined_on_add(input, response["kind"], sent_options(input.kind_options)),
         "dry_run": input.dry_run,
         **_card_audit(input),
         **_option_audit(input),

@@ -1621,13 +1621,18 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `list` leaves out a rolling source's window and its re-derived count,
-    or prints one for a source whose window does not apply yet."""
+    says copies are derived again in strict mode, or prints a line for a source whose
+    window does not apply yet."""
     since = "2026-12-01T09:00:00+00:00"
     sync = {"rolling_since": since, "rederived_total": 12}
     decks = {"name": "decks", "kind": "gdrive", "sync": sync, "kind_options": {}}
-    assert _list_lines(monkeypatch, capsys, decks) == ["decks: copies kept 28 days: 12 re-derived"]
+    assert _list_lines(monkeypatch, capsys, decks) == ["decks: 28-day window: 12 copies re-derived"]
     short = {**decks, "kind_options": {"rolling_days": 14}, "sync": {"rolling_since": since}}
-    assert _list_lines(monkeypatch, capsys, short) == ["decks: copies kept 14 days: 0 re-derived"]
+    assert _list_lines(monkeypatch, capsys, short) == ["decks: 14-day window: 0 copies re-derived"]
+    strict = {**decks, "kind_options": {"rolling_days": 14, "rolling_rederive": False}}
+    assert _list_lines(monkeypatch, capsys, strict) == [
+        "decks: 14-day window: copies not re-derived"
+    ]
     # Below the gate, and from an older server: no line.
     for quiet in ({**decks, "sync": {"rolling_since": ""}}, {**decks, "sync": {}}):
         assert _list_lines(monkeypatch, capsys, quiet) == [""]
@@ -2496,7 +2501,7 @@ def test_add_and_update_send_their_kind_options(tmp_path: Path, calls: list[Any]
 def test_update_sends_a_rolling_window(calls: list[Any]) -> None:
     """Fails when `--rolling-days` or a rolling `--kind-option` is sent as other than the
     typed option, or the two do not go together. The bound is the server's to check: an
-    update names no kind or attestation to check it by."""
+    update names no kind to check it by."""
     update = ["update", "--namespace", "docs", "--name", "decks"]
     assert _run([*update, "--rolling-days", "28"]) == 0
     assert calls[-1][1]["kind_options"] == {"rolling_days": 28}
@@ -2512,10 +2517,7 @@ def test_update_sends_a_rolling_window(calls: list[Any]) -> None:
 def test_a_rolling_window_past_the_bound_prints_the_servers_refusal(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    message = (
-        "kind_options.rolling_days: 31 is past this source's 30-day limit; an org admin's "
-        "terms attestation raises it to 365"
-    )
+    message = "kind_options.rolling_days: 31 is past this source's 30-day limit"
     refusal = {"code": "BAD_CONFIG", "reason": "kind_options", "message": message}
     _answers(monkeypatch, 422, {"detail": refusal})
     update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]

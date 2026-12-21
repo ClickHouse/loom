@@ -491,8 +491,8 @@ def _register_update(ssub: Any) -> None:
         type=int,
         default=None,
         metavar="N",
-        help="gdrive: keep each copy at most N days, deriving it again before then: 2 to 30, "
-        "or up to 365 with an org admin's terms attestation (kind_options.rolling_days)",
+        help="gdrive: the rolling window, 2 to 30 days: each copy is derived again before it "
+        "is N days old (kind_options.rolling_days)",
     )
     _rating(p_update, clears=True)
     p_update.set_defaults(func=_cmd_update)
@@ -1618,20 +1618,22 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
 
 
 def _rolling_lines(out: dict[str, Any]) -> list[str]:
-    """For each listed source whose rolling window applies (`sync.rolling_since`): how many
-    days each copy is kept, and how many were derived again. An answer without the
-    fields, an older server's, names none."""
+    """For each listed source whose rolling window applies (`sync.rolling_since`): its
+    window, and how many copies were derived again, or that none is in strict mode. An
+    answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
         if not sync.get("rolling_since"):
             return []
         options = source.get("kind_options")
-        days = options.get("rolling_days") if isinstance(options, dict) else None
+        options = options if isinstance(options, dict) else {}
         name = _one_line(str(source.get("name") or ""))
+        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        if options.get("rolling_rederive") is False:
+            return [f"{window}: copies not re-derived"]
         total = sync.get("rederived_total")
-        rederived = total if isinstance(total, int) else 0
-        return [f"{name}: copies kept {days or DEFAULT_DAYS} days: {rederived} re-derived"]
+        return [f"{window}: {total if isinstance(total, int) else 0} copies re-derived"]
 
     return _source_lines(out, lines_of)
 
@@ -2762,7 +2764,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
             return 2
         body["kind_options"] = options
     if args.rolling_days is not None:
-        # The server checks the bound: an update names no kind or attestation to check here.
+        # The server checks the bound: an update names no kind to check it by here.
         body["kind_options"] = {**body.get("kind_options", {}), "rolling_days": args.rolling_days}
     check = _AppliedCheck(body)
     code = _call(

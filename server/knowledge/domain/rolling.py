@@ -2,14 +2,14 @@
 items, and when each copy is derived again so that none outlives the window
 (docs/architecture/source-governance.md#rolling-sources). Pure: no I/O.
 
-Every Drive source the sync worker writes is rolling (`rolling_of`): each copy is kept at
-most `rolling_days` days. A copy is derived again (fetched, converted and embedded with no
-stored vector reused) once it is `Clock.rederive_age` old, and one that is not is removed
-at `Clock.expire_age`, a day before the window ends, so the purge that follows a removal
-is done by then. The clock starts when a window begins to apply (`rolling_since`): a copy
-derived before that is due at a point of the first `rederive_age` its address picks
-(`spread`), so the copies a source already holds are derived again over that span rather
-than at once.
+Every Drive source the sync worker writes is rolling (`rolling_of`), with a window of
+`rolling_days` days. A copy is derived again (fetched, converted and embedded with no
+stored vector reused) once it is `Clock.rederive_age` old; `Clock.expire_age`, a day
+before the window ends, is the age by which a copy not derived again is due to go
+(`Clock.due` answers `purge`), so that a purge started then is done by the window's end.
+The clock starts when a window begins to apply (`rolling_since`): a copy derived before
+that is due at a point of the first `rederive_age` its address picks (`spread`), so the
+copies a source already holds are derived again over that span rather than at once.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
 from server.core.datetimes import parse_iso_aware
+from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_fields import TERMS_KEY
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
@@ -42,25 +43,35 @@ SINCE_KEY: Final = "rolling_since"
 APPLIED_KEY: Final = "rolling_applied"
 # When a turn that lists only changed items last looked for the due copies it left out.
 SWEPT_KEY: Final = "rolling_swept_at"
-# What a source that is no longer rolling keeps of the clock.
-CLEARED: Final[Mapping[str, Any]] = {SINCE_KEY: "", APPLIED_KEY: {}, SWEPT_KEY: ""}
+# The addresses whose versions below a re-derived head wait for their purge, a document
+# map: address -> [the head's revision, when it was queued].
+QUEUE_KEY: Final = "rolling_purge_below"
+# The copies derived again since the source began rolling.
+REDERIVED_KEY: Final = "rederived_total"
 
 Due = Literal["keep", "rederive", "purge"]
 
 
 @dataclass(frozen=True, slots=True)
 class Rolling:
-    """A rolling window: copies kept at most `days` days, and derived again before then
-    unless `rederive` is off (strict mode)."""
+    """A rolling window of `days` days: each copy is derived again before it ends, unless
+    `rederive` is off (strict mode)."""
 
     days: int
     rederive: bool
 
 
 def attested(options: Mapping[str, Any]) -> bool:
-    """Whether a source's `kind_options` hold a terms attestation, stored as `{at, sha256}`."""
-    found = options.get(ATTESTATION_KEY)
-    return isinstance(found, Mapping) and bool(found.get("at"))
+    """Whether a source's `kind_options` hold a terms attestation (`answer_attested`)."""
+    from server.knowledge.domain.kinds.base import answer_attested  # kinds imports this module
+
+    return answer_attested(options.get(ATTESTATION_KEY)) is True
+
+
+def cleared() -> dict[str, Any]:
+    """The sync-state keys of a source that is no longer rolling: no clock, no purge queue
+    and no count, so a window that applies again starts afresh."""
+    return {SINCE_KEY: "", APPLIED_KEY: {}, SWEPT_KEY: "", QUEUE_KEY: {}, REDERIVED_KEY: 0}
 
 
 def rolling_of(src: KnowledgeSource) -> Rolling | None:
@@ -69,6 +80,14 @@ def rolling_of(src: KnowledgeSource) -> Rolling | None:
     `kind_options`. None for another kind, a source assigned to a worker subject, and an
     attested source that sets no `rolling_days`, which keeps its copies as any source."""
     return None if is_worker_source(src) else window_of(src.kind, src.kind_options)
+
+
+def rung_of(src: KnowledgeSource) -> Rung | None:
+    """A rolling source's mode, `rolling(rolling_days)`: what its contract card shows as
+    the admin's choice, and why a choice for one of its data sets is refused. None for a
+    source that is not rolling."""
+    window = rolling_of(src)
+    return Rung("rolling", days=window.days) if window is not None else None
 
 
 def window_of(kind: str, options: Mapping[str, Any]) -> Rolling | None:
@@ -103,7 +122,8 @@ class Clock:
 
     @property
     def expire_age(self) -> timedelta:
-        """The age a copy is removed at, so that it is gone by the window's end."""
+        """The age by which a copy not derived again is due to go (`due` answers `purge`),
+        so that a purge started then is done by the window's end."""
         return timedelta(days=self.rolling.days) - PURGE_LEAD
 
     @property
@@ -115,30 +135,31 @@ class Clock:
     @property
     def sweep_every(self) -> timedelta:
         """How often a turn that lists only changed items reads every copy for the due
-        ones it did not list: four times between a copy's due time and its removal."""
+        ones it did not list: four times between a copy's due time and its expire age."""
         return (self.expire_age - self.rederive_age) / 4
 
     def sweep_due(self, swept_at: datetime | None) -> bool:
         """Whether such a turn reads every copy now, after the last at `swept_at`."""
         return swept_at is None or self.now - swept_at >= self.sweep_every
 
-    def legacy(self, derived_at: datetime | None) -> bool:
-        """Whether a copy was derived before the window began to apply, or names no time."""
-        return derived_at is None or derived_at < self.since
+    def derived(self, derived_at: datetime | None) -> datetime | None:
+        """A copy's derivation time under the window; None for a legacy copy, derived
+        before the window began to apply (`since`) or naming no time."""
+        return derived_at if derived_at is not None and derived_at >= self.since else None
 
     def due_at(self, derived_at: datetime | None, uri: str) -> datetime:
         """When the copy at `uri` derived at `derived_at` is due to be derived again: a
         legacy copy at its point of the first `rederive_age` after `since`."""
-        if derived_at is None or self.legacy(derived_at):
-            return self.since + spread(uri, self.rederive_age)
-        return derived_at + self.rederive_age
+        own = self.derived(derived_at)
+        return (
+            self.since + spread(uri, self.rederive_age) if own is None else own + self.rederive_age
+        )
 
     def due(self, derived_at: datetime | None, uri: str) -> Due:
         """`purge` once the copy is `expire_age` old (a legacy copy counted from `since`),
         `rederive` once it is due (`due_at`) in a window that derives again, else
         `keep`."""
-        start = self.since if derived_at is None or self.legacy(derived_at) else derived_at
-        if self.now - start >= self.expire_age:
+        if self.now - (self.derived(derived_at) or self.since) >= self.expire_age:
             return "purge"
         if self.rolling.rederive and self.now >= self.due_at(derived_at, uri):
             return "rederive"
@@ -195,12 +216,13 @@ __all__ = [
     "APPLIED_KEY",
     "ATTESTATION_KEY",
     "CEILING_DAYS",
-    "CLEARED",
     "DAYS_KEY",
     "DEFAULT_DAYS",
     "MAX_ATTESTED_DAYS",
     "MIN_DAYS",
     "PURGE_LEAD",
+    "QUEUE_KEY",
+    "REDERIVED_KEY",
     "REDERIVE_KEY",
     "SINCE_KEY",
     "SWEPT_KEY",
@@ -209,10 +231,12 @@ __all__ = [
     "Due",
     "Rolling",
     "attested",
+    "cleared",
     "clock",
     "document_rolling",
     "may_be_rolling",
     "rolling_of",
+    "rung_of",
     "spread",
     "window_of",
 ]

@@ -661,7 +661,7 @@ def _init_rolling_instruments(meter: Any) -> None:
         name="loom.knowledge.rolling.documents",
         description="Copies of rolling sources a sync turn handled before their window "
         "ended, by outcome: rederived (fetched, converted and embedded again), gone (the "
-        "file is gone, trashed or out of the source's reach, so it was left to removal)",
+        "file is gone, trashed or out of the source's reach, so it was not derived again)",
         unit="1",
     )
 

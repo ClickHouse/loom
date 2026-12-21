@@ -404,16 +404,16 @@ def test_extract_refuses_a_copy_of_a_rolling_source(
     metadata: dict[str, Any],
     extra: tuple[str, ...],
 ) -> None:
-    """Fails when `loom decisions extract` mines a copy Loom keeps only for its source's
-    window, in a dry run, with --apply or into a repository: a decision would outlive the
-    copy. A copy written before the stamp existed is a Drive copy of a default source,
-    refused the same. Nothing is read past the document's head."""
+    """Fails when `loom decisions extract` mines a copy of a rolling source, derived again
+    within the source's window, in a dry run, with --apply or into a repository: a decision
+    would outlive the copy. A copy written before the stamp existed is a Drive copy of a
+    default source, refused the same. Nothing is read past the document's head."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans")
     code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, *extra, source=plans)
     assert code == 1 and chunk_reads == []
-    assert "'plans'" in err and "source_terms: rolling" in err and "28 days" in err
+    assert "'plans'" in err and "source_terms: rolling" in err and "28-day window" in err
 
 
 def test_extract_reads_a_copy_of_a_drive_source_kept_as_any_source(

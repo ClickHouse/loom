@@ -368,7 +368,7 @@ operation.
   ([a source's upstream rate](#a-sources-upstream-rate)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
-  **Keep derived copies (days)** and **Re-derive before they expire**;
+  **Rolling window (days)** and **Re-derive copies within the window**;
   `loom knowledge source update --rolling-days N` and
   `--kind-option rolling_rederive=false`; `loom call knowledge.source.update`; over MCP,
   through `loom_op`. `loom knowledge source list` prints each rolling source's window
@@ -3435,22 +3435,23 @@ comments (rule 526).
 
 #### Rolling Drive sources
 
-A Drive source keeps each copy it derives from a file for at most `rolling_days` days,
-its window: 28 by default, 2 to 30, or up to 365 for a source holding an org admin's
-terms attestation; a longer window without one is refused with `BAD_CONFIG` naming the
-30-day limit. Before a copy's window ends the sync worker fetches the file again,
-converts and embeds it with no stored vector reused, writes it as a new version and
-purges the versions below it; `rolling_rederive: false` turns that off (strict mode).
-Each copy carries `source_terms: rolling` and `derived_at` in its metadata, and
-`sync.rederived_total` counts the copies derived again. A rolling source is never mined
-for decisions: `mine_decisions: true` is refused for one, an add that sends none stores
-false, and `loom decisions extract` refuses a copy of one. A `memory.ask` over a Drive
-passage is never answered from the response cache and stores no precedent, and the
-curator drafts no answer from a Drive copy. A connected or crawl Drive source takes the
-defaults, 28 days with re-derivation on, and no `kind_options`. From the command line it
-is `loom knowledge source update --rolling-days N` and
-`--kind-option rolling_rederive=false`; the dashboard's Edit items has **Keep derived
-copies (days)** and **Re-derive before they expire** for a shared Drive source, and a
+A Drive source is rolling: the sync worker derives each copy of a file again before it
+is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
+refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
+and embeds it with no stored vector reused, writes it as a new version and purges the
+versions below it. `rolling_rederive: false` turns that off (strict mode), and nothing
+removes a copy at the end of its window: one that is not derived again stays until its
+file changes or leaves the source. Each copy carries `source_terms: rolling` and
+`derived_at` in its metadata, and `sync.rederived_total` counts the copies derived
+again. A rolling source is never mined for decisions: `mine_decisions: true` is refused
+for one, an add that sends none stores false, and `loom decisions extract` refuses a
+copy of one. A `memory.ask` over a Drive passage is never answered from the response
+cache and stores no precedent, and the curator drafts no answer from a Drive copy. A
+connected or crawl Drive source takes the defaults, 28 days with re-derivation on, and
+no `kind_options`. From the command line it is
+`loom knowledge source update --rolling-days N` and
+`--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
+(days)** and **Re-derive copies within the window** for a shared Drive source, and a
 source's details show the window and the re-derived count. During a rolling upgrade a
 call that sends either option answers 503 `OVERLOADED` until every Loom process runs
 the build that keeps the window, and the clock starts then (rule 608). How the clock

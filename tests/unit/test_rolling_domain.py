@@ -149,8 +149,7 @@ def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
         (
             {"rolling_days": 31},
             {},
-            "rolling_days: 31 is past this source's 30-day limit; an org admin's terms "
-            "attestation raises it to 365",
+            "kind_options.rolling_days: 31 is past this source's 30-day limit",
         ),
         ({"rolling_days": 31}, ATTESTED, ""),
         ({"rolling_days": 366}, ATTESTED, "kind_options.rolling_days: a whole number of days"),
@@ -176,9 +175,9 @@ def test_the_options_wait_for_the_rolling_gate() -> None:
 
 
 def test_the_admin_choice_is_the_window() -> None:
-    assert gdrive.admin_choice_of(_source()) == Rung("rolling", days=28)
-    assert gdrive.admin_choice_of(_source(kind_options=ATTESTED)) is None
-    assert gdrive.admin_choice_of(_source("notion")) is None
+    assert rolling.rung_of(_source(kind_options={"rolling_days": 14})) == Rung("rolling", days=14)
+    assert rolling.rung_of(_source(kind_options=ATTESTED)) is None
+    assert rolling.rung_of(_source("notion")) is None
 
 
 def test_the_purge_lead_covers_the_vector_purge_and_the_purge_pass() -> None:

@@ -2429,6 +2429,27 @@ async def revisions_at(
     return found
 
 
+async def written_by_others(
+    org: str, namespace: str, tag: str, uris: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The addresses among `uris` holding a chunk, of any version, live or superseded, that
+    does not carry `tag`: text another writer stored there (a copy another source
+    retired, an upload). One statement for each list of addresses a parameter carries."""
+    client = ch or _default_client()
+    found: set[str] = set()
+    with decision_reads():
+        for part in ch_params.chunks(sorted(set(uris))):
+            rows = await client.query_all(
+                "SELECT DISTINCT source_uri FROM loom.chunks"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " AND source_uri IN {uris:Array(String)} AND NOT has(tags, {tag:String})"
+                " LIMIT {n:UInt32}",
+                params={"org": org, "ns": namespace, "uris": part, "tag": tag, "n": len(part)},
+            )
+            found.update(str(r["source_uri"]) for r in rows)
+    return found
+
+
 async def _copy_rows(
     client: _CHClient,
     where: str,
@@ -2946,6 +2967,7 @@ __all__ = [
     "worker_history_owners",
     "write_backfill_state",
     "write_state",
+    "written_by_others",
 ]
 
 # A higher limit clears it; a listing cut short would keep or remove the wrong rows.

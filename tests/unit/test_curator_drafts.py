@@ -762,6 +762,27 @@ async def test_a_copy_of_a_rolling_source_is_not_drafted_from(
     assert _codes(second) == ["unchanged"] and world.prompts == []
 
 
+async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
+    """Fails when a question drafted from no rolling copy loses its call to one that is:
+    in a namespace of mostly Drive documents, one read of every material's row ends
+    those questions `rolling_source` before any gate or call, so the pass's calls go to
+    the rest, and a spent cost cap stops only the questions that would call."""
+    drive = [f"https://docs.example.com/document/d/plan-{n}/edit" for n in range(5)]
+    for uri in drive:
+        world.documents[uri] = {"source_kind": "gdrive", "source_name": "plans"}
+    asked = [*((_gap(n), [_hit(uri=uri)]) for n, uri in enumerate(drive)), (_gap(5), [_hit()])]
+    walked = world.walk(*asked, (_gap(6), [_hit()]))
+    work = await world.step(walked)
+    assert _codes(walked) == ["rolling_source"] * 5 + ["drafted"] * 2
+    assert len(world.prompts) == 2 == work.llm_calls
+    assert world.document_reads == [[*((NS, uri) for uri in drive), (NS, DOC), (NS, DOC)]]
+
+    world.under_cap, world.rows = False, []
+    walked = world.walk(*asked)
+    await world.step(walked)
+    assert _codes(walked) == ["rolling_source"] * 5 + ["over_cap"]
+
+
 async def test_a_failed_read_of_the_document_row_is_tried_again(world: _World) -> None:
     """Fails when a document row that cannot be read is remembered as a decision, or
     lets the call run: the question is `store_busy` for this pass."""

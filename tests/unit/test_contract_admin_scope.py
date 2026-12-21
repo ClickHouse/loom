@@ -146,8 +146,8 @@ async def test_a_rolling_drive_source_takes_no_rung_and_shows_its_window(
     """Fails when a Drive source's card takes a rung its rolling window would not keep,
     or the contract shows another choice than the window: its mode is its
     `rolling_days`."""
-    stateless.sources["team-chat"] = src(kind="gdrive", kind_options={"rolling_days": 14})
-    drive = stateless.sources["team-chat"]
+    drive = src(name="design-docs", kind="gdrive", kind_options={"rolling_days": 14})
+    stateless.sources[drive.name] = drive
     with pytest.raises(BadConfigError) as refused:
         await catalog_admin.update_card(drive, update(modes=choice))
     assert refused.value.extra["reason"] == "rolling_days"

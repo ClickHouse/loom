@@ -626,8 +626,8 @@ async def extract_document(
             report.error = (
                 f"{source_uri!r} is a copy of the rolling source "
                 f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
-                f"keep derived copies at most {window.days} days, so it is not mined for "
-                "decisions"
+                f"bound each derived copy to a {window.days}-day window, so it is not mined "
+                "for decisions"
             )
             return report
         chunks = await document_chunks(org, namespace, source_uri)

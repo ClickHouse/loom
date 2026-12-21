@@ -41,7 +41,7 @@ def changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     if (terms := sent.get("terms")) is not None:
         catalog_admin.check_note(terms.note)
     modes = sent.get("modes") or {}
-    if any(choice is not None for choice in modes.values()) and rolling.rolling_of(src):
+    if any(choice is not None for choice in modes.values()) and rolling.rung_of(src) is not None:
         raise BadConfigError(
             "a Drive source's mode is its rolling_days: set kind_options.rolling_days",
             reason="rolling_days",

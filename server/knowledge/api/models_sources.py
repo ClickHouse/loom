@@ -1298,16 +1298,15 @@ class KnowledgeSourceKindOptions(ClosedModel):
         default=None,
         ge=2,
         le=365,
-        description="gdrive only: how many days each copy derived from a file is kept, 2 to "
-        "30, or up to 365 for a source holding an org admin's terms attestation; a copy is "
-        "derived again before then, or removed. Default 28; null keeps the stored value on "
-        "update.",
+        description="gdrive only: the rolling window in days, 2 to 30 (a longer one is "
+        "refused, BAD_CONFIG): each copy derived from a file is fetched and derived again "
+        "before it is this old. Default 28; null keeps the stored value on update.",
     )
     rolling_rederive: bool | None = Field(
         default=None,
         description="gdrive only: whether a copy is fetched and derived again before its "
-        "rolling_days window ends; false (strict) removes it instead. Default true; null "
-        "keeps the stored value on update.",
+        "rolling_days window ends; false (strict) derives none again, so a copy changes "
+        "only when its file does. Default true; null keeps the stored value on update.",
     )
     private_channels: KnowledgeSourcePrivateAccess | None = Field(
         default=None,
@@ -1718,8 +1717,8 @@ class KnowledgeSourceAddInput(PerItemInput):
         True,
         description="Shared credential only: whether the sync worker mines the source's "
         "documents for decisions; false writes the documents and mines none. Default true, "
-        "and false for a gdrive source, whose copies are kept only for its rolling_days "
-        "window: true is refused (BAD_CONFIG) for one. A connected or crawl source is "
+        "and false for a gdrive source, whose copies are derived again within its "
+        "rolling_days window: true is refused (BAD_CONFIG) for one. A connected or crawl source is "
         "mirrored and never mined.",
     )
     repo: RepoReference = Field(

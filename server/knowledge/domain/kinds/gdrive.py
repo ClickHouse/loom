@@ -19,13 +19,11 @@ from server.knowledge.domain.kinds.base import (
     last_complete,
     parse_bool,
 )
-from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.sources import (
     GDRIVE_FORMATS_MIGRATION,
     GDRIVE_ROLLING_MIGRATION,
     ITEM_FIELDS,
-    KnowledgeSource,
 )
 
 document_id = by_item_id("file_id")
@@ -48,8 +46,8 @@ def _days(value: Any) -> int:
     return value
 
 
-# How many days each copy is kept (`rolling.rolling_of`); past the terms' ceiling only
-# with a terms attestation (`check`).
+# The rolling window, in days (`rolling.rolling_of`); past the terms' ceiling only with a
+# terms attestation (`check`).
 ROLLING_DAYS = OptionSpec(
     key=rolling.DAYS_KEY,
     default=rolling.DEFAULT_DAYS,
@@ -57,7 +55,7 @@ ROLLING_DAYS = OptionSpec(
     expects=f"a whole number of days, {rolling.MIN_DAYS} to {rolling.MAX_ATTESTED_DAYS}",
     gate=GDRIVE_ROLLING_MIGRATION,
 )
-# Whether a copy is derived again before its window ends; off, a copy is only removed.
+# Whether a copy is derived again before its window ends (off: strict mode).
 ROLLING_REDERIVE = OptionSpec(
     key=rolling.REDERIVE_KEY,
     default=True,
@@ -73,16 +71,8 @@ def check(merged: Mapping[str, Any]) -> None:
     days = merged.get(rolling.DAYS_KEY)
     if type(days) is int and days > rolling.CEILING_DAYS and not rolling.attested(merged):
         raise ValueError(
-            f"{rolling.DAYS_KEY}: {days} is past this source's {rolling.CEILING_DAYS}-day "
-            f"limit; an org admin's terms attestation raises it to {rolling.MAX_ATTESTED_DAYS}"
+            f"{rolling.DAYS_KEY}: {days} is past this source's {rolling.CEILING_DAYS}-day limit"
         )
-
-
-def admin_choice_of(src: KnowledgeSource) -> Rung | None:
-    """The mode a Drive source's options choose, which its contract card shows as the admin's
-    choice: `rolling(rolling_days)`; None for a source that is not rolling."""
-    window = rolling.rolling_of(src)
-    return Rung("rolling", days=window.days) if window is not None else None
 
 
 SPEC = KindSpec(
@@ -121,7 +111,6 @@ __all__ = [
     "ROLLING_DAYS",
     "ROLLING_REDERIVE",
     "SPEC",
-    "admin_choice_of",
     "check",
     "document_id",
     "synced_at",

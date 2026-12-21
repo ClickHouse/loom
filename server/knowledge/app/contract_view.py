@@ -27,9 +27,8 @@ from server.knowledge.api.models_catalog import (
     WordView,
 )
 from server.knowledge.app import conformance
-from server.knowledge.domain import contract_choice, modes
+from server.knowledge.domain import contract_choice, modes, rolling
 from server.knowledge.domain.contract_choice import CardContract
-from server.knowledge.domain.kinds import gdrive as gdrive_kind
 from server.knowledge.domain.source_contract import Capabilities, Contract, QualificationReport
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.observability import degradations
@@ -116,10 +115,10 @@ def view(
     """The contract view of `src`, its sync state `detail` and its card's contract
     columns `stored`, for an admin of its namespace or, without `admin`, any reader. A
     cache's time to live is read cut to the permission bound in force. A rolling Drive
-    source's choice is its window (`gdrive.admin_choice_of`), not the card's."""
+    source's choice is its window (`rolling.rung_of`), not the card's."""
     contract, report = _read(src, detail)
     terms = contract_choice.effective_terms(contract.terms, stored)
-    window = gdrive_kind.admin_choice_of(src)
+    window = rolling.rung_of(src)
     deletion_max = int(settings.knowledge_source_deletion_lag_max_seconds)
     bounds = contract_choice.effective_bounds(contract.lag_bounds, stored, deletion_max)
     flags = mode_flags(src)

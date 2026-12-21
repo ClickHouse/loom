@@ -663,7 +663,7 @@ def _refused(call: Any) -> tuple[str, str, str]:
 
 
 def test_a_rolling_drive_source_is_never_mined(fake: _Store, fleet: Any) -> None:
-    """Fails when a decision is mined from a copy Loom keeps only for a window: a Drive
+    """Fails when a decision is mined from a copy derived again within a window: a Drive
     source stores mining off when the add leaves it out, refuses it sent on at the add
     and at an update, and a row that still says on lists it off."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
@@ -695,8 +695,8 @@ def test_a_rolling_drive_source_is_never_mined(fake: _Store, fleet: Any) -> None
 
 @pytest.mark.parametrize("mode", ["connected", "crawl"])
 def test_a_connected_or_crawl_drive_source_is_rolling_with_the_defaults(mode: str) -> None:
-    """Fails when a mirrored Drive source keeps its copies past the default window: it
-    takes no `kind_options`, so it is rolling with the type's defaults."""
+    """Fails when a mirrored Drive source is not rolling with the type's defaults: it
+    takes no `kind_options`, so its window is 28 days with re-derivation on."""
     src = KnowledgeSource(ORG, NS, "drive", "gdrive", "id-drive", credential_mode=mode)
     assert rolling.rolling_of(src) == rolling.Rolling(28, True)
 

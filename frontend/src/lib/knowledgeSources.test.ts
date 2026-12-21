@@ -871,7 +871,7 @@ describe("a rolling Drive source", () => {
     expect(rollingChoice({ kind: "slack", kind_options: { rolling_days: 14 } })).toBeNull();
   });
 
-  it("keeps a window of 2 to 30 days without an attestation", () => {
+  it("keeps a window of 2 to 30 days", () => {
     expect(ROLLING_DAYS_MAX).toBe(30);
     expect(["2", " 30 ", "28"].map(rollingDaysValid)).toEqual([true, true, true]);
     expect(["1", "31", "", "ten", "2.5", "-3"].map(rollingDaysValid)).toEqual([
@@ -884,13 +884,13 @@ describe("a rolling Drive source", () => {
     ]);
   });
 
-  it("says in its details how long copies are kept, and a connected source's defaults", () => {
+  it("says in its details whether copies are derived again, and a connected source's defaults", () => {
     const options = { rolling_days: 14, rolling_rederive: true };
     expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
-      "Copies kept 14 days and re-derived before they expire; 3 re-derived",
+      "Copies re-derived before they are 14 days old; 3 re-derived",
     );
     expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
-      "Copies kept 14 days then removed",
+      "14-day window; copies are not re-derived",
     );
     for (const mode of ["connected", "crawl"] as const)
       expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);

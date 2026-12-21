@@ -83,8 +83,8 @@ def passage(prec_env: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 async def test_an_ask_over_a_rolling_copy_keeps_nothing_past_the_request(
     prec_env: Any, passage: dict[str, Any], metadata: dict[str, Any] | None
 ) -> None:
-    """Fails when an answer derived from a copy Loom keeps only for its window outlives
-    the request in the response cache or as a precedent."""
+    """Fails when an answer derived from a copy of a rolling source, derived again within
+    its window, outlives the request in the response cache or as a precedent."""
     passage["metadata"] = metadata
     out = await _ask()
     await settle()

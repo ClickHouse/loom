@@ -975,8 +975,8 @@ def mines(src: KnowledgeSource) -> bool:
     build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
     shown only to the readers its list admits and a decision row to every reader of the
     namespace, a source assigned to a worker subject is written by that subject's
-    uploads, and a rolling source's copies are kept only for its window: none is mined,
-    whatever the row holds."""
+    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
+    the row holds."""
     from server.knowledge.domain import rolling  # rolling imports this module
 
     return served(src) and src.mine_decisions and rolling.rolling_of(src) is None

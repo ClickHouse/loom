@@ -89,7 +89,7 @@ export function Overview({
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
-  // A Drive source keeps each derived copy for its window only, and is never mined.
+  // A Drive source derives each copy again within its window, and is never mined.
   const rolling = hidden ? "" : rollingLine(detail);
   return (
     <div className="space-y-4">

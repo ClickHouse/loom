@@ -4585,7 +4585,7 @@
           "maximum": 168,
           "minimum": 25,
           "type": "integer",
-          "description": "Hours before a rolling Drive source's window ends that a copy is fetched and derived again. A copy not derived again is removed at the window less 24 hours, so the least is 25 (docs/architecture/source-governance.md#rolling-sources)."
+          "description": "Hours before a rolling Drive source's window ends that a copy is derived again; at least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources)."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
