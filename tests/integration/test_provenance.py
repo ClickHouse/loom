@@ -146,7 +146,7 @@ async def test_an_external_hit_says_so_and_its_mcp_text_is_fenced(ns: str) -> No
     assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
     assert "<<data content " in text
     resp = {"result": {"content": [{"type": "text", "text": text}], "structuredContent": answer}}
-    fenced = fence_structured(resp, "claude-code", profile="standard")
+    fenced = fence_structured(resp, "claude-code")
     structured = fenced["result"]["structuredContent"]
     served = next(h for h in structured["results"] if h["source_uri"] == "web/page.md")
     assert served["content"] != hit.content and hit.content in served["content"]

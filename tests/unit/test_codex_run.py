@@ -96,7 +96,7 @@ def test_codex_reads_the_typed_half_and_a_pointer() -> None:
         content=[{"type": "text", "text": "long rendered answer " * 200}],
         structuredContent={"hits": [{"memory_key": "k"}]},
     )
-    out = single_channel(r, _client_name_to_agent("codex-mcp-client"), profile="standard")
+    out = single_channel(r, _client_name_to_agent("codex-mcp-client"))
     assert out["result"]["content"] == [{"type": "text", "text": STRUCTURED_POINTER}]
     assert out["result"]["structuredContent"] == {"hits": [{"memory_key": "k"}]}
     assert r["result"]["content"][0]["text"].startswith("long")  # input untouched
@@ -104,17 +104,17 @@ def test_codex_reads_the_typed_half_and_a_pointer() -> None:
 
 def test_other_clients_errors_and_textonly_results_are_unchanged() -> None:
     r = _resp(content=[{"type": "text", "text": "t"}], structuredContent={"a": 1})
-    assert single_channel(r, "claude-code", profile="standard") is r
+    assert single_channel(r, "claude-code") is r
     err = _resp(
         content=[{"type": "text", "text": "409 PINNED"}],
         structuredContent={"code": "x"},
         isError=True,
     )
-    assert single_channel(err, "codex", profile="standard") is err
+    assert single_channel(err, "codex") is err
     plain = _resp(content=[{"type": "text", "text": "t"}])
-    assert single_channel(plain, "codex", profile="standard") is plain
+    assert single_channel(plain, "codex") is plain
     img = _resp(content=[{"type": "image", "data": "..."}], structuredContent={"a": 1})
-    assert single_channel(img, "codex", profile="standard") is img
+    assert single_channel(img, "codex") is img
 
 
 # ---- 4. profile.append extends the section it read ----

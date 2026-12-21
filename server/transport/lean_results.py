@@ -816,37 +816,25 @@ STRUCTURED_POINTER = "Result in structuredContent."
 STRUCTURED_READERS: frozenset[str] = frozenset({"claude-code", *SINGLE_CHANNEL_AGENTS})
 
 
-def _fences_structured(agent: str, profile: str) -> bool:
-    """Whether `fence_structured` fences the half `agent`'s model reads: not on the `full`
-    schema `profile`, whose listing sends each tool's `outputSchema` for the client to check
-    the half against, since a fenced string can pass a field's `maxLength`."""
-    return agent in STRUCTURED_READERS and profile != "full"
-
-
-def fence_structured(resp: dict[str, Any], agent: str, *, profile: str) -> dict[str, Any]:
+def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """A `tools/call` answer for a client whose model reads `structuredContent`
     (`STRUCTURED_READERS`): that half with the text of each item copied from outside Loom
     or read live fenced under a nonce drawn for the call, as the text block is
-    (`tool_text`); the MCP primer says what the fence means. Unchanged otherwise, and on
-    the `full` schema `profile` (`_fences_structured`)."""
+    (`tool_text`); the MCP primer says what the fence means. Unchanged otherwise. The
+    `full` profile's `outputSchema` bounds the length of no field a fence lengthens
+    (`mcp_schemas.full_descriptor`)."""
     result = resp.get("result")
-    if (
-        not _fences_structured(agent, profile)
-        or not isinstance(result, dict)
-        or result.get("isError")
-    ):
+    if agent not in STRUCTURED_READERS or not isinstance(result, dict) or result.get("isError"):
         return resp
     nonce = prompt_fence.new_nonce()
     fenced, count = prompt_fence.fence_untrusted(result.get("structuredContent"), nonce)
     return {**resp, "result": {**result, "structuredContent": fenced}} if count else resp
 
 
-def single_channel(resp: dict[str, Any], agent: str, *, profile: str) -> dict[str, Any]:
+def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
     that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
-    that leads a text block which fenced an item (`tool_text`). A text block that fenced
-    an item stays whole on a schema `profile` whose `structuredContent` is unfenced
-    (`_fences_structured`): it is the answer's one fenced copy."""
+    that leads a text block which fenced an item (`tool_text`)."""
     if agent not in SINGLE_CHANNEL_AGENTS:
         return resp
     result = resp.get("result")
@@ -859,7 +847,5 @@ def single_channel(resp: dict[str, Any], agent: str, *, profile: str) -> dict[st
         return resp  # images / resources ride only in content
     note = prompt_fence.UNTRUSTED_NOTE
     fenced = bool(content) and str(content[0].get("text", "")).startswith(note)
-    if fenced and not _fences_structured(agent, profile):
-        return resp
     text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
     return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

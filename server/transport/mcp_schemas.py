@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.memory.domain.prompt_fence import UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
 
 
@@ -565,9 +566,39 @@ def standard_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in descriptor.items() if k != "outputSchema"}
 
 
+def _fence_lengths(schema: Any, *, fenced: bool = False) -> Any:
+    """`schema` with no `maxLength` on a field the MCP answer fences, at any depth
+    (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), nor on anything under one, whose every string
+    is fenced too: a fenced string runs longer than the text it holds. `fenced` is true
+    inside such a field."""
+    if isinstance(schema, list):
+        return [_fence_lengths(v, fenced=fenced) for v in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {
+                name: _fence_lengths(sub, fenced=fenced or name in UNTRUSTED_TEXT_FIELDS)
+                for name, sub in value.items()
+            }
+        elif not (fenced and key == "maxLength"):
+            out[key] = _fence_lengths(value, fenced=fenced)
+    return out
+
+
+def full_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
+    """The `full` projection: everything, its outputSchema bounding the length of no field
+    the answer may fence (`_fence_lengths`), so a client that checks `structuredContent`
+    against it accepts the fenced half (`lean_results.fence_structured`)."""
+    if "outputSchema" not in descriptor:
+        return descriptor
+    return {**descriptor, "outputSchema": _fence_lengths(descriptor["outputSchema"])}
+
+
 def apply_schema_profile(descriptors: list[dict[str, Any]], profile: str) -> list[dict[str, Any]]:
     if compact_shapes(profile):
         return [compact_descriptor(d) for d in descriptors]
     if profile == "full":
-        return descriptors
+        return [full_descriptor(d) for d in descriptors]
     return [standard_descriptor(d) for d in descriptors]
