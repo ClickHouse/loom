@@ -7109,8 +7109,8 @@ class RateLimitSettings(BaseModel):
     ratelimit_shared_slots: int = Field(default=16384, ge=1)
     # JSON {class: fraction}: a traffic class carved into its own bucket of the
     # base cap × fraction, so a bench sweep never spends production's budget.
-    # Class = token `traffic_class` claim, else namespace row, else request
-    # hint, else interactive. Absent class = 1.0 (base bucket).
+    # Class = token `traffic_class` claim, else namespace row (for a call with a
+    # token), else request hint, else interactive. Absent class = 1.0 (base bucket).
     ratelimit_class_fractions: Annotated[str, JsonObject] = '{"bench": 0.5}'
     # Requests one org may have in flight at once, deployment-wide. Each
     # process holds its share (divided by replicas × web workers), never below

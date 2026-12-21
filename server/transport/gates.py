@@ -891,16 +891,13 @@ async def traffic_class(
     op: Operation, auth: AuthInfo | None, target: Target, args: Any
 ) -> tuple[str, str]:
     """The call's traffic class and where it came from, published on the
-    request context. An anonymous call reads only the process cache, never
-    the namespace registry. Fails open to `interactive`."""
-    from server.identity.app.traffic_class_registry import classify, classify_cached
+    request context. A call without a principal is classed by its hint, never
+    by the namespace registry (`classify`). Fails open to `interactive`."""
+    from server.identity.app.traffic_class_registry import classify
     from server.observability.traffic_class import set_current_traffic_class
 
     try:
-        if auth is None:
-            cls, source = classify_cached(auth, target.org, target.namespace, args)
-        else:
-            cls, source = await classify(auth, target.org, target.namespace, args)
+        cls, source = await classify(auth, target.org, target.namespace, args)
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
         fail_open.note("traffic_class", op.name, e)
         cls, source = "interactive", "default"

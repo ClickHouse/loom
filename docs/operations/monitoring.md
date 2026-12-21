@@ -1059,7 +1059,8 @@ response is 429 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers.
 
 Requests are classed as `production`, `interactive` or `bench` (token claim from
 `loom mint-token --traffic-class`, else the namespace's registration, else the request's
-hint); the response header `X-Loom-Traffic-Class` says which. Bench traffic gets its
+hint); a request without a token skips the registration, so its class does not depend on
+what other callers ran before it. The response header `X-Loom-Traffic-Class` says which. Bench traffic gets its
 own, smaller buckets (`LOOM_RATELIMIT_CLASS_FRACTIONS`) and lower ClickHouse priority,
 so a benchmark cannot spend production's budget. Limits are enforced per replica; see
 `LOOM_REPLICA_COUNT` in [failure and recovery](../architecture/failure-and-recovery.md).

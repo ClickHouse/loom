@@ -223,12 +223,18 @@ class _Row:
             log.debug("assistant answer: ledger row not written: %s", e)
 
 
+def _classed(auth: AuthInfo) -> AuthInfo | None:
+    """The principal a request is classed as: none for the auth-off single user, which
+    stands in for a request without a token and is classed as the transports class one."""
+    return None if runtime.single_user(auth) else auth
+
+
 async def _classify(auth: AuthInfo, org: str, namespace: str, payload: Any) -> None:
     """The answer's traffic class, resolved as the op transport resolves it (the token's
     claim, the namespace's registry class, the request's hint), before its buckets are
     drawn and its row written."""
     try:
-        cls, source = await classify(auth, org, namespace, payload)
+        cls, source = await classify(_classed(auth), org, namespace, payload)
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
         fail_open.note("traffic_class", runtime.ASSISTANT_OP, e)
         cls, source = "interactive", "default"
@@ -328,7 +334,7 @@ def _charge(
     answer opens (a refusal). Not `ratelimit.charged`: `slots` may close in another
     context than this one, and the answer's tool calls must not read this charge as
     theirs (`ratelimit.org_charged`)."""
-    early_class, _source = classify_cached(auth, auth.org, namespace or None, payload)
+    early_class, _source = classify_cached(_classed(auth), auth.org, namespace or None, payload)
     charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
     slots.callback(charge.settle)
     return charge

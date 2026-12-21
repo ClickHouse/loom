@@ -7994,7 +7994,7 @@
         "ratelimit_class_fractions": {
           "default": "{\"bench\": 0.5}",
           "type": "string",
-          "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row, else request hint, else interactive. Absent class = 1.0 (base bucket)."
+          "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket)."
         },
         "ratelimit_shared": {
           "default": "auto",
