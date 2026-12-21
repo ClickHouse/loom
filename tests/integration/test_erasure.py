@@ -594,7 +594,9 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
     revoked (their ids refused as the parent of a token) and then deleted, every version,
     by a user and a namespace erasure; a consent outside both scopes stays. The consent
     that names the namespace was renewed to add it, so its first version does not: that
-    version goes too, or it would be served as the consent again."""
+    version goes too, or it would be served as the consent again. A consent renewed to
+    drop the namespace stays live as its newest version, and only its first version,
+    which names the namespace, goes."""
     from loom import Agent
 
     from server.auth import consent, revocation
@@ -610,6 +612,15 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
                 org, bot, person, namespaces=namespaces, audiences=[], days=30, by=person
             )
         return made.consent_id
+
+    def naming(cid: str) -> int:
+        return int(
+            ch_client.query(
+                "SELECT count() FROM loom.delegation_consents WHERE org = {org:String}"
+                " AND consent_id = {cid:String} AND has(namespaces, {ns:String})",
+                parameters={"org": org, "cid": cid, "ns": ns},
+            ).result_rows[0][0]
+        )
 
     def stored(ids: list[str]) -> set[str]:
         rows = ch_client.query(
@@ -631,6 +642,8 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
     named = await given(other, [admin_agent.namespace])
     assert await given(other, [admin_agent.namespace, ns]) == named  # a renewal that widens
     kept = await given(f"cy-{tag}", [admin_agent.namespace])
+    narrowed = await given(f"di-{tag}", [admin_agent.namespace, ns])
+    assert await given(f"di-{tag}", [admin_agent.namespace]) == narrowed  # one that narrows
     assert stored([users, named, kept]) == {users, named, kept}
 
     by_user = await admin_agent.erasure.request_user_id(user, requester="ops@example.com")
@@ -645,6 +658,11 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
     async with _in_process.stores():
         assert await consent.live(org, bot, other) is None
     assert stored([kept]) == {kept} and not await revoked(kept)
+    assert not await revoked(narrowed) and naming(narrowed) == 0
+    async with _in_process.stores():
+        still = await consent.live(org, bot, f"di-{tag}")
+    assert still is not None and still.consent_id == narrowed
+    assert still.namespaces == (admin_agent.namespace,)
 
 
 # ============================================================

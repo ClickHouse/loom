@@ -2,7 +2,9 @@
 holds the claims an online writer of the same rows holds, in the documented
 order. The group step moves the groups watermark when it changed something
 or a write failed (one whose reply was lost may have landed); the owner
-rewrite moves none, since no cached value holds an owner."""
+rewrite moves none, since no cached value holds an owner. The consent steps end
+a consent whose newest version is in the scope, and bind the ids they delete in
+pages that each fit one parameter."""
 
 from __future__ import annotations
 
@@ -196,3 +198,83 @@ def test_the_user_steps_revoke_says_it_is_an_erasures(monkeypatch: pytest.Monkey
     monkeypatch.setattr(grants, "forget_granter", forget)
     assert asyncio.run(saga_steps._revoke_and_forget_granter(ORG, "user:bob")) == 2
     assert seen == {"revoked": "user:bob", "erasure": True, "forgotten": "user:bob"}
+
+
+# -- a bot's consents to read as a person ---------------------------------------------------
+
+
+def test_a_namespace_erasure_ends_the_consents_naming_it_and_trims_a_narrowed_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a consent whose newest version no longer names the namespace is revoked
+    and deleted with those that do: the person no longer approved anything there, so only
+    its older versions that name it go."""
+    from server.auth import consent
+    from server.erasure.store.steps_principals import MatchedConsent
+
+    calls: list[Any] = []
+
+    async def matched(org: str, where: str, params: dict[str, Any]) -> list[MatchedConsent]:
+        calls.append(("read", params))
+        return [
+            MatchedConsent("named", 7, live=True, named=True),
+            MatchedConsent("revoked", 5, live=False, named=True),
+            MatchedConsent("narrowed", 9, live=True, named=False),
+        ]
+
+    async def revoke(org: str, consent_id: str, *, by: str, reason: str) -> None:
+        calls.append(("revoke", consent_id, reason))
+
+    async def delete(org: str, ids: list[str]) -> int:
+        calls.append(("delete", sorted(ids)))
+        return 3
+
+    async def trim(org: str, where: str, params: dict[str, Any], newest: dict[str, int]) -> int:
+        calls.append(("trim", params, dict(newest)))
+        return 1
+
+    monkeypatch.setattr(saga_steps.principal_steps, "matched_consents", matched)
+    monkeypatch.setattr(saga_steps.principal_steps, "delete_consents", delete)
+    monkeypatch.setattr(saga_steps.principal_steps, "delete_older_versions", trim)
+    monkeypatch.setattr(consent, "revoke", revoke)
+    assert asyncio.run(saga_steps._step_delete_consents_by_ns(ORG, "support")) == 4
+    assert calls == [
+        ("read", {"ns": "support"}),
+        ("revoke", "named", "erasure"),
+        ("delete", ["named", "revoked"]),
+        ("trim", {"ns": "support"}, {"narrowed": 9}),
+    ]
+
+
+def test_thousands_of_consents_are_deleted_in_pages_that_each_fit_one_parameter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erasure binds every consent it matched in one parameter: ClickHouse
+    refuses a field past its limit, so a scope of thousands of consents never finishes."""
+    from clickhouse_connect.driver.binding import format_bind_value
+
+    from server.core.ch_params import FIELD_BYTES
+    from server.erasure.store import mutations, steps_principals
+
+    sent: list[dict[str, Any]] = []
+
+    async def count_then_mutate(table: str, *, params: dict[str, Any], **_: Any) -> int:
+        sent.append(params)
+        return len(params["ids"])
+
+    monkeypatch.setattr(mutations, "count_then_mutate", count_then_mutate)
+    ids = [f"{n:032x}" for n in range(5000)]
+    assert asyncio.run(steps_principals.delete_consents(ORG, ids[::-1])) == len(ids)
+    wholes = sent[:]
+    sent.clear()
+    newest = {cid: 1_800_000_000_000_000_000 + n for n, cid in enumerate(ids)}
+    trimmed = asyncio.run(steps_principals.delete_older_versions(ORG, "1", {}, newest))
+    assert trimmed == len(ids) and len(wholes) > 1 and len(sent) > 1
+    for params in wholes + sent:
+        sizes = [
+            len(format_bind_value(params[k]).encode()) for k in ("ids", "newest") if k in params
+        ]
+        assert max(sizes) <= FIELD_BYTES, sizes
+    assert [cid for p in wholes for cid in p["ids"]] == ids
+    assert [cid for p in sent for cid in p["ids"]] == ids
+    assert all(p["newest"] == [newest[cid] for cid in p["ids"]] for p in sent)

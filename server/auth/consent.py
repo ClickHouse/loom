@@ -63,14 +63,21 @@ PAGE_PATH: Final = "/oauth/delegate"
 CODE_TTL_S: Final = 60  # not a setting: a code is redeemed the moment the bot receives it
 # The longest a token minted under a consent may outlive it: a revoked consent's entry in
 # the revocation list lasts this long past the consent's own expiry.
+# not a setting: the entry must outlast every delegation token, whatever lifetime one has
 TOKEN_TTL_MAX_S: Final = 900
 # Past a link's own expiry, how long its spent nonce is kept: a clock a little behind
 # still finds it spent.
-_SPENT_GRACE_S: Final = 60
-# The longest link state issued: a sign-in at an identity provider carries it in its
-# sealed cookie (`oauth.COOKIE_MAX`) beside the sign-in's own fields, and
-# `delegation.grant` takes a state up to this long.
-STATE_MAX: Final = 2048
+_SPENT_GRACE_S: Final = 60  # not a setting: a margin for clock skew, not a policy
+# The longest link state issued; the bot's return URL, its state and the person's hint
+# share it. A sign-in at an identity provider carries it in its sealed cookie
+# (`oauth.COOKIE_MAX`) beside the sign-in's own fields, and `delegation.grant` takes a
+# state up to this long.
+STATE_MAX: Final = 2048  # not a setting: the sealed cookie's size bounds it
+# The longest redirect URI a delegating bot registers: a quarter of a link's state. Beside
+# it, a link signed with an RSA key of 2048 bits has room for a hint and a state of a few
+# hundred characters, and one of 4096 bits with long org and bot names for a short hint,
+# so every registered URI fits a link.
+RETURN_URL_MAX: Final = STATE_MAX // 4
 _COLUMNS: Final = (
     "bot_id, person_id, consent_id, kind, group_name, namespaces, audiences, client_kind, "
     "granted_by, granted_at, expires_at, revoked"
@@ -95,8 +102,9 @@ class LinkSpent(ValueError):
 
 
 class LinkTooLong(ValueError):
-    """The bot's return URL and state make a link state longer than `STATE_MAX`, which a
-    sign-in at an identity provider cannot carry."""
+    """The bot's return URL, its state and the person's hint, which share one link, make
+    the link's state longer than `STATE_MAX`, which a sign-in at an identity provider
+    cannot carry."""
 
 
 class WrongAccount(ValueError):
@@ -108,8 +116,8 @@ class DelegationDisabled(ValueError):
 
 
 class BotNotConsented(ValueError):
-    """The link's bot is gone, disabled, or no longer registered with `delegation:
-    consented`."""
+    """The link's bot is gone, disabled, no longer registered with `delegation:
+    consented`, or no longer registers the link's return URL."""
 
 
 @dataclass(frozen=True)
@@ -467,12 +475,25 @@ async def consented_bot(org: str, bot: str) -> machines.Machine:
     return m
 
 
+async def returning_bot(state: LinkState) -> machines.Machine:
+    """The link's bot, as `consented_bot` reads it, while it still registers the link's
+    return URL: a replace may drop a URI while links naming it are out, and nothing an
+    answer carries goes there. BotNotConsented otherwise."""
+    m = await consented_bot(state.org, state.bot)
+    if state.return_url not in m["redirect_uris"]:
+        raise BotNotConsented(
+            f"bot {state.bot!r} no longer sends people back to this link's return URL"
+        )
+    return m
+
+
 async def opened_by(
     state: LinkState, *, person: str, org: str, verified_email: str, now: datetime
 ) -> machines.Machine:
     """Check that `person` of `org` may approve the link now, and return its bot: the link
     fresh, delegation on, the person the one it was made for, in its org, and the bot
-    consented. Nobody else learns what the bot's row says."""
+    consented with the link's return URL still registered. Nobody else learns what the
+    bot's row says."""
     if state.expires_at <= now:
         raise LinkExpired("the consent link has expired")
     if not settings.auth_delegation_enabled:
@@ -481,7 +502,7 @@ async def opened_by(
         org, person, hint=state.hint, verified_email=verified_email
     ):
         raise WrongAccount("this approval link was made for another account")
-    return await consented_bot(state.org, state.bot)
+    return await returning_bot(state)
 
 
 async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]]:

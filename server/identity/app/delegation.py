@@ -92,8 +92,9 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
         )
     except consent.LinkTooLong as e:
         raise ValidationError(
-            "return_url, client_state: together they make a link longer than a sign-in "
-            "carries; send a shorter client_state, or register a shorter redirect URI",
+            "return_url, client_state, platform_user_hint: the three share one link, and "
+            "these make it longer than a sign-in carries; send a shorter client_state or "
+            "platform_user_hint, or register a shorter redirect URI",
             field="return_url",
             reason="link_too_long",
         ) from e

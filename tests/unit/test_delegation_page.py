@@ -78,7 +78,7 @@ def _client() -> TestClient:
 
 
 def _sign_in(client: TestClient, state: str, who: str = "ada") -> Any:
-    form = {"state": state, "org": "acme", "identifier": who, "password": "pw"}
+    form = {"state": state, "identifier": who, "password": "pw"}
     return client.post(consent.PAGE_PATH, data=form, headers={"x-request-id": "req-1"})
 
 
@@ -103,6 +103,27 @@ def test_the_link_opens_the_sign_in_form_where_there_is_no_identity_provider(
     assert r.status_code == 200
     assert f'action="{consent.PAGE_PATH}"' in r.text and 'name="password"' in r.text
     assert "helpdesk" in r.text
+
+
+def test_the_password_form_signs_in_to_the_org_the_signed_link_names(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the post reads the org to sign in to from a form field the browser can
+    change, when the signed link already names it."""
+    from server.auth import login
+
+    asked: list[str] = []
+
+    async def credentials(identifier: str, password: str, *, org: str, **_: Any) -> Any:
+        asked.append(org)
+        return PEOPLE[identifier]
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+    state = _link()
+    assert 'name="org"' not in _client().get(consent.PAGE_PATH, params={"state": state}).text
+    form = {"state": state, "org": "other", "identifier": "ada", "password": "pw"}
+    assert _client().post(consent.PAGE_PATH, data=form).status_code == 200
+    assert asked == ["acme"]
 
 
 def test_with_an_identity_provider_the_link_starts_a_delegation_sign_in_in_its_org(
@@ -233,6 +254,23 @@ def test_a_consent_that_cannot_be_written_shows_the_page_that_asks_for_a_new_lin
     )
     assert "req-2" in r.text and "try again" not in r.text.lower()
     assert store.rows == []
+
+
+def test_a_link_whose_return_url_the_bot_dropped_sends_nothing_there(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page opened before a replace dropped the link's redirect URI still
+    sends an approval or a denial, with the bot's state, to that URI."""
+    client, state = _client(), _link()
+    approving, denying = _ticket(_sign_in(client, state)), _ticket(_sign_in(client, state))
+    moved = _bot(redirect_uris=["https://helpdesk.example.com/elsewhere"])
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=moved))
+    for ticket, decision in ((approving, "approve"), (denying, "deny")):
+        r = _decide(client, ticket, decision)
+        assert r.status_code == 403 and "location" not in r.headers
+        assert "no longer at the address this link returns to" in r.text
+    assert _sign_in(client, _link()).status_code == 403
+    assert store.rows == [] and site["outcomes"] == []
 
 
 def test_another_person_gets_the_refusal_page_and_nothing_is_recorded(

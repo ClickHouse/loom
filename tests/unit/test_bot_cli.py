@@ -239,6 +239,8 @@ def _consented(key: Path) -> argparse.Namespace:
         ({"redirect_uri": ["http://helpdesk.example.com/cb"]}, "a redirect URI is https"),
         ({"redirect_uri": [f"{_CALLBACK}#frag"]}, "no fragment"),
         ({"redirect_uri": ["https://user@helpdesk.example.com/cb"]}, "no user name"),
+        ({"redirect_uri": ["https://helpdesk.example.com/a b"]}, "no white space"),
+        ({"redirect_uri": [f"{_CALLBACK}?{'a' * 512}"]}, "at most 512 characters"),
         ({"delegation": ""}, "give it with delegation consented"),
         ({"platform_admin": True, "namespace_role": []}, "cannot read as a person"),
     ],

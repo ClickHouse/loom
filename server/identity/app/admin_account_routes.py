@@ -258,7 +258,7 @@ class BotInput(_Input):
     # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
     delegation: Literal["", "consented"] = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
-    redirect_uris: list[str] = Field([], max_length=10)
+    redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
     replace: bool = False
 
 
