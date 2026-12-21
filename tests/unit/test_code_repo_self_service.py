@@ -2237,6 +2237,7 @@ def _operator_entry(
         "scip_producer": "python",
     }
     monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # no ssh refusal of the entry, on any host
     reg.reset_for_tests()
     plane.ch.heads["code-widgets"] = "c" * 40
     started: list[tuple[list[str], dict[str, Any]]] = []
@@ -2586,7 +2587,7 @@ async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_ref
 
 
 # Operator entries' remotes that `code.repo.add` refuses for another reason than a
-# credential, each a URL a clone can read or one git reads as a path.
+# credential, each one an operator entry can hold.
 _REMOTES_NO_ROW_HOLDS = {
     "query": "https://github.com/acme/widgets.git?access_token=ghp_operator",
     # git reads the scheme as ssh, where the user name is a login: the entry clones
@@ -2622,6 +2623,23 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
         )
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _CANNOT_HOLD
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_full_org_is_refused_before_the_entry_s_remote_is_checked(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check of the entry's remote is the last one before the read: an org with no
+    room for another repository answers its quota for an entry whose remote takes no
+    branch too, and no job starts."""
+    started = _operator_entry(monkeypatch, plane, _REMOTES_NO_ROW_HOLDS["http"], "acme/widgets")
+    plane.ch.count = 3
+    with pytest.raises(RepoQuotaError) as quota:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert quota.value.to_detail()["code"] == "REPO_QUOTA"
     assert started == [] and _registered(plane) == []
 
 

@@ -684,8 +684,10 @@ async def _ls_remote(
     remote = job_remote(git_remote or remote_for(repo))
     local = is_local_remote(remote)
     # A path has no provider to name. Any other remote is parsed here for the provider
-    # the sentences below name, and for no more: the handlers refuse, before they call,
-    # a remote this parse refuses.
+    # the sentences below name. `code.repo.add_branch` asked this parse of the same text
+    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the URL
+    # their own parse built, which this one refuses where the host is a bracketed IPv6
+    # address: the built URL has no brackets.
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(

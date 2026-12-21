@@ -1219,7 +1219,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         namespace=namespace,
         repo=src.repo,
         git_remote=src.git_remote,
-        # The one the entry's index status gives: a remote that is a path parses as none.
+        # The one the entry's index status gives: normalize_remote raises for most paths.
         provider=src.provider,
         branch=branch,
         classification="restricted" if restricted else src.classification,

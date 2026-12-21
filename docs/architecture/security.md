@@ -786,6 +786,16 @@ repository only where the agent holds a read-only token;
 `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to platform admins
 ([repositories](../features/code-index/repositories.md#self-service-repositories)).
 
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 2). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
+
 A branch that `code.repo.add_branch` registers takes the remote of the entry it is added
 from, and an operator entry's remote can be a path on the server. The caller names a
 branch and no path: the path is the one the operator configured, and the registered row
@@ -812,16 +822,6 @@ namespace.
 A branch's row and its answer copy the entry's remote as written, so an operator entry
 whose remote the registry cannot hold takes no branch
 ([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
-
-The tracker source writes name no namespace either (`tracker.source.add`,
-`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
-for `writer` the same way: `add` stores a credential and makes the source's namespaces
-and its caller's admin grant on them, and the other three change what every namespace of
-the source reads. A token whose own role is `viewer` is refused at the gate, whatever
-grants its subject holds, and so is a token scoped to namespaces (step 2). Their
-handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
-any such principal of the org, and the other three take an admin of every namespace of
-the source.
 
 ### Row-scoped operations
 
