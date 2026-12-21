@@ -13020,7 +13020,38 @@ in ClickHouse as before.
      `tests/unit/test_catalog_sets.py`, `tests/unit/test_catalog_stats.py` and
      `tests/unit/test_catalog_cards.py` check N's side; the mixed-version gate checks a
      catalogue chain read on by the other replica of N, and N-1's answer to N's cursor.
-596. **A custom name for a repository's namespace**
+596. **Vocabulary plugins ahead of the server** (no migration): nothing is gated and
+     nothing stored changes. The Claude Code and Codex plugins send
+     `vocabulary_manifest` on the startup `context.pack`, and `include_vocabulary`,
+     `vocabulary_seen` and `vocabulary_query` on a prompt's or a subagent's recall pack
+     when the session holds a match file. A server that predates entry 590 names them in
+     `ignored_args` and answers no manifest and no vocabulary meta: the session start
+     writes no file, so no prompt or file read is matched and no later request carries
+     the fields. Its `namespace.try_ontology` answers 404, which removes a stub match
+     file (a start that got no answer), never one built from a manifest. While N-1 and
+     N serve side by side, a start that N answers keeps its manifest: a prompt whose
+     recall N-1 answers is matched from it on the machine, and N-1's 404 to a
+     subagent's or a cut manifest's `namespace.try_ontology` counts as no answer. The
+     session files and the terms told are the plugin's own state (`lib/vocabulary.mjs`),
+     so a rollback of either side leaves nothing behind.
+     `integrations/claude-code-plugin/tests/vocabulary.test.mjs` and
+     `vocabulary-hooks.test.mjs` check the plugin's side; the mixed-version gate does
+     not check this rule.
+
+597. **Reductions of live results** (no migration, no stored form; wire change on
+     `live.query`): N reduces a call's result, or a stored handle, in Loom's store when
+     the request sends `reduce`, storing the call's rows as a handle under rule 591's
+     gate and writing `live.reduce` audit rows, which N-1 does not write. N-1 refuses a
+     call's `reduce` as an unknown key of the call, with a 422. It serves `reduce` sent
+     beside `handle` as an unknown field, named in `ignored_args`, and answers a page of
+     the handle's raw rows; a client that finds `reduce` in `ignored_args` reads no
+     groups.
+     Until every replica runs migration 318 N stores no handle, so a call with `reduce`
+     answers `unavailable` with `reason: budget` and is not reduced. Nothing else is
+     stored, so a rollback leaves only the handles rule 591 covers.
+     `tests/unit/test_live_query_reduce.py` checks N's answer while the fleet is behind;
+     the mixed-version gate does not check this rule.
+598. **A custom name for a repository's namespace**
      (`321_code_repo_name_stem.sql` for ClickHouse, `141_code_repo_name_stem.sql` for the
      Postgres head; `CODE_REPO_NAME_STEM_MIGRATION`). Every add path of N holds an account
      claim on the repository and branch before the namespace's own; N-1 takes the

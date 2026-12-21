@@ -138,7 +138,8 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
-`journalled_by("erasure.request")`. `tests/unit/test_governance_removal_paths.py` finds
+`journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
+erasure's documents once their legal hold is released (`hold_waits.run_released`). `tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
@@ -154,7 +155,9 @@ inside: a scope's copy (`authority_mover.copy_scope`) runs on `authority.move` a
 namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
 the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLES`, and an
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
-content table.
+content table. The whole-only deletes of a document purge (`document_purge._whole_only`)
+are held to `knowledge.document_purge`'s tables by the strict-guard cases in
+`tests/unit/test_document_purge_store.py`.
 
 ## Governance field changes
 

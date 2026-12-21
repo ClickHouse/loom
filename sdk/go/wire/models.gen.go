@@ -12735,6 +12735,7 @@ type LiveCallIn struct {
 	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
 	MaxRows      Optional[int64]             `json:"max_rows,omitempty"`
 	Format       *string                     `json:"format,omitempty"`
+	Reduce       Optional[ReducePlan]        `json:"reduce,omitempty"`
 }
 
 // LiveCallResult is a model used by Loom operations.
@@ -12876,6 +12877,7 @@ type LiveQueryInput struct {
 	Offset     *int64                 `json:"offset,omitempty"`
 	Limit      *int64                 `json:"limit,omitempty"`
 	Format     *string                `json:"format,omitempty"`
+	Reduce     Optional[ReducePlan]   `json:"reduce,omitempty"`
 	HandleTTLS Optional[int64]        `json:"handle_ttl_s,omitempty"`
 	DeadlineMs Optional[int64]        `json:"deadline_ms,omitempty"`
 	MaxAgeS    Optional[float64]      `json:"max_age_s,omitempty"`
@@ -20547,6 +20549,26 @@ type RecordPredicate struct {
 	Boolean    Optional[bool]    `json:"boolean,omitempty"`
 	String     Optional[string]  `json:"string,omitempty"`
 	ValueState Optional[string]  `json:"value_state,omitempty"`
+}
+
+// ReduceAggregate is a model used by Loom operations.
+type ReduceAggregate struct {
+	Fn     string           `json:"fn"`
+	Column Optional[string] `json:"column,omitempty"`
+}
+
+// ReduceOrder is a model used by Loom operations.
+type ReduceOrder struct {
+	Column string `json:"column"`
+	Desc   *bool  `json:"desc,omitempty"`
+}
+
+// ReducePlan is a model used by Loom operations.
+type ReducePlan struct {
+	GroupBy    *[]string          `json:"group_by,omitempty"`
+	Aggregates *[]ReduceAggregate `json:"aggregates,omitempty"`
+	Order      *[]ReduceOrder     `json:"order,omitempty"`
+	Limit      *int64             `json:"limit,omitempty"`
 }
 
 // RefusedFact is a model used by Loom operations.

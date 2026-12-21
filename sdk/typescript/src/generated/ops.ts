@@ -12902,6 +12902,24 @@ export interface LiveCallIn {
   estimate_only?: boolean;
   max_rows?: number | null;
   format?: "objects" | "table" | "csv";
+  reduce?: ReducePlan | null;
+}
+
+export interface ReducePlan {
+  group_by?: string[];
+  aggregates?: ReduceAggregate[];
+  order?: ReduceOrder[];
+  limit?: number;
+}
+
+export interface ReduceAggregate {
+  fn: "count" | "sum" | "min" | "max" | "avg" | "uniq";
+  column?: string | null;
+}
+
+export interface ReduceOrder {
+  column: string;
+  desc?: boolean;
 }
 
 export interface LiveQueryInput {
@@ -12912,6 +12930,7 @@ export interface LiveQueryInput {
   offset?: number;
   limit?: number;
   format?: "objects" | "table" | "csv";
+  reduce?: ReducePlan | null;
   handle_ttl_s?: number | null;
   deadline_ms?: number | null;
   max_age_s?: number | null;

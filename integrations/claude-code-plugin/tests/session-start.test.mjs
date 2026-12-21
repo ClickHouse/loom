@@ -115,6 +115,20 @@ test("the start pack asks for the out-of-date memories of slot 1 unless told the
   assert.equal(body({ attentionSlot: false }).attention_slot, false);
 });
 
+test("the start pack asks for the team vocabulary's manifest unless vocabulary is off, and then for no index", () => {
+  const body = (env) => startPackBody(scope, { session_id: "s1", cwd: "/repo" }, { env });
+  assert.equal(body({}).vocabulary_manifest, true);
+  assert.equal(body({}).include_vocabulary, undefined);
+  for (const env of [
+    { LOOM_VOCABULARY: "off" },
+    { CLAUDE_PLUGIN_OPTION_VOCABULARY: "false" },
+    { LOOM_PROMPT_CONTEXT: "off" },
+  ]) {
+    assert.equal(body(env).vocabulary_manifest, undefined, JSON.stringify(env));
+    assert.equal(body(env).include_vocabulary, false, JSON.stringify(env));
+  }
+});
+
 test("the start pack asks for the ended scoped memories since the weekly item last showed", (t) => {
   const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-since-"));
   t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
@@ -407,6 +421,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
     session_block: "session:loom",
     session_id: "s1",
     attention_slot: true,
+    vocabulary_manifest: true,
   };
   for (const options of [{}, { recallAhead: false }]) {
     const body = startPackBody(scope, payload, { runId: "cc-s1", env: {}, ...options });
