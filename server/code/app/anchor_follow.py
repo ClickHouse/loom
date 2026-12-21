@@ -6,6 +6,7 @@ are one. Its baseline helpers hash a row's baseline the same way for every subje
 from __future__ import annotations
 
 import asyncio
+import bisect
 import math
 import time
 from collections import defaultdict
@@ -133,6 +134,12 @@ def unparsed_cursor(namespace: str, org: str, cns: str) -> Cursor[list[str]]:
     return Cursor(f"unparsed/{org}/{cns}", [], namespace=namespace)
 
 
+def unparsed_after_cursor(namespace: str, org: str, cns: str) -> Cursor[str]:
+    """The last parked path a retry cut at its deadline reached: the next retry starts
+    after it."""
+    return Cursor(f"unparsed_after/{org}/{cns}", "", namespace=namespace)
+
+
 async def follow_to[R: FollowRow](
     subject: AnchorSubject[R],
     org: str,
@@ -146,9 +153,11 @@ async def follow_to[R: FollowRow](
 ) -> bool:
     """Follow `checked..head` and record `head` checked under the subject's mark. A pass
     the deadline cut at another head is finished there first, or restarted in full when
-    a rewrite took that head. False, with no head recorded, when the follow stopped at
-    `until` (`time.monotonic()`) between two chunks: the next call resumes from the
-    progress cursor."""
+    a rewrite took that head. False, with `head` not recorded, when `until`
+    (`time.monotonic()`) passed with work left: the next call resumes from the progress
+    cursor, or from the other head once its pass is finished and recorded. The last
+    chunk always completes, so True can come after `until`: a caller that chains another
+    step checks the clock first."""
     progress = progress_cursor(subject.cursor_namespace, org, cns)
     cut_at = (await progress.read()).get("head", "")
     if cut_at and cut_at != head and not await files.has(cut_at):
@@ -164,6 +173,8 @@ async def follow_to[R: FollowRow](
         if not await follow(subject, org, cns, checked, cut_at, files, result, until=until):
             return False
         await code.set_checked_head(org, cns, cut_at, mark=subject.checked_mark)
+        if time.monotonic() >= until:
+            return False  # its last chunk passed `until`: the next call follows on from here
         checked = cut_at
     if not await follow(subject, org, cns, checked, head, files, result, until=until):
         return False
@@ -217,7 +228,7 @@ async def follow[R: FollowRow](
     """Recheck, path by path, the links `checked..head` may have changed (all of them
     without a range), writing every `_PATHS_PER_WRITE` paths and recording the last one
     done, so a cut pass resumes. Stops between two chunks once `until` has passed: False
-    then, True once every path is done."""
+    then, True once every path is done, which can be after `until`."""
     progress = progress_cursor(subject.cursor_namespace, org, cns)
     done = await progress.read()
     changed = await files.range(checked, head) if checked else None
@@ -321,23 +332,38 @@ async def retry_unparsed[R: FollowRow](
     until: float = math.inf,
 ) -> None:
     """Recheck the links on the paths a pass could not parse, each from the commit it was
-    last checked at, `_PATHS_PER_WRITE` paths at a time in path order; a path that still
-    does not parse, and every path of the chunks not started once `until` has passed, is
-    retried again next pass. `files` reads a commit's range once, however many chunks
-    hold links checked at it."""
-    paths = sorted(await _unparsed(subject, org, cns))
-    if not paths or not head:
+    last checked at: their rows read once, then rechecked and written `_PATHS_PER_WRITE`
+    paths at a time in path order, starting after the last path a cut retry reached and
+    wrapping round. A path that still does not parse, and every path of the chunks not
+    started once `until` has passed, is retried again next pass. `files` reads a
+    commit's range once, however many chunks hold links checked at it."""
+    parked = sorted(await _unparsed(subject, org, cns))
+    if not parked or not head:
         return
-    still, failed = set[str](), set[str]()
+    resume = unparsed_after_cursor(subject.cursor_namespace, org, cns)
+    after = await resume.read()
+    # paths that stay parked at the front of the order (rows awaiting a re-hash, a file
+    # that still does not parse) would otherwise take the time of every cut call
+    start = bisect.bisect_right(parked, after)
+    paths = parked[start:] + parked[:start]
+    # read once, as `follow` reads: a link one chunk moves onto a later chunk's path is
+    # not rechecked and written a second time
+    by_path: dict[str, list[R]] = defaultdict(list)
+    for a in await subject.rows_for_paths(org, cns, parked):
+        by_path[a["path"]].append(a)
+    still, failed, finished = set[str](), set[str](), True
     for i in range(0, len(paths), _PATHS_PER_WRITE):
         if _stops_before(i, until):
+            finished = False
             still.update(paths[i:])  # not reached: left parked
+            await resume.write(paths[i - 1])
             break
-        part = paths[i : i + _PATHS_PER_WRITE]
-        rows = await subject.rows_for_paths(org, cns, part)
+        rows = [a for p in paths[i : i + _PATHS_PER_WRITE] for a in by_path[p]]
         part_still, part_failed = await recheck_rows(subject, org, cns, head, files, result, rows)
         still |= part_still
         failed |= part_failed
+    if finished and after:
+        await resume.clear()  # every parked path was reached
     if failed:
         result.errors.append(f"recheck {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
     await _set_unparsed(subject, org, cns, still)
@@ -360,9 +386,11 @@ async def recheck_rows[R: FollowRow](
     by_commit: dict[str, list[R]] = defaultdict(list)
     for a in links:
         by_commit[a["checked_commit"]].append(a)
-    still, failed = set[str](), set[str]()
+    still, failed, version = set[str](), set[str](), fingerprint_version()
     for commit, rows in by_commit.items():
-        changed = await files.range(commit, head) if commit else None
+        # rows of another version are parked unread (`_recheck_paths`): no diff for them
+        ours = any(a["fingerprint_version"] == version for a in rows)
+        changed = await files.range(commit, head) if commit and ours else None
         by_path: dict[str, list[R]] = defaultdict(list)
         for a in rows:
             by_path[a["path"]].append(a)

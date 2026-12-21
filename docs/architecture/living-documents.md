@@ -354,7 +354,11 @@ A pass calls the engine once per repository, under that repository's lease:
   so every head is followed in turn; one whose head a history rewrite took restarts in
   full, as after a force-push.
 - `retry_unparsed` rechecks the anchors on paths whose file did not parse, each from
-  the commit it was last checked at, 50 paths at a time in path order.
+  the commit it was last checked at. It reads their rows once, as `follow` does, so an
+  anchor one chunk moves onto a later chunk's path is not rechecked twice, and rechecks
+  and writes them 50 paths at a time in path order. A row hashed under another build's
+  rules stays parked, unread, until its re-hash: no commit is diffed for such rows
+  alone.
 - `catch_up` covers the anchors an older build inserted, `batch` of them a call, in key
   order.
 
@@ -362,11 +366,16 @@ A pass calls the engine once per repository, under that repository's lease:
 `time.monotonic()` value), so a pass can bound how long it holds a repository's lease.
 Each checks it between two chunks of 50 paths and stops once it has passed. A chunk
 always completes, so a call that starts past its deadline still makes progress, and one
-chunk is the most a call runs over. A cut `follow_to` returns False and records no
-checked head; the next call resumes after the last path the progress cursor holds. A
-cut `retry_unparsed` leaves the paths of the chunks it did not reach parked, with those
-that still do not parse, for the next call. Memories' links and documents' anchors pass
-no deadline: each call runs to the end.
+chunk is the most a call runs over. A cut `follow_to` returns False and leaves the
+indexed head unrecorded; the next call resumes after the last path the progress cursor
+holds. When it finishes a pass cut at another head and the deadline has passed, it
+records that head and returns False, and the next call follows on from it. A call that
+returns True may have passed its deadline in its last chunk, so a pass that chains
+another step checks the clock first. A cut `retry_unparsed` leaves the paths of the
+chunks it did not reach parked, with those that still do not parse, and records the
+last path it reached; the next call starts after that path and wraps round, so paths
+that stay parked at the front of the order do not take every call's time. Memories'
+links and documents' anchors pass no deadline: each call runs to the end.
 
 Each subject names the `loom.code_index_state` namespace of its cursors and the state key
 of its checked head, so two subjects never share a cursor:
@@ -374,6 +383,8 @@ of its checked head, so two subjects never share a cursor:
 - `recheck/{org}/{code namespace}`: the head being followed and the last path done,
   written every 50 paths, so a cut pass resumes;
 - `unparsed/{org}/{code namespace}`: the paths owed a recheck;
+- `unparsed_after/{org}/{code namespace}`: the last of them a retry cut at its deadline
+  reached, cleared once a retry reaches them all;
 - `seen/{org}/{code namespace}`: where the catch-up resumes;
 - the checked head, in the code namespace's own state row under the subject's mark.
 

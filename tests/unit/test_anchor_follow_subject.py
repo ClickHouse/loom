@@ -8,6 +8,7 @@ for every subject."""
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -329,6 +330,29 @@ async def test_follow_to_restarts_in_full_under_the_subjects_mark_after_a_rewrit
 
 
 @pytest.mark.asyncio
+async def test_follow_to_records_no_head_while_the_pass_cut_at_another_head_is_left(
+    monkeypatch, state
+) -> None:
+    followed: list[tuple[str, str]] = []
+
+    async def follow(subject, org, cns, checked, head, files, result, *, until):
+        followed.append((checked, head))
+        return False  # cut again at `until` with paths of c0..h2 left
+
+    async def has(self, commit):
+        return True
+
+    monkeypatch.setattr(anchor_follow, "follow", follow)
+    monkeypatch.setattr(RepoReads, "has", has)
+    state.values["", NAMESPACE, f"recheck/o/{CNS}"] = '{"head": "h2", "after": "b.py"}'
+    files, result = _files(), _Result()
+    assert not await anchor_follow.follow_to(_Anchors(), "o", CNS, "c0", "h3", files, result)
+    # h2 recorded checked would leave its paths after b.py unfollowed for good
+    assert followed == [("c0", "h2")]
+    assert ("o", CNS, MARK) not in state.values
+
+
+@pytest.mark.asyncio
 async def test_a_row_checked_after_the_range_start_is_followed_from_its_own_commit(
     monkeypatch, tmp_path, state
 ) -> None:
@@ -404,6 +428,45 @@ async def test_a_follow_cut_at_until_resumes_at_the_next_chunk_and_records_the_h
 
 
 @pytest.mark.asyncio
+async def test_a_pass_cut_at_another_head_that_ends_past_until_records_that_head_and_stops(
+    monkeypatch, tmp_path, state, clock
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    c0, c1, rows = await _five_edited(repo)
+    subject, progress = _Slow(clock, *rows), ("", NAMESPACE, f"recheck/o/{CNS}")
+    assert not await anchor_follow.follow_to(
+        subject, "o", CNS, c0, c1, _files(), _Result(), until=1001.5
+    )
+    # the index moves on before the next call, whose deadline passes in the last chunk of c0..c1
+    c2 = repo.commit({"a.py": _FIVE_EDITED["a.py"].replace("return", "return list")})
+    files = _files()
+    assert not await anchor_follow.follow_to(
+        subject, "o", CNS, c0, c2, files, _Result(), until=1002.5
+    )
+    assert [m.row["path"] for m in subject.written] == ["a.py", "b.py", "c.py", "d.py", "e.py"]
+    assert (state.values[progress], state.values["o", CNS, MARK]) == ("", c1)
+    # nothing of c1..c2 is followed past `until`: every row is still checked at c1
+    assert {r["checked_commit"] for r in subject.rows} == {c1}
+    # the next call follows c1..c2 from the head recorded
+    assert await anchor_follow.follow_to(subject, "o", CNS, c1, c2, files, _Result(), until=1003.5)
+    assert [m.row["path"] for m in subject.written][5:] == ["a.py"]
+    assert state.values["o", CNS, MARK] == c2
+
+
+def _counted_ranges(monkeypatch) -> list[tuple[str, str]]:
+    """The ranges the engine diffs from here on, one entry per git read."""
+    ranges: list[tuple[str, str]] = []
+    kept_paths = memory_links.kept_paths
+
+    async def counted(org, cns, base, head):
+        ranges.append((base, head))
+        return await kept_paths(org, cns, base, head)
+
+    monkeypatch.setattr(memory_links, "kept_paths", counted)
+    return ranges
+
+
+@pytest.mark.asyncio
 async def test_a_retry_cut_at_until_leaves_the_paths_it_did_not_reach_parked_for_the_next_call(
     monkeypatch, tmp_path, state, clock
 ) -> None:
@@ -417,20 +480,83 @@ async def test_a_retry_cut_at_until_leaves_the_paths_it_did_not_reach_parked_for
     await anchor_follow.retry_unparsed(subject, "o", CNS, c1, _files(), _Result(), until=1000.5)
     assert [m.row["path"] for m in subject.written] == ["b.py"]
     assert json.loads(state.values[parked]) == ["a.py", "c.py", "d.py", "e.py"]
-    ranges: list[tuple[str, str]] = []
-    kept_paths = memory_links.kept_paths
-
-    async def counted(org, cns, base, head):
-        ranges.append((base, head))
-        return await kept_paths(org, cns, base, head)
-
-    monkeypatch.setattr(memory_links, "kept_paths", counted)
+    ranges = _counted_ranges(monkeypatch)
     # with no `until`, the next call rechecks every parked path, two chunks of them
     await anchor_follow.retry_unparsed(subject, "o", CNS, c1, _files(), _Result())
     assert [m.row["path"] for m in subject.written] == ["b.py", "c.py", "d.py", "e.py"]
     assert {m.link.state for m in subject.written if m.link} == {"changed"}
     assert json.loads(state.values[parked]) == ["a.py"]
     assert ranges == [(c0, c1)]  # both chunks hold rows checked at c0: diffed once
+
+
+@pytest.mark.asyncio
+async def test_a_cut_retry_starts_after_the_last_path_it_reached_past_paths_that_stay_parked(
+    monkeypatch, tmp_path, state, clock
+) -> None:
+    c0, c1, rows = await _five_edited(_Repo(tmp_path, monkeypatch))
+    # a.py and b.py, the first chunk, stay parked until a re-hash brings them to these rules
+    for i in (0, 1):
+        rows[i] = rows[i] | {"fingerprint_version": "older-rules"}
+    parked, after = ("", NAMESPACE, f"unparsed/o/{CNS}"), ("", NAMESPACE, f"unparsed_after/o/{CNS}")
+    state.values[parked] = json.dumps(list(_FIVE))
+    subject, ranges = _Slow(clock, *rows), _counted_ranges(monkeypatch)
+
+    async def retry(until: float) -> list[str]:
+        """The paths of the moves one call writes, each call with its own reads."""
+        known = len(subject.written)
+        await anchor_follow.retry_unparsed(subject, "o", CNS, c1, _files(), _Result(), until=until)
+        return [m.row["path"] for m in subject.written[known:]]
+
+    # one chunk a call: the first is the chunk that stays parked, its rows not diffed
+    assert (await retry(1000.5), ranges) == ([], [])
+    assert json.loads(state.values[after]) == "b.py"
+    # the next starts after it, not again at a.py
+    assert (await retry(1001.5), ranges) == (["c.py", "d.py"], [(c0, c1)])
+    assert json.loads(state.values[parked]) == ["a.py", "b.py", "e.py"]
+    assert json.loads(state.values[after]) == "d.py"
+    # with no deadline: from e.py round to a.py and b.py, then the start is forgotten
+    assert await retry(math.inf) == ["e.py"]
+    assert json.loads(state.values[parked]) == ["a.py", "b.py"]
+    assert state.values[after] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_retry_in_chunks_leaves_the_rows_and_parked_paths_of_one_read_of_them_all(
+    monkeypatch, tmp_path, state, clock
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    two = _ROWS.replace("fetch_rows", "load_b") + "\n\n" + _ROWS.replace("fetch_rows", "load_z")
+    c0 = repo.commit(
+        {"a.py": _FIVE["a.py"], "b.py": two, "m.py": _ROWS.replace("fetch_rows", "load_m")}
+    )
+    git(tmp_path, "mv", "b.py", "z.py")
+    c1 = repo.commit({"a.py": _FIVE_EDITED["a.py"]})
+    c2 = repo.commit({"m.py": _ROWS_EDITED.replace("fetch_rows", "load_m")})
+    rows = [
+        await _anchor(c0, "a.py", "load_a"),
+        # the first chunk (a.py, b.py) moves it onto z.py, a path of the second
+        await _anchor(c0, "b.py", "load_b"),
+        await _anchor(c1, "m.py", "load_m"),
+        # hashed under other rules: z.py stays parked
+        await _anchor(c1, "z.py", "load_z") | {"fingerprint_version": "older-rules"},
+    ]
+    unparsed = ("", NAMESPACE, f"unparsed/o/{CNS}")
+    state.values[unparsed] = json.dumps(["a.py", "b.py", "m.py", "z.py"])
+    chunked = _Anchors(*rows)
+    await anchor_follow.retry_unparsed(chunked, "o", CNS, c2, _files(), _Result())
+    # one read of every parked row, as a retry that reads them all at once makes it
+    whole = _Anchors(*rows)
+    every = await whole.rows_for_paths("o", CNS, ["a.py", "b.py", "m.py", "z.py"])
+    still, _ = await anchor_follow.recheck_rows(whole, "o", CNS, c2, _files(), _Result(), every)
+    # the same moves: the second chunk does not read again the row the first moved onto z.py
+    assert (chunked.written, chunked.rows) == (whole.written, whole.rows)
+    assert [(r["path"], r["state"]) for r in chunked.rows] == [
+        ("a.py", "changed"),
+        ("z.py", "moved"),
+        ("m.py", "changed"),
+        ("z.py", "fresh"),
+    ]
+    assert json.loads(state.values[unparsed]) == sorted(still) == ["z.py"]
 
 
 @pytest.mark.asyncio
