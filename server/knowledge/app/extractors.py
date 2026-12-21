@@ -105,11 +105,13 @@ class ExtractionFailed(Exception):
     `format_mismatch`, `encoding`, `corrupt`, `too_large`, `timeout`,
     `resource_limit`, `unsupported_format`, `invalid_option`; a transcriber's
     `too_long`, `no_speech`), or `invalid_artifact` for a response that breaks
-    the contract."""
+    the contract. `answered`: the service answered 200 and the body is what was
+    refused (out of contract, or past the artifact bound), so the call was served."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, answered: bool = False) -> None:
         super().__init__(message)
         self.code = code
+        self.answered = answered
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,16 @@ def endpoint_for(fmt: str, media_type: str = "") -> str:
     by_media = routes.get(media) if routed_format_of(media) == fmt else None
     default = "" if fmt in MEDIA_FORMATS else settings.document_extractor_url
     return (routes.get(fmt) or by_media or default).rstrip("/")
+
+
+def transcribes() -> bool:
+    """Whether a route of the deployment can take audio or video: one of a media format,
+    or of a media type of one. A read of the settings alone: with none, no audio or video
+    job is queued (`ingest._queue_media` fails it `no_extractor`)."""
+    return any(
+        url and (key in MEDIA_FORMATS or routed_format_of(key) in MEDIA_FORMATS)
+        for key, url in settings.document_extractor_routes().items()
+    )
 
 
 def _token(url: str) -> str:
@@ -493,7 +505,7 @@ async def extract(
     to and checked. `data` is the original's bytes, or a stream of them sent as
     it is read with its `size` as the Content-Length (SourceSizeMismatch when it
     gives more or fewer, SourceReadFailed when reading it raises). An audio or
-    video source is read as such only when `declared_format` names it.
+    video source is sent only when `declared_format` names its format.
     `timeout_s` bounds the call in place of LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S.
     ExtractionFailed: the source cannot be extracted (refused by name here or by
     the service, or answered with an artifact out of contract).
@@ -505,13 +517,13 @@ async def extract(
         size = len(data)
     elif size is None:
         raise ValueError("a stream is sent with its size")
-    if declared_format in MEDIA_FORMATS:
-        fmt = declared_format
-    else:
-        try:
-            fmt = format_of(name, media_type, declared_format)
-        except ValueError as e:
-            raise ExtractionFailed("unsupported_format", str(e)) from e
+    try:
+        fmt = format_of(name, media_type, declared_format)
+    except ValueError as e:
+        raise ExtractionFailed("unsupported_format", str(e)) from e
+    if fmt in MEDIA_FORMATS and fmt != declared_format:
+        # A transcriber is sent a call only with the bound the caller declared it for.
+        raise ExtractionFailed("unsupported_format", f"{fmt} is sent only as a declared format")
     url = endpoint_for(fmt, media_type)
     if not url:
         raise FormatUnavailable(f"no extractor is configured for {fmt}")
@@ -558,12 +570,12 @@ async def extract(
     except httpx.HTTPError as e:
         raise ExtractorUnavailable(f"the extractor is unreachable: {type(e).__name__}") from e
     except _TooLarge as e:  # the artifact, not the original: the service's own code for it
-        raise ExtractionFailed("resource_limit", str(e)) from e
+        raise ExtractionFailed("resource_limit", str(e), answered=True) from e
     try:
         # Off the event loop: decoding and checking up to the artifact bound takes a while.
         return await asyncio.to_thread(_checked, body, fmt, cap, size)
     except InvalidArtifact as e:
-        raise ExtractionFailed("invalid_artifact", str(e)) from e
+        raise ExtractionFailed("invalid_artifact", str(e), answered=True) from e
 
 
 def _checked(body: bytes, fmt: str, cap: int, size: int) -> Artifact:

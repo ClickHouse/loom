@@ -5,6 +5,7 @@ of them. Skips without LOOM_CH_HOST or under ClickHouse-only."""
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
@@ -45,9 +46,25 @@ _GRANTOR_LEAVES = ", which a revoke by its grantor leaves"
 _ORPHAN_STEP = (
     "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
     "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
-    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION, the "
-    "grantor revokes its grant, and the owner revokes the privilege from the grantor"
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION "
+    "unless the grantor holds that option itself, the grantor revokes its grant, and, if the "
+    "owner granted it the option, the owner takes back what that grant added: the privilege, or "
+    "only its grant option (REVOKE GRANT OPTION FOR) when the owner had granted the grantor the "
+    "privilege before"
 )
+# What a role holds itself on a relation: each privilege, `*` marking its grant option.
+_HELD = """
+SELECT coalesce(array_agg(a.privilege_type || CASE WHEN a.is_grantable THEN '*' ELSE '' END
+                          ORDER BY a.privilege_type), '{}')
+FROM pg_class c, aclexplode(c.relacl) a
+WHERE c.oid = $1::regclass AND a.grantee = $2::regrole
+"""
+# Whether another session waits for a lock this session holds.
+_WAITED_ON = """
+SELECT EXISTS (
+  SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+)
+"""
 # The grants a role made on schema loom, its relations and their columns.
 _GRANTS_BY = """
 SELECT count(*) FROM (
@@ -301,17 +318,28 @@ def _found(role: str, lines: list[str], left: list[str]) -> str:
     return f"{found}: an admin removes {removes}{orphan}, then run `loom migrate`"
 
 
-async def _owners_step(privilege: str, grantor: str, grantee: str) -> None:
+async def _owners_step(privilege: str, grantor: str, grantee: str, held: str = "") -> None:
     """The refusal's step for a grant of `privilege` (`SELECT ON <relation>`) that `grantor`
-    made to `grantee` and a revoke by `grantor` leaves. Postgres runs a superuser's GRANT
-    and REVOKE as the owner."""
+    made to `grantee` and a revoke by `grantor` leaves, where `grantor` held `held` of
+    `privilege` itself before: "", "the privilege" or "the option". Postgres runs a
+    superuser's GRANT and REVOKE as the owner."""
     async with pg.dedicated() as conn:
         await conn.execute(f"ALTER ROLE {grantor} NOSUPERUSER")
-        await conn.execute(f"GRANT {privilege} TO {grantor} WITH GRANT OPTION")
+        if held != "the option":
+            await conn.execute(f"GRANT {privilege} TO {grantor} WITH GRANT OPTION")
         async with conn.transaction():
             await conn.execute(f"SET LOCAL ROLE {grantor}")
             await conn.execute(f"REVOKE {privilege} FROM {grantee}")
-        await conn.execute(f"REVOKE {privilege} FROM {grantor}")
+        if held == "the privilege":
+            await conn.execute(f"REVOKE GRANT OPTION FOR {privilege} FROM {grantor}")
+        elif not held:
+            await conn.execute(f"REVOKE {privilege} FROM {grantor}")
+
+
+async def _waited_on(conn: Any) -> None:
+    """Until another session waits for a lock `conn`'s session holds."""
+    while not await conn.fetchval(_WAITED_ON):  # noqa: ASYNC110 — Postgres holds the state
+        await asyncio.sleep(0.01)
 
 
 async def _doctor(ch: Any) -> tuple[str, str, str]:
@@ -416,6 +444,83 @@ async def test_the_doctor_gives_way_to_ddl_in_schema_loom(ch: Any) -> None:
     assert f"the Postgres role {role} was not checked: canceling statement due to lock " in text
     text = (await _doctor(ch))[2]
     assert "the Postgres role" not in text
+
+
+async def test_the_setup_gives_way_to_ddl_in_schema_loom_and_tries_again(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setup's transaction changes the same catalog rows as the doctor's. While a
+    migration holds one, each try stops waiting for it before deadlock_timeout, after which
+    Postgres's deadlock check would cancel DDL waiting on the setup in turn; once the
+    migration ends, a later try commits and the surface opens."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    naps: list[float] = []
+    started: list[float] = []
+    tried_twice = asyncio.Event()
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+        started.append(time.monotonic())
+        if len(naps) == 2:
+            tried_twice.set()
+        await asyncio.sleep(seconds)
+
+    monkeypatch.setattr(pg, "sleep", nap)
+    migration = await asyncpg.connect(settings.pg_dsn)
+    deadlock_s = await migration.fetchval(store._DEADLOCK_TIMEOUT_MS) / 1000
+    tx = migration.transaction()
+    await tx.start()
+    try:
+        await migration.execute("SET LOCAL lock_timeout = '5s'")
+        await migration.execute("ALTER TABLE loom.sql_access SET (fillfactor = 100)")
+        setup = asyncio.create_task(sql_surface_pg.point(ch, rotate=True))
+        await asyncio.wait_for(tried_twice.wait(), 20)
+        assert not setup.done()
+    finally:
+        await tx.rollback()
+        await migration.close()
+    assert await asyncio.wait_for(setup, 60) == sql_surface_pg.Verdict()
+    assert naps == [1, 2]
+    # The second try ran between the two naps, and most of it was its wait.
+    assert started[1] - started[0] - naps[0] < deadlock_s
+    text = (await _doctor(ch))[2]
+    assert "the Postgres role" not in text
+
+
+@pytest.mark.parametrize("ddl", ["ALTER TABLE {} RESET (fillfactor)", "DROP TABLE {}"])
+async def test_the_setup_tries_again_when_ddl_in_schema_loom_commits_while_it_waits(
+    ch: Any, monkeypatch: pytest.MonkeyPatch, ddl: str
+) -> None:
+    """DDL in schema loom that commits while the setup waits for a catalog row it changed,
+    such as the journal's partition drop, ends the wait in an internal error rather than a
+    lock timeout. The setup tries again after it too, and the next try commits."""
+    table = f"loom.loom_test_scratch_{uuid.uuid4().hex[:12]}"
+    async with pg.dedicated() as conn:
+        await conn.execute(f"CREATE TABLE {table} ()")
+    naps: list[float] = []
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+
+    monkeypatch.setattr(pg, "sleep", nap)
+    # The setup is still waiting when the migration commits.
+    monkeypatch.setattr(surface_pg, "lock_wait_ms", lambda _: 30_000)
+    try:
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        migration = await asyncpg.connect(settings.pg_dsn)
+        try:
+            async with migration.transaction():
+                await migration.execute("SET LOCAL lock_timeout = '5s'")
+                await migration.execute(ddl.format(table))
+                setup = asyncio.create_task(sql_surface_pg.point(ch, rotate=True))
+                await asyncio.wait_for(_waited_on(migration), 10)
+        finally:
+            await migration.close()
+        assert await asyncio.wait_for(setup, 60) == sql_surface_pg.Verdict()
+        assert naps == [1]
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 
 @pytest.mark.parametrize(
@@ -874,30 +979,41 @@ async def test_the_acls_order_decides_what_migrate_leaves(ch: Any, first: str) -
     assert "the Postgres role" not in text
 
 
-@pytest.mark.parametrize("held", ["through a role", "by a superuser"])
+@pytest.mark.parametrize(
+    ("held", "itself"),
+    [
+        ("through a role", ""),
+        ("through a role", "the privilege"),
+        ("by a superuser", "the option"),
+    ],
+)
 async def test_a_grant_its_grantors_revoke_leaves_is_given_the_owners_step(
-    ch: Any, held: str
+    ch: Any, held: str, itself: str
 ) -> None:
     """A grantor that holds a grant option only through a role it inherits revokes as that
     role, and a superuser revokes as the owner: neither revoke takes the grantor's own
     grant. Once an admin's revoke of the surface role's option leaves a grant to PUBLIC so,
     the doctor and the setup name it as one a revoke by its grantor leaves, and the
-    refusal's step takes it: SUPERUSER goes, then the owner's three statements run."""
+    refusal's step takes it: SUPERUSER goes, then the owner's statements run, and the
+    grantor keeps the privilege or the option the owner had granted it itself."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role, _ = await _names()
     suffix = uuid.uuid4().hex[:12]
     other, via = f"loom_test_grantee_{suffix}", f"loom_test_via_{suffix}"
     scope = f"loom.{surface_pg.SCOPE}"
     orphan = f"view {scope}: SELECT to PUBLIC granted by {other}{_GRANTOR_LEAVES}"
-    if held == "through a role":
-        owners = _through(scope, other, via)
-    else:
-        owners = [f"GRANT SELECT ON {scope} TO {other} WITH GRANT OPTION"]
+    owners = {
+        "": _through(scope, other, via),
+        "the privilege": [*_through(scope, other, via), f"GRANT SELECT ON {scope} TO {other}"],
+        "the option": [f"GRANT SELECT ON {scope} TO {other} WITH GRANT OPTION"],
+    }[itself]
     await _chain(scope, role, other, via, owners=owners)
     async with pg.dedicated() as conn:
         if held == "by a superuser":
             await conn.execute(f"ALTER ROLE {other} SUPERUSER")
         await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {scope} FROM {role} CASCADE")
+        kept = await conn.fetchval(_HELD, scope, other)
+    assert kept == {"": [], "the privilege": ["SELECT"], "the option": ["SELECT*"]}[itself]
     try:
         found = _found(role, [orphan], [orphan])
         name, grade, text = await _doctor(ch)
@@ -910,10 +1026,11 @@ async def test_a_grant_its_grantors_revoke_leaves_is_given_the_owners_step(
                 await conn.execute(f"SET LOCAL ROLE {other}")
                 await conn.execute(f"REVOKE SELECT ON {scope} FROM PUBLIC")
             assert await conn.fetchrow(_ACLS) == before
-        await _owners_step(f"SELECT ON {scope}", other, "PUBLIC")
+        await _owners_step(f"SELECT ON {scope}", other, "PUBLIC", itself)
         assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
         async with pg.dedicated() as conn:
             assert await conn.fetchval(_GRANTS_BY, other) == 0
+            assert await conn.fetchval(_HELD, scope, other) == kept
     finally:
         await _drop_chain(scope, "user_name", role, other, via)
         reopened = await sql_surface_pg.point(ch, rotate=True)

@@ -147,19 +147,28 @@ async def reached(emails: Sequence[str], reach: Reach) -> set[tuple[str, str]]:
 async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]]:
     """`reader_identity.resolve_reader`'s accounts: the active verified accounts of `org`
     whose handle is `owner` or whose email is `subject`, in any case, each with its link's
-    signed domain and issuer ('' with none), at most 129."""
+    signed domain and issuer ('' with none), and the verified aliases of the person `owner`,
+    lower-cased as the rows keep it (`pg_alias_rows`), each a row of its person with no
+    password, domain or issuer; at most 129."""
+    from server.auth import pg_alias_rows
+
     await mode_steps.ready(STEP)
+    await mode_steps.ready(pg_alias_rows.STEP)
     return await pg.fetch_rows(
-        "SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
+        "(SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
         "coalesce(l.hosted_domain, '') AS hosted_domain, coalesce(l.issuer, '') AS issuer "
         "FROM loom.namespaces AS n LEFT JOIN loom.sso_links AS l ON l.org = n.org "
         "AND l.namespace = n.namespace AND l.email = n.contact_email AND l.linked "
         f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
         f"AND ({equals(folded('n.owner_email'), folded('$3::text'))} "
-        f"OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 129",
+        f"OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 129) "
+        "UNION ALL (SELECT '' AS namespace, a.person, a.address, '', '', '' "
+        "FROM loom.person_aliases AS a WHERE a.org = $1 AND a.state = 'verified' "
+        "AND a.person = $4 LIMIT 129) LIMIT 129",
         org,
         subject,
         owner,
+        owner.lower(),
     )
 
 

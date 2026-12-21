@@ -12,6 +12,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from server.identity.api.models_aliases import PersonAlias
+
 
 class AdminUsersInput(BaseModel):
     org: str
@@ -53,6 +55,9 @@ class UserSummary(BaseModel):
     # wrote. None without evidence either way, as for a person granted before their first
     # call.
     is_service_account: bool | None = None
+    # The person's email aliases, pending and verified, by address; listed on the row of
+    # the person's login handle.
+    aliases: list[PersonAlias] = []
 
 
 class AdminUsersOutput(BaseModel):

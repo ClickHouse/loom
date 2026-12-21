@@ -31,11 +31,12 @@ from server.knowledge.api.models_discussion import (
     DiscussionHit,
     DiscussionParticipant,
     LowConfidenceSpan,
+    TranscribedByOut,
     Turn,
 )
 from server.knowledge.api.models_knowledge import _CitedChunk, _SearchHit
 from server.knowledge.app import hit_documents
-from server.knowledge.domain import discussion, source_fields
+from server.knowledge.domain import discussion, media, source_fields
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.source_controls import ControlsUnreadable, decode_controls
 from server.knowledge.domain.sources import json_object
@@ -168,9 +169,14 @@ async def document_discussion(
     with own_write_reads():
         found = await discussion_turns.turn_maps_many(org, [key], with_turns=include_turns)
     tm = found.get(key)
+    by = transcribed_by_out(media.transcribed_by_of(row.format, json_object(row.metadata)))
     if tm is None:
         return DiscussionDocument(
-            kind=kind, title=row.title, time_precision="section", item_time=row_source(row)[1]
+            kind=kind,
+            title=row.title,
+            time_precision="section",
+            item_time=row_source(row)[1],
+            transcribed_by=by,
         )
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
@@ -191,7 +197,16 @@ async def document_discussion(
         ],
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
+        transcribed_by=by,
     )
+
+
+def transcribed_by_out(by: media.TranscribedBy | None) -> TranscribedByOut | None:
+    """The wire form of a machine transcript's transcriber: its backend, model and what the
+    transcript lacks."""
+    if by is None:
+        return None
+    return TranscribedByOut(backend=by.backend, model=by.model, lost=list(by.lost))
 
 
 async def _row_link(org: str, row: DocumentRow, tm: discussion.TurnMap) -> str:
@@ -270,6 +285,7 @@ def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
         source_link=h.source_link,
         item_time=_source_time(h.source_modified_at),
         link_source=h._link_source,
+        transcribed_by=h._transcribed_by,
     )
 
 
@@ -296,6 +312,7 @@ def _with_row(s: CitedSpan, row: PageDocument | None) -> CitedSpan:
         s,
         kind=discussion.discussion_kind(meta),
         link_source=discussion.link_source_of(s.namespace, meta),
+        transcribed_by=media.transcribed_by_of(row["format"], meta),
         title=s.title or row["title"],
         source_link=s.source_link or link,
         item_time=s.item_time or _source_time(date),
@@ -333,9 +350,14 @@ def hit_discussion(
     map. The map's recording link only with `link_on` (`links_allowed`)."""
     kind = span.kind
     assert kind, "attach_discussion passes only spans of a meeting or chat"
+    by = transcribed_by_out(span.transcribed_by)
     if turn_map is None:
         return DiscussionHit(
-            kind=kind, title=span.title, item_time=span.item_time, time_precision="section"
+            kind=kind,
+            title=span.title,
+            item_time=span.item_time,
+            time_precision="section",
+            transcribed_by=by,
         )
     lo, hi = span.narrow or (span.doc_start, span.doc_end)
     cited = _cited(turn_map, span)
@@ -366,6 +388,7 @@ def hit_discussion(
         turn_count=len(cited),
         speakers=list(discussion.speakers_of(t.speaker for t in cited)[: discussion.MAX_HIT_TURNS]),
         turns_truncated=all_turns and len(cited) > discussion.MAX_HIT_TURNS,
+        transcribed_by=by,
     )
 
 

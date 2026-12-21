@@ -665,6 +665,13 @@ def _copy_sso_links(ch: Any, unfinished: Unfinished) -> Step:
     return sso_links.copy_step(ch)
 
 
+def _copy_person_aliases(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its alias step on the head."""
+    from server.auth import alias_rows
+
+    return alias_rows.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -1004,6 +1011,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:scim_users": _copy_scim_users,
     # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
     "table_copied:sso_links": _copy_sso_links,
+    # Every person's email alias, removed ones too; an open erasure deletes its person's
+    # from the head when it resumes (pg_person_aliases.delete). The ClickHouse rows stay.
+    "table_copied:person_aliases": _copy_person_aliases,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for

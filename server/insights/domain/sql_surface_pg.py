@@ -58,12 +58,17 @@ RELATIONS = ("sql_access", *PG_VIEWS)
 # schema loom and SELECT on the three views.
 _WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") for v in PG_VIEWS)})
 _OPTION = " WITH GRANT OPTION"
-# How an admin and the object's owner remove a grant its grantor's revoke leaves.
+# How an admin and the object's owner remove a grant its grantor's revoke leaves. The owner
+# takes back only what its own grant added, if it made one, so the grantor keeps what it
+# held before.
 _ORPHAN_STEP = (
     "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
     "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
-    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION, the "
-    "grantor revokes its grant, and the owner revokes the privilege from the grantor"
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION "
+    "unless the grantor holds that option itself, the grantor revokes its grant, and, if the "
+    "owner granted it the option, the owner takes back what that grant added: the privilege, or "
+    "only its grant option (REVOKE GRANT OPTION FOR) when the owner had granted the grantor the "
+    "privilege before"
 )
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -78,6 +83,8 @@ STATEMENT_TIMEOUT_S = 30  # not a setting: ends a stalled read, which no load ne
 TRANSACTION_TIMEOUT_S = 60  # not a setting: as STATEMENT_TIMEOUT_S
 # Postgres 17 has transaction_timeout; 16 bounds an idle transaction alone.
 TRANSACTION_TIMEOUT_FROM = 170000  # not a setting: a Postgres version number
+# The longest the setup's and the doctor's statements wait for a lock (`lock_wait_ms`).
+LOCK_WAIT_MS = 100  # not a setting: kept under deadlock_timeout, as lock_wait_ms says
 # How long ClickHouse tries to reach Postgres for one connection, in seconds: a boot that
 # finds Postgres away waits this long.
 CONNECT_TIMEOUT_S = 2  # not a setting: a source read's connection takes milliseconds
@@ -135,6 +142,15 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
     if version_num >= TRANSACTION_TIMEOUT_FROM:
         return "transaction_timeout", TRANSACTION_TIMEOUT_S
     return "idle_in_transaction_session_timeout", TRANSACTION_TIMEOUT_S
+
+
+def lock_wait_ms(deadlock_timeout_ms: int) -> int:
+    """How long the setup's and the doctor's statements wait for a lock, in milliseconds:
+    half of Postgres's deadlock_timeout, at most LOCK_WAIT_MS and at least 1, since a
+    lock_timeout of 0 waits forever. When DDL in schema loom waits on them while they wait
+    on it, they give up before the DDL's deadlock check could cancel it, unless the DDL had
+    already waited on them for deadlock_timeout less this bound when they began to wait."""
+    return max(1, min(LOCK_WAIT_MS, deadlock_timeout_ms // 2))
 
 
 def role_access_sql(role: str, version_num: int) -> list[str]:

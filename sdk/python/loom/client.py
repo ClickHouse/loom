@@ -4238,6 +4238,42 @@ class OrgOps:
         return cast("_ops.OrgClaimed", await self._agent.call("org.update", body, **options))
 
 
+class PersonOps:
+    """The `person.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def alias_add(
+        self, body: _ops.PersonAliasAddBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasAddOutput:
+        """`person.alias_add`."""
+        return cast(
+            "_ops.PersonAliasAddOutput", await self._agent.call("person.alias_add", body, **options)
+        )
+
+    async def alias_confirm(
+        self, body: _ops.PersonAliasConfirmBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasConfirmOutput:
+        """`person.alias_confirm`."""
+        return cast(
+            "_ops.PersonAliasConfirmOutput",
+            await self._agent.call("person.alias_confirm", body, **options),
+        )
+
+    async def alias_remove(
+        self, body: _ops.PersonAliasRemoveBody | None = None, /, **options: Any
+    ) -> _ops.PersonAliasRemoveOutput:
+        """`person.alias_remove`."""
+        return cast(
+            "_ops.PersonAliasRemoveOutput",
+            await self._agent.call("person.alias_remove", body, **options),
+        )
+
+
 class PolicyOps:
     """The `policy.*` operations."""
 
@@ -5282,6 +5318,7 @@ _GROUPS: dict[str, Any] = {
     "observe": ObserveOps,
     "ops": OpsOps,
     "org": OrgOps,
+    "person": PersonOps,
     "policy": PolicyOps,
     "procedure": ProcedureOps,
     "profile": ProfileOps,
@@ -5342,6 +5379,7 @@ class OpsClient:
     observe: ObserveOps
     ops: OpsOps
     org: OrgOps
+    person: PersonOps
     policy: PolicyOps
     procedure: ProcedureOps
     profile: ProfileOps

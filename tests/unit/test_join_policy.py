@@ -691,6 +691,7 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         tmp_path,
         ddl("namespaces"),
         ddl("sso_links"),
+        ddl("person_aliases"),
         ddl("namespace_grants"),
         "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, active,"
         " created_at, updated_at) VALUES"

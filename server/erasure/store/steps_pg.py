@@ -2807,6 +2807,62 @@ async def delete_pg_grants_by_user(org: str, user_id: str) -> int:
     return deleted
 
 
+# A person's email alias rows (`server.auth.alias_rows`) that may name one of the
+# lower-cased spellings `$2` holds: as their person or address, both stored lower-cased, or as
+# who entered them, wider in bytes than in characters, which `lower` under the "C" collation
+# may not fold, read too (`folded_or_wide`).
+_ALIASES_OF = (
+    "org = $1 AND (person = ANY($2::text[]) OR address = ANY($2::text[])"
+    f" OR {pg_registry.folded_or_wide('entered_by', 'ANY($2::text[])')})"
+)
+# The (person, address) keys `$2` and `$3` list.
+_ALIAS_KEYS = "org = $1 AND (person, address) IN (SELECT * FROM unnest($2::text[], $3::text[]))"
+
+
+async def delete_pg_person_aliases_by_user(
+    org: str, spellings: Sequence[str], addresses: Sequence[str]
+) -> int:
+    """The user's email alias rows out of the head, in every state: those whose person is
+    one of the user's `spellings`, and those holding one of the user's `addresses`, those
+    the claim check counts as theirs (`alias_rows.addresses_of`), so another person's alias
+    at an email the user typed and no provider vouched for stays. The user's name comes off
+    the other rows they entered as an org admin, one version above each, so the row keeps
+    the date of its last writer. Both lower-cased (`folded_spellings`). The caller holds the
+    org's alias lease. Returns the rows deleted and rewritten."""
+    if pg.unstorable(org):
+        return 0
+    names = [s for s in spellings if not pg.unstorable(s)]
+    wanted, held = set(names), set(addresses)
+    gone: list[tuple[str, str]] = []
+    entered: list[tuple[str, str]] = []
+    async with pg.transaction() as conn:
+        rows = await conn.fetch(
+            "SELECT person, address, entered_by FROM loom.person_aliases"
+            f" WHERE {_ALIASES_OF} FOR UPDATE",
+            org,
+            names,
+        )
+        for r in rows:
+            key = (str(r["person"]), str(r["address"]))
+            if key[0] in wanted or key[1] in held:
+                gone.append(key)
+            elif str(r["entered_by"]).lower() in wanted:
+                entered.append(key)
+        for statement, keys in (
+            (f"DELETE FROM loom.person_aliases WHERE {_ALIAS_KEYS}", gone),
+            (
+                "UPDATE loom.person_aliases SET entered_by = '', version = version + 1"
+                f" WHERE {_ALIAS_KEYS}",
+                entered,
+            ),
+        ):
+            if keys:
+                persons, addrs = zip(*keys, strict=True)
+                await conn.execute(statement, org, list(persons), list(addrs))
+        await _mark_step(conn, org)
+    return len(gone) + len(entered)
+
+
 async def mark_pg_step(org: str) -> None:
     """The step's mark alone, for a step whose writes each commit in a transaction of their
     own: after the last, so a copy restored from between two of them lacks it."""
@@ -3736,6 +3792,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the domain and issuer that vouched for it; no memory content, and deleted with the "
         "org."
     ),
+    "loom.person_aliases": (
+        "a person's extra email addresses, each with its state, origin, who entered it and "
+        "when it was proved; no memory content. A user erasure deletes the user's rows and "
+        "blanks the user as who entered another person's (`pg_person_aliases.delete`), and "
+        "they are deleted with the org."
+    ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
         "no tenant data."
@@ -4154,8 +4216,11 @@ _BY_ACTOR = {"loom.knowledge_schema_checks": "actor"}
 # through `person_keys`: '<org>/<name>' for each, lower-cased
 # (`server.erasure.domain.person_keys`).
 _BY_PERSON = frozenset({_REPORTS, _CORRECTIONS})
-# The steps that own them, which need the user's spellings to count a user's rows.
-SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON))
+# The steps that own them, which need the user's spellings to count a user's rows, and the
+# alias step, which finds the rows by them.
+SPELLING_STEPS = frozenset(PG_CENSUS["pg:" + table] for table in (*_BY_ACTOR, *_BY_PERSON)) | {
+    "pg_person_aliases.delete"
+}
 
 
 def _label_actors(spellings: Sequence[str]) -> list[str]:
@@ -4704,6 +4769,16 @@ _ACCESS_WRITES = {
         " WHERE org = $1 AND owner = $2 AND to_timestamp(version / 1e9) > $3)",
         "principal",
     ),
+    # An alias row's version is its writer's clock in nanoseconds; the step's rewrite of a
+    # row the user entered takes one version above it, never the clock. A row at an email of
+    # the user no provider vouched for, which the step leaves, and an entrant wider in bytes
+    # than in characters count too: a count too high runs the step again, which changes only
+    # the rows naming the user.
+    "pg_person_aliases.delete": (
+        f"SELECT count(*) FROM loom.person_aliases WHERE {_ALIASES_OF}"
+        " AND to_timestamp(version / 1e9) > $3",
+        "spellings",
+    ),
 }
 
 
@@ -4723,11 +4798,17 @@ def _written_by_name(
     return out
 
 
-def _access_writes(org: str, user_id: str, steps: set[str]) -> list[tuple[str, str]]:
+def _access_writes(
+    org: str, user_id: str, steps: set[str], spellings: Sequence[str]
+) -> list[tuple[str, Any]]:
     """The statements of `_ACCESS_WRITES` whose step is in `steps`, each with what `$2`
     binds for the user."""
     principal = "user:" + user_id
-    values = {"principal": principal, "personal": personal_name(org, principal)}
+    values: dict[str, Any] = {
+        "principal": principal,
+        "personal": personal_name(org, principal),
+        "spellings": [s for s in spellings if not pg.unstorable(s)],
+    }
     return [(sql, values[bind]) for step, (sql, bind) in _ACCESS_WRITES.items() if step in steps]
 
 
@@ -4744,8 +4825,8 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too, and a user's access steps change the grant, invitation, group, registry
-    and tree rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
+    since count too, and a user's access steps change the grant, invitation, group, registry,
+    tree and alias rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
     table the user step reaches by who wrote them (`_BY_ACTOR`) or by any name a row holds
     (`_BY_PERSON`). None when the memory steps run and the journal, the only dated record of
     a memory write, dropped a row committed after `after`: in one of the namespaces, or in
@@ -4785,7 +4866,9 @@ async def pg_written_after(
             jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
         )
         counted.append(f"({enqueued})")
-    access = [] if scope_type == "namespace" else _access_writes(org, str(scope_value), steps)
+    access = (
+        [] if scope_type == "namespace" else _access_writes(org, str(scope_value), steps, spellings)
+    )
     if not held:
         counted, access = [], []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps

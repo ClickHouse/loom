@@ -168,6 +168,17 @@ prints them on a line after the passage, `loom docs cat --turns` under each turn
 Documents page marks them in place with a hidden note for screen readers and a visible line under
 the text.
 
+### Machine transcripts
+
+A transcript Loom made from an audio or video upload
+([audio and video uploads](../features/knowledge.md#audio-and-video-uploads)) names its
+transcriber in the document's metadata (`transcribed_by`: `backend`, `model` and `lost`, what
+the transcript lacks among `speakers`, `word_times`, `word_confidence` and `visual`).
+`knowledge.get`'s `discussion` and every hit's serve it as `transcribed_by`, null for a
+store's transcript and for an uploaded one, whose own `transcribed_by` metadata the ingest
+drops. Only an audio or video document serves it: the transcribe stage alone writes one, and
+the same key in another document's metadata, which a writer may set, is never served.
+
 ## Sources and items
 
 A store of meetings or chats is read through the `DiscussionSource` contract:
@@ -268,12 +279,14 @@ write that stored the row:
   the source's delete, or the source stays.
 - A transcript upload's ingest job writes the map after the document row and before the
   row's effects. A map that did not land is written by the job's next step from the
-  original converted again, at `section` precision when the conversion no longer gives
-  the stored text; a transient failure puts the job back to wait (`turn_map_retrying`,
-  one attempt spent), and past its attempts the job ends with no map. The waiting job
-  keeps the revision it published on its own row, so a later write of the source in the
-  meantime is never written over: the job ends with no map and publishes nothing again.
-  Uploads have no backfill, so this retry is their only one.
+  original converted again and relabelled by the namespace's attribution opt-out list, at
+  `section` precision when the conversion no longer gives the stored text; a transient
+  failure puts the job back to wait (`turn_map_retrying`, one attempt spent), and past its
+  attempts the job ends with no map; an audio or video job whose opt-out list cannot be
+  read waits the same way, its attempt refunded. The waiting job keeps the revision it
+  published on its own row, so a later write of the source in the meantime is never
+  written over: the job ends with no map and publishes nothing again. Uploads have no
+  backfill, so this retry is their only one.
 
 The map a write stores also shapes its windows: each window holds whole turns and its
 context ends with the speakers it holds

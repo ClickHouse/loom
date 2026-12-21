@@ -1467,7 +1467,8 @@ class OverloadedError(LoomServerError):
     `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
     opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field,
-    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
+    an archive import (`knowledge.source.import_archive`), a `knowledge.ingest` of an
+    audio or video upload, and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the

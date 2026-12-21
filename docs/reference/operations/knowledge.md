@@ -24,7 +24,7 @@ Say why a person can or cannot read one item of the namespace, as reason codes.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reads` | `bool` | Whether the person can read the item now. |
-| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed', 'not_discoverable']]` | Why, each code once, in the order the reference lists them. |
+| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'copy_withheld', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed', 'not_discoverable']]` | Why, each code once, in the order the reference lists them. |
 
 ## `knowledge.add`
 
@@ -649,6 +649,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `expected_revision` | `int \| None` | `None` | Publish only if the source's live revision is this one (0: no live document); unset publishes over whatever is live. |
 | `allow_partial` | `bool` | `False` | Publish an extraction that lost part of the source (coverage incomplete), marked `partial`; off fails it instead. |
 | `options` | `KnowledgeIngestOptions` | *(computed)* | Overrides for what the file cannot say about itself. |
+| `transcription` | `KnowledgeIngestTranscription \| None` | `None` | Speech-to-text options for an audio or video upload. |
 | `agent` | `str` | `''` | The agent writing the document; an end-user token's signed agent takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
@@ -657,9 +658,10 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `ingestion_id` | `str` | The job's id; `knowledge.ingest_status` and `knowledge.ingest_cancel` take it. |
-| `state` | `str` | `pending` until a worker takes it. |
+| `state` | `str` | `pending` until a worker takes it; `failed` for an audio or video upload this deployment does not transcribe: no transcriber takes it, or it is past the byte bound (`knowledge.ingest_status` says why). |
 | `source_uri` | `str` |  |
 | `namespace` | `str` | The namespace the op reads or writes. |
+| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video). |
 
 ## `knowledge.ingest_cancel`
 
@@ -698,9 +700,9 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `ingestion_id` | `str` | The job asked about. |
 | `source_uri` | `str` |  |
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
-| `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
+| `stage` | `str` | Where a processing job is, or where it last ran: transcribe (audio and video), parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying` while it waits for its next attempt, or `turn_map_retrying` while a published transcript waits to write its turns; empty otherwise. |
+| `error_code` | `str` | Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, `no_extractor`, `too_long`, ...), `retrying` while it waits for its next attempt, why an audio or video job waits (`over_quota`, `over_budget`, `extractor_busy`, ...), or… |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
@@ -713,6 +715,8 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `cancel_requested` | `bool` | Whether knowledge.ingest_cancel was called for the job. |
 | `created_at` | `datetime \| None` |  |
 | `updated_at` | `datetime \| None` |  |
+| `media` | `KnowledgeIngestMediaStatus \| None` | An audio or video job's media: its length and transcriber, once transcribed. |
+| `next_attempt_at` | `datetime \| None` | A pending job's next try, while it waits or after a transient failure. |
 
 ## `knowledge.inspect`
 

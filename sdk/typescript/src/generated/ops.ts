@@ -20,6 +20,7 @@ export interface UserSummary {
   last_active?: string | null;
   has_password_auth?: boolean;
   is_service_account?: boolean | null;
+  aliases?: PersonAlias[];
 }
 
 export interface UserNamespaceGrant {
@@ -28,6 +29,19 @@ export interface UserNamespaceGrant {
   is_owner: boolean;
   granted_at?: string | null;
   pending_role?: string | null;
+}
+
+export interface PersonAlias {
+  /** The alias's id: what person.alias_confirm names. */
+  alias_id: string;
+  /** The alias, in lower case. */
+  address: string;
+  /** pending: entered, admits nothing until the person proves it; verified: proved, a list naming it admits the person; removed: admits nothing. */
+  state: "pending" | "verified" | "removed";
+  /** admin: an org admin entered it; directory: the org's directory lists it. */
+  origin: "admin" | "directory";
+  /** When the person proved it; None while pending. */
+  proved_at?: string | null;
 }
 
 export interface AdminUsersOutput {
@@ -4081,6 +4095,8 @@ export interface DiscussionHit {
   confidence_available?: boolean;
   /** Words below the deployment's confidence threshold, counted as turn char ranges are; empty when the format has no confidence. */
   low_confidence_spans?: LowConfidenceSpan[];
+  /** The transcriber that wrote a machine transcript (backend, model, and what it lacks); null for a store's or an uploaded transcript. */
+  transcribed_by?: TranscribedByOut | null;
   /** Where the first cited turn starts, as a person reads it ('12:34 into the recording', or '0:05 into recording 2 of 2' for a meeting recorded in several files); ' */
   offset_text?: string;
   /** The first and last cited turns; every cited turn, up to 20, with include_turns or narrow_spans. */
@@ -4102,6 +4118,15 @@ export interface LowConfidenceSpan {
   asr_confidence: number;
   /** Milliseconds from the recording's start to the first low-confidence word; -1 when unknown. */
   offset_ms?: number;
+}
+
+export interface TranscribedByOut {
+  /** The transcriber's backend: local, or openai_compatible for a remote endpoint. */
+  backend: string;
+  /** The speech model's name as the transcriber declares it. */
+  model: string;
+  /** What this machine transcript lacks: any of speakers, word_times, word_confidence and visual. */
+  lost?: string[];
 }
 
 export interface Turn {
@@ -6804,7 +6829,7 @@ export interface KnowledgeAccessExplainOutput {
   /** Whether the person can read the item now. */
   reads: boolean;
   /** Why, each code once, in the order the reference lists them. */
-  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed" | "not_discoverable">;
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed" | "not_discoverable">;
 }
 
 export interface DerivedFromIn {
@@ -8067,6 +8092,7 @@ export interface KnowledgeFormat {
   extensions?: string[];
   media_types?: string[];
   available?: boolean | null;
+  max_media_seconds?: number | null;
 }
 
 export interface KnowledgeFormatsOutput {
@@ -8189,6 +8215,8 @@ export interface DiscussionDocument {
   confidence_available?: boolean;
   /** Words below the deployment's confidence threshold, counted as turn char ranges are; empty when the format has no confidence. */
   low_confidence_spans?: LowConfidenceSpan[];
+  /** The transcriber that wrote a machine transcript (backend, model, and what it lacks); null for a store's or an uploaded transcript. */
+  transcribed_by?: TranscribedByOut | null;
   /** The meeting's participants; emails to namespace admins only. */
   participants?: DiscussionParticipant[];
   /** This page of the document's turns, 200 at most, with include_turns; empty without it. */
@@ -8295,6 +8323,20 @@ export interface KnowledgeIngestOptions {
   sql_dialect?: string;
 }
 
+export interface KnowledgeIngestTranscription {
+  language?: string;
+  diarize?: boolean | null;
+  vocabulary?: string[];
+  participants?: KnowledgeMediaParticipant[];
+  recording_link?: string;
+  started_at?: string | null;
+}
+
+export interface KnowledgeMediaParticipant {
+  name: string;
+  email?: string;
+}
+
 export interface KnowledgeIngestInput {
   org: string;
   namespace: string;
@@ -8309,6 +8351,7 @@ export interface KnowledgeIngestInput {
   expected_revision?: number | null;
   allow_partial?: boolean;
   options?: KnowledgeIngestOptions;
+  transcription?: KnowledgeIngestTranscription | null;
   agent?: string;
   session_id?: string;
   source_class?: string | null;
@@ -8320,6 +8363,7 @@ export interface KnowledgeIngestOutput {
   state: string;
   source_uri: string;
   namespace?: string;
+  ignored_args?: string[];
 }
 
 export interface KnowledgeIngestCancelInput {
@@ -8339,6 +8383,11 @@ export interface KnowledgeIngestStatusInput {
   org: string;
   namespace: string;
   ingestion_id: string;
+}
+
+export interface KnowledgeIngestMediaStatus {
+  seconds?: number | null;
+  transcribed_by?: TranscribedByOut | null;
 }
 
 export interface KnowledgeIngestStatusOutput {
@@ -8361,6 +8410,8 @@ export interface KnowledgeIngestStatusOutput {
   cancel_requested?: boolean;
   created_at?: string | null;
   updated_at?: string | null;
+  media?: KnowledgeIngestMediaStatus | null;
+  next_attempt_at?: string | null;
 }
 
 export interface CheckTextIn {
@@ -19085,6 +19136,51 @@ export interface OrgUpdateInput {
   remove_org_admin?: string;
 }
 
+export interface PersonAliasAddInput {
+  /** The org of the person: the caller's own. */
+  org: string;
+  /** The person: their login name, or an email address their account verified. */
+  person: string;
+  /** The alias, an email address; stored in lower case. */
+  address: string;
+}
+
+export interface PersonAliasAddOutput {
+  /** The person's login name. */
+  person: string;
+  alias: PersonAlias;
+  /** False when the person already held the alias: it keeps its state. */
+  changed: boolean;
+}
+
+export interface PersonAliasConfirmInput {
+  /** The caller's org. */
+  org: string;
+  /** The pending alias's id. */
+  alias_id: string;
+}
+
+export interface PersonAliasConfirmOutput {
+  /** The sealed start of the proof, posted as the form field `ticket`. */
+  ticket: string;
+  /** Seconds the ticket starts a proof for. */
+  expires_in_s: number;
+}
+
+export interface PersonAliasRemoveInput {
+  /** The org of the person: the caller's own. */
+  org: string;
+  /** The person: their login name, or an email address of their account, whatever the account's state. */
+  person: string;
+  /** The alias, an email address; stored in lower case. */
+  address: string;
+}
+
+export interface PersonAliasRemoveOutput {
+  /** False when the person held no such alias. */
+  removed: boolean;
+}
+
 export interface PolicyCheckInput {
   reply_chars?: number | null;
   org: string;
@@ -22817,6 +22913,9 @@ export type OpName =
   | "org.sso.get"
   | "org.sso.set"
   | "org.update"
+  | "person.alias_add"
+  | "person.alias_confirm"
+  | "person.alias_remove"
   | "policy.check"
   | "policy.decisions"
   | "policy.delete"
@@ -23384,6 +23483,9 @@ export interface OpMap {
   "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoGetOutput };
   "org.sso.set": { input: OrgSsoSetInput; output: OrgSsoSetOutput };
   "org.update": { input: OrgUpdateInput; output: OrgClaimed };
+  "person.alias_add": { input: PersonAliasAddInput; output: PersonAliasAddOutput };
+  "person.alias_confirm": { input: PersonAliasConfirmInput; output: PersonAliasConfirmOutput };
+  "person.alias_remove": { input: PersonAliasRemoveInput; output: PersonAliasRemoveOutput };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
@@ -23696,7 +23798,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "turns_cursor": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
-  { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
+  { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "decisions_of": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
@@ -23951,6 +24053,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.sso.get", group: "org", method: "ssoGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.sso.set", group: "org", method: "ssoSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
   { name: "org.update", group: "org", method: "update", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
+  { name: "person.alias_add", group: "person", method: "aliasAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "person.alias_confirm", group: "person", method: "aliasConfirm", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
+  { name: "person.alias_remove", group: "person", method: "aliasRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "policy.delete", group: "policy", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },

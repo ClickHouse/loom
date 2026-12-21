@@ -114,6 +114,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "knowledge_source_exclusions": "empty by design",
     "scim_users": "empty by design",
     "sso_links": "empty by design",
+    "person_aliases": "empty by design",
     "context_offloads": "empty by design",
     "offloads_backfill": "empty by design",
     "record_schemas": "empty by design",

@@ -267,6 +267,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.scim_users", (("id", "text"),)),
     # The org's single sign-on links: a deleted org's account signs in nobody.
     Batch("loom.sso_links", (("namespace", "text"), ("email", "text"))),
+    # The org's people's email aliases: a deleted org's alias admits nobody.
+    Batch("loom.person_aliases", (("person", "text"), ("address", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),

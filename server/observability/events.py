@@ -21,7 +21,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
-from server.core.ch_writes import batched_insert_settings, encodable_row
+from server.core.ch_writes import batched_insert_settings, dedup_settings, encodable_row
 from server.observability.instance import stamp_row
 
 if TYPE_CHECKING:
@@ -416,8 +416,31 @@ def get_emitter() -> EventEmitter:
     return _emitter
 
 
-async def write_private_event(event: AgentEvent) -> None:
-    """Write a mirror's event inside its private scope, without shared queue statistics."""
+def _event_insert_settings(token: str) -> dict[str, Any]:
+    """A committed event's insert settings: with `token`, every insert naming it lands once."""
+    return dedup_settings(token, batched_insert_settings()) if token else batched_insert_settings()
+
+
+async def write_event(event: AgentEvent, *, token: str = "") -> None:
+    """Commit one event outside the queue, awaited and visible on return: for a row that
+    must neither be dropped nor land late (a booking a quota reads). An insert naming the
+    `token` of one that landed is dropped, so a retry of an insert whose answer was lost
+    lands nothing twice. A mirror-marked event or one of a reserved namespace is refused
+    (ValueError), as the queue drops them; raises what the insert raises."""
+    from server.core.naming import is_reserved_name
+
+    if event.mirror_marked or is_reserved_name(event.namespace):
+        raise ValueError("a mirror's or a reserved namespace's event is not written here")
+    await get_client().insert(
+        "loom.agent_events",
+        [for_this_cell(event).to_row()],
+        settings=_event_insert_settings(token),
+    )
+
+
+async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
+    """Write a mirror's event inside its private scope, without shared queue statistics;
+    `token` as `write_event` takes it."""
     from server.core.diagnostics import codes_only
     from server.core.naming import is_mirror_name
 
@@ -426,7 +449,7 @@ async def write_private_event(event: AgentEvent) -> None:
     await get_client().insert(
         "loom.agent_events_private",
         [for_this_cell(event).to_row()],
-        settings=batched_insert_settings(),
+        settings=_event_insert_settings(token),
         required_columns=frozenset({"mirror_marked"}),
     )
 

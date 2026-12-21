@@ -2603,7 +2603,7 @@ ClickHouse (bits: 1 the `loom.documents` row, 2 the retirement of the source's o
 chunk versions), its own copy of the row, a lease and its token
 (`schemas/pg_migrations/002_knowledge_documents.sql`, `004_knowledge_chunk_heads.sql`).
 A head also keeps the time of its first commit, `first_committed_at`
-(`136_knowledge_head_first_commit.sql`): the column's default sets it when the head is
+(`138_knowledge_head_first_commit.sql`): the column's default sets it when the head is
 inserted, by a write or by `loom authority migrate`'s copy, and no commit writes it, so
 it is no earlier than the address's first head in its namespace: a head stored before
 the column reads the time the column was added, and a head `loom authority migrate`
@@ -2917,7 +2917,12 @@ the org it picks, in org order, and probes `knowledge_jobs_open` for each due jo
 earlier open job of its source, and again for each of the picked org's due jobs. When one
 org has a job to offer, or none does, that is every open job of the cell, and each probe of
 a due job waiting behind its source's oldest open job (leased or waiting out a retry) also
-reads the oldest job's row. Every job is Postgres's: no status, cancel, queue or run reads a
+reads the oldest job's row. The transcribe worker's queue reads the same way, but only the
+open audio and video jobs still waiting for their transcript (the transcribe lane,
+`ingestions.Lane`), through the partial index `knowledge_jobs_transcribe_open`
+(`schemas/pg_migrations/135_knowledge_jobs_transcribe_open.sql`), which holds only those
+jobs; the ingest worker's queue reads every other open job.
+Every job is Postgres's: no status, cancel, queue or run reads a
 job from ClickHouse, except that `knowledge.ingest_status` and `knowledge.ingest_cancel`
 read `loom.knowledge_ingestions` for an id Postgres does not hold and answer from it only
 for an ended job, one that ended before the deployment moved to this authority. An open row

@@ -23,6 +23,7 @@ from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import reader_subject, resolve_reader
+from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
 from server.core import governance_journal, leases, pg, shielded
@@ -159,21 +160,7 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 
 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
-    if (
-        auth is None
-        or not settings.auth_actually_required()
-        or not auth.session_id
-        or not auth.first_party
-        or auth.is_service_account
-        or auth.impersonated_by
-        or auth.creator
-        or auth.parents
-        or auth.agent_principal
-        or auth.read_user_id
-        or auth.reads_as_creator
-        or auth.issued_at is None
-        or auth.org in ("", "*")
-    ):
+    if auth is None or not is_primary_session(auth):
         raise AuthInsufficientError("a primary sign-in session is required")
     return auth
 

@@ -312,12 +312,28 @@ operation.
   a source's details → Access → **Explain access**; with
   `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
   `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
-  ([explaining access](../architecture/access-lists.md#explaining-access)).
+  ([explaining access](../architecture/access-lists.md#explaining-access)). A copy that
+  reads leave out admits nobody and answers `copy_withheld`: its source's connection went
+  unverified past the bound
+  ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+  or a switch to `access: mirrored` left it in the namespace until it is retired.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
   through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
   and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
+- `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
+  in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
+  `loom call person.alias_add`; over MCP, through `loom_op`
+  ([a person's email aliases](#a-persons-email-aliases)).
+- `person.alias_remove` ([reference](../reference/operations/person.md#personalias_remove)):
+  in the dashboard, Users → a person → Aliases; `loom call person.alias_remove`; over
+  MCP, through `loom_op`.
+- `person.alias_confirm` ([reference](../reference/operations/person.md#personalias_confirm)):
+  in the dashboard, Settings → Connected accounts → Your email aliases, where the person
+  presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
+  answers only the ticket that starts the proof, from the person's own sign-in session,
+  and finishes nothing. Not served over MCP: only the person proves an alias.
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
@@ -2501,6 +2517,46 @@ source assigned to a worker changes only for the subject that assigned it
 (`rollout_incomplete`) until every live server reads it; turning it off does not wait.
 `knowledge.source.list` and `knowledge.source.inspect` answer each source's
 `discover_org_wide`. The dashboard has no control for it yet.
+
+### A person's email aliases
+
+A provider's access list names people by email address, and a person may be known
+upstream by an address their Loom account does not hold. An org admin enters that address
+as an alias of the person, with `person.alias_add` or under Users → the person →
+Aliases. The alias is `pending` and admits nothing until the person proves it: under
+Settings → Connected accounts → Your email aliases they press **Confirm** and sign in with
+the alias at the identity provider, as its own account. That sign-in signs nobody in. When
+the provider vouches for the alias's address, the alias is `verified`, and an access list
+that names the address admits the person, as their own verified email does. A grant made
+to the address from then on is written under the person's login name. The namespace grant
+check ties a person's accounts alone, so a grant stored under the address before the proof
+does not admit the person there: grant the address again once the alias is verified.
+
+- An address is one person's alias at a time. An address another person holds as an
+  alias that is not removed, or that is another account's login name (active or not) or
+  verified email, is refused with 409 `alias_taken`, whether an admin enters it or the
+  person proves it. A person holds at most `LOOM_KNOWLEDGE_IDENTITY_ALIAS_MAX_PER_PERSON`
+  aliases (default 10); one more is refused with 422 `limit_reached`.
+- A verified alias admits its person only while the person's account is active with a
+  verified email and no other account holds the address. A single sign-on with the
+  address makes no new account while a person holds it as a verified alias, so a mailbox
+  the identity provider later gives someone else does not sign them in to a second
+  account at it. An account that comes to hold the address another way (a link, an
+  operator's account) ends the alias's admission.
+- `person.alias_remove` marks the alias `removed`, whatever the state of the person's
+  account, so the address of a person who left can go to someone else. A list that names
+  the address stops admitting the person from the next read: no server caches an alias.
+  A grant made to the address while the alias was verified was written under the person's
+  login name, as one made to their verified email is, and stays theirs.
+- Aliases are entered, removed and proved only once every server of the deployment runs
+  a build that reads them (503 `rollout_incomplete` until then). The changes of one
+  org's aliases run one at a time: a change that waits past a few seconds is refused with
+  503 `GRANT_BUSY` and `retry_after_s`.
+- A user erasure deletes the person's aliases and any alias at their login name or at an
+  email of theirs that a provider verified, and takes their name off the aliases they
+  entered for other people. Another person's alias at an email the user only typed stays.
+- `admin.users` lists each person's aliases with their state, and `GET /v1/me/aliases`
+  the caller's own.
 
 ### Whether a source's permissions are current
 
@@ -6453,8 +6509,8 @@ ingest a later write of the source overtook (a text write, a metadata edit or a 
 fails `revision_conflict`.
 
 `knowledge.ingest_status` follows a job: `pending`, `processing` (with its `stage`:
-`parse`, `embed`, `publish`), then `ready`, `partial`, `failed` or `cancelled`, with the
-coverage, the parser's warnings, the chunks and revision published, and `retrieval`
+`transcribe` for audio and video, then `parse`, `embed`, `publish`), then `ready`,
+`partial`, `failed` or `cancelled`, with the coverage, the parser's warnings, the chunks and revision published, and `retrieval`
 (`ready` once the document is searchable). A job's record is kept for 30 days after its
 last change, an upload's for 7 days after it expires. A failed job names why in
 `error_code`:
@@ -6473,6 +6529,10 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `no_text`               | the file holds no text to index                                                                                                                                                                        |
 | `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
+| `no_extractor`          | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
+| `too_long`              | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
+| `no_speech`             | the audio or video holds no speech                                                                                                                                                                     |
+| `stt_unpriced`          | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
 | `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
@@ -6556,6 +6616,68 @@ document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends
 and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
 for converting a vendor's output are in [transcript
 uploads](../guides/transcript-uploads.md).
+
+### Audio and video uploads
+
+An audio or video file (the names and media types `knowledge.formats` lists under `audio`
+and `video`) goes through the same two steps, and `knowledge.ingest` takes its
+speech-to-text options in `transcription`: `language` (a tag such as `en` or `pt-BR`, or
+`auto`), `diarize`, `vocabulary` (at most 100 terms), `participants` (names and emails,
+never matched to a speaker label), `recording_link` and `started_at`. On any other file
+they have no effect and the answer names them in `ignored_args`. The ingest answers `503
+rollout_incomplete` until every live replica runs a build that transcribes, and writes no
+job before then.
+
+The `knowledge_transcribe` worker runs these jobs beside the ingest queue, so an hour of
+audio never holds up a Markdown file. It sends the stored media to the transcriber the
+deployment routes the format to ([the
+transcriber](../architecture/document-extraction.md#the-transcriber)), at most
+`LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` calls at once across the deployment, checks the
+transcript it answers, stores it and hands the job to the ingest queue, which converts it
+as a `.transcript.json` upload and publishes it. The document's original is that
+transcript (`<name>.transcript.json`, what `knowledge.download` serves), its metadata's
+`transcribed_by` names the transcriber's backend and model and what the transcript lacks
+(`speakers`, `word_times`, `word_confidence`, `visual` for a video), and a search hit's
+`discussion.transcribed_by` says the same; only an audio or video document serves it,
+whatever another document's metadata holds. What the transcript lacks is also its
+coverage's `lost`, so such a job ends `partial` rather than `ready`, with `retrieval`
+`ready`, whatever `allow_partial` says: the document is searchable all the same. Every
+video ends `partial` (`visual`), as does a transcript whose transcriber labels no speakers,
+or times or scores no words.
+The media is not kept: once its job ends, the upload's bytes are left to the originals
+sweep.
+
+A job that may not run yet stays `pending`, with `error_code` saying why and
+`next_attempt_at` when it is tried again; a wait spends no attempt:
+
+| `error_code`            | Waits for                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `over_quota`            | the namespace's `LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS` (a day of audio) over the last 24 hours, 0 for none |
+| `over_budget`           | the namespace's `LOOM_KNOWLEDGE_STT_CAP_SHARE` (half) of its daily spend cap                                 |
+| `extractor_busy`        | a free slot of the transcriber                                                                               |
+| `extractor_unavailable` | the transcriber's capabilities, which could not be read                                                      |
+| `quota_unread`          | the audio quota or the spend total, which could not be read                                                  |
+| `optout_unreadable`     | the attribution opt-out list, which could not be read                                                        |
+
+A job ends `failed` with `no_extractor` when no transcriber of the deployment takes the
+format, `too_large` past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` (2 GiB; the upload is bound
+first by `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`) or the transcriber's own `max_bytes`,
+`too_long` past the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` (4 hours) and the
+transcriber's own bound, which `knowledge.formats` answers as `max_media_seconds`,
+`no_speech` when the media holds no speech, and `stt_unpriced` when the route is a remote
+endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset. `no_extractor` and a
+`too_large` past the setting are known when the ingest runs, so its answer is already
+`failed`. A job's end releases its upload, so `knowledge.ingest` refuses an upload a job
+of which has ended (`409 PRECONDITION_FAILED`, as an expired upload): upload the file again
+first. `knowledge.ingest_status` answers `media`, the media's length
+in seconds and its transcriber, once transcribed. A cancel stops a running call within 15
+seconds. Each call the transcriber answers writes one `worker.knowledge_transcribe` row to
+`loom.agent_events` with its audio seconds, cost and outcome, which the quota and the spend
+cap read; an answer with no speech or one that fails the transcript check is booked too,
+and one Loom cannot read (out of the extractor contract, `invalid_artifact`, or past
+`LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`, `resource_limit`) is booked at the length
+bound, the most the call may have cost. A call that answers nothing (an error, a timeout,
+a cut) books nothing, and a job makes at most `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` calls.
 
 ### Many files from the dashboard
 

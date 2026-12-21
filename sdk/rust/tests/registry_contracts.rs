@@ -5366,6 +5366,11 @@ fn knowledge_ingest() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.ingest:namespace"
     );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.ingest:ignored_args"
+    );
 }
 #[test]
 fn knowledge_ingest_status() {
@@ -5463,6 +5468,16 @@ fn knowledge_ingest_status() {
         encoded["updated_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.ingest_status:updated_at"
+    );
+    assert_eq!(
+        encoded["media"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.ingest_status:media"
+    );
+    assert_eq!(
+        encoded["next_attempt_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.ingest_status:next_attempt_at"
     );
 }
 #[test]
@@ -12364,6 +12379,40 @@ fn org_domain_remove() {
     let value: clickhouse_loom::OrgDomainRemoveOutput =
         serde_json::from_str("{\"org\":\"sample\",\"domain\":\"sample\",\"removed\":false}")
             .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn person_alias_add() {
+    let value: clickhouse_loom::AliasAddInput =
+        serde_json::from_str("{\"org\":\"sample\",\"person\":\"sample\",\"address\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AliasAddOutput = serde_json::from_str("{\"person\":\"sample\",\"alias\":{\"alias_id\":\"sample\",\"address\":\"sample\",\"state\":\"pending\",\"origin\":\"admin\"},\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn person_alias_remove() {
+    let value: clickhouse_loom::AliasRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"person\":\"sample\",\"address\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AliasRemoveOutput =
+        serde_json::from_str("{\"removed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn person_alias_confirm() {
+    let value: clickhouse_loom::AliasConfirmInput =
+        serde_json::from_str("{\"org\":\"sample\",\"alias_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AliasConfirmOutput =
+        serde_json::from_str("{\"ticket\":\"sample\",\"expires_in_s\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

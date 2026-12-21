@@ -508,6 +508,9 @@ OpName = Literal[
     "org.sso.get",
     "org.sso.set",
     "org.update",
+    "person.alias_add",
+    "person.alias_confirm",
+    "person.alias_remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -1075,6 +1078,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.sso.get",
     "org.sso.set",
     "org.update",
+    "person.alias_add",
+    "person.alias_confirm",
+    "person.alias_remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -6712,6 +6718,43 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "person.alias_add": OpSpec(
+        "person.alias_add",
+        "PersonAliasAddInput",
+        "PersonAliasAddBody",
+        "PersonAliasAddOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
+    "person.alias_confirm": OpSpec(
+        "person.alias_confirm",
+        "PersonAliasConfirmInput",
+        "PersonAliasConfirmBody",
+        "PersonAliasConfirmOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        False,
+        replays=False,
+    ),
+    "person.alias_remove": OpSpec(
+        "person.alias_remove",
+        "PersonAliasRemoveInput",
+        "PersonAliasRemoveBody",
+        "PersonAliasRemoveOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "policy.check": OpSpec(
         "policy.check",
         "PolicyCheckInput",
@@ -8221,7 +8264,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "rests_on": "",
         "stale": "",
     },
-    "knowledge.ingest": {"recheck_hidden": ""},
+    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
         "contains_whole": "",
@@ -8337,6 +8380,7 @@ class UserSummary(TypedDict, total=False):
     last_active: NotRequired[Optional[str]]
     has_password_auth: NotRequired[bool]
     is_service_account: NotRequired[Optional[bool]]
+    aliases: NotRequired[list["PersonAlias"]]
 
 
 class UserNamespaceGrant(TypedDict, total=False):
@@ -8345,6 +8389,14 @@ class UserNamespaceGrant(TypedDict, total=False):
     is_owner: Required[bool]
     granted_at: NotRequired[Optional[str]]
     pending_role: NotRequired[Optional[str]]
+
+
+class PersonAlias(TypedDict, total=False):
+    alias_id: Required[str]
+    address: Required[str]
+    state: Required[Literal["pending", "verified", "removed"]]
+    origin: Required[Literal["admin", "directory"]]
+    proved_at: NotRequired[Optional[str]]
 
 
 class AgentsConnectedInput(TypedDict, total=False):
@@ -13878,6 +13930,7 @@ class DiscussionHit(TypedDict, total=False):
     time_precision: Required[Literal["turn", "marker", "section"]]
     confidence_available: NotRequired[bool]
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     offset_text: NotRequired[str]
     turns: NotRequired[list["Turn"]]
     turn_count: NotRequired[int]
@@ -13892,6 +13945,14 @@ class LowConfidenceSpan(TypedDict, total=False):
     char_end: Required[int]
     asr_confidence: Required[float]
     offset_ms: NotRequired[int]
+
+
+class TranscribedByOut(TypedDict, total=False):
+    "The transcriber that wrote a machine transcript, and what the transcript lacks."
+
+    backend: Required[str]
+    model: Required[str]
+    lost: NotRequired[list[str]]
 
 
 class Turn(TypedDict, total=False):
@@ -17744,6 +17805,7 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "not_a_person",
                 "identity_ambiguous",
                 "no_verified_email",
+                "copy_withheld",
                 "list_unread",
                 "list_stale",
                 "anyone",
@@ -19359,6 +19421,7 @@ class KnowledgeFormat(TypedDict, total=False):
     extensions: NotRequired[list[str]]
     media_types: NotRequired[list[str]]
     available: NotRequired[Optional[bool]]
+    max_media_seconds: NotRequired[Optional[int]]
 
 
 class KnowledgeGapsDraftInput(TypedDict, total=False):
@@ -19574,6 +19637,7 @@ class DiscussionDocument(TypedDict, total=False):
     time_precision: Required[Literal["turn", "marker", "section"]]
     confidence_available: NotRequired[bool]
     low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
     participants: NotRequired[list["DiscussionParticipant"]]
     turns: NotRequired[list["Turn"]]
     next_turns_cursor: NotRequired[Optional[str]]
@@ -19653,6 +19717,7 @@ class KnowledgeIngestInput(TypedDict, total=False):
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
+    transcription: NotRequired[Optional["KnowledgeIngestTranscription"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -19663,6 +19728,20 @@ class KnowledgeIngestOptions(TypedDict, total=False):
     format: NotRequired[str]
     encoding: NotRequired[str]
     sql_dialect: NotRequired[str]
+
+
+class KnowledgeIngestTranscription(TypedDict, total=False):
+    language: NotRequired[str]
+    diarize: NotRequired[Optional[bool]]
+    vocabulary: NotRequired[list[str]]
+    participants: NotRequired[list["KnowledgeMediaParticipant"]]
+    recording_link: NotRequired[str]
+    started_at: NotRequired[Optional[str]]
+
+
+class KnowledgeMediaParticipant(TypedDict, total=False):
+    name: Required[str]
+    email: NotRequired[str]
 
 
 class KnowledgeIngestBody(TypedDict, total=False):
@@ -19681,6 +19760,7 @@ class KnowledgeIngestBody(TypedDict, total=False):
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
+    transcription: NotRequired[Optional["KnowledgeIngestTranscription"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
@@ -19692,6 +19772,7 @@ class KnowledgeIngestOutput(TypedDict, total=False):
     state: Required[str]
     source_uri: Required[str]
     namespace: NotRequired[str]
+    ignored_args: NotRequired[list[str]]
 
 
 class KnowledgeIngestCancelInput(TypedDict, total=False):
@@ -19750,6 +19831,13 @@ class KnowledgeIngestStatusOutput(TypedDict, total=False):
     cancel_requested: NotRequired[bool]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
+    media: NotRequired[Optional["KnowledgeIngestMediaStatus"]]
+    next_attempt_at: NotRequired[Optional[str]]
+
+
+class KnowledgeIngestMediaStatus(TypedDict, total=False):
+    seconds: NotRequired[Optional[float]]
+    transcribed_by: NotRequired[Optional["TranscribedByOut"]]
 
 
 class KnowledgeInspectInput(TypedDict, total=False):
@@ -34000,6 +34088,67 @@ class OrgUpdateBody(TypedDict, total=False):
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
+
+
+class PersonAliasAddInput(TypedDict, total=False):
+    "Enter an email alias for a person, pending until the person proves it by signing in"
+
+    org: Required[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasAddBody(TypedDict, total=False):
+    "Enter an email alias for a person, pending until the person proves it by signing in"
+
+    org: NotRequired[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasAddOutput(TypedDict, total=False):
+    person: Required[str]
+    alias: Required["PersonAlias"]
+    changed: Required[bool]
+
+
+class PersonAliasConfirmInput(TypedDict, total=False):
+    "Start the proof of one of the caller's own pending aliases: the dashboard posts the"
+
+    org: Required[str]
+    alias_id: Required[str]
+
+
+class PersonAliasConfirmBody(TypedDict, total=False):
+    "Start the proof of one of the caller's own pending aliases: the dashboard posts the"
+
+    org: NotRequired[str]
+    alias_id: Required[str]
+
+
+class PersonAliasConfirmOutput(TypedDict, total=False):
+    ticket: Required[str]
+    expires_in_s: Required[int]
+
+
+class PersonAliasRemoveInput(TypedDict, total=False):
+    "Remove a person's email alias; a list naming the address admits them no longer."
+
+    org: Required[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasRemoveBody(TypedDict, total=False):
+    "Remove a person's email alias; a list naming the address admits them no longer."
+
+    org: NotRequired[str]
+    person: Required[str]
+    address: Required[str]
+
+
+class PersonAliasRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
 
 
 class PolicyCheckInput(TypedDict, total=False):

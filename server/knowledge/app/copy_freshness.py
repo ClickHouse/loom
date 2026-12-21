@@ -350,6 +350,23 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
     )
 
 
+async def withheld_at(
+    org: str, pairs: Iterable[tuple[str, str]], *, refuse_unread: bool = False, ch: Any = None
+) -> Withheld:
+    """`withheld` for the namespaces that store a copy address among `pairs`, each the
+    (namespace, address) a read checks, in one call; `pairs` with no copy address read
+    nothing. With `refuse_unread`, stamps that cannot be read raise `StampsUnread`: for a
+    reader that would take an unread stamp for a missing document or an unverified
+    source."""
+    namespaces = sorted({namespace for namespace, uri in pairs if is_copy_address(uri)})
+    if not namespaces:
+        return Withheld()
+    held = await withheld(org, namespaces, ch=ch)
+    if refuse_unread and held.unread:
+        raise StampsUnread("the namespace's copy stamps were not read")
+    return held
+
+
 async def waiting_counts(
     org: str, namespace: str, now: datetime, *, ch: Any = None
 ) -> dict[str, int]:

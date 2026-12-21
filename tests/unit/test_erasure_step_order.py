@@ -629,6 +629,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
     _ARCHIVE_IMPORTS_USER,
+    # The user's email aliases, then their name off the aliases they entered for others,
+    # under the org's alias lease.
+    (
+        "person_aliases.delete",
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.person_aliases"),
+            (U, "loom.person_aliases"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
