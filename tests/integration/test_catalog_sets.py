@@ -11,7 +11,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from tests.integration._catalog import counted, post, standing_body
+from tests.fixtures.catalog import WAITING_FOR, private_waiting
+from tests.integration._catalog import counted, post
 from tests.integration._catalog import served as served  # the fixture
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
@@ -169,59 +170,6 @@ async def _public_follow(org: str, ns: str, waiting: str, since: datetime) -> An
     return src
 
 
-async def _private_follow(org: str, ns: str, waiting: str, since: datetime) -> None:
-    """A mirrored chat source whose rows, in the namespace's mirror, hold channel
-    `waiting` waiting for its notice: no copy of it is read yet."""
-    from server.core.naming import new_mirror_name
-    from server.knowledge.domain.sources import KnowledgeSource
-    from server.knowledge.store import catalog as store
-    from server.knowledge.store import mirrors, sources
-
-    at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
-    src = KnowledgeSource(
-        org=org,
-        namespace=ns,
-        name="private-chat",
-        kind="slack",
-        source_id=str(uuid.uuid4()),
-        items=[{"type": "follow", "include": ["team-*"], "exclude": []}],
-        created_at=at,
-        access="mirrored",
-        active=True,
-    )
-    await sources.insert_source(src)
-    mirror = new_mirror_name()
-    await mirrors.add_mirror(org, ns, mirror)
-    await mirrors.record_listing(org, mirror, src.source_id, src.name, at)
-
-    def row(kind: Any, **columns: Any) -> Any:
-        return store.stat_row(
-            org,
-            mirror,
-            src.source_id,
-            home_namespace=ns,
-            source_name=src.name,
-            kind=kind,
-            computed_at=at,
-            **columns,
-        )
-
-    await store.write_stats(
-        [
-            row(
-                "item",
-                item_key=f"channel:{waiting}",
-                item_name="team-private",
-                item_private=True,
-                follow_state="pending_notice",
-                confirmation="pending_notice",
-                pending_since=since,
-            ),
-            row("clocks", body=standing_body(at, clocks=True)),
-        ]
-    )
-
-
 def _waiting(answer: dict[str, Any]) -> dict[str, list[str]]:
     """{source: the item keys of its channels waiting for their notice}."""
     return {c["name"]: [w["item_key"] for w in c["pending_notice"]] for c in answer["sources"]}
@@ -234,9 +182,10 @@ async def test_a_waiting_channel_shows_to_whom_it_may_until_it_is_confirmed(
     from server.knowledge.app import catalog_stats
 
     org, ns = unique_org("catalog-waiting"), "support"
-    since = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=2)
+    now = datetime.now(UTC).replace(microsecond=0)
+    since = now - timedelta(hours=2)
     src = await _public_follow(org, ns, "C0PUBLIC1", since)
-    await _private_follow(org, ns, "C0PRIVATE", since)
+    await private_waiting(org, ns, "C0PRIVATE", now - timedelta(minutes=1))
     viewer = _token(mint_test_token, org, ns, "viewer", "viewer")
     admin = _token(mint_test_token, org, ns, "admin", "admin")
     body = {"org": org, "namespace": ns, "sources": ["chat", "private-chat"]}
@@ -246,12 +195,13 @@ async def test_a_waiting_channel_shows_to_whom_it_may_until_it_is_confirmed(
     [public] = next(c for c in seen["sources"] if c["name"] == "chat")["pending_notice"]
     assert (public["name"], public["private"]) == ("eng-public", False)
     assert public["age_s"] >= 2 * 3600 and public["pending_since"].endswith(("Z", "+00:00"))
-    assert "C0PRIVATE" not in str(seen) and "team-private" not in str(seen)
+    assert "C0PRIVATE" not in str(seen) and "c0private" not in str(seen)
 
     held = (await post(served, admin, body)).json()
     assert _waiting(held) == {"chat": ["channel:C0PUBLIC1"], "private-chat": ["channel:C0PRIVATE"]}
     [private] = next(c for c in held["sources"] if c["name"] == "private-chat")["pending_notice"]
-    assert (private["name"], private["private"]) == ("team-private", True)
+    assert (private["name"], private["private"]) == ("c0private", True)
+    assert private["age_s"] >= WAITING_FOR.total_seconds()
 
     confirm = {
         "org": org,

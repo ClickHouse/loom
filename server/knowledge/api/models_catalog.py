@@ -430,9 +430,10 @@ class CatalogCard(BaseModel):
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
     # The items the caller may see, described ones first; [] when `include_items` is
-    # false or `fields` leaves `items` out. A follow-mode chat source's channels that no
-    # description names are counted in `summary` instead, unless `sources` names that
-    # source alone.
+    # false or `fields` leaves `items` out. A follow-mode chat source lists the followed
+    # channels a description names and leaves the others out; its `summary` line counts
+    # every followed channel the caller may see. A request whose `sources` names that
+    # source alone lists them all and has no line.
     items: list[CatalogItem] = Field(default_factory=list)
     # The channels waiting for their notice, the longest waiting first: a public one to
     # every reader, a private one to admins only; [] when `fields` leaves `pending_notice`

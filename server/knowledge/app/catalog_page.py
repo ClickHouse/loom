@@ -36,6 +36,7 @@ from server.knowledge.domain.catalog_fill import (
     item_sort_key,
     pending_sort_key,
     pushed_sort_key,
+    resumable,
     summary_sort_key,
 )
 
@@ -89,8 +90,9 @@ def entries(
     ranks: Mapping[str, int],
 ) -> list[Entry]:
     """Every entry of an answer: each card bare, its waiting channels and its items, then
-    the summary lines and the pushed sets. `ranks` orders the namespaces read; a card of
-    another namespace is none of the answer's."""
+    the summary lines and the pushed sets, each one a cursor can name (`resumable`).
+    `ranks` orders the namespaces read; a card of another namespace is none of the
+    answer's."""
     out: list[Entry] = []
     for card in cards:
         if (rank := ranks.get(card.namespace)) is None:
@@ -117,7 +119,7 @@ def entries(
             ranks[pushed_set.namespace], pushed_set.documents, newest, pushed_set.tag
         )
         out.append(Entry("pushed", key, pushed_set))
-    return out
+    return [e for e in out if resumable(e)]
 
 
 def _measured(shown: Callable[[Entry], str | BaseModel]) -> Measure:

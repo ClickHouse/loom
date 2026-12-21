@@ -528,6 +528,83 @@ def test_a_build_that_answers_no_next_cursor_fails_the_gate() -> None:
     assert calls == ["knowledge.add", "knowledge.add", "knowledge.search"]
 
 
+class _Catalog:
+    """A replica of N serving a catalogue of three pushed sets, one a page under any
+    budget, each page's cursor the index of the next set; `knows_cursor` False answers
+    the first page whatever the cursor. It keeps the cursors it was sent."""
+
+    TAGS = ("gate:shelf-b", "gate:shelf-a", "gate:shelf-c")
+
+    def __init__(self, *, knows_cursor: bool = True) -> None:
+        self.knows_cursor = knows_cursor
+        self.cursors: list[object] = []
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        if op == "knowledge.add":
+            return {}
+        if "reply_chars" not in body:
+            sets = [{"tag": t} for t in self.TAGS]
+            return {"pushed_sets": sets, "coverage": {"legs": [{"state": "searched"}]}}
+        self.cursors.append(body.get("cursor"))
+        at = int(body.get("cursor") or 0) if self.knows_cursor else 0
+        args = {"namespace": body["namespace"], "reply_chars": body["reply_chars"]}
+        nxt = {"op": "knowledge.catalog", "arguments": {**args, "cursor": str(at + 1)}}
+        return {
+            "pushed_sets": [{"tag": self.TAGS[at]}],
+            "next": nxt if at + 1 < len(self.TAGS) else None,
+        }
+
+
+@pytest.mark.parametrize(
+    ("old_reply", "replica", "failures"),
+    [
+        pytest.param({"ignored_args": ["cursor"]}, _Catalog(), 0, id="cursor-ignored"),
+        pytest.param({"pushed_sets": [{"tag": "gate:shelf-a"}]}, _Catalog(), 0, id="read-on"),
+        pytest.param({"pushed_sets": []}, _Catalog(), 1, id="first-page-in-silence"),
+        pytest.param(
+            {"ignored_args": ["cursor"]}, _Catalog(knows_cursor=False), 1, id="replica-state"
+        ),
+    ],
+)
+def test_a_catalogue_chain_reads_on_across_replicas_of_n(
+    old_reply: dict, replica: _Catalog, failures: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replica of N that does not read the other's cursor, or a base build
+    that answers the first page again in silence, passes the gate; the chain alternates
+    N and N+1 and sends N-1 the first page's cursor."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    old = _Build(old_reply)
+    new = _Catalog()
+    scenario.builds = {"N-1": old, "N": new}  # type: ignore[dict-item]
+    scenario.new, scenario.next = new, replica  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario._least_reply_chars = lambda token, body: 900  # type: ignore[method-assign]
+    scenario.catalog_cursor_across()
+    assert len(scenario.failures) == failures
+    # N reads the first page, N+1 the second from N's cursor, N the third from N+1's.
+    assert new.cursors[0] is None and replica.cursors[0] == "1" and len(new.cursors) == 2
+    assert [op for op, _ in old.calls] == ["knowledge.catalog", "knowledge.catalog"]
+    assert old.calls[1][1]["cursor"] == "1" and old.calls[1][1]["reply_chars"] == 916
+
+
+def test_no_catalogue_chain_is_read_beside_a_base_build_without_the_catalogue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    new = _Catalog()
+
+    def missing(_token: str, op: str, body: dict) -> dict:
+        raise AssertionError(f"N-1 {op}: 404 {{}}")
+
+    scenario.builds = {"N-1": SimpleNamespace(call=missing), "N": new}  # type: ignore[dict-item]
+    scenario.new, scenario.next = new, _Catalog()  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.catalog_cursor_across()
+    assert scenario.failures == [] and new.cursors == []
+
+
 _STORED = {"source_uri": "gate://stored-length", "source": "knowledge", "score": 0.4}
 
 

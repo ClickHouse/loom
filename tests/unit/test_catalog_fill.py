@@ -32,6 +32,7 @@ from server.knowledge.domain.catalog_fill import (
     item_sort_key,
     pending_sort_key,
     pushed_sort_key,
+    resumable,
     summary_sort_key,
 )
 
@@ -201,6 +202,26 @@ def test_a_cursor_names_its_position_back() -> None:
     assert len(cursor) <= catalog_fill.longest_cursor(
         [Entry("undescribed", position.key, 1)], position.at_ms, position.generations
     )
+
+
+def _pushed(tag: str) -> Entry:
+    return Entry("pushed", pushed_sort_key(NS, 1000, 1_700_000_000_000, tag), 1)
+
+
+def test_a_page_may_end_at_an_entry_whose_key_a_cursor_names() -> None:
+    """A pushed set's tag of 1,025 characters is named by a cursor that reads back; one of
+    4,000 is not, so it is never served; and the longest text that is not measured, all of
+    it escaped in JSON, beside the longest numbers a key holds, still fits a cursor."""
+    long = _pushed("archive:" + "x" * 1017)
+    assert len(long.key[-1]) == 1025 and resumable(long)
+    position = CatalogPosition(PHASES.index("pushed"), long.key, 1_700_000_000_000, "a" * 32)
+    assert decode_position(encode_position(position, DIGEST), DIGEST) == position
+    assert not resumable(_pushed("archive:" + "x" * 4000))
+    short = "\x01" * catalog_fill._SHORT_TEXT
+    widest = (-(2**63) + 1,) * 4 + (short,)
+    position = CatalogPosition(len(PHASES) - 1, widest, catalog_fill._LATEST_MS, "a" * 32)
+    assert len(encode_position(position, DIGEST)) <= catalog_fill.MAX_CURSOR_CHARS
+    assert resumable(Entry("pushed", widest, 1))
 
 
 def _forged(fields: dict[str, Any]) -> str:

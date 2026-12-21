@@ -13,13 +13,15 @@ failed, those rows rewritten only when they changed or daily, as a source's are
 or one older than SETS_FRESH_S, starts a refresh and the read does not wait for it, so
 the catalogue keeps its latency. A replica starts one refresh of a namespace every
 SETS_FRESH_S at most, whatever the reads between, and the lease spaces them across
-replicas.
+replicas. A replica counts SETS_AT_ONCE namespaces at a time, so a read that reaches many
+stale namespaces queues their counts rather than scanning them all at once.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -30,6 +32,7 @@ from server.core import leases
 from server.core.background import create_deferred_task
 from server.core.ch import set_query_tag, statement_timeout
 from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
+from server.core.slots import LoopSemaphores, loop_semaphore
 from server.knowledge.app import catalog_stats
 from server.knowledge.app.catalog_stats import Generation
 from server.knowledge.domain.catalog_card import RESERVED_PREFIX_START, RESERVED_PREFIXES
@@ -49,6 +52,7 @@ SETS_FRESH_S = catalog_stats.REFRESH_AFTER_S
 SETS_TIMEOUT_S = 30  # not a setting: one count statement's bound
 PUSHED_TOP = 20  # not a setting: the pushed sets one namespace lists
 REPO_SETS_MAX = 1000  # not a setting: the repository sets one namespace lists
+SETS_AT_ONCE = 2  # not a setting: the counts one replica runs at once, each a FINAL scan
 # A tag Loom writes on a copy itself, or a page property's facet: no pushed set.
 RESERVED_RE = "^(" + "|".join(map(re.escape, (*RESERVED_PREFIXES, RESERVED_PREFIX_START))) + ")"
 # The writers whose documents are a source's or a repository's, never a pushed set.
@@ -56,6 +60,8 @@ SOURCE_ACTORS = tuple(SOURCE_METADATA_OWNERS)
 # {(org, namespace)} of the refreshes this replica started, each held SETS_FRESH_S: the
 # reads between start none, so the lease is taken once a window, not once a read.
 _STARTED: Held[tuple[str, str]] = Held()
+# The count slots of each event loop, SETS_AT_ONCE each.
+_SLOTS: LoopSemaphores = weakref.WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,27 +190,31 @@ def _rows(
 
 async def refresh(org: str, namespace: str) -> None:
     """Count the namespace's sets and keep them, once every replica runs the stats table's
-    migration and no replica took the namespace's lease within SETS_FRESH_S. A failed
-    count keeps the generation that stands and writes a `sets` row that says it failed,
-    so a namespace never counted reads as unread, not pending; the next count waits for
-    the lease to expire."""
+    migration and no replica took the namespace's lease within SETS_FRESH_S, in one of
+    this replica's SETS_AT_ONCE count slots, taken before the lease so a refresh waiting
+    for a slot holds no lease another replica could count under. A failed count writes a
+    `sets` row that says it failed, naming the generation that stands (none when even
+    that read failed), so a namespace never counted reads as unread, not pending; the
+    next count waits for the lease to expire."""
     set_query_tag("catalog.sets.refresh")
     try:
         if not await catalog_stats.require_stats_fleet():
             return
-        # Never released: its TTL spaces one namespace's refreshes SETS_FRESH_S apart.
-        if await leases.take(f"catalog-sets:{org}:{namespace}", ttl_s=SETS_FRESH_S) is None:
-            return
-        await _count(org, namespace)
+        async with loop_semaphore(_SLOTS, SETS_AT_ONCE):
+            # Never released: its TTL spaces one namespace's refreshes SETS_FRESH_S apart.
+            if await leases.take(f"catalog-sets:{org}:{namespace}", ttl_s=SETS_FRESH_S) is None:
+                return
+            await _count(org, namespace)
     except Exception as e:  # noqa: BLE001 — a failed refresh keeps the previous generation served
         degradations.partial(OP, "sets_unread", e)
 
 
 async def _count(org: str, namespace: str) -> None:
     now = to_whole_ms(utc_now())  # the column's precision
-    before = (await catalog_store.newest_sets(org, [namespace])).get(namespace)
-    standing = _marker(before[1])[0] if before else None
+    standing: Generation | None = None
     try:
+        before = (await catalog_store.newest_sets(org, [namespace])).get(namespace)
+        standing = _marker(before[1])[0] if before else None
         with statement_timeout(SETS_TIMEOUT_S):
             pushed = await catalog_store.pushed_sets(
                 org, namespace, reserved=RESERVED_RE, actors=SOURCE_ACTORS, top=PUSHED_TOP

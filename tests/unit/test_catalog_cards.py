@@ -987,7 +987,8 @@ def test_the_entries_bound_ends_a_page_that_reads_on_by_cursor(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page holds CATALOG_ENTRIES_MAX entries: the cards, then the items by documents
-    across cards, each item's card copied `continued` on a page that does not serve it."""
+    across cards, each under its card's `continued` header on a page that does not serve
+    the card."""
     monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
     world.platform = True
     first = _ask()
@@ -1274,6 +1275,25 @@ def test_the_document_sets_follow_the_sources(world: _World) -> None:
         assert narrowed.repository_sets == [] and narrowed.pushed_sets == []
 
 
+def test_a_pushed_set_no_cursor_can_name_is_not_listed(world: _World) -> None:
+    """A tag of 1,025 characters is listed and read on past by cursor; one too long for a
+    cursor to name is left out of the whole answer and of every page."""
+    _with_sets(world)
+    named, unnamed = "archive:" + "n" * 1017, "archive:" + "u" * 4000
+    world.sets.rows[NS] += [
+        _set_row("pushed", named, 95, NOW),
+        _set_row("pushed", unnamed, 99, NOW),
+    ]
+    assert [s.tag for s in _ask().pushed_sets] == [
+        named,
+        "team:notes",
+        "archive:chat",
+        "archive:old",
+    ]
+    served = [e for page in _paged(9000) for e in _entries(page) if e[0] == "pushed"]
+    assert served == [("pushed", s.tag) for s in _ask().pushed_sets]
+
+
 def test_sets_not_counted_yet_leave_the_catalog_leg_partial(world: _World) -> None:
     world.sets = SetsRead(pending=(NS,))
     assert world.sets.pending
@@ -1285,7 +1305,7 @@ def test_sets_not_counted_yet_leave_the_catalog_leg_partial(world: _World) -> No
 
 
 def _entries(out: KnowledgeCatalogOutput) -> list[tuple[str, ...]]:
-    """What a page serves, each entry once: a card it serves (not a `continued` copy),
+    """What a page serves, each entry once: a card it serves (not a `continued` header),
     each item and waiting channel, each line and each pushed set."""
     found: list[tuple[str, ...]] = []
     for card in [*out.sources, *out.repository_sets]:
@@ -1324,9 +1344,9 @@ def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _Worl
         assert units.reply_chars(page.model_dump(mode="json")) <= 5000
         assert page.set_changed is None
     # A card repeated for its entries is its header: the fields that name it, no other.
-    copies = [c for page in pages for c in page.sources if c.continued]
-    assert copies
-    for repeated in copies:
+    headers = [c for page in pages for c in page.sources if c.continued]
+    assert headers
+    for repeated in headers:
         shown = repeated.model_dump(exclude_defaults=True, exclude={"items", "pending_notice"})
         named = _card(answer, repeated.name).model_dump(
             include=set(HEADER_FIELDS), exclude_defaults=True

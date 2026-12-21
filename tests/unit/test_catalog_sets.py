@@ -252,6 +252,7 @@ class _Refresh:
         self.repos = [{"tag": "repo:0123456789", "documents": 3, "newest_at": None}]
         self.written: list[dict[str, Any]] = []
         self.fails = False
+        self.marker_fails = False
         self.noted: list[str] = []
 
         async def require_stats_fleet() -> bool:
@@ -270,6 +271,8 @@ class _Refresh:
             return self.repos
 
         async def newest_sets(org: str, nss: Any, **kw: Any) -> Any:
+            if self.marker_fails:
+                raise RuntimeError("the marker read timed out")
             return {NS: self.before} if self.before else {}
 
         async def write_stats(rows: Any) -> None:
@@ -358,3 +361,50 @@ def test_a_failed_count_says_so_and_keeps_the_generation_that_stands(
     world.run()
     [marker] = world.written
     assert json.loads(marker["body"]) == {"sets": stood, "failed": True}
+
+
+def test_a_count_whose_marker_read_failed_says_so_too(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    """A failed read of the generation that stands fails the count as a failed statement
+    does: its marker names no generation, so the namespace reads as unread, not pending,
+    until the next count."""
+    world = _Refresh(monkeypatch)
+    world.marker_fails = True
+    world.run()
+    [marker] = world.written
+    assert (marker["kind"], json.loads(marker["body"])) == ("sets", {"failed": True})
+    assert world.noted == ["sets_unread"]
+
+
+def test_a_replica_runs_its_counts_a_few_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    """Refreshes of more namespaces than SETS_AT_ONCE, started together, count
+    SETS_AT_ONCE at a time, and each takes its lease only once it has a slot."""
+    world = _Refresh(monkeypatch)
+    running, most, done, leased = 0, 0, 0, []
+
+    async def take(name: str, *, ttl_s: float) -> object:
+        leased.append(done)  # the counts ended before this lease
+        return object()
+
+    async def pushed_sets(org: str, ns: str, **kw: Any) -> Any:
+        nonlocal running, most, done
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running, done = running - 1, done + 1
+        return []
+
+    monkeypatch.setattr(catalog_sets.leases, "take", take)
+    monkeypatch.setattr(catalog_store, "pushed_sets", pushed_sets)
+
+    async def refresh_all() -> None:
+        await asyncio.gather(*(catalog_sets.refresh(ORG, f"ns-{n}") for n in range(5)))
+
+    asyncio.run(refresh_all())
+    assert most == catalog_sets.SETS_AT_ONCE
+    assert leased[: catalog_sets.SETS_AT_ONCE] == [0] * catalog_sets.SETS_AT_ONCE
+    assert len(leased) == 5 and leased[catalog_sets.SETS_AT_ONCE] >= 1
+    assert sum(r["kind"] == "sets" for r in world.written) == 5 and world.noted == []

@@ -27,6 +27,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
+from server.knowledge.domain import card_tags
 from server.knowledge.domain.catalog_card import CHANNEL_ITEM
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 from server.knowledge.domain.source_fields import (
@@ -39,7 +40,6 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources
 
 TABLE_CARDS = "loom.knowledge_source_cards"
-REPO_TAG = "repo:"  # the prefix of a repository's tag and of its document set's card key
 # Every admin column with the value a blank card holds (its DDL default). A change that
 # adds a column adds its entry here, so the row builder, the blank card and the rmt_carry
 # registration name it at once.
@@ -791,7 +791,7 @@ async def repo_sets(
         params={
             "org": org,
             "ns": namespace,
-            "tag": REPO_TAG,
+            "tag": card_tags.REPO_PREFIX,
             "root": root,
             "actor": actor,
             "limit": int(limit),

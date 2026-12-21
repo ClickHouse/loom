@@ -12,7 +12,9 @@ entries in that order while they fit, and stops at the first that does not: an e
 never skipped for a smaller one after it, so following the cursor to the end serves
 every entry once, in order. An item or a waiting channel whose card the page does not
 serve carries its card's header, marked `continued`, which the page pays for. Only the
-entries a page reaches are measured.
+entries a page reaches are measured. An entry no cursor can name (`resumable`: a key with
+thousands of characters of text, such as a pushed set's tag) is never served, since no
+page could read on past it.
 
 The cursor is `{"v": 1, "ph": <phase>, "k": <the last key served>, "t": <the newest
 stats time the first page read, ms>, "g": <the digest of the first page's entries>,
@@ -45,9 +47,12 @@ DIGEST_CHARS: Final = 32
 # not a setting: the waiting start of a channel whose start was not recorded, past any
 # time a key holds, so it sorts after every other.
 UNKNOWN_SINCE_MS: Final = 2**53
+_LATEST_MS: Final = 2**53  # the latest time a cursor holds
+# The text a key may hold that every cursor holds, at most six JSON bytes a character:
+# only a longer key is encoded to learn whether a cursor can name it.
+_SHORT_TEXT: Final = 256
 _POSITION = "a phase, a sort key, a time and a generation"
 _DIGEST_RE = re.compile(rf"[0-9a-f]{{{DIGEST_CHARS}}}")
-_TEXT_MAX = 1024  # not a setting: a key's text part, above any name or item key
 
 # The types of each phase's key, in order, which a cursor's key must match.
 _SHAPES: Final[dict[Phase, tuple[type, ...]]] = {
@@ -212,13 +217,24 @@ def longest_cursor(entries: Sequence[Entry], at_ms: int, generations: str) -> in
     return len(encode_position(position, "0" * 64)) + 4  # room for a longer phase or time
 
 
+def resumable(e: Entry) -> bool:
+    """Whether a page can end at `e`: the cursor naming it, at the latest time, is within
+    MAX_CURSOR_CHARS, so `decode_position` takes it back. An item's key holds its card's,
+    so an item of a card no cursor can name is none either."""
+    if sum(len(v) for v in e.key if isinstance(v, str)) <= _SHORT_TEXT:
+        return True
+    at = CatalogPosition(_RANK[e.phase], e.key, _LATEST_MS, "0" * DIGEST_CHARS)
+    return len(encode_position(at, "0" * 64)) <= MAX_CURSOR_CHARS
+
+
 def _is_key(value: object) -> bool:
+    """A key's parts: integers and texts, each text bounded by the cursor's own length."""
     return (
         isinstance(value, list)
         and 0 < len(value) <= max(len(s) for s in _SHAPES.values())
         and all(
             (isinstance(v, int) and not isinstance(v, bool) and abs(v) < 2**63)
-            or (isinstance(v, str) and len(v) <= _TEXT_MAX)
+            or isinstance(v, str)
             for v in value
         )
     )
@@ -237,7 +253,7 @@ def decode_position(cursor: str, digest: str) -> CatalogPosition:
         {
             "ph": cursor_envelope.whole_to(len(PHASES) - 1),
             "k": _is_key,
-            "t": cursor_envelope.whole_to(2**53),
+            "t": cursor_envelope.whole_to(_LATEST_MS),
             "g": _is_digest,
         },
         digest,
@@ -277,5 +293,6 @@ __all__ = [
     "longest_cursor",
     "pending_sort_key",
     "pushed_sort_key",
+    "resumable",
     "summary_sort_key",
 ]

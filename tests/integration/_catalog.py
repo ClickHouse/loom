@@ -11,11 +11,9 @@ waits for the count first, so both read the same sets.
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -24,7 +22,6 @@ import pytest_asyncio
 from tests.integration import _in_process
 
 SETS_WAIT_S = 60.0  # the count of a test's few documents ends long before
-CLOCKS = ("content", "permissions", "discoverability", "deletion")
 
 
 @pytest_asyncio.fixture
@@ -105,16 +102,3 @@ async def counted(read: Callable[[], Awaitable[Any]]) -> dict[str, Any]:
             return dict(r.json())
         assert time.monotonic() < stop, "the namespace's sets were never counted"
         await asyncio.sleep(0.2)
-
-
-def standing_body(at: datetime, *, clocks: bool = False) -> str:
-    """A clocks row's body naming the item and count generations written at `at`, and
-    with `clocks` each of the four clocks current at `at`."""
-    when = at.isoformat()
-    body: dict[str, Any] = {
-        "items": {"at": when, "digest": "i"},
-        "counts": {"read_at": when, "mark": "1:1", "at": when, "digest": "c"},
-    }
-    if clocks:
-        body["clocks"] = {n: {"at": when, "bound_s": 3600, "state": "current"} for n in CLOCKS}
-    return json.dumps(body)

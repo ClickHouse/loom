@@ -671,8 +671,8 @@ def _items(
 ) -> _Items:
     """The source's item rows as `seen`'s reader sees them, counted by `visible`, the
     count rows it may see. A channel waiting for its notice is in `pending` alone, never
-    an item; a followed channel with no description is counted and not listed, unless
-    the request names that source alone (`_Want.one_source`)."""
+    an item; a followed channel is counted, and listed only when a description names it,
+    unless the request names that source alone (`_Want.one_source`)."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     counted = stats is not None and stats.counted
@@ -1110,12 +1110,11 @@ def _page(
     )
     if budget.chars is None:
         return fill(room=None)
+    assert budget.bound_by is not None  # a budget that holds chars names what set it
     room = budget.chars - skeleton() - PAGE_MARGIN_CHARS
     try:
         return fill(room=room)
     except PageTooSmall as e:
-        if budget.bound_by is None:
-            raise RuntimeError("a reply budget that holds chars names what set it") from None
         raise ReplyBudgetTooSmallError(
             min_reply_chars=budget.chars - room + e.least,
             bound_by=budget.bound_by,

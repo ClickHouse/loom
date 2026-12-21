@@ -506,3 +506,36 @@ def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
     assert items["channel:CB"]["follow_state"] == "follow_capped"
     assert items["channel:CA"]["content_at"].replace(microsecond=0) == NOW - timedelta(hours=1)
     assert notices == ["chat"]
+
+
+def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A confirmation that settles no waiting channel (one now read, one given before its
+    channel began to wait again) leaves the notice unbuilt: no read of it can fail the
+    refresh, and the waiting channel still waits."""
+    notices: list[str] = []
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        notices.append(src.name)
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    stores.detail = {
+        "slack_channels": {
+            "CA": {"name": "alpha", "follow": "reading"},
+            "CW": {
+                "name": "welcome",
+                "follow": "pending_notice",
+                "pending_since": "2026-03-01T10:00:00Z",
+            },
+        },
+        "follow_confirmed": {
+            "CA": {"at": "2026-02-01T11:00:00Z", "notice_sha256": "n" * 64},
+            "CW": {"at": "2026-02-01T11:00:00Z", "notice_sha256": "n" * 64},
+        },
+    }
+    _refresh(source(kind="slack", items=[{"type": "follow", "include": ["*"], "exclude": []}]))
+    items = {r["item_key"]: r["confirmation"] for r in stores.rows("item")}
+    assert items == {"channel:CA": "confirmed", "channel:CW": "pending_notice"}
+    assert notices == []

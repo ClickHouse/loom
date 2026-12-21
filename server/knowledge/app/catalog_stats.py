@@ -178,11 +178,12 @@ def followed_items(
 
 async def _notice_sha256(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
     """The hash of the notice a confirmation of the source's followed channels names now,
-    read only for a chat source with a follow item that holds a confirmation; '' for any
-    other, which no confirmation names."""
+    built only for a chat source with a follow item and a waiting channel confirmed since
+    it began to wait (`slack_follow.confirmed_waiting`, as the worklist builds it); ''
+    for any other, whose waiting channels no notice decides."""
     if src.kind != CHAT_KIND or follow_item(src.items) is None:
         return ""
-    if not detail.get("follow_confirmed"):
+    if not slack_follow.confirmed_waiting(detail):
         return ""
     return await slack_sources.follow_notice_sha256(src, dict(detail))
 

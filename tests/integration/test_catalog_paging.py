@@ -1,28 +1,36 @@
 """`knowledge.catalog` paged on the test's own ClickHouse, through the real HTTP and MCP
-transports in this process on a server that requires a token. The namespace holds 16
-sources: 15 chat sources of 140 channels each, 100 of the 2,100 channels described, and
-a follow-mode chat source with a channel of its own that follows 500 channels, one of
-them waiting for its notice; and 20 pushed sets, their catalogue rows written as a
-refresh writes them. Read whole, then page by page under a reply budget, every entry
-comes once and in order; a chain keeps the counts its first page read, says when the
-answer changed, and is bound to its caller and its filters."""
+transports in this process on a server that requires a token, over the catalogue
+`tests.fixtures.catalog` seeds: 16 sources, 14 chat sources holding 2,100 channels, 100
+of them described, a follow-mode chat source with a channel of its own that follows 500
+channels and has one more waiting for its notice, and a mirrored chat source with a
+private channel waiting; and 20 pushed sets and a repository set. Read whole, then page
+by page under a reply budget, every entry comes once and in order; a chain keeps the
+counts its first page read, says when the answer changed, and is bound to its caller and
+its filters."""
 
 from __future__ import annotations
 
-import json
 import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from tests.integration._catalog import mcp, post, standing_body
+from tests.fixtures.catalog import (
+    OWN_CHANNEL,
+    PRIVATE_WAITING,
+    PUBLIC_WAITING,
+    WAITING_FOR,
+    add_source,
+    catalog_deployment,
+    source_rows,
+)
+from tests.integration._catalog import mcp, post
 from tests.integration._catalog import served as served  # the fixture
 from tests.integration._resources import unique_org
 
 OP = "knowledge.catalog"
-CHATS, CHANNELS, PUSHED = 15, 140, 20
-DESCRIBE_EVERY = 21  # one channel in 21 is described: 100 of the 2,100
-FOLLOWED = 500  # the channels the follow-mode source follows, one of them waiting
+SOURCES, DESCRIBED, ITEMS, PUSHED = 16, 100, 2100, 20
+CHATS = SOURCES - 2  # beside the follow-mode source and the mirrored one
+FOLLOWED = 500  # the channels the follow-mode source reads, its own channel the first
 BUDGET = 6000
 # The budget of a chain that checks what its pages read, not how they are cut: fewer
 # pages, each still far short of the whole answer.
@@ -30,130 +38,29 @@ WIDE = 24_000
 PAGES_MAX = 1000  # a chain longer than this never ends
 
 
-@dataclass
-class World:
-    org: str
-    ns: str
-    at: datetime  # when its rows were written
-    chats: list[Any]
-
-
-def _token(mint: Any, org: str, ns: str, subject: str = "viewer") -> str:
-    return str(mint(org=org, namespaces=[ns], roles=["viewer"], subject=f"{subject}@example.com"))
-
-
-def _rows(
-    src: Any, at: datetime, channels: list[tuple[str, int]], waiting: tuple[str, ...] = ()
-) -> list[Any]:
-    """A source's generation at `at`: an item and a count row a channel, each waiting
-    channel's item row, and the clocks row naming them."""
-    from server.knowledge.store import catalog as store
-
-    def row(kind: Any, **columns: Any) -> Any:
-        return store.stat_row(
-            src.org,
-            src.namespace,
-            src.source_id,
-            home_namespace=src.namespace,
-            source_name=src.name,
-            kind=kind,
-            computed_at=at,
-            **columns,
+def _token(mint: Any, org: str, ns: str, subject: str = "viewer", role: str = "viewer") -> str:
+    return str(
+        mint(
+            org=org,
+            namespaces=[ns],
+            roles=[role],
+            subject=f"{subject}@example.com",
+            is_service_account=False,
+            session_id=str(uuid.uuid4()),
         )
-
-    out = [row("clocks", body=standing_body(at, clocks=True))]
-    for cid, n in channels:
-        key = f"channel:{cid}"
-        out.append(row("item", item_key=key, item_name=cid.lower(), confirmation="confirmed"))
-        out.append(
-            row("count", item_key=key, documents=n, oldest_at=at - timedelta(days=9), newest_at=at)
-        )
-    for cid in waiting:
-        out.append(
-            row(
-                "item",
-                item_key=f"channel:{cid}",
-                item_name=cid.lower(),
-                follow_state="pending_notice",
-                confirmation="pending_notice",
-                pending_since=at - timedelta(hours=3),
-            )
-        )
-    return out
-
-
-def _sets(org: str, ns: str, at: datetime) -> list[Any]:
-    """The namespace's pushed sets counted at `at` and the marker naming them."""
-    from server.knowledge.store import catalog as store
-
-    def row(kind: Any, **columns: Any) -> Any:
-        return store.stat_row(
-            org, ns, "", home_namespace=ns, source_name="", kind=kind, computed_at=at, **columns
-        )
-
-    marker = json.dumps({"sets": {"at": at.isoformat(), "digest": "s"}})
-    pushed = [
-        row("pushed", item_key=f"archive:part-{n:02d}", documents=500 - n * 7, newest_at=at)
-        for n in range(PUSHED)
-    ]
-    return [*pushed, row("sets", body=marker)]
-
-
-async def _source(org: str, ns: str, name: str, items: list[dict[str, Any]]) -> Any:
-    from server.knowledge.domain.sources import KnowledgeSource
-    from server.knowledge.store import sources
-
-    src = KnowledgeSource(
-        org=org,
-        namespace=ns,
-        name=name,
-        kind="slack",
-        source_id=str(uuid.uuid4()),
-        items=items,
-        created_at=datetime.now(UTC).replace(microsecond=0),
-        active=True,
     )
-    await sources.insert_source(src)
-    return src
-
-
-async def _world(org: str, ns: str) -> World:
-    from server.knowledge.app import catalog_admin
-    from server.knowledge.store import catalog as store
-
-    at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=2)
-    rows: list[Any] = _sets(org, ns, at)
-    chats = []
-    for n in range(CHATS):
-        ids = [f"C{n}X{i:03d}" for i in range(CHANNELS)]
-        src = await _source(org, ns, f"chat-{n:02d}", [{"type": "channel", "id": c} for c in ids])
-        described = {
-            f"channel:{c}": f"Topic {c}."
-            for i, c in enumerate(ids)
-            if (n * CHANNELS + i) % DESCRIBE_EVERY == 0
-        }
-        await catalog_admin.insert_add_card(src, {"item_descriptions": described})
-        rows += _rows(src, at, [(c, (n * CHANNELS + i) % 23 + 1) for i, c in enumerate(ids)])
-        chats.append(src)
-    follow = await _source(
-        org, ns, "follow", [{"type": "follow", "include": ["*"]}, {"type": "channel", "id": "F000"}]
-    )
-    # F000 is its own channel; F001 to F499 and the waiting W001 are the ones it follows.
-    followed = [(f"F{i:03d}", i % 5 + 1) for i in range(FOLLOWED)]
-    rows += _rows(follow, at, followed, waiting=("W001",))
-    await store.write_stats(rows)
-    return World(org, ns, at, chats)
 
 
 def _entries(answer: dict[str, Any]) -> list[tuple[str, ...]]:
     """A page's entries in the order the answer serves them: each card it serves (not a
-    `continued` copy), each waiting channel and item, each line and each pushed set."""
-    out: list[tuple[str, ...]] = []
-    for card in [*answer.get("sources", []), *answer.get("repository_sets", [])]:
-        if not card.get("continued"):
-            out.append(("card", card["type"], card["name"]))
-        out += [("pending", card["name"], w["item_key"]) for w in card.get("pending_notice", [])]
-        out += [("item", card["name"], i["key"]) for i in card.get("items", [])]
+    `continued` header), then each waiting channel and item, each line and each pushed
+    set."""
+    cards = [*answer.get("sources", []), *answer.get("repository_sets", [])]
+    out: list[tuple[str, ...]] = [
+        ("card", c["type"], c["name"]) for c in cards if not c.get("continued")
+    ]
+    out += [("pending", c["name"], w["item_key"]) for c in cards for w in c["pending_notice"]]
+    out += [("item", c["name"], i["key"]) for c in cards for i in c["items"]]
     out += [("line", line) for line in answer.get("summary", [])]
     out += [("pushed", s["tag"]) for s in answer.get("pushed_sets", [])]
     return out
@@ -202,7 +109,7 @@ async def test_the_whole_answer_and_its_pages_hold_every_entry_once(
     served: Any, mint_test_token: Any
 ) -> None:
     org, ns = unique_org("catalog-pages"), "support"
-    await _world(org, ns)
+    world = await catalog_deployment(org, ns)
     viewer = _token(mint_test_token, org, ns)
     body = {"org": org, "namespace": ns}
 
@@ -212,19 +119,25 @@ async def test_the_whole_answer_and_its_pages_hold_every_entry_once(
     assert whole["next"] is None and whole["cut"] is None
     assert whole["coverage"]["legs"] == [{"leg": "catalog", "state": "searched"}]
     entries = _entries(whole)
-    cards = [e for e in entries if e[0] == "card"]
-    assert [c[2] for c in cards] == [*(f"chat-{n:02d}" for n in range(CHATS)), "follow"]
+    cards = [e[2] for e in entries if e[0] == "card"]
+    chats = [f"chat-{n:02d}" for n in range(CHATS)]
+    assert cards == [*chats, "follow", "private-chat", *world.repositories]
     items = [i for c in whole["sources"] for i in c["items"]]
-    assert len(items) == CHATS * CHANNELS + 1
-    assert sum(bool(i.get("description")) for i in items) == CHATS * CHANNELS // DESCRIBE_EVERY
+    assert len(items) == ITEMS + 1
+    assert sum(bool(i.get("description")) for i in items) == DESCRIBED
     # The follow-mode source: one card, its own channel, one line, and the waiting one.
     follow = next(c for c in whole["sources"] if c["name"] == "follow")
-    assert [i["key"] for i in follow["items"]] == ["channel:F000"]
+    assert [i["key"] for i in follow["items"]] == [f"channel:{OWN_CHANNEL}"]
     assert whole["summary"] == [f"{ns}/follow: follows {FOLLOWED - 1} channels"]
     [waiting] = follow["pending_notice"]
-    assert (waiting["item_key"], waiting["private"]) == ("channel:W001", False)
-    assert waiting["age_s"] >= 3 * 3600
-    assert [s["tag"] for s in whole["pushed_sets"]] == [f"archive:part-{n:02d}" for n in range(20)]
+    assert (waiting["item_key"], waiting["private"]) == (f"channel:{PUBLIC_WAITING}", False)
+    assert waiting["age_s"] >= WAITING_FOR.total_seconds()
+    # The mirrored source's waiting channel is private: a viewer sees its card alone.
+    private = next(c for c in whole["sources"] if c["name"] == "private-chat")
+    assert (private["items"], private["pending_notice"]) == ([], [])
+    assert [s["tag"] for s in whole["pushed_sets"]] == world.pushed
+    [repo] = whole["repository_sets"]
+    assert repo["description"].startswith("The handbook of service 0")
 
     pages = await _http_chain(served, viewer, body)
     assert len(pages) > 50
@@ -244,25 +157,33 @@ async def test_one_follow_source_alone_lists_each_channel_it_reads(
     served: Any, mint_test_token: Any
 ) -> None:
     org, ns = unique_org("catalog-follow"), "support"
-    await _world(org, ns)
+    await catalog_deployment(org, ns)
     viewer = _token(mint_test_token, org, ns)
     body = {"org": org, "namespace": ns, "sources": ["follow"]}
+    waiting = f"channel:{PUBLIC_WAITING}"
 
     r = await post(served, viewer, body)
     assert r.status_code == 200, r.text[:500]
     [card] = r.json()["sources"]
     keys = [i["key"] for i in card["items"]]
     assert len(keys) == FOLLOWED and len(set(keys)) == len(keys)
-    assert "channel:W001" not in keys and r.json()["summary"] == []
-    assert [w["item_key"] for w in card["pending_notice"]] == ["channel:W001"]
+    assert waiting not in keys and r.json()["summary"] == []
+    assert [w["item_key"] for w in card["pending_notice"]] == [waiting]
     assert r.json()["repository_sets"] == r.json()["pushed_sets"] == []
 
     pages = await _http_chain(served, viewer, body)
     entries = _served(pages)
     assert [e[2] for e in entries if e[0] == "item"] == keys
-    assert [e for e in entries if e[0] == "pending"] == [("pending", "follow", "channel:W001")]
+    assert [e for e in entries if e[0] == "pending"] == [("pending", "follow", waiting)]
     two = await post(served, viewer, {**body, "sources": ["follow", "chat-00"]})
     assert two.json()["summary"] == [f"{ns}/follow: follows {FOLLOWED - 1} channels"]
+    # The mirrored source's private waiting channel shows to a namespace admin.
+    admin = _token(mint_test_token, org, ns, "admin", role="admin")
+    held = (await post(served, admin, {**body, "sources": ["private-chat"]})).json()
+    [private] = held["sources"]
+    assert [(w["item_key"], w["private"]) for w in private["pending_notice"]] == [
+        (f"channel:{PRIVATE_WAITING}", True)
+    ]
 
 
 async def test_a_chain_reads_the_counts_its_first_page_read(
@@ -273,7 +194,7 @@ async def test_a_chain_reads_the_counts_its_first_page_read(
     from server.knowledge.store import catalog as store
 
     org, ns = unique_org("catalog-pinned"), "support"
-    world = await _world(org, ns)
+    world = await catalog_deployment(org, ns)
     viewer = _token(mint_test_token, org, ns)
     body = {"org": org, "namespace": ns, "reply_chars": WIDE}
     first = (await post(served, viewer, body)).json()
@@ -281,9 +202,9 @@ async def test_a_chain_reads_the_counts_its_first_page_read(
 
     later = datetime.now(UTC).replace(microsecond=0)
     chat = world.chats[0]
-    ids = [f"C0X{i:03d}" for i in range(CHANNELS)]
+    ids = [str(i["id"]) for i in chat.items]
     counts = [(c, 100_000 if c == "C0X022" else (i % 23) + 1) for i, c in enumerate(ids)]
-    await store.write_stats(_rows(chat, later, counts))
+    await store.write_stats(source_rows(chat, later, counts))
 
     pages = [first]
     while pages[-1]["next"] is not None:
@@ -310,13 +231,13 @@ async def test_a_page_after_a_source_was_added_says_the_answer_changed(
     served: Any, mint_test_token: Any
 ) -> None:
     org, ns = unique_org("catalog-changed"), "support"
-    await _world(org, ns)
+    await catalog_deployment(org, ns)
     viewer = _token(mint_test_token, org, ns)
     body = {"org": org, "namespace": ns}
     first = (await post(served, viewer, {**body, "reply_chars": WIDE})).json()
     assert first["next"] is not None and first.get("set_changed") is None
 
-    await _source(org, ns, "aaa-added", [{"type": "channel", "id": "N1"}])
+    await add_source(org, ns, "aaa-added", [{"type": "channel", "id": "N1"}])
     pages = [first]
     while pages[-1]["next"] is not None:
         r = await post(served, viewer, {"org": org, **pages[-1]["next"]["arguments"]})
@@ -332,7 +253,7 @@ async def test_a_cursor_serves_only_its_caller_its_filters_and_its_org(
     served: Any, mint_test_token: Any
 ) -> None:
     org, ns = unique_org("catalog-cursor"), "support"
-    await _world(org, ns)
+    await catalog_deployment(org, ns)
     viewer = _token(mint_test_token, org, ns)
     first = (
         await post(served, viewer, {"org": org, "namespace": ns, "reply_chars": BUDGET})
