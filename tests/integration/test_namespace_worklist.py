@@ -356,7 +356,7 @@ class _Tenant:
         ids = [f"cor-{uuid.uuid4().hex[:20]}-01" for _ in range(count)]
         rows = [
             {
-                **_corrections.opened(
+                **_corrections.first_version(
                     self.org,
                     self.ns,
                     correction_id,
@@ -368,14 +368,14 @@ class _Tenant:
             }
             for n, correction_id in enumerate(ids)
         ]
-        _corrections.seed(*rows)
+        run(lambda: _corrections.insert(*rows))
         return ids
 
     def correction_changed(self, ids: list[str], *, idle_s: int = 0, **columns: Any) -> None:
         """The next version of each stored correction in `ids`, as the record's writer
         writes a change: the whole row with `columns` set, last written `idle_s` seconds
         ago."""
-        _corrections.seed_changed(self.org, self.ns, ids, idle_s=idle_s, **columns)
+        run(lambda: _corrections.changed(self.org, self.ns, ids, idle_s=idle_s, **columns))
 
     def answer_drafts(self, count: int, **columns: Any) -> list[str]:
         """`count` pending drafted answers of the curator written directly in one insert,

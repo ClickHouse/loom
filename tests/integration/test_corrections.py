@@ -69,7 +69,10 @@ from server.settings import settings  # noqa: E402
 from server.tasks.api.models_run import RunBeginInput  # noqa: E402
 from server.tasks.app.run import handle_run_begin  # noqa: E402
 from tests.integration import _corrections  # noqa: E402
-from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    require_independent_review,
+    unique_org,
+)
 from tests.integration.test_knowledge_reports_reads import _Team  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -569,9 +572,7 @@ WORDS = "Superseded by the pricing review."
 
 
 def _stored(org: str, namespace: str, n: int, **over: Any) -> dict[str, Any]:
-    """Version 1 of an open correction of a host no token of the tests names, with every
-    column the table declares."""
-    return _corrections.opened(org, namespace, f"cor-{n:020x}-01", **over)
+    return _corrections.first_version(org, namespace, f"cor-{n:020x}-01", **over)
 
 
 async def _run_ref(team: _Team, token: str) -> str:
@@ -2568,8 +2569,9 @@ async def test_get_of_a_ten_item_plan_makes_one_check_call(team: _Team) -> None:
         assert sum("content.size" in s for s in statements) == len(spaces)
 
 
-@pytest.mark.skipif(pg.enabled(), reason="sets the review rule on the ClickHouse namespace row")
-async def test_a_service_accounts_plan_is_judged_where_review_is_required(team: _Team) -> None:
+async def test_a_service_accounts_plan_is_judged_where_review_is_required(
+    team: _Team, ch_client: Any
+) -> None:
     """In a namespace whose review rule is on, a service account's own write over a fact
     is refused, and a correction plan is the way through. Fails when the plan's dry run
     meets that refusal, so a service account can submit no plan there, or when the
@@ -2584,14 +2586,7 @@ async def test_a_service_accounts_plan_is_judged_where_review_is_required(team: 
     )
     fact, document = await _fact(team, ann), await _handbook(team, ann)
     await team.call(admin, "namespace.register", owner_email="owner@example.com")
-    # The rule, as a person's turn-on stores it on a server that requires sign-in.
-    await get_client().execute(
-        "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
-        "updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": team.org, "ns": team.ns},
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
+    require_independent_review(ch_client, team.org, team.ns)
     assert (await team.call(ann, "namespace.get"))["review_policy"] == "independent"
 
     direct = await team.send(

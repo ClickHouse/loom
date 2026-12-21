@@ -672,7 +672,8 @@ async def _apply(org: str, cid: str, sha: str) -> Any:
 
 
 async def _history(org: str, key: str, namespace: str = NS) -> list[dict[str, Any]]:
-    """Every stored version of one memory key that an accept published."""
+    """Every stored version of one memory key that an accept published, as ClickHouse
+    holds it: under Postgres that copy lags the commit."""
     rows = await get_client().query_all(
         "SELECT version, source_trace, toString(content_sha256) AS content_sha256"
         " FROM loom.memory_versions"
@@ -811,7 +812,7 @@ async def test_an_erasure_in_flight_refuses_the_accept_before_any_item_is_publis
     a memory row or an outcome, or does not ask about the people the row names and the
     reviewer."""
     org = unique_org("corre")
-    cid, sha, _ = await _plan_in_process(monkeypatch, org, add=True)
+    cid, sha, memory = await _plan_in_process(monkeypatch, org, add=True)
     _as(monkeypatch, org, "bob", Role.ADMIN)
     asked = []
 
@@ -823,8 +824,11 @@ async def test_an_erasure_in_flight_refuses_the_accept_before_any_item_is_publis
     with pytest.raises(ErasureRunningError):
         await _apply(org, cid, sha)
     assert asked == [{"alice", "bob"}]
-    for key in ("pricing/plan", "pricing/refund"):
-        assert await _history(org, key) == []
+    # Read where the server serves rows: under Postgres, ClickHouse's copy lags the commit.
+    key = {"org": org, "namespace": NS, "agent": "cli"}
+    plan = await handle_memory_get(MemoryGetInput(**key, memory_key="pricing/plan"))
+    assert (plan.version, plan.value) == (memory.version, memory.value)
+    assert not (await handle_memory_get(MemoryGetInput(**key, memory_key="pricing/refund"))).found
     head = (await _corrections.heads(org, NS))[cid]
     assert (head["plan_state"], head["outcomes"]) == ("awaiting_review", "[]")
 
@@ -1702,8 +1706,9 @@ async def test_a_procedure_revised_while_the_accept_revises_it_is_refused(
         "PRECONDITION_FAILED",
         "target_changed",
     )
-    # No version carries the plan's trace, and the procedure serves the other revision.
-    assert await _history(org, PROCEDURE) == []
+    # The served row carries no trace of the plan and holds the other revision.
+    served = await handle_memory_provenance(MemoryProvenanceInput(**key))
+    assert not served.source_trace.startswith(f"correction:{cid}"), served.source_trace
     value = (await handle_memory_get(MemoryGetInput(**key))).value
     assert _digest(value["graph"]) == _digest(other)
     assert [r["revision"] for r in value["revisions"]] == [2]
@@ -2251,7 +2256,7 @@ async def test_an_accept_killed_after_the_resolve_reads_the_report_as_resolved(
 
     async def drops_the_lines(row: dict[str, Any], *args: Any, **kw: Any) -> None:
         # The process stops after the report's own write and before the lines are sent.
-        lines = [o for o in json.loads(row.get("outcomes") or "[]") if "report_id" in o]
+        lines = [o for o in json.loads(row["outcomes"]) if "report_id" in o]
         if lines and not dropped:
             dropped.append(int(row["version"]))
             raise ConnectionError("the process was killed")

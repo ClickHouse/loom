@@ -20,10 +20,9 @@ from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.app import corrections as corrections_app
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import pg_corrections
-from tests.integration import _in_process
 
 
-def opened(org: str, namespace: str, correction_id: str, **columns: Any) -> dict[str, Any]:
+def first_version(org: str, namespace: str, correction_id: str, **columns: Any) -> dict[str, Any]:
     """Version 1 of an open correction of a host no token of the tests names, last written
     now, with every column the table declares; `columns` sets columns by name."""
     now = naive_utc_now()
@@ -82,7 +81,8 @@ async def insert(*rows: dict[str, Any]) -> None:
         for row in rows:
             if await pg_corrections.insert_new(conn, row) is None:
                 below = int(row["version"]) - 1
-                assert await pg_corrections.update_at_version(conn, row, below), row
+                updated = await pg_corrections.update_at_version(conn, row, below)
+                assert updated, row
 
 
 async def stored(org: str, namespace: str) -> list[dict[str, Any]]:
@@ -124,18 +124,6 @@ async def changed(
             for i in ids
         )
     )
-
-
-def seed(*rows: dict[str, Any]) -> None:
-    """`insert` for a test that is not async, on a loop of its own."""
-    _in_process.run(lambda: insert(*rows))
-
-
-def seed_changed(
-    org: str, namespace: str, ids: Sequence[str], *, idle_s: int = 0, **columns: Any
-) -> None:
-    """`changed` for a test that is not async, on a loop of its own."""
-    _in_process.run(lambda: changed(org, namespace, ids, idle_s=idle_s, **columns))
 
 
 async def erase_user(org: str, spellings: Sequence[str]) -> int:
