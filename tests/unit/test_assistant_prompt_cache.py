@@ -484,7 +484,8 @@ async def _role(digest: str, kept_s: float = 300.0) -> str:
     async with prompt_cache.turn(digest, kept_s) as started:
         waited = asyncio.create_task(beside())
         await asyncio.sleep(1.0)
-        started()
+        if started is not None:
+            started()
     return "write" if await waited else "read"
 
 
@@ -614,9 +615,9 @@ def test_the_facts_sum_cache_reads_and_both_write_lifetimes(
         Turn(text=ABSTAIN, usage=model.Usage(100, 10, 60)),
     ]
     answer, _ = run_answer(monkeypatch, QUESTION, turns=turns)
+    assert answer.state is not None
     facts = ledger_facts.facts(answer.state, searched=[], coverage=None)
     assert (facts["cache_read_tokens"], facts["cache_write_tokens"]) == ("150", "10")
-    assert "cache_read_tokens" not in ledger_facts.facts(None, searched=[], coverage=None)
 
 
 @pytest.mark.parametrize("stream", [True, False])

@@ -35,8 +35,10 @@ wrote, and the check passes when the question's cache read is at least `--pair-s
 more than one model turn, since a later turn reads what its own answer's first turn
 wrote. The counts are read from the answers' ledger rows
 (`args['out_cache_read_tokens']`, `args['out_cache_write_tokens']` and `llm_calls` of
-`loom.agent_events`) through ClickHouse's HTTP interface, read-only (`--ch-url`,
-`--ch-user`, and the password in `LOOM_CH_PASSWORD`).
+`agent_events`) through ClickHouse's HTTP interface, read-only (`--ch-url`, `--ch-user`,
+`--ch-database`, by default `LOOM_CH_DATABASE` or `loom`, and the password in
+`LOOM_CH_PASSWORD`). The run reads that table once before its first answer, so a wrong
+address, credential or database stops it before it spends.
 
 Both settings are put back as they were before the run, however it ends: an override set
 again, else cleared; a failure prints the command that puts it back.
@@ -71,14 +73,13 @@ from bench.bench_namespaces import (
     register_bench_namespace_sync,
     remember_bench_namespace,
 )
-from bench.ch_cost_by_op import ch_rows
+from bench.ch_cost_by_op import DATABASE_RE, ch_rows
+from server.llm.agent import CACHE_MARKER_PROVIDERS
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_cache_replay"
 CACHE: Final = "assistant_prompt_cache"
 TTL: Final = "assistant_prompt_cache_ttl"
 PROVIDER: Final = "assistant_provider"
-# The routes that take explicit cache markers, the only ones whose saving the arms measure.
-MARKED: Final = frozenset({"anthropic", "bedrock"})
 REFRESH: Final = "runtime_overrides_refresh_seconds"
 # How long the run waits for the ledger rows of an arm's answers to be written.
 LEDGER_WAIT_S: Final = 120.0
@@ -160,6 +161,15 @@ def pair_verdict(greeting: Counts, question: Counts, *, share: float = 0.8) -> V
     if cached <= 0 or greeting.model_calls != 1 or question.model_calls != 1:
         return "withheld"
     return "pass" if question.cache_read >= share * cached else "fail"
+
+
+class Ledger(NamedTuple):
+    """Where the answers' ledger rows are read: ClickHouse's HTTP interface, read-only."""
+
+    url: str
+    user: str
+    password: str
+    database: str
 
 
 class Server:
@@ -269,19 +279,20 @@ def run_arm(
     return arm
 
 
-def ledger_counts(ch: tuple[str, str, str], org: str, namespace: str, answers: int) -> list[Counts]:
+def ledger_counts(ledger: Ledger, org: str, namespace: str, answers: int) -> list[Counts]:
     """The counts of each `assistant.ask` row of `namespace`, oldest first, once the ledger
     holds `answers` of them."""
     sql = (
         "SELECT toUInt64OrZero(args['out_cache_read_tokens']) AS cache_read, "
         "toUInt64OrZero(args['out_cache_write_tokens']) AS cache_write, llm_calls "
-        "FROM loom.agent_events WHERE org = {org:String} AND namespace = {namespace:String} "
+        f"FROM {ledger.database}.agent_events "
+        "WHERE org = {org:String} AND namespace = {namespace:String} "
         "AND operation = 'assistant.ask' ORDER BY ts"
     )
-    url, user, password = ch
+    params = {"org": org, "namespace": namespace}
     deadline = time.monotonic() + LEDGER_WAIT_S
     while True:
-        rows = ch_rows(url, user, password, sql, {"org": org, "namespace": namespace})
+        rows = ch_rows(ledger.url, ledger.user, ledger.password, sql, params)
         if len(rows) >= answers:
             return [
                 Counts(int(row["cache_read"]), int(row["cache_write"]), int(row["llm_calls"]))
@@ -293,14 +304,14 @@ def ledger_counts(ch: tuple[str, str, str], org: str, namespace: str, answers: i
 
 
 def run_pair(
-    server: Server, docs: Sequence[Mapping[str, Any]], question: Question, ch: tuple[str, str, str]
+    server: Server, docs: Sequence[Mapping[str, Any]], question: Question, ledger: Ledger
 ) -> tuple[Counts, Counts]:
     """The ledger counts of a greeting and of the question asked after it, with caching on."""
     namespace = f"bench-cache-pair-{secrets.token_hex(4)}"
     seed(server, namespace, docs)
     ask(server, namespace, GREETING)
     ask(server, namespace, question.question)
-    greeting, asked, *_ = ledger_counts(ch, server.org, namespace, 2)
+    greeting, asked, *_ = ledger_counts(ledger, server.org, namespace, 2)
     return greeting, asked
 
 
@@ -316,16 +327,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pair-share", type=float, default=0.8)
     ap.add_argument("--ch-url", default=os.environ.get("LOOM_CH_URL", ""))
     ap.add_argument("--ch-user", default=os.environ.get("LOOM_CH_USER", "default"))
+    ap.add_argument("--ch-database", default=os.environ.get("LOOM_CH_DATABASE", "loom"))
     args = ap.parse_args(argv)
     if args.pair and not args.ch_url:
         ap.error("--pair reads the ledger through ClickHouse: name it with --ch-url")
+    if not DATABASE_RE.match(args.ch_database):
+        ap.error(f"--ch-database {args.ch_database!r} is not a database name")
+    password = os.environ.get("LOOM_CH_PASSWORD", "")
+    ledger = Ledger(args.ch_url, args.ch_user, password, args.ch_database)
     token = args.token_file.read_text().strip() if args.token_file else ""
     docs, questions = load_fixture()
     with httpx.Client() as client:
         server = Server(client, args.url, token, args.org)
-        if (provider := server.setting(PROVIDER)["value"]) not in MARKED:
+        if (provider := server.setting(PROVIDER)["value"]) not in CACHE_MARKER_PROVIDERS:
             print(f"verdict: withheld: {PROVIDER} {provider!r} takes no cache markers")
             return _EXIT["withheld"]
+        if args.pair:
+            # A read that finds nothing: a refusal exits here, before any answer is paid for.
+            ledger_counts(ledger, args.org, "", 0)
         with erase_on_exit_sync(server.post, org=args.org), restored(server, (CACHE, TTL)):
             server.set_in_force(TTL, "5m")
             server.set_in_force(CACHE, False)
@@ -335,8 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = verdict(cached, uncached, min_saving=args.min_saving)
             print(f"verdict: {result}")
             if args.pair:
-                ch = (args.ch_url, args.ch_user, os.environ.get("LOOM_CH_PASSWORD", ""))
-                greeting, asked = run_pair(server, docs, questions[0], ch)
+                greeting, asked = run_pair(server, docs, questions[0], ledger)
                 paired = pair_verdict(greeting, asked, share=args.pair_share)
                 print(
                     f"pair: the greeting cached {greeting.cache_read + greeting.cache_write} "

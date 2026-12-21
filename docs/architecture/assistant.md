@@ -899,10 +899,14 @@ adds no content table, identity database or schema migration.
 
 A provider that caches the answer loop's prompt prefix ([Prompt caching](#prompt-caching))
 holds the instructions, the tool descriptors and, for the turns of one answer, its
-messages, read results included. It keeps them at most for the cache lifetime
-(`assistant_prompt_cache_ttl`, five minutes or one hour after the last read), and
-Loom cannot delete them; erasure does not reach them. Set `assistant_prompt_cache` to
-false where that residual copy is not acceptable.
+messages, read results included. Loom cannot delete that copy; erasure does not reach
+it. On the `anthropic` and `bedrock` routes the provider caches only what Loom marks, and
+keeps it at most for the lifetime the marker asks for (`assistant_prompt_cache_ttl`, five
+minutes or one hour after the last read); `assistant_prompt_cache` set to false sends no
+marker. The `openai`, `vertex` and `local` providers cache a stable prefix by their own
+rules and for their own lifetime, which no Loom setting turns off or bounds. Where a
+residual copy is not acceptable, pick the route by its provider's caching terms, and on
+`anthropic` or `bedrock` set `assistant_prompt_cache` to false.
 
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
@@ -979,8 +983,9 @@ conversation so far for the answer's next turn: two of the provider's four break
 on one lifetime. The `bedrock` route ends the system block and the last message with a
 cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
-prefix shorter than its model's minimum. A route whose endpoint refuses the markers runs
-with `assistant_prompt_cache` false, which sends none.
+prefix shorter than its model's minimum. A route whose endpoint refuses the markers, such
+as a Bedrock model without prompt caching, fails its answers with `provider_refused` and
+runs with `assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within

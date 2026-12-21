@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from bench import assistant_cache_replay as replay
-from bench.assistant_cache_replay import Arm, Counts, Question
+from bench.assistant_cache_replay import Arm, Counts, Ledger, Question
 
 
 def _arm(name: str, *, cost: float, matches: int = 18, errors: int = 0) -> Arm:
@@ -107,16 +107,55 @@ def test_a_route_without_cache_markers_is_withheld_before_any_answer(
     assert "verdict: withheld" in capsys.readouterr().out
 
 
+LEDGER = Ledger("https://clickhouse.example.com:8443", "reader", "", "acme_ledger")
+
+
+def _refused(request: urllib.request.Request, timeout: float) -> Any:
+    body = io.BytesIO(b"Code: 497. Not enough privileges")
+    raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", email.message.Message(), body)
+
+
 def test_a_clickhouse_refusal_of_the_ledger_read_names_its_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def refused(request: urllib.request.Request, timeout: float) -> Any:
-        body = io.BytesIO(b"Code: 497. Not enough privileges")
-        raise urllib.error.HTTPError(
-            request.full_url, 403, "Forbidden", email.message.Message(), body
-        )
-
-    monkeypatch.setattr(urllib.request, "urlopen", refused)
-    ch = ("https://clickhouse.example.com:8443", "reader", "")
+    monkeypatch.setattr(urllib.request, "urlopen", _refused)
     with pytest.raises(SystemExit, match="ClickHouse HTTP 403: Code: 497"):
-        replay.ledger_counts(ch, "acme", "bench-cache-pair-acme", 2)
+        replay.ledger_counts(LEDGER, "acme", "bench-cache-pair-acme", 2)
+
+
+def test_the_ledger_read_names_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[bytes] = []
+
+    def empty(request: urllib.request.Request, timeout: float) -> Any:
+        assert isinstance(request.data, bytes)
+        sent.append(request.data)
+        return io.BytesIO(b"")
+
+    monkeypatch.setattr(urllib.request, "urlopen", empty)
+    assert replay.ledger_counts(LEDGER, "acme", "bench-cache-pair-acme", 0) == []
+    (sql,) = sent
+    assert b"FROM acme_ledger.agent_events " in sql
+
+
+def test_a_pair_run_whose_ledger_read_is_refused_stops_before_any_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    posted: list[str] = []
+    monkeypatch.setattr(
+        replay.Server, "setting", lambda self, name: {"name": name, "value": "anthropic"}
+    )
+    monkeypatch.setattr(replay.Server, "post", lambda self, path, body, **_: posted.append(path))
+    monkeypatch.setattr(urllib.request, "urlopen", _refused)
+    argv = ["--org", "acme", "--pair", "--ch-url", LEDGER.url]
+    with pytest.raises(SystemExit, match="ClickHouse HTTP 403"):
+        replay.main(argv)
+    assert posted == []
+
+
+def test_a_database_name_that_is_not_an_identifier_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as e:
+        replay.main(["--org", "acme", "--ch-database", "loom.agent_events --"])
+    assert e.value.code == 2
+    assert "is not a database name" in capsys.readouterr().err

@@ -258,7 +258,7 @@ def render(report: CostReport) -> str:
 # ----------------------------------------------------------------------------
 
 
-_DATABASE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DATABASE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def ch_request(
@@ -327,7 +327,7 @@ def main() -> int:
         help="EXPLAIN indexes=1 the newest query of this shape hash",
     )
     args = ap.parse_args()
-    if not _DATABASE_RE.match(args.ch_database):
+    if not DATABASE_RE.match(args.ch_database):
         ap.error(f"--ch-database {args.ch_database!r} is not a database name")
 
     if args.explain:

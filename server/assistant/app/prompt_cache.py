@@ -48,10 +48,11 @@ def lifetime_s(provider: str, marker: Mapping[str, str]) -> float:
 
 
 @contextlib.asynccontextmanager
-async def turn(digest: str, kept_s: float) -> AsyncIterator[Callable[[], None]]:
+async def turn(digest: str, kept_s: float) -> AsyncIterator[Callable[[], None] | None]:
     """Hold the answer's first model call on `digest`, which the provider keeps `kept_s`
-    after its last read (`lifetime_s`). The caller passes the yielded function to its turn
-    (`Turn.on_stream`), which calls it once the response began."""
+    after its last read (`lifetime_s`). The caller passes what it yields to its turn
+    (`Turn.on_stream`): the writing answer's function, which the turn calls once the
+    response began, or None for an answer that reads and so wakes no one."""
     started = _PREFIXES.get(digest)
     if started is not None:
         _PREFIXES.put(digest, started, ttl_s=kept_s)
@@ -69,7 +70,7 @@ async def turn(digest: str, kept_s: float) -> AsyncIterator[Callable[[], None]]:
             digest[:12],
             int((clock() - began) * 1000),
         )
-        yield _nothing
+        yield None
         return
     started = asyncio.Event()
     _PREFIXES.put(digest, started, ttl_s=kept_s)
@@ -84,7 +85,3 @@ async def turn(digest: str, kept_s: float) -> AsyncIterator[Callable[[], None]]:
             started.set()
             if _PREFIXES.get(digest) is started:
                 _PREFIXES.pop(digest)
-
-
-def _nothing() -> None:
-    """A reading answer's turn wakes no one."""
