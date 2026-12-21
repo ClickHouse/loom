@@ -15,7 +15,8 @@ order) and a thread's parent and replies `threads[(channel, ts)]`: history and r
 answer them in Slack's order and page them `page_size_history` at a time, and a ts with
 neither is `thread_not_found`. `history_floor[channel]` is the oldest ts Slack still
 returns of a channel: history leaves out older messages, and replies answers
-`thread_not_found` for an older parent. `users[member]` answers users.info."""
+`thread_not_found` for an older parent. `users[member]` answers users.info, and
+users.list pages every one of them, in their order, `page_size_users` at a time."""
 
 from __future__ import annotations
 
@@ -57,6 +58,8 @@ class FakeSlack:
     # conversations.members: each channel's member ids, and how many a page holds.
     members: dict[str, list[str]] = field(default_factory=dict)
     page_size_members: int = 1000
+    # users.list: the members a page holds.
+    page_size_users: int = 1000
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeSlack:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
@@ -119,6 +122,8 @@ class FakeSlack:
             if user is None:
                 return _refused("user_not_found")
             return httpx.Response(200, json={"ok": True, "user": user})
+        if method == "users.list":
+            return self._users_page(params)
         return _refused("unknown_method")
 
     def _history(self, params: httpx.QueryParams) -> httpx.Response:
@@ -183,6 +188,15 @@ class FakeSlack:
             return _refused("channel_not_found")
         held = self.members.get(params["channel"], [])
         size = min(int(params.get("limit") or self.page_size_members), self.page_size_members)
+        start = int(params.get("cursor") or 0)
+        more = start + size < len(held)
+        meta = {"next_cursor": str(start + size) if more else ""}
+        body = {"ok": True, "members": held[start : start + size], "response_metadata": meta}
+        return httpx.Response(200, json=body)
+
+    def _users_page(self, params: httpx.QueryParams) -> httpx.Response:
+        held = list(self.users.values())
+        size = min(int(params.get("limit") or self.page_size_users), self.page_size_users)
         start = int(params.get("cursor") or 0)
         more = start + size < len(held)
         meta = {"next_cursor": str(start + size) if more else ""}

@@ -82,3 +82,24 @@ async def test_a_member_s_confirmed_email_and_app_user_are_read(fake: FakeSlack)
     assert (ann.email, ann.email_confirmed, ann.is_app_user) == ("ann@example.com", True, False)
     app = await slack.user_info(TOKEN, "U0000APP1")
     assert (app.email_confirmed, app.is_app_user) == (False, True)
+
+
+async def test_the_workspace_directory_is_read_page_by_page_with_each_member_s_identity(
+    fake: FakeSlack,
+) -> None:
+    fake.users["U0000ANN1"] = {
+        "id": "U0000ANN1",
+        "is_email_confirmed": True,
+        "profile": {"email": "Ann@Example.com"},
+    }
+    fake.users["bad"] = {"id": "not-a-member"}
+    fake.users["U0000BOT1"] = {"id": "U0000BOT1", "is_bot": True, "deleted": True}
+    fake.page_size_users = 2
+    found, cursor = await slack.workspace_members(TOKEN)
+    assert [u.id for u in found] == ["U0000ANN1"] and cursor == "2"
+    assert (found[0].email, found[0].email_confirmed) == ("ann@example.com", True)
+    found, cursor = await slack.workspace_members(TOKEN, cursor=cursor)
+    assert [(u.id, u.is_bot, u.deleted) for u in found] == [("U0000BOT1", True, True)]
+    assert cursor == ""
+    assert fake.methods() == ["users.list"] * 2
+    assert "users.list" in slack.METHOD_CLASSES

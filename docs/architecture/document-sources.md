@@ -3641,7 +3641,10 @@ namespace only on a person's statement that its readers are the channels' audien
   `classification: "restricted"` for a namespace that is not a repository's or a
   tracker's, from a person who would pass the restricted gate at admin once it holds
   (`identity.app.namespace.admit_restrict`), so nobody is locked out of a namespace that
-  nothing widens again. The change is journalled as a restrictive governance record.
+  nothing widens again. The change is journalled as a restrictive governance record. A
+  private-channel add is refused on a repository's or a tracker's namespace
+  (`restrict_repository`, `restrict_tracker`), whose classification another op writes
+  and can set back to standard.
 - **One audience per workspace.** A namespace reads either the public or the private
   channels of one workspace (`slack_sources.require_one_audience`, again under the sources
   lease at insert): two sources of one token with two audiences would let a channel's
@@ -3653,28 +3656,41 @@ namespace only on a person's statement that its readers are the channels' audien
   branch. After the channel check, each reading channel's members are read in full
   (`conversations.members`), before any history, in the order of a cycle that goes on
   across turns (`source_sync_mirror.ListsCycle`, as the folder mirror's list reads do)
-  until a quarter of the turn's share is spent; a channel the reads did not reach keeps
-  its copies' lists, and its history waits for the turn that reads its members. Each
-  member's identity comes from `users.info` through a per-process cache no older than
-  `knowledge_source_acl_stale_seconds`, while membership is read at every turn. The list
-  holds the confirmed emails of human members (`slack.member_access`); a member whose
-  identity could not be read is left out, which narrows the list. A failed members read
+  until a quarter of the turn's share is spent; a channel the reads did not reach, or
+  whose check failed this turn, keeps its copies' lists, its history waits, and the
+  cycle goes on from the first such channel. Membership is read at every turn; each
+  member's identity comes from a per-process cache whose entries live
+  `knowledge_source_acl_stale_seconds` and are read again once half of that passed, so
+  a list does not narrow while its members are read again. The members due a read are
+  read one `users.info` each, or, past `IDENTITY_LOOKUPS`, from the workspace's
+  directory (`users.list`, 1,000 members a page) while a read of it is under way or
+  when its last complete read found it cheaper; the directory read goes on across turns
+  from where it stopped. The list holds the confirmed emails of human members
+  (`slack.member_access`); a member whose identity is not read yet is left out, which
+  narrows the list, and the turn notes it: a channel whose identities do not all fit one
+  turn is listed with those read, and wider at the next turn. A failed members read
   marks the channel `unread` and fails the turn; a channel past
-  `knowledge_source_acl_max_entries` members is not read (`members_over_limit`). Then
-  every stored copy of the source, searchable or not, is compared with the list the
-  storage authority holds and rewritten through `source_sync_mirror.write_lists` where it
-  differs: its channel's list read this turn, or `unread` for a channel the source does
-  not read (stopped, past the follow limit, unreadable in this turn, or no longer an
-  item). The listing row (`mirror_store.record_listing`) carries the start of the turn
-  that began the cycle, and is written only once the cycle read every reading channel's
-  members, every changed list was written, no members read failed in the turn and no
-  publication was owed when the copies were read nor at the end (an owed one keeps the
-  cycle where it was, since a copy the turn did not read kept its list). It is the
-  evidence `source_access.ReadPlan` needs within `knowledge_source_acl_stale_seconds`, so
-  a partial turn lets the copies age to admitting nobody rather than serve a list that
-  may be stale. The access list stores no `checked_at` of its own, since the listing row
-  is its time, so an unchanged list compares equal between turns. Mirrored copies are
-  never mined.
+  `knowledge_source_acl_max_entries` members is not read (`members_over_limit`) and
+  admits nobody without holding the listing back. Then every stored copy of the
+  source, searchable or not, is compared with the list the storage authority holds,
+  `source_sync_mirror.REWRITE_BATCH` copies a read, and rewritten through
+  `source_sync_mirror.write_lists` where it differs: its channel's list read this turn,
+  or `unread` for a channel the source does not read (stopped, past the follow limit,
+  or no longer an item). A copy the turn hands to removal is left as it is; a copy of
+  a channel that is no longer an item admits nobody until a turn retires it, which the
+  pass's document bound may leave for later turns. The listing row
+  (`mirror_store.record_listing`) carries the
+  start of the turn that began the cycle, and is written only once the cycle read every
+  reading channel's members, every changed list was written, no members read failed in
+  the turn and no publication was owed when the copies were read nor at the end (an
+  owed one keeps the cycle where it was, since a copy the turn did not read kept its
+  list). A failed members read moves the cycle on, with that channel's copies
+  admitting nobody, and records no listing in that turn. The listing is the evidence
+  `source_access.ReadPlan` needs within `knowledge_source_acl_stale_seconds`, so a
+  source whose cycle does not complete lets the copies age to admitting nobody rather
+  than serve a list that may be stale. The access list stores no `checked_at` of its
+  own, since the listing row is its time, so an unchanged list compares equal between
+  turns. Mirrored copies are never mined.
 - **Namespace access** (`access: "namespace"`) keeps the row in the namespace and needs
   `audience_attested`, a person-only option stored as the SHA-256 of its fixed text and
   the time (`kinds.slack.AUDIENCE_ATTESTATION`); the add's audit row holds the hash.
@@ -3686,8 +3702,10 @@ namespace only on a person's statement that its readers are the channels' audien
   platform admin each channel in full, a namespace admin each channel's name-only fields
   (`slack_sources.shown_channels`) without a document count, and anyone else none, with
   the follow item's counts but no skipped or overlapping channel's name.
-- **The switch.** With `knowledge_slack_private_channels_enabled` off, neither a pass
-  nor a requested turn runs a private source (`source_sync._switched_on`).
+- **The switch and the restriction.** With `knowledge_slack_private_channels_enabled`
+  off, or once the source's namespace is no longer restricted (or its classification
+  cannot be read), neither a pass nor a requested turn runs a private source
+  (`source_sync._readable`).
 - **Codes only in the namespace row.** A mirrored source's namespace row keeps codes and
   `follow_pending_oldest` as `{since}` alone, so the notice-waiting incident and the
   follow gauge read it without a private channel's id or name; the waiting read admits a

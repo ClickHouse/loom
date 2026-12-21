@@ -439,21 +439,30 @@ def test_a_marker_in_a_deactivated_namespace_is_cleared_once(setup: _Setup) -> N
     assert setup.markers.reads == [(ORG, NS, "decks")]
 
 
-@pytest.mark.parametrize("switch", [True, False], ids=["on", "off"])
-def test_a_private_slack_source_gets_a_prompt_turn_only_while_the_switch_is_on(
-    setup: _Setup, monkeypatch: pytest.MonkeyPatch, switch: bool
+@pytest.mark.parametrize(
+    ("switch", "restricted"),
+    [(True, True), (False, True), (True, False)],
+    ids=["on", "off", "widened"],
+)
+def test_a_private_slack_source_gets_a_prompt_turn_only_while_it_may_be_read(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch, switch: bool, restricted: bool
 ) -> None:
     """Fails when sync_now or a confirmation reads a source of private channels that the
-    deployment's switch turned off: the switch must stop every turn, not the pass's
-    alone."""
+    deployment's switch turned off, or whose namespace is no longer restricted: each must
+    stop every turn, not the pass's alone."""
     monkeypatch.setattr(settings, "knowledge_slack_private_channels_enabled", switch)
+
+    async def _restricted(org: str, namespace: str) -> bool:
+        return restricted
+
+    monkeypatch.setattr(source_sync.namespace_classification, "is_restricted", _restricted)
     private = {"private_channels": {"access": "namespace"}, "audience_attested": True}
     setup.world.sources.append(
         dataclasses.replace(_source("chat"), kind="slack", kind_options=private)
     )
     setup.ask("chat")
     _pass()
-    assert setup.turns.ran == (["chat"] if switch else [])
+    assert setup.turns.ran == (["chat"] if switch and restricted else [])
     assert not setup.pending("chat")
 
 

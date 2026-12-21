@@ -455,7 +455,10 @@ when three things hold:
 2. The namespace is restricted. A person with a direct admin grant there restricts it with
    `loom namespace set <namespace> classification=restricted --apply`, which cannot be
    undone ([restrict a namespace](tokens-and-grants.md#restrict-a-namespace)). Otherwise
-   the add is refused with `namespace_not_restricted`.
+   the add is refused with `namespace_not_restricted`. A repository's or a tracker's
+   namespace is refused even when restricted (`restrict_repository`,
+   `restrict_tracker`): its own settings can make it standard again. If a source's
+   namespace is no longer restricted, its sync turns stop.
 3. The namespace reads either the public or the private channels of one workspace: an add
    next to a source of the same workspace with the other audience is refused with
    `workspace_audience_mixed`.
@@ -511,15 +514,22 @@ confirmed, as for a public channel.
   out, and a member who leaves loses the copies at the next pass that reads the channel.
   The member reads use at most a quarter of the source's time in a pass; a source with
   more channels than that reads goes on from where it stopped in the next pass, and a
-  pass reads the history of the channels whose members it read. A members read that
-  fails marks the channel's list unread and its copies admit nobody until a pass reads
-  it; a channel with more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not
-  read (`members_over_limit`). The copies of a channel the source does not read, stopped,
-  past the follow limit or not readable in a pass, admit nobody. The source's listing is
-  recorded once every channel's members were read and every copy's list written, with
-  none of its writes still waiting to be published; copies older than
-  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` since the last listing admit nobody. Mining is
-  off for these copies.
+  pass reads the history of the channels whose members it read. Who a member is (their
+  email, and whether they are a person) is read at most
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` before it is used, one member at a time or,
+  for many members, from the workspace's member list. A member not read yet is left out
+  of the list until a later pass reads them, so a large channel's first passes may admit
+  only part of its members. A members read that fails marks the channel's list unread
+  and its copies admit nobody until a pass reads it. A channel with more members than
+  `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not read (`members_over_limit`): its copies
+  admit nobody, and the source's other channels stay readable. The copies of a channel
+  the source does not read, stopped, past the follow limit or failed in a pass's
+  members read, admit nobody; a channel whose check Slack failed in a pass keeps its
+  copies' lists until a pass checks it again. The source's listing is recorded once
+  every channel's members were read and every copy's list written, with none of its
+  writes still waiting to be published. Once the source's last listing is older than
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its copies admit nobody. Mining is off for
+  these copies.
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.
 - A channel that turns public, is shared with another organisation or is a group message

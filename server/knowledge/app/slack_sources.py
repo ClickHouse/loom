@@ -57,7 +57,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
-from server.identity.app import namespace_classification
+from server.identity.app import namespace_classification, registration
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceChannel,
@@ -199,15 +199,25 @@ def audience_of(options: Mapping[str, Any]) -> str:
     return str(private.get("access")) if isinstance(private, Mapping) else "public"
 
 
+# The namespace kinds whose classification another op writes, which can make the
+# namespace standard again (`namespace.admit_restrict` refuses restricting them for that
+# reason): what a private-channel add's refusal names, and its reason.
+_RECLASSIFIED = {
+    "code": ("a repository's namespace, which code.repo.set_access", "restrict_repository"),
+    "tracker": ("a tracker namespace, which its tracker source's mapping", "restrict_tracker"),
+}
+
+
 async def require_private_allowed(
     input: KnowledgeSourceAddInput, options: Mapping[str, Any]
 ) -> None:
     """A slack add of private channels (`options`, parsed), before any Slack request:
     refused unless the deployment's switch is on, every live process reads such a source
     (not on a dry run, which writes nothing), the namespace is restricted (its
-    classification unread refuses, never a guess), member access runs with sign-in, and
-    namespace access carries a person's attestation. Nothing for an add without either
-    option."""
+    classification unread refuses, never a guess) and only `namespace.register` writes
+    its classification, which never widens it again, member access runs with sign-in,
+    and namespace access carries a person's attestation. Nothing for an add without
+    either option."""
     private = options.get("private_channels")
     if private is None and "audience_attested" not in options:
         return
@@ -226,6 +236,14 @@ async def require_private_allowed(
             "private channels go only to a restricted namespace; "
             f"{quoted_name(input.namespace)} is not restricted",
             reason="namespace_not_restricted",
+        )
+    row = await registration.namespace_row(input.org, input.namespace)
+    if found := _RECLASSIFIED.get(str((row or {}).get("kind") or "")):
+        what, reason = found
+        raise BadConfigError(
+            "private channels go only to a namespace that stays restricted; "
+            f"{quoted_name(input.namespace)} is {what} can make standard again",
+            reason=reason,
         )
     access = private.get("access") if isinstance(private, Mapping) else None
     if access != "namespace" and "audience_attested" in options:
@@ -298,16 +316,25 @@ async def state_of(src: KnowledgeSource) -> dict[str, str]:
         return await sync.mirror_state(src, mirror)
 
 
-async def _write_own(
-    src: KnowledgeSource, state: dict[str, str], keys: dict[str, Any], asked: dict[str, Any]
-) -> None:
-    """Merge `keys` into the sync state `state_of` read under the lease, and a sync
-    request (`asked`, {} for none) with them. A mirrored source keeps its channels under
-    its mirror and its request in its namespace row, which the turn reads it from."""
+async def write_own(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    keys: dict[str, Any],
+    *,
+    ask: bool = False,
+    full: bool = False,
+) -> dict[str, Any]:
+    """Merge `keys` into the sync state `state_of` read under the lease and, with `ask`,
+    a sync request, full with `full` or while a full one waits: the request written, {}
+    without one. A mirrored source keeps its channels under its mirror and its request in
+    its namespace row, which the turn reads it from, and where a waiting one is read."""
+    request: dict[str, Any] = {}
     if not domain.slack_mirrored(src):
-        if keys or asked:
-            await source_ops._update_state(src, state, {**keys, **asked})
-        return
+        if ask:
+            request = source_ops._asked(full=full or source_ops._full_request_waiting(state))
+        if keys or request:
+            await source_ops._update_state(src, state, {**keys, **request})
+        return request
     if keys:
         mirror = await mirrors.live_mirror(src.org, src.namespace)
         if not mirror:
@@ -321,8 +348,11 @@ async def _write_own(
             state_value=state.get("state_value", ""),
             detail=detail,
         )
-    if asked:
-        await source_ops._update_state(src, await source_ops._read_state(src), asked)
+    if ask:
+        row = await source_ops._read_state(src)
+        request = source_ops._asked(full=full or source_ops._full_request_waiting(row))
+        await source_ops._update_state(src, row, request)
+    return request
 
 
 async def require_rule_scopes(credential: str, rules: Sequence[Rule]) -> None:
@@ -1278,13 +1308,9 @@ async def _write(
         if change.follow_changed and change.follow is None:
             keys |= slack_follow.cleared_state()
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
-        request: dict[str, Any] = {}
-        if asked:
-            # A full pass when a floor moved down: each channel's walk lists down to it. A
-            # full request that waits stays full.
-            full = change.deepens or source_ops._full_request_waiting(state)
-            request = source_ops._asked(full=full)
-        await _write_own(updated, state, keys, request)
+        # A full pass when a floor moved down: each channel's walk lists down to it. A full
+        # request that waits stays full.
+        await write_own(updated, state, keys, ask=asked, full=change.deepens)
         if asked:
             await source_ops.start_soon(updated, state)
     return updated, detail
@@ -1361,8 +1387,7 @@ async def _confirm(
             "follow_pending_count": waiting,
             "follow_pending_oldest": oldest,
         }
-        request = source_ops._asked(full=source_ops._full_request_waiting(state))
-        await _write_own(fresh, state, keys, request)
+        request = await write_own(fresh, state, keys, ask=True)
         await source_ops.start_soon(fresh, state)
         keys |= request
     detail |= keys
@@ -1548,4 +1573,5 @@ __all__ = [
     "stamp",
     "state_of",
     "update",
+    "write_own",
 ]

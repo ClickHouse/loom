@@ -71,7 +71,7 @@ _HELD_BACK = {
     "parked": "publication: a write is parked; see the knowledge delivery backlog",
 }
 # List rewrites read and written in one round trip each.
-_REWRITE_BATCH = 100  # not a setting: a bound on one statement's size
+REWRITE_BATCH = 100  # not a setting: a bound on one statement's size
 _ROUTE = "knowledge.source.sync"
 # Why a changed list was left as it was for the next turn to write.
 _Unwritten = Literal["not_ours", "busy"]
@@ -193,11 +193,11 @@ async def write_listing(
     held_back = await documents.publications_owed(src.org, src.mirror, suffix) or owed
     if held_back:
         cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
-        note = _HELD_BACK[held_back]
+        why = _HELD_BACK[held_back]
         if result.error:  # the state shows the error alone: the note goes with it
-            result.error = f"{note}; {result.error}"
+            result.error = f"{why}; {result.error}"
         else:
-            _note(result, note, first=True)
+            note(result, why, first=True)
         return
     if vouched is None:
         return  # the cycle goes on from its cursor in the next turn
@@ -258,11 +258,11 @@ class _Refused(Exception):
     credential); the turn's status says which."""
 
 
-def _note(result: sync.TurnResult, note: str, *, first: bool = False) -> None:
-    """Add `note` once, however many files it was for; `first` puts it ahead of the
-    rest, so the state's 200-character cut keeps it."""
-    if note not in result.note:
-        notes = [note, result.note] if first else [result.note, note]
+def note(result: sync.TurnResult, text: str, *, first: bool = False) -> None:
+    """Add `text` to the turn's note once, however many files or lists it was for;
+    `first` puts it ahead of the rest, so the state's 200-character cut keeps it."""
+    if text not in result.note:
+        notes = [text, result.note] if first else [result.note, text]
         result.note = "; ".join(filter(None, notes))
 
 
@@ -285,8 +285,8 @@ async def _refresh_lists(
     # Half of what is left of the leg, so the new and changed files still get time.
     now = time.monotonic()
     lists_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
-    for start in range(0, len(copies), _REWRITE_BATCH):
-        batch = copies[start : start + _REWRITE_BATCH]
+    for start in range(0, len(copies), REWRITE_BATCH):
+        batch = copies[start : start + REWRITE_BATCH]
         held = {c["source_uri"]: c["access_json"] for c in batch}
         revision = {c["source_uri"]: c["source_revision"] for c in batch}
         held |= await documents.committed_lists(src.org, src.mirror, list(held))
@@ -318,10 +318,10 @@ async def _refresh_lists(
             raise
         if unwritten := await write_lists(src, changed):
             # A listing must not vouch for a list it could not write; later batches go on.
-            _note(result, unwritten_note(unwritten))
+            note(result, unwritten_note(unwritten))
             all_written = False
     if stopped_at is not None:
-        _note(result, "permissions: the lists go on from a cursor next turn")
+        note(result, "permissions: the lists go on from a cursor next turn")
     return all_written, stopped_at
 
 
@@ -350,10 +350,10 @@ async def _file_access(
             raise _Refused from e
         except gdrive.VendorError:
             f["permissions"] = None  # read again next turn
-            _note(result, "permissions: a file's list could not be read")
+            note(result, "permissions: a file's list could not be read")
         else:
             if f["permissions"] is None:  # a 403 (a Viewer account) or a file gone since
-                _note(result, "permissions: the store gave no list for a file")
+                note(result, "permissions: the store gave no list for a file")
         await asyncio.sleep(PERMISSIONS_PACE_S)
     return access_list.from_drive_permissions(f.get("permissions"))
 
@@ -370,11 +370,11 @@ async def write_lists(
     # not served: a write's prior row; the write serves no text
     if not lists:
         return set()
-    if len(lists) > _REWRITE_BATCH:
+    if len(lists) > REWRITE_BATCH:
         items = list(lists.items())
         unwritten: set[_Unwritten] = set()
-        for start in range(0, len(items), _REWRITE_BATCH):
-            unwritten |= await write_lists(src, dict(items[start : start + _REWRITE_BATCH]))
+        for start in range(0, len(items), REWRITE_BATCH):
+            unwritten |= await write_lists(src, dict(items[start : start + REWRITE_BATCH]))
         return unwritten
     pass_context.check_stop()
     async with source_claims.claim_sources(src.org, src.mirror, list(lists)) as held:
@@ -425,7 +425,9 @@ async def _rewrite_lists(
 
 __all__ = [
     "PERMISSIONS_PACE_S",
+    "REWRITE_BATCH",
     "ListsCycle",
+    "note",
     "own_state",
     "turn",
     "unwritten_note",

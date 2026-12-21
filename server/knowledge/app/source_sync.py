@@ -133,6 +133,7 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
 from uuid import UUID
 
+from server.auth.directory import ClassificationUnavailable
 from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.code.app.index import repo_registry
@@ -150,6 +151,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
+from server.identity.app import namespace_classification
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
     catalog_leg,
@@ -899,22 +901,39 @@ async def _start_mirrored(
 async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs: those whose namespace is active, of the sources this
     build serves and the mirrored ones its worker writes (worker copies among them), the
-    latter only while auth is on, and a slack source of private channels only while the
-    deployment's switch is on."""
+    latter only while auth is on, and a slack source of private channels only while it
+    may be read (`_readable`)."""
     # With auth off there is no reader a mirror's lists could be checked against.
     mirrors_on = settings.auth_actually_required()
-    syncable = [
-        s for s in found if (served(s) or (_mirrored(s) and mirrors_on)) and _switched_on(s)
-    ]
+    syncable = [s for s in found if served(s) or (_mirrored(s) and mirrors_on)]
+    syncable = [s for s in syncable if await _readable(s)]
     inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in syncable}))
     return [s for s in syncable if (s.org, s.namespace) not in inactive]
 
 
-def _switched_on(src: KnowledgeSource) -> bool:
-    """Whether the deployment lets `src` be read: a slack source of private channels
-    only while `knowledge_slack_private_channels_enabled` is on, whoever reads its
-    copies. A pass (`_usable`) and a prompt turn (`_prompt_start`) both ask."""
-    return settings.knowledge_slack_private_channels_enabled or not private_slack(src)
+async def _readable(src: KnowledgeSource) -> bool:
+    """Whether `src` may be read: a slack source of private channels only while
+    `knowledge_slack_private_channels_enabled` is on and its namespace is restricted
+    (an unread classification refuses), whoever reads its copies. An add admits only a
+    namespace that nothing widens again; this holds the turns if one is widened all the
+    same. A pass (`_usable`) and a prompt turn (`_prompt_start`) both ask."""
+    if not private_slack(src):
+        return True
+    if not settings.knowledge_slack_private_channels_enabled:
+        return False
+    try:
+        if await namespace_classification.is_restricted(src.org, src.namespace):
+            return True
+        why = "is not restricted"
+    except ClassificationUnavailable:
+        why = "has a classification this process cannot read"
+    log.warning(
+        "knowledge_source_sync: %s/%s reads private channels and its namespace %s: not read",
+        src.namespace,
+        src.name,
+        why,
+    )
+    return False
 
 
 async def _states(found: list[KnowledgeSource], *, maps: bool = False) -> dict[str, dict[str, str]]:
@@ -1066,9 +1085,9 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     namespace will still run or the gap since the source's last turn has not passed.
     The marker is cleared, with no turn, when no prompt turn serves it: a source that
     is gone, not shown to every reader of its namespace or one of private channels
-    while the deployment's switch is off (`_switched_on`), an inactive namespace, a
-    state with no request, a last turn that did not end ok. A request, if there is
-    one, then stays for the pass."""
+    that may not be read (`_readable`), an inactive namespace, a state with no request,
+    a last turn that did not end ok. A request, if there is one, then stays for the
+    pass."""
     org, ns, name = src.org, src.namespace, src.name
     if not await request_markers.read(org, ns, name):
         raise NoPromptTurn
@@ -1080,7 +1099,7 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     if (
         fresh is not None
         and served(fresh)
-        and _switched_on(fresh)
+        and await _readable(fresh)
         and not await store.inactive_namespaces([(org, ns)])
     ):
         state = (await store.read_states(org, ns, {name: fresh.source_id}, maps=True)).get(

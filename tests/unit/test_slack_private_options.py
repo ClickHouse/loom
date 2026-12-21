@@ -20,6 +20,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceRotateInput,
 )
 from server.knowledge.app import mirrors, slack_sources, source_sync
 from server.knowledge.app import sources as app
@@ -29,7 +30,7 @@ from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from server.transport import mcp_op
-from tests.unit.slack_fake import OTHER_TOKEN, PRIVATE_SCOPES, SCOPES, TEAM
+from tests.unit.slack_fake import OTHER_TOKEN, PRIVATE_SCOPES, SCOPES, TEAM, TOKEN
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     TITLE,
@@ -44,6 +45,7 @@ from tests.unit.test_knowledge_sources import NS, ORG
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 SECRET = "G0123SECR"
+OTHER_SECRET = "G0123TWO1"
 MIRROR = "acl-0123456789abcdef01234567"
 MEMBERS = {"private_channels": {"access": "members"}}
 NAMESPACE = {"private_channels": {"access": "namespace"}, "audience_attested": True}
@@ -53,10 +55,11 @@ NAMESPACE = {"private_channels": {"access": "namespace"}, "audience_attested": T
 def private(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The switch on, the namespace restricted, sign-in on, a private channel the app is
     in, a token of the private scopes and the namespace's mirror. `classified` holds what
-    the classification read answers: a bool, or an exception it raises."""
+    the classification read answers (`answer`: a bool, or an exception it raises) and the
+    directory row's `kind`."""
     monkeypatch.setattr(settings, "knowledge_slack_private_channels_enabled", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    classified: dict[str, Any] = {"answer": True}
+    classified: dict[str, Any] = {"answer": True, "kind": ""}
 
     async def _restricted(org: str, namespace: str) -> bool:
         answer = classified["answer"]
@@ -64,7 +67,11 @@ def private(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             raise answer
         return bool(answer)
 
+    async def _row(org: str, namespace: str) -> dict[str, Any]:
+        return {"org": org, "namespace": namespace, "kind": classified["kind"]}
+
     monkeypatch.setattr(slack_sources.namespace_classification, "is_restricted", _restricted)
+    monkeypatch.setattr(slack_sources.registration, "namespace_row", _row)
     world.slack.scopes = PRIVATE_SCOPES
     world.slack.channel(SECRET, "secret-project", private=True)
 
@@ -123,6 +130,28 @@ def test_private_channels_go_only_to_a_restricted_namespace(
     private["answer"] = ClassificationUnavailable("directory down")
     refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
     assert refused["code"] == "BACKEND_UNAVAILABLE"
+    assert world.slack.requests == []
+    assert (ORG, NS, "eng-slack") not in world.store.rows
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason", "writer"),
+    [
+        ("code", "restrict_repository", "code.repo.set_access"),
+        ("tracker", "restrict_tracker", "tracker source's mapping"),
+    ],
+)
+def test_a_namespace_another_op_can_widen_takes_no_private_channels(
+    world: _World, private: dict[str, Any], kind: str, reason: str, writer: str
+) -> None:
+    """Fails when a restricted repository or tracker namespace takes private channels:
+    the op that writes its classification can make it standard again, and then group
+    grants, `*` tokens and org-readable rules read what the source copied."""
+    private["kind"] = kind
+    for options in (MEMBERS, NAMESPACE):
+        refused = _refusal(app.handle_knowledge_source_add(_private_add(options)))
+        assert (refused["reason"], refused["code"]) == (reason, "BAD_CONFIG")
+        assert writer in refused["message"]
     assert world.slack.requests == []
     assert (ORG, NS, "eng-slack") not in world.store.rows
 
@@ -226,6 +255,49 @@ def test_an_update_never_changes_the_access(world: _World, private: dict[str, An
     for options in (NAMESPACE, {"private_channels": {"access": "members"}}):
         refused = _refusal(app.handle_knowledge_source_update(_update(kind_options=options)))
         assert refused["reason"] == "access_fixed"
+
+
+def test_a_waiting_full_request_stays_full_when_a_channel_is_added(
+    world: _World, private: dict[str, Any]
+) -> None:
+    """Fails when a member-access source's update looks for the waiting request in its
+    mirror row, which never holds it: a channel added after a deeper backfill would ask
+    a plain sync over the full one, and the older history of the channels it had would
+    never be read."""
+    _added(world, MEMBERS)
+    deeper = _update(backfill_days=90, members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(deeper))
+    assert json.loads(world.store.states["eng-slack"]["detail"])["full"] is True
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(added))
+    row = json.loads(world.store.states["eng-slack"]["detail"])
+    assert row["full"] is True and row["requested_at"]
+    own = json.loads(world.store.states[_stored(world).source_id]["detail"])
+    assert OTHER_SECRET in own["slack_channels"] and "full" not in own
+
+
+def test_a_rotation_stops_the_revoked_clock_where_the_turn_keeps_it(
+    world: _World, private: dict[str, Any]
+) -> None:
+    """Fails when a rotation clears the clock in the namespace row of a member-access
+    source, whose turn keeps it under the mirror: the old token's refusals would still
+    count, and a new token refused too would purge the copies earlier than promised."""
+    _added(world, MEMBERS)
+    src = _stored(world)
+    own = json.loads(world.store.states[src.source_id]["detail"])
+    running = own | {"revoked_since": "2026-03-01T00:00:00+00:00"}
+    asyncio.run(
+        world.store.write_state(
+            ORG, MIRROR, src.source_id, source_id=src.source_id, state_value="", detail=running
+        )
+    )
+    body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="eng-slack", credential=TOKEN)
+    asyncio.run(app.handle_knowledge_source_rotate(body))
+    own = json.loads(world.store.states[src.source_id]["detail"])
+    assert (own["revoked_since"], own["revoked_purged_at"]) == ("", "")
+    assert own["slack_channels"] == running["slack_channels"]
+    assert "revoked_since" not in json.loads(world.store.states["eng-slack"]["detail"])
 
 
 def test_a_namespace_reads_either_the_public_or_the_private_channels_of_a_workspace(

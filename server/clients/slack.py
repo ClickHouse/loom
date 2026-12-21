@@ -61,8 +61,8 @@ PRIVATE_ALLOWED_SCOPES = ALLOWED_SCOPES | {"groups:history", "groups:read"}
 _MAX_BODY = 16 * 1024 * 1024  # not a setting: a 999-message page is well under 4 MiB
 _MAX_RETRY_AFTER_S = 3600  # not a setting: the longest wait a sync turn honours
 _DEFAULT_RETRY_AFTER_S = 60  # not a setting: Slack's own advice without a header
-# not a setting: the upstream's published method tiers, in requests a second (Tier 3: 50 a
-# minute, Tier 4: 100 a minute), one at a time.
+# not a setting: the upstream's published method tiers, in requests a second (Tier 2: 20 a
+# minute, Tier 3: 50 a minute, Tier 4: 100 a minute), one at a time.
 _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
     {
         "conversations.info": Declared(50 / 60, burst=1),
@@ -71,6 +71,7 @@ _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
         "conversations.replies": Declared(50 / 60, burst=1),
         "users.conversations": Declared(50 / 60, burst=1),
         "users.info": Declared(100 / 60, burst=1),
+        "users.list": Declared(20 / 60, burst=1),
         "users.lookupByEmail": Declared(50 / 60, burst=1),
     }
 )
@@ -79,6 +80,7 @@ METHOD_CLASSES = frozenset(_DOCUMENTED) | {"auth.test"}
 # A page asks for the most Slack hands out when the caller names no limit.
 _PAGE_MAX = {"conversations.history": 999, "conversations.replies": 1000}
 _MEMBERS_PAGE = 1000  # not a setting: the most conversations.members hands out a page
+_USERS_PAGE = 1000  # not a setting: the most users.list hands out a page
 _TOKEN_RE = re.compile(r"xoxb-[A-Za-z0-9-]{10,250}")
 # A channel's id, public or private: the same pattern as `server.knowledge.domain.sources`'s
 # PRIVATE_CHANNEL_ID_RE, which a client may not import. A direct (D…) conversation never
@@ -358,6 +360,31 @@ async def user_info(token: str, user: str) -> SlackUser:
     raw = body.get("user")
     if not isinstance(raw, dict):
         raise VendorError("users.info: unexpected answer")
+    return _user(raw, user)
+
+
+async def workspace_members(token: str, *, cursor: str = "") -> tuple[list[SlackUser], str]:
+    """One page of the workspace's member directory, bots and deactivated members
+    included, and the cursor of the next page ('' at the end). An entry that names no
+    member id is left out."""
+    params: dict[str, Any] = {"limit": _USERS_PAGE}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "users.list", params)
+    raw = body.get("members")
+    if not isinstance(raw, list):
+        raise VendorError("users.list: unexpected answer")
+    found = [
+        _user(m, "")
+        for m in raw
+        if isinstance(m, dict) and _USER_RE.fullmatch(str(m.get("id") or ""))
+    ]
+    return found, _next_cursor("users.list", body, cursor)
+
+
+def _user(raw: dict[str, Any], user: str) -> SlackUser:
+    """A member as `users.info` and `users.list` answer one; `user` is its id when the
+    answer names none."""
     found = raw.get("profile")
     profile: dict[str, Any] = found if isinstance(found, dict) else {}
     names = (
@@ -535,4 +562,5 @@ __all__ = [
     "parse_credential",
     "replies",
     "user_info",
+    "workspace_members",
 ]

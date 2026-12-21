@@ -17,6 +17,10 @@ from typing import Any
 
 import pytest
 
+from server.auth.directory import ClassificationUnavailable
+from server.clients import upstream_draw
+from server.code.app.index import pass_budget
+from server.core import ttl_cache
 from server.knowledge.app import (
     private_sync,
     source_sync,
@@ -29,6 +33,7 @@ from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
+from tests.unit import test_knowledge_source_slack
 from tests.unit.slack_fake import TEAM, refused
 from tests.unit.test_knowledge_source_slack import (
     TITLE,
@@ -56,8 +61,9 @@ OTHER = "G0123TWO1"
 class _Mirror:
     """What a member-access turn does in the mirror: the lists it rewrites, each copy's
     list as stored (`held`, read back with the copies), the listing rows it records and
-    the start each carries. `owed` answers `publications_owed` in turn, '' once spent;
-    `hidden` copies are not among those read, as one ClickHouse does not have yet."""
+    the start each carries, and each read of the storage authority's lists
+    (`committed`). `owed` answers `publications_owed` in turn, '' once spent; `hidden`
+    copies are not among those read, as one ClickHouse does not have yet."""
 
     def __init__(self) -> None:
         self.lists: list[dict[str, access_list.AccessList]] = []
@@ -67,6 +73,7 @@ class _Mirror:
         self.unwritten: set[str] = set()
         self.owed: list[str] = []
         self.hidden: set[str] = set()
+        self.committed: list[list[str]] = []
 
     def hold(self, uri: str, *emails: str) -> None:
         """A stored copy's list, as an earlier turn wrote it."""
@@ -97,6 +104,7 @@ def mirror(
         return m.owed.pop(0) if m.owed else ""
 
     async def _committed(org: str, namespace: str, uris: list[str]) -> dict[str, str]:
+        m.committed.append(list(uris))
         return {}
 
     async def _record(org: str, namespace: str, source_id: str, name: str, started: Any) -> None:
@@ -155,6 +163,58 @@ def mirror(
     world.slack.members[SECRET] = [ANN, CAT, BOT, GONE, UNCONFIRMED, APP]
     source_sync_slack._IDENTITIES.clear()
     return m
+
+
+class _Clock:
+    """`time` as the Slack turn, its pass's budget and the process caches read it: the
+    draws' clock, which each wait for Slack's tier moves, plus `ahead`, the time the
+    test lets pass between turns."""
+
+    def __init__(self) -> None:
+        self.ahead = 0.0
+
+    def monotonic(self) -> float:
+        return upstream_draw._monotonic() + self.ahead
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
+@pytest.fixture
+def paced(world: _World, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """Turns in the mirrored phase of a pass at the default settings, whose member reads
+    wait for Slack's tiers on the draws' clock (`_Clock`); `world.advance` moves it."""
+    clock = _Clock()
+    for module in (pass_budget, source_sync, source_sync_slack, ttl_cache):
+        monkeypatch.setattr(module, "time", clock)
+
+    def _pass(left: int = 40) -> source_sync.Pass:
+        whole = source_sync._budget()
+        return source_sync.Pass(budget=whole.phase(1 - source_sync._MIRROR_SHARE), left=left)
+
+    monkeypatch.setattr(test_knowledge_source_slack, "_pass", _pass)
+    advance = world.advance
+
+    def _advance(seconds: float) -> None:
+        advance(seconds)
+        clock.ahead += seconds
+
+    monkeypatch.setattr(world, "advance", _advance)
+    return clock
+
+
+def _workspace(world: _World, size: int, every: int) -> list[str]:
+    """A workspace of `size` people with confirmed emails, every `every`-th of them a
+    member of #secret-project: their emails, sorted."""
+    people = [f"U{i:08d}" for i in range(size)]
+    world.slack.users.update(
+        {
+            u: {"id": u, "is_email_confirmed": True, "profile": {"email": f"{u.lower()}@x.io"}}
+            for u in people
+        }
+    )
+    world.slack.members[SECRET] = people[::every]
+    return sorted(f"{u.lower()}@x.io" for u in people[::every])
 
 
 def _requests(world: _World, method: str) -> list[str]:
@@ -222,9 +282,10 @@ def test_a_channel_list_holds_its_human_members_confirmed_emails(
     assert mirror.started == [world.now[0]]
     # The state is under the mirror; the namespace row names no channel.
     assert SECRET not in world.store.states["eng-slack"]["detail"]
-    # Members are read before the history.
+    # Members are read before the history, and a few identities one by one.
     methods = world.slack.methods()
     assert methods.index("conversations.members") < methods.index("conversations.history")
+    assert "users.list" not in methods
 
 
 def test_a_failed_members_read_leaves_every_list_unread_and_writes_no_listing(
@@ -322,6 +383,24 @@ def test_a_copy_owed_when_the_copies_are_read_is_rewritten_once_it_lands(
     assert len(mirror.listings) == 2
 
 
+def test_the_stored_lists_are_compared_a_batch_at_a_time(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn reads every copy's list from the storage authority in one
+    statement, however many copies the source holds."""
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 2)
+    _added(world, MEMBERS)
+    src = _stored(world)
+    stored = [
+        _put(docs, mirror, src, DAY + timedelta(hours=h), "ann@example.com") for h in range(3)
+    ]
+    _turn(world, src, monkeypatch)
+    assert [len(uris) for uris in mirror.committed] == [2, 1]
+    assert sorted(u for uris in mirror.committed for u in uris) == sorted(stored)
+    want = access_list.AccessList(emails=("ann@example.com", "cat@example.com"))
+    assert mirror.lists == [{u: want for u in uris} for uris in mirror.committed]
+
+
 def test_an_unsearchable_copy_takes_its_channel_s_list(
     world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -392,6 +471,116 @@ def test_member_reads_past_their_share_go_on_next_turn_and_the_cycle_vouches_fro
     assert mirror.started == [started]
 
 
+def test_a_channel_of_hundreds_of_members_is_vouched_at_every_turn_at_the_default_settings(
+    world: _World, docs: _Docs, mirror: _Mirror, paced: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a channel with more members than its turn's member reads look up one by
+    one never completes its list, or when its identities age out before they are read
+    again: the turn reads the workspace's directory, each turn's cycle completes, and the
+    listing is never older than one sync interval, well within
+    knowledge_source_acl_stale_seconds."""
+    emails = _workspace(world, 2500, 8)
+    _added(world, MEMBERS)
+    src = _stored(world)
+    stored = _put(docs, mirror, src, DAY, "ann@example.com")
+    starts, directory_reads = [], []
+    for _ in range(6):
+        starts.append(world.now[0])
+        _turn(world, src, monkeypatch)
+        directory_reads.append(world.slack.methods().count("users.list"))
+        world.advance(settings.knowledge_source_sync_interval_seconds)
+    assert mirror.started == starts
+    assert mirror.lists == [{stored: access_list.AccessList(emails=tuple(emails))}]
+    # Read whole at the first turn, and again once half the stale bound passed.
+    assert directory_reads == [3, 0, 3, 0, 3, 0]
+    assert all("users.info" not in r.url.path for r in world.slack.requests)
+
+
+def test_identities_a_turn_does_not_reach_are_left_out_and_read_by_the_next(
+    world: _World, docs: _Docs, mirror: _Mirror, paced: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list waits for every identity of its channel: a turn whose member
+    reads end inside a large workspace's directory leaves out the members it did not
+    reach, which narrows the list, and the listing still lands; the next turn reads on
+    from where the directory read stopped."""
+    emails = _workspace(world, 12_000, 40)
+    _added(world, MEMBERS)
+    src = _stored(world)
+    stored = _put(docs, mirror, src, DAY, "ann@example.com")
+    held: list[int] = []
+    cursors: list[str] = []
+    for _ in range(3):
+        result = _turn(world, src, monkeypatch)
+        held.append(len(mirror.lists[-1][stored].emails))
+        cursors += [
+            r.url.params.get("cursor", "0")
+            for r in world.slack.requests
+            if "users.list" in str(r.url)
+        ]
+        world.advance(settings.knowledge_source_sync_interval_seconds)
+        if held[-1] < len(emails):
+            assert source_sync_slack.IDENTITIES_PENDING in result.note
+    assert 0 < held[0] < held[1] < held[2] == len(emails)
+    assert mirror.lists[-1] == {stored: access_list.AccessList(emails=tuple(emails))}
+    assert len(mirror.listings) == 3
+    # The directory is read once over, in order, across the turns.
+    assert cursors == [str(page * 1000) for page in range(13)]
+
+
+def test_a_channel_whose_check_failed_keeps_its_copies_lists_and_holds_the_cycle(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Slack error in a channel's check rewrites its copies to admit nobody,
+    and back at the next good turn, or lets the listing vouch past it: its copies keep
+    their lists, the other channels are read, and the cycle goes on from it."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    stored = _put(docs, mirror, src, DAY, "ann@example.com")
+    # The check looks a channel the app's listing misses up alone: that lookup fails.
+    world.slack.channels[SECRET]["is_member"] = False
+    world.slack.queue("conversations.info", refused("internal_error"))
+    result = _turn(world, src, monkeypatch)
+    assert _requests(world, "conversations.members") == [OTHER]
+    assert all(stored not in lists for lists in mirror.lists)
+    assert (result.kind_state["lists_cursor"], mirror.listings) == (SECRET, [])
+    world.slack.channels[SECRET]["is_member"] = True
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert mirror.lists[-1] == {
+        stored: access_list.AccessList(emails=("ann@example.com", "cat@example.com"))
+    }
+    assert mirror.listings == [(MIRROR, src.source_id)]
+
+
+def test_a_dropped_channel_s_copies_admit_nobody_while_they_wait_to_be_retired(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dropped channel's copies keep its members' list while the pass's
+    document bound leaves them for later turns to retire: the listing would vouch for a
+    list no turn reads again."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    for minutes in (0, 30):
+        at = DAY + timedelta(minutes=minutes)
+        _thread(world, OTHER, at, [at + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    written = docs.written()
+    assert len(written) == 2
+    asyncio.run(
+        app.handle_knowledge_source_update(_update(remove_items=[{"type": "channel", "id": OTHER}]))
+    )
+    world.advance(900)
+    _turn(world, _stored(world), monkeypatch, left=1)
+    [retired] = docs.retired
+    [waiting] = [u for u in written if u != retired]
+    assert access_list.from_json(mirror.held[waiting]) == access_list.UNREAD
+    assert mirror.listings[-1] == (MIRROR, src.source_id)
+
+
 @pytest.mark.parametrize(
     ("change", "status"),
     [({"private": False}, "channel_public"), ({"external": True}, "channel_external")],
@@ -410,9 +599,12 @@ def test_a_channel_that_turns_public_or_shared_is_stopped_and_its_copies_removed
     _turn(world, src, monkeypatch)
     written = docs.written()[0]
     world.slack.channel(SECRET, "secret-project", **{"private": True, **change})
+    rewrites = len(mirror.lists)
     _turn(world, src, monkeypatch)
     assert _own(world, src)["slack_channels"][SECRET]["status"] == status
     assert docs.removals == [("channel_change", [written])]
+    # A copy handed to removal is not rewritten first.
+    assert all(written not in lists for lists in mirror.lists[rewrites:])
 
 
 def test_a_waiting_private_channel_gets_no_history_or_members_call(
@@ -486,9 +678,18 @@ def test_a_namespace_access_source_writes_in_the_namespace_with_no_list(
     assert mirror.listings == []
 
 
-def test_the_switch_off_stops_every_private_source_s_turns(
-    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("stop", ["switch off", "widened", "unread"])
+def test_the_switch_off_or_a_namespace_no_longer_restricted_stops_every_turn(
+    world: _World,
+    docs: _Docs,
+    mirror: _Mirror,
+    private: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
 ) -> None:
+    """Fails when a pass reads a private source after the operator turned the switch
+    off, or once its namespace was made standard again (or its classification cannot be
+    read): the copies would then reach readers the namespace's restriction kept out."""
     _added(world, MEMBERS)
     src = _stored(world)
 
@@ -497,7 +698,10 @@ def test_the_switch_off_stops_every_private_source_s_turns(
 
     monkeypatch.setattr(world.store, "inactive_namespaces", _active, raising=False)
     assert asyncio.run(source_sync._usable([src])) == [src]
-    monkeypatch.setattr(settings, "knowledge_slack_private_channels_enabled", False)
+    if stop == "switch off":
+        monkeypatch.setattr(settings, "knowledge_slack_private_channels_enabled", False)
+    else:
+        private["answer"] = False if stop == "widened" else ClassificationUnavailable("down")
     assert asyncio.run(source_sync._usable([src])) == []
 
 
