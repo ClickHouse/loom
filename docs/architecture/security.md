@@ -4130,25 +4130,27 @@ The outbound calls of a server process pass one check, `egress_check` in
   local model download and the cloud credential refresh before they connect. The
   download checks each redirect's host before it follows it: the model hub redirects a
   file to a file host on another domain.
+- an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
+  which a platform admin names in `instance.absorb`, before it opens either, and the
+  operation refuses them in `enforce` before it queues the pass.
 
-ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
-SDKs' own credential providers connect to what the deployment configures and are left to
-network rules outside the process. So is the repository code a build runs without the
-sandbox: the sandbox is what confines it. So is the host a listed remote redirects a git
-job to on a host without the sandbox: git follows a redirect of its first request to
-another host, and the check was asked about the remote's host alone. So is a forward
-proxy the process's environment names: the check is asked about each request's
-destination, never about the proxy's host. The HTTP clients connect through
-`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`,
-which uses none of them (`server/knowledge/app/mcp_worker_read.py`,
-`server/router/app.py`, `server/insights/app/cell_admin_auth.py`); the Vertex AI
-credential refresh connects through the same three (`server/llm/vertex_auth.py`); the
-local model download connects through `HTTPS_PROXY`, and the boto3 clients through
-`HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither through `ALL_PROXY`. So is
-an address a resolver or a hosts file maps `localhost` to: loopback is decided on the
-name or the literal, never on a resolved address (`localhost` in any case, bracketed or
-with trailing dots, a literal in 127.0.0.0/8, `::1` and an IPv4-mapped loopback
-address).
+This deployment's ClickHouse and Postgres, the SMTP relay, the telemetry exporter, DNS
+lookups and the cloud SDKs' own credential providers connect to what the deployment
+configures and are left to network rules outside the process. So is the repository code a
+build runs without the sandbox: the sandbox is what confines it. So is the host a listed
+remote redirects a git job to on a host without the sandbox: git follows a redirect of
+its first request to another host, and the check was asked about the remote's host alone.
+So is a forward proxy the process's environment names: the check is asked about each
+request's destination, never about the proxy's host. The HTTP clients connect through
+`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`, which
+uses none of them (`server/knowledge/app/mcp_worker_read.py`, `server/router/app.py`,
+`server/insights/app/cell_admin_auth.py`); the Vertex AI credential refresh connects
+through the same three (`server/llm/vertex_auth.py`); the local model download connects
+through `HTTPS_PROXY`, and the boto3 clients through `HTTPS_PROXY`, or `HTTP_PROXY` for
+an `http` endpoint, neither through `ALL_PROXY`. So is an address a resolver or a hosts
+file maps `localhost` to: loopback is decided on the name or the literal, never on a
+resolved address (`localhost` in any case, bracketed or with trailing dots, a literal in
+127.0.0.0/8, `::1` and an IPv4-mapped loopback address).
 
 `tests/unit/test_outbound_clients.py` fails on a client built any way the list above
 does not name.
