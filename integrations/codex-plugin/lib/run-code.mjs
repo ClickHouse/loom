@@ -396,6 +396,16 @@ function inRunRepository(dir, payload, { root, scope, timeoutMs }) {
   return Boolean(repo && repo.id === scope.repo?.id);
 }
 
+/** The directory the shell call of `payload` ended in (placedParts), where its
+ *  checks ran, when it is a checkout of the run's repository (inRunRepository);
+ *  "" for another repository's checkout, or a move the call's text cannot
+ *  place. `root`, `scope`: the session's checkout (checkoutAt). */
+export function checkDir(payload, { root, scope, timeoutMs = GIT_MS } = {}) {
+  let dir = "";
+  for (const placed of placedParts(payload)) dir = placed.dir;
+  return dir && inRunRepository(dir, payload, { root, scope, timeoutMs }) ? dir : "";
+}
+
 /**
  * What the shell call of `payload` adds to its run's report (`codeSignalOf`):
  * after a commit, HEAD as the commit with its branch and sha, unless neither

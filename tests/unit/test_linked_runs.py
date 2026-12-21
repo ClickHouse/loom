@@ -156,8 +156,8 @@ class Reads:
                 "last_ran_at": T0,
                 "reqs": ["R1"],
                 "last_fail": datetime(1970, 1, 1),
-                "req_pass": (["R1"], [(_T0_MS, "a" * 40, "hook")]),
-                "req_seen": (["R1"], [(_T0_MS, "a" * 40)]),
+                "req_pass": ([("R1", "a" * 40)], [(_T0_MS, "hook")]),
+                "req_seen": ([("R1", "a" * 40)], [_T0_MS]),
                 "latest_source": "hook",
                 "latest_commit_sha": "a" * 40,
             }

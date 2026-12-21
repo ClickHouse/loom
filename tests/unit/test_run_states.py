@@ -422,8 +422,8 @@ def _summary_row(**over: Any) -> dict[str, Any]:
         "failures": 3,
         "last_fail": NOW - timedelta(minutes=1),
         "reqs": ["R2", "R1"],
-        "req_pass": (["R1"], [(_ms(NOW - timedelta(minutes=5)), "abc", "hook")]),
-        "req_seen": (["R1"], [(_ms(NOW - timedelta(minutes=5)), "abc")]),
+        "req_pass": ([("R1", "abc")], [(_ms(NOW - timedelta(minutes=5)), "hook")]),
+        "req_seen": ([("R1", "abc")], [_ms(NOW - timedelta(minutes=5))]),
         "latest_result": "fail",
         "latest_source": "agent",
         "latest_commit_sha": "def",
@@ -450,8 +450,8 @@ def test_check_summaries_map_each_row_to_its_run() -> None:
         last_ran_at=NOW - timedelta(minutes=1),
         requirements=("R1", "R2"),
         last_failed_at=NOW - timedelta(minutes=1),
-        passed={"R1": CheckPass(NOW - timedelta(minutes=5), "abc", "hook")},
-        observed_passed={"R1": CheckPass(NOW - timedelta(minutes=5), "abc")},
+        passed={"R1": (CheckPass(NOW - timedelta(minutes=5), "abc", "hook"),)},
+        observed_passed={"R1": (CheckPass(NOW - timedelta(minutes=5), "abc"),)},
         latest_source="agent",
         latest_commit_sha="def",
     )
@@ -488,8 +488,8 @@ def _covering(
         failures=0 if failed is None else 1,
         last_ran_at=NOW,
         last_failed_at=None if failed is None else NOW - timedelta(minutes=failed),
-        passed={rid: CheckPass(t, commit, source) for rid, t in at.items()},
-        observed_passed={rid: CheckPass(t, commit) for rid, t in at.items()}
+        passed={rid: (CheckPass(t, commit, source),) for rid, t in at.items()},
+        observed_passed={rid: (CheckPass(t, commit),) for rid, t in at.items()}
         if source in ("hook", "ci")
         else {},
         latest_source=source,
@@ -532,11 +532,11 @@ def test_a_pass_on_an_older_commit_is_stale_until_one_passes_on_the_head() -> No
     on_a = _covering("pytest", passed={"R1": 10}, failed=None, commit=A)
     r1 = coverage(["R1"], [on_a], head_sha=C)["R1"]
     assert (r1.covered, r1.stale) == (True, True)
-    assert r1.newest == CheckPass(NOW - timedelta(minutes=10), A, "agent")
+    assert r1.basis == CheckPass(NOW - timedelta(minutes=10), A, "agent")
     on_c = _covering("ruff", passed={"R1": 20}, failed=None, commit=C)
     r1 = coverage(["R1"], [on_a, on_c], head_sha=C)["R1"]
     assert (r1.covered, r1.stale) == (True, False)
-    assert r1.newest == CheckPass(NOW - timedelta(minutes=20), C, "agent"), "the pass on C"
+    assert r1.basis == CheckPass(NOW - timedelta(minutes=20), C, "agent"), "the pass on C"
 
 
 def test_a_later_report_from_an_older_commit_leaves_the_head_checked() -> None:
@@ -546,7 +546,38 @@ def test_a_later_report_from_an_older_commit_leaves_the_head_checked() -> None:
     late = _covering("ci-tests", passed={"R1": 1}, failed=None, commit=A, source="ci")
     r1 = coverage(["R1"], [hook, late], head_sha=C)["R1"]
     assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
-    assert r1.newest is not None and r1.newest.commit_sha == C
+    assert r1.basis is not None and r1.basis.commit_sha == C
+
+
+def test_a_pass_on_the_head_stands_when_the_same_name_later_passes_on_an_older_commit() -> None:
+    """CI build 101 passed pytest for R1 on the head C; build 100, of the older push B,
+    finished later under the same name: R1 still ran on C, observed and not stale."""
+    late = CheckSummary(
+        name="pytest",
+        latest="pass",
+        streak=2,
+        failing_streak=0,
+        failing_since=None,
+        failures=0,
+        last_ran_at=NOW,
+        passed={
+            "R1": (
+                CheckPass(NOW - timedelta(minutes=9), C, "ci"),
+                CheckPass(NOW - timedelta(minutes=1), B, "ci"),
+            )
+        },
+        observed_passed={
+            "R1": (
+                CheckPass(NOW - timedelta(minutes=9), C),
+                CheckPass(NOW - timedelta(minutes=1), B),
+            )
+        },
+        latest_source="ci",
+        latest_commit_sha=B,
+    )
+    r1 = coverage(["R1"], [late], head_sha=C)["R1"]
+    assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
+    assert r1.basis == CheckPass(NOW - timedelta(minutes=9), C, "ci")
 
 
 def test_a_pass_on_the_head_goes_stale_once_the_head_moves() -> None:
@@ -585,7 +616,7 @@ def test_only_a_hooks_or_ci_pass_is_observed_coverage(source: str, observed: boo
     checks = [_covering("pytest", passed={"R1": 1}, failed=None, commit=C, source=source)]
     r1 = coverage(["R1"], checks, head_sha=C)["R1"]
     assert (r1.covered, r1.observed) == (True, observed)
-    assert r1.newest is not None and r1.newest.source == source
+    assert r1.basis is not None and r1.basis.source == source
 
 
 def test_ci_on_an_older_commit_beside_the_agent_on_the_head_is_not_observed() -> None:
@@ -596,7 +627,7 @@ def test_ci_on_an_older_commit_beside_the_agent_on_the_head_is_not_observed() ->
     agent = _covering("pytest", passed={"R1": 1}, failed=None, commit=C, source="agent")
     r1 = coverage(["R1"], [ci, agent], head_sha=C)["R1"]
     assert (r1.covered, r1.observed, r1.stale) == (True, False, False)
-    assert r1.newest is not None and (r1.newest.commit_sha, r1.newest.source) == (C, "agent")
+    assert r1.basis is not None and (r1.basis.commit_sha, r1.basis.source) == (C, "agent")
 
 
 def test_a_failure_after_the_observed_pass_leaves_only_the_agents_word() -> None:

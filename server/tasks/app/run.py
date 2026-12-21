@@ -901,9 +901,12 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
 
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
-    # usage twice.
-    recorded = await run_progress.record_close_checks(ch, existing, input.checks)
-    linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
+    # usage twice. Both read the run's live state, once.
+    stored = await run_progress.close_state(ch, existing, input)
+    recorded = await run_progress.record_close_checks(ch, existing, input.checks, stored)
+    linked = await run_progress.record_close_links(
+        ch, existing, input.commits, input.pr_number, stored
+    )
     out = await _complete(ch, input, existing)
     out.checks_recorded = recorded
     out.commits_recorded = linked

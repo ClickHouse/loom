@@ -184,9 +184,8 @@ stored empty, and a `dropped` item so emptied is left out.
 
 **Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
 the order given, each with `covered`: true when a check naming it passed and no later
-check of the same name failed or errored, and whether such a check was a hook's or CI's
-on the run's head and ran on it at all ([coverage on the head](#coverage-on-the-head)),
-and `decisions`: the
+check of the same name failed or errored, with `stale` and `observed_covered` ([coverage
+on the head](#coverage-on-the-head)), and `decisions`: the
 decisions recorded with the run's `run_id`, newest first, at most 50. A run's decisions
 are found through the run-id field of their records, without reading the text of the
 namespace's other decision records; a decision read that fails leaves `decisions` empty

@@ -12507,6 +12507,7 @@ in ClickHouse as before.
      column, which N-1 neither reads nor writes. `tests/unit/test_run_checks_store.py`,
      `tests/unit/test_run_states.py` and `tests/unit/test_run_progress.py` check N's side;
      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

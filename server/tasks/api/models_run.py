@@ -105,16 +105,16 @@ class RequirementView(BaseModel):
     # Whether a check naming it passed and no later check of that check's name failed or
     # errored; false while no check names the requirement.
     covered: bool = False
-    # Whether such a check was one a hook or CI reported (`source` `hook` or `ci`), not
-    # only the agent's own word.
+    # Whether such a check that a hook or CI reported (`source` `hook` or `ci`) ran on the
+    # run's head; never for the agent's own word alone.
     observed_covered: bool = False
-    # Whether the newest such check ran on a commit other than the run's head: covered on
-    # an older commit and not checked again since. False when either commit is not known.
+    # Whether it is covered and none of its covering checks ran on the run's head: checked
+    # on an older commit and not since. A commit or head not known counts as the head.
     stale: bool = False
-    # The commit the newest such check ran against; left out when not known.
+    # The commit of the covering check the answer rests on: the newest that ran on the
+    # head, else the newest; left out when not known.
     latest_check_commit_sha: str | None = None
-    # Who reported the newest such check: `hook`, `agent` or `ci`; left out while none
-    # covers it.
+    # Who reported that check: `hook`, `agent` or `ci`; left out while none covers it.
     latest_check_source: str | None = None
 
     @model_serializer(mode="wrap")
@@ -301,14 +301,15 @@ class LinkedRequirement(BaseModel):
     covered: bool
     # What it requires; on a run the caller reads.
     text: str | None = None
-    # Whether such a check was a hook's or CI's; on a run the caller reads.
+    # Whether such a check that a hook or CI reported ran on the run's head; on a run the
+    # caller reads.
     observed_covered: bool | None = None
-    # Whether the newest such check ran on a commit other than the run's head; on a run
-    # the caller reads.
+    # Whether none of its covering checks ran on the run's head; on a run the caller reads.
     stale: bool | None = None
-    # The commit the newest such check ran against; on a run the caller reads, when known.
+    # The commit of the covering check the answer rests on: the newest that ran on the
+    # head, else the newest; on a run the caller reads, when known.
     latest_check_commit_sha: str | None = None
-    # Who reported the newest such check; on a run the caller reads, while one covers it.
+    # Who reported that check; on a run the caller reads, while one covers it.
     latest_check_source: str | None = None
 
 

@@ -144,10 +144,10 @@ class CheckSummary:
     requirements: tuple[str, ...] = ()
     # When a check of the name last failed or errored, whatever its requirement.
     last_failed_at: datetime | None = None
-    # The newest pass of the name naming each requirement id.
-    passed: Mapping[str, CheckPass] = dataclasses.field(default_factory=dict)
-    # The newest pass of the name naming each requirement id that a hook or CI reported.
-    observed_passed: Mapping[str, CheckPass] = dataclasses.field(default_factory=dict)
+    # The passes of the name naming each requirement id: the newest on each commit.
+    passed: Mapping[str, tuple[CheckPass, ...]] = dataclasses.field(default_factory=dict)
+    # Those a hook or CI reported.
+    observed_passed: Mapping[str, tuple[CheckPass, ...]] = dataclasses.field(default_factory=dict)
     # Who reported the `latest` result and the commit it ran against; '' when not known.
     latest_source: str = ""
     latest_commit_sha: str = ""
@@ -163,7 +163,7 @@ class RequirementCoverage:
     # It is covered, and no covering pass ran on the run's head.
     stale: bool = False
     # The covering pass the answer rests on (`coverage`), None while nothing covers it.
-    newest: CheckPass | None = None
+    basis: CheckPass | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,8 +351,12 @@ def check_summaries(
     milliseconds, is none."""
     out: dict[tuple[str, str], list[CheckSummary]] = {}
     for row in rows:
-        names, passes = row["req_pass"]
-        seen_names, seen = row["req_seen"]
+        passed: dict[str, list[CheckPass]] = {}
+        for (rid, sha), (t, src) in zip(*row["req_pass"], strict=True):
+            passed.setdefault(str(rid), []).append(CheckPass(_from_epoch_ms(t), str(sha), str(src)))
+        seen: dict[str, list[CheckPass]] = {}
+        for (rid, sha), t in zip(*row["req_seen"], strict=True):
+            seen.setdefault(str(rid), []).append(CheckPass(_from_epoch_ms(t), str(sha)))
         summary = CheckSummary(
             name=str(row["name"]),
             latest=str(row["latest_result"]),
@@ -363,14 +367,8 @@ def check_summaries(
             last_ran_at=to_naive_utc(row["last_ran_at"]),
             requirements=tuple(sorted(row["reqs"])),
             last_failed_at=_known(row["last_fail"]),
-            passed={
-                str(n): CheckPass(_EPOCH + timedelta(milliseconds=int(t)), str(sha), str(src))
-                for n, (t, sha, src) in zip(names, passes, strict=True)
-            },
-            observed_passed={
-                str(n): CheckPass(_EPOCH + timedelta(milliseconds=int(t)), str(sha))
-                for n, (t, sha) in zip(seen_names, seen, strict=True)
-            },
+            passed={rid: tuple(ps) for rid, ps in passed.items()},
+            observed_passed={rid: tuple(ps) for rid, ps in seen.items()},
             latest_source=str(row["latest_source"]),
             latest_commit_sha=str(row["latest_commit_sha"]),
         )
@@ -409,19 +407,20 @@ def coverage(
     """Each requirement id's coverage, in the order given, against `head_sha`, the run's
     head ('' when not known). Covered when a check naming it passed and no later check of
     that check's name failed or errored. Stale when covered and no such pass ran on the
-    head (`on_head`), so a pass on the head clears it whatever ran after. Observed when
-    such a pass on the head was a hook's or CI's. The answer rests on the newest such
-    pass on the head, else on the newest such pass."""
+    head (`on_head`), so a pass on the head, of any name, clears it whatever ran after:
+    each name's newest pass on each commit is kept. Observed when such a pass on the head
+    was a hook's or CI's. The answer rests on the newest such pass on the head, else on
+    the newest such pass."""
     out: dict[str, RequirementCoverage] = {}
     for rid in requirement_ids:
-        standing = [p for c in checks if (p := c.passed.get(rid)) and _stands(c, p)]
+        standing = [p for c in checks for p in c.passed.get(rid, ()) if _stands(c, p)]
         fresh = [p for p in standing if on_head(p, head_sha)]
-        seen = [p for c in checks if (p := c.observed_passed.get(rid)) and _stands(c, p)]
+        seen = [p for c in checks for p in c.observed_passed.get(rid, ()) if _stands(c, p)]
         out[rid] = RequirementCoverage(
             covered=bool(standing),
             observed=any(on_head(p, head_sha) for p in seen),
             stale=bool(standing) and not fresh,
-            newest=max(fresh or standing, key=lambda p: p.at, default=None),
+            basis=max(fresh or standing, key=lambda p: p.at, default=None),
         )
     return out
 
@@ -435,11 +434,11 @@ def requirement_view(rid: str, cov: RequirementCoverage) -> dict[str, Any]:
         "observed_covered": cov.observed,
         "stale": cov.stale,
     }
-    if cov.newest is not None:
-        if cov.newest.commit_sha:
-            view["latest_check_commit_sha"] = cov.newest.commit_sha
-        if cov.newest.source:
-            view["latest_check_source"] = cov.newest.source
+    if cov.basis is not None:
+        if cov.basis.commit_sha:
+            view["latest_check_commit_sha"] = cov.basis.commit_sha
+        if cov.basis.source:
+            view["latest_check_source"] = cov.basis.source
     return view
 
 
@@ -487,6 +486,10 @@ def touched(stored: Mapping[str, Any], now: datetime) -> dict[str, Any]:
 def _known(at: datetime) -> datetime | None:
     naive = to_naive_utc(at)
     return None if naive <= _EPOCH else naive
+
+
+def _from_epoch_ms(ms: int) -> datetime:
+    return _EPOCH + timedelta(milliseconds=int(ms))
 
 
 def _from_ms(ms: int) -> datetime | None:

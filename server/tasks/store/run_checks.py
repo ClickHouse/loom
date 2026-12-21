@@ -121,8 +121,9 @@ async def summaries(
     """One row per `(namespace, run_id)` pair and check name: the newest result with who
     reported it and its commit, its streak and the failing streak over the name's
     `SUMMARY_DEPTH` newest results with `skipped` ones removed, all failures, the newest
-    run and failure, the newest pass of each requirement the name covers (its time, commit
-    and source), and the newest a hook or CI reported (its time and commit). The streaks
+    run and failure, the newest pass on each commit of each requirement the name covers
+    (its time and source), and the newest on each commit a hook or CI reported. A run's
+    2,000 checks bound how many pairs a name's maps hold. The streaks
     are folded here, so no result array leaves ClickHouse. `maxIf` over no row answers the
     epoch, which `check_summaries` reads as none. The pairs are bound a slice at a time;
     each row depends on one pair."""
@@ -146,12 +147,12 @@ async def summaries(
                    maxIf(ran_at, result IN ('fail', 'error')) AS last_fail,
                    groupUniqArrayIf(requirement, requirement != '') AS reqs,
                    maxMapIf(
-                       [requirement],
-                       [(toUnixTimestamp64Milli(ran_at), commit_sha, toString(source))],
+                       [(requirement, commit_sha)],
+                       [(toUnixTimestamp64Milli(ran_at), toString(source))],
                        result = 'pass' AND requirement != ''
                    ) AS req_pass,
                    maxMapIf(
-                       [requirement], [(toUnixTimestamp64Milli(ran_at), commit_sha)],
+                       [(requirement, commit_sha)], [toUnixTimestamp64Milli(ran_at)],
                        result = 'pass' AND requirement != ''
                        AND source IN {{observed:Array(String)}}
                    ) AS req_seen,

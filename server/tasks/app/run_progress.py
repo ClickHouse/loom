@@ -49,6 +49,7 @@ from server.tasks.api.models_run import (
     RequirementView,
     RunBeginInput,
     RunCode,
+    RunCompleteInput,
     RunGetInput,
     RunProgressInput,
     RunProgressOutput,
@@ -454,24 +455,37 @@ async def check_rows(
     return rows, skipped
 
 
-async def record_close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn]) -> int:
+async def close_state(ch: Any, run: RunLedgerRow, input: RunCompleteInput) -> RunStateRow | None:
+    """The live state of the run `run` a close's checks and links read, with sequential
+    consistency; None for a close that carries neither, and for a run the server keeps no
+    live state for."""
+    run_id = str(run["run_id"])
+    carries = input.checks or input.commits or input.pr_number is not None
+    if not carries or is_reserved_run_id(run_id):
+        return None
+    with own_write_reads():
+        return await state_store.fetch_state(ch, str(run["org"]), str(run["namespace"]), run_id)
+
+
+async def record_close_checks(
+    ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn], stored: RunStateRow | None
+) -> int:
     """Store a close's `checks` for the run `run`, admitted (`admit_checks`), and answer
     how many ids were stored. The close calls it before it writes anything, so a refusal
     or a failed insert closes nothing and counts no usage; checks stand whatever the run's
     status, so a close that fails after them leaves rows a retry with the same ids
     replaces. A text the blacklist empties is stored empty and not named: the close's
     answer has no `skipped`, as for its summary's texts. A check that names no commit
-    ran on the head the run's live state holds, read beside the limit, unless the run
-    holds its id already (`check_rows`)."""
+    ran on the head the run's live state `stored` holds, unless the run holds its id
+    already (`check_rows`)."""
     if not checks:
         return 0
     org, ns = str(run["org"]), str(run["namespace"])
     now, run_id = naive_utc_now_ms(), str(run["run_id"])
     drafts = check_drafts(run_id, checks, now)
     with own_write_reads():
-        _, stored, held = await asyncio.gather(
+        _, held = await asyncio.gather(
             admit_checks(ch, org, ns, run_id, list(drafts)),
-            state_store.fetch_state(ch, org, ns, run_id),
             checks_store.stored_commits(ch, org, ns, run_id, _uncommitted(drafts)),
         )
     head = str((stored or {}).get("head_sha") or "")
@@ -573,17 +587,20 @@ async def _link_ref(
 
 
 async def record_close_links(
-    ch: Any, run: RunLedgerRow, commits: Sequence[CommitIn], pr_number: int | None
+    ch: Any,
+    run: RunLedgerRow,
+    commits: Sequence[CommitIn],
+    pr_number: int | None,
+    stored: RunStateRow | None,
 ) -> int:
-    """Store a close's `commits` and `pr_number` for the run `run` (`record_links`) and
-    answer how many commits were new to the run. The close calls it before it writes
-    anything, as its checks: a failed insert closes nothing, and a retry stores no sha
-    twice. What it does not apply is not named: the close's answer has no `skipped`."""
+    """Store a close's `commits` and `pr_number` for the run `run` (`record_links`), with
+    the run's live state `stored`, and answer how many commits were new to the run. The
+    close calls it before it writes anything, as its checks: a failed insert closes
+    nothing, and a retry stores no sha twice. What it does not apply is not named: the
+    close's answer has no `skipped`."""
     run_id = str(run["run_id"])
     if (not commits and pr_number is None) or is_reserved_run_id(run_id):
         return 0
-    with own_write_reads():
-        stored = await state_store.fetch_state(ch, str(run["org"]), str(run["namespace"]), run_id)
     recorded, _ = await record_links(run, stored, commits, pr_number)
     return recorded
 

@@ -275,13 +275,13 @@ async def test_a_requirement_passed_on_an_older_commit_reads_stale_until_checked
     at = [START + timedelta(minutes=i) for i in range(3)]
     await _insert(ch, [_row("r1", "a", "pass", at[0], requirement="R1", commit_sha=A)])
     (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
-    assert (r1.covered, r1.stale, r1.newest) == (True, True, CheckPass(at[0], A, "agent"))
+    assert (r1.covered, r1.stale, r1.basis) == (True, True, CheckPass(at[0], A, "agent"))
     (summary,) = check_summaries(await store.summaries(ch, ORG, [(NS, "r1")]))[(NS, "r1")]
     (view,) = check_summary_views([summary], head_sha=C)
     assert (view["latest_source"], view["latest_commit_sha"], view["stale"]) == ("agent", A, True)
     await _insert(ch, [_row("r1", "b", "pass", at[2], requirement="R1", commit_sha=C)])
     (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
-    assert (r1.covered, r1.stale, r1.newest) == (True, False, CheckPass(at[2], C, "agent"))
+    assert (r1.covered, r1.stale, r1.basis) == (True, False, CheckPass(at[2], C, "agent"))
 
 
 @pytest.mark.asyncio
@@ -312,7 +312,7 @@ async def test_observed_coverage_counts_only_a_hooks_or_cis_standing_pass(
         "R3": (True, True),
         "R4": (True, False),
     }
-    sources = [n.source if (n := got[r].newest) else "" for r in ("R1", "R2", "R3", "R4")]
+    sources = [b.source if (b := got[r].basis) else "" for r in ("R1", "R2", "R3", "R4")]
     assert sources == ["agent", "hook", "ci", "agent"]
 
 
@@ -327,7 +327,7 @@ async def test_a_row_stored_before_the_commit_column_reads_covered_and_never_sta
     del old["commit_sha"]
     await _insert(ch, [old])
     (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
-    assert (r1.covered, r1.stale, r1.newest) == (True, False, CheckPass(START, "", "agent"))
+    assert (r1.covered, r1.stale, r1.basis) == (True, False, CheckPass(START, "", "agent"))
     (summary,) = check_summaries(await store.summaries(ch, ORG, [(NS, "r1")]))[(NS, "r1")]
     assert (summary.latest_commit_sha, check_summary_views([summary], head_sha=C)[0]["stale"]) == (
         "",
@@ -368,3 +368,26 @@ async def test_stored_commits_answer_each_held_ids_newest_version(tmp_path: Path
     got = await store.stored_commits(ch, ORG, NS, "r1", ["c1", "c2", "c3"])
     assert got == {"c1": B, "c2": ""}
     assert await store.stored_commits(ch, ORG, NS, "other", ["c1"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_late_pass_of_an_older_commit_leaves_the_heads_pass_standing(
+    tmp_path: Path,
+) -> None:
+    """CI passes pytest for R1 on C, then a slower build of B passes it under the same
+    name: the read keeps the pass on each commit, so R1 reads checked on the head C."""
+    ch = _kept(tmp_path)
+    await _insert(
+        ch,
+        [
+            _row("r1", "a", "pass", START, requirement="R1", source="ci", commit_sha=C),
+            _row(
+                "r1", "b", "pass", START + timedelta(1), requirement="R1", source="ci", commit_sha=B
+            ),
+        ],
+    )
+    (r1,) = (await _coverage(ch, "r1", ["R1"], C)).values()
+    assert (r1.covered, r1.observed, r1.stale) == (True, True, False)
+    assert r1.basis == CheckPass(START, C, "ci")
+    (r1,) = (await _coverage(ch, "r1", ["R1"], A)).values()
+    assert (r1.stale, r1.basis) == (True, CheckPass(START + timedelta(1), B, "ci"))

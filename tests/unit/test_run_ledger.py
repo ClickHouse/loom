@@ -916,8 +916,8 @@ def test_get_answers_the_runs_checks_their_coverage_and_a_failing_streak(env, mo
             1,
             0,
             reqs=["R1"],
-            req_pass=(["R1"], [(ms(T0), "", "ci")]),
-            req_seen=(["R1"], [(ms(T0), "")]),
+            req_pass=([("R1", "")], [(ms(T0), "ci")]),
+            req_seen=([("R1", "")], [ms(T0)]),
             last_fail=T0 - timedelta(minutes=1),
         ),
     ]
