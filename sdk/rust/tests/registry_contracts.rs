@@ -17803,6 +17803,19 @@ fn code_repo_add_branch() {
     );
 }
 #[test]
+fn code_repo_pin() {
+    let value: clickhouse_loom::CodeRepoPinInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoPinOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"store\":\"sample\",\"chunks\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn code_repo_remove() {
     let value: clickhouse_loom::CodeRepoRemoveInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

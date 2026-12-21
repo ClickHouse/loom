@@ -27,7 +27,7 @@ A shared row represents a payload both branches can use. The member row carries 
 
 ### Adding a branch
 
-A new branch shares by default where its access rules allow it. The caller can name a seed source with `base`. Otherwise the build uses a configured seed reference (`code.repo.set_reference`) or selects the nearest eligible sibling. The build writes shared payloads and member rows, and reconcile indexes the remaining files. A restricted branch keeps rows of its own. A shared branch can be published once every serving build can read it. The fleet check uses `machines.require_fleet`.
+A new branch shares by default where its access rules allow it. It is built in full by the ingest, as any branch is, and writes the store only the content it lacks, plus its member rows. A chunk's id is made from the store's name, not the branch's, so two shared branches give a chunk they both hold the same id and the store holds it once. A restricted branch keeps rows of its own. A shared branch can be published once every serving build can read it. The fleet check uses `machines.require_fleet`.
 
 An upgrade leaves existing entries serving from their local rows. The first shared branch creates the store. Storage adoption and pinning preserve the repository's trunk selection and memory ownership. Background adoption of branches that already have local rows is a separate step in the series.
 
@@ -47,7 +47,7 @@ One function turns a branch's chunk statement into a read of the store, limited 
 
 ### Freeing
 
-Branch removal and periodic cleanup can free a store row once no active member names it. Cleanup coordinates with the sibling copy through a per-store lease (`pass_lease` in `server/code/app/index/entry_lock.py`). The prototype takes a time bound under that lease and checks membership before deleting older rows. The design must show that publication and ordinary writes cannot race reclamation on either authority, including Lite.
+Branch removal and periodic cleanup free a store row once no live member row names it, under a per-store lease (`pass_lease` in `server/code/app/index/entry_lock.py`) that a pin takes too. The freeing reads no writer's clock: a DELETE changes only the parts that exist when it is submitted and reads the member rows as it runs, and a writer puts its member row in before its store row and always writes the store row of a chunk it names. So a row the freeing can take was inserted after its member row, and a row inserted later is not its to take. A member row counts whatever branch it is of, except the branches whose own rows replaced the store.
 
 ### Pin
 
@@ -61,7 +61,7 @@ Existing branches keep serving while builds N-1 and N overlap under the [rolling
 
 1. Existing branches keep their local rows until background adoption is available. Removing a code namespace erases the memories it owns.
 2. With `--context-callees`, caller names can differ across branches for the same chunk. The prototype shares the last writer's text. The implementation must account for that branch-dependent data when deciding what to share.
-3. The prototype's reclamation bound depends on writer clocks. Correctness under concurrent writers and on the KeeperMap path remains to be demonstrated.
+3. The freeing relies on ClickHouse applying a DELETE to the parts that exist when it is submitted, and on a writer's two inserts being complete before it goes on. It is tested on a ClickHouse and a Postgres authority; it is not run on chDB (Loom Lite).
 4. The performance check compares pinned `code.search`, `code.grep` and `code.read` p95 and vector recall at five and about twenty branches with a single-branch index, with search memo hits disabled. Report the cost of publishing a pinned commit when that path is used.
 
 ### Example
@@ -69,7 +69,7 @@ Existing branches keep serving while builds N-1 and N overlap under the [rolling
 A repository `team/app` has `develop` as its remote default and one indexed entry, `code-app-develop`, on `develop`. A team note is saved in `code-app-develop` as a lesson.
 
 1. **Upgrade.** The entry keeps its rows, its note and its links. `content_store` is empty, so nothing is read from a store and no store exists.
-2. **A release branch.** `code.repo.add_branch` adds `release-2.4`. It shares: the store `crs-…` is created, the build copies the content rows `release-2.4` needs from `develop` into it, and writes the member rows. Its namespace, `code-app-release-2-4`, holds its graph, grants and memories. The trunk is still `develop`, which sorts first of the two names.
+2. **A release branch.** `code.repo.add_branch` adds `release-2.4`. It shares: the store `crs-…` is created, the build indexes it in full, writes the content rows the store lacks and the member rows. Its namespace, `code-app-release-2-4`, holds its graph, grants and memories. The trunk is still `develop`, which sorts first of the two names.
 3. **A second shared branch.** `feature-x` is added the same way. Its member rows name some of the chunks `release-2.4` also names, and the store holds each of them once.
 4. **Pin.** `code.repo.pin` on `release-2.4` copies its chunks into rows of `code-app-release-2-4`, switches its reads there and clears `content_store`. The namespace, graph, grants and memories are the ones it had. An outside grant can take effect once serving reads use the isolated route.
 5. **Removal while another member serves.** `code.repo.remove` erases `code-app-release-2-4`: its rows, its memories and its member rows. The freeing pass then deletes store rows that no member names and keeps every row `feature-x` names. The note in `code-app-develop` is untouched.
@@ -88,7 +88,7 @@ The proposal is a repository's primary reference branch, recorded as a role:
 2. An explicit operation changes the primary. Adding, renaming or retiring an entry does not appoint a different branch.
 3. Links are checked against the primary's published revision and its branch-local files and symbols. A branch-scoped read checks the branch it names.
 4. Retiring the primary leaves the reference unresolved until a replacement is chosen and relinked. The current backfill wakes when a namespace appears. Retiring a namespace can hide old links without triggering that backfill (`server/memory/workers/code_links.py`).
-5. Seed selection is independent of the primary reference. Each new branch uses an eligible sibling or an explicitly selected seed source.
+5. A new branch is built in full, whatever other branches hold. Reusing the vectors and rows of a sibling to make that cheaper is a separate step.
 
 ### Where repository-level memories live
 
@@ -134,7 +134,7 @@ A repository `team/app` records `develop` as its primary. A repository-level mem
 | `server/memory/workers/code_links.py`, `server/memory/app/code_link_cursors.py` | When a relink starts.                                                |
 | `server/code/app/repo_admin.py`, `server/code/app/index/retire.py`              | `code.repo.add_branch`, `code.repo.remove`, the erasure of an entry. |
 | `server/core/naming.py`, `server/auth/authz.py`                                 | The reserved `crs-` form and the gate that refuses it.               |
-| `server/code/app/index/entry_lock.py`                                           | `pass_lease`, the lease the freeing pass and the copy take.          |
+| `server/code/app/index/entry_lock.py`                                           | `pass_lease`, the lease the freeing pass and a pin take.             |
 
 ## Invariants
 

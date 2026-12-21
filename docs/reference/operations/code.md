@@ -1668,6 +1668,7 @@ Index another branch of a repository the caller maintains.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
+| `pinned` | `bool` | `False` | Give the branch chunk rows of its own. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1684,6 +1685,24 @@ Index another branch of a repository the caller maintains.
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
+
+## `code.repo.pin`
+
+Give a branch that shares its repository's chunk content chunk rows of its own: its view of the store is copied into rows of its own, and `content_store` is cleared.
+
+`POST /v1/code.repo.pin` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `store` | `str` | The store the branch read from until now. |
+| `chunks` | `int` | The chunk rows copied into the branch's own, over every chunk table. |
 
 ## `code.repo.remote_branches`
 
