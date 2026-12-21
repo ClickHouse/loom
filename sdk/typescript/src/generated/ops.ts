@@ -10176,6 +10176,15 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive only: whether each file's copy ends with a Comments section, each comment's author name, time and text with its replies, at most 500 comments; a file tak */
   include_comments?: boolean | null;
+  /** slack, add only, restricted namespace, deployment switch on: read the private channels the app is in, for their members or for the namespace; null reads public  */
+  private_channels?: KnowledgeSourcePrivateAccess | null;
+  /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
+  audience_attested?: boolean | null;
+}
+
+export interface KnowledgeSourcePrivateAccess {
+  /** members: each copy is readable by the container's current members only (the namespace's mirror); namespace: every reader of the namespace, which needs a person' */
+  access: "members" | "namespace";
 }
 
 export interface SourceRetentionInput {
@@ -11030,6 +11039,7 @@ export interface KnowledgeSourceListOutput {
   enabled?: boolean;
   accepts_sources?: boolean;
   self_service?: boolean;
+  slack_private_channels?: boolean;
 }
 
 export interface KnowledgeSourceListOrgInput {
@@ -18277,6 +18287,7 @@ export interface NamespaceRegisterInput {
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
   tags?: string[] | null;
+  classification?: "restricted" | null;
   traffic_class?: "production" | "interactive" | "bench" | null;
   active?: boolean | null;
   conversation_logging_enabled?: boolean | null;
@@ -18336,6 +18347,7 @@ export interface NamespaceRegisterOutput {
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
+  classification?: "standard" | "restricted";
   retention_applies_by?: string | null;
   review_policy?: string;
   document_rules?: DocumentRulesOut | null;
@@ -24529,7 +24541,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": ""} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "transitive": "", "usage_notes": ""} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },

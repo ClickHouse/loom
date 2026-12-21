@@ -222,7 +222,7 @@ async def _refresh_permissions(
             current = access_list.common(previous, current)
         if current != previous:
             changed[uri] = current
-    if unwritten := await source_sync_mirror._write_lists(src, changed):
+    if unwritten := await source_sync_mirror.write_lists(src, changed):
         raise ValidationError(source_sync_mirror.unwritten_note(unwritten))
 
 

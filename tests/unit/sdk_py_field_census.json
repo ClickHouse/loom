@@ -364,6 +364,7 @@
   "namespace.register::capture_generation_io": 1,
   "namespace.register::captured_conflict_confidence": 1,
   "namespace.register::captured_conflict_policy": 1,
+  "namespace.register::classification": 1,
   "namespace.register::code_change_policy": 1,
   "namespace.register::consolidation_enabled": 1,
   "namespace.register::conversation_logging_enabled": 1,

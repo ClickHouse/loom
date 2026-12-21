@@ -67,6 +67,15 @@ def _store(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json={"files": files})
 
 
+def test_only_a_slack_source_probes_private_channels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the private-channel probe runs for another kind, which ignores the
+    kind's own probe: the call is refused before any request."""
+    seen = _install(monkeypatch, _store)
+    with pytest.raises(ValueError, match="gdrive"):
+        asyncio.run(source_probes.probe("gdrive", CONFIG, CREDENTIAL, items=ITEMS, private=True))
+    assert seen == []
+
+
 def test_the_probe_lists_the_folder_with_a_signed_assertion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
