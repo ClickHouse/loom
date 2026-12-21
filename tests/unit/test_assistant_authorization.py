@@ -188,7 +188,7 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:
     """A claimed class decides the answer, and the namespace row would decide its tool
-    calls without one; a worker's class is never minted."""
+    calls without one."""
     from server.observability.traffic_class import SOURCE_CLAIM, set_current_traffic_class
 
     async def opened(cls: str) -> Any:
@@ -198,7 +198,7 @@ def test_the_answer_token_carries_the_answers_request_class(world: _World) -> No
     asyncio.run(opened("bench"))
     assert world.delegated["traffic_class"] == "bench"
     asyncio.run(opened("background"))
-    assert world.delegated["traffic_class"] is None
+    assert world.delegated["traffic_class"] == "background"
 
 
 def test_the_cap_check_is_the_assistants_share_and_fails_closed(world: _World) -> None:
@@ -945,15 +945,20 @@ def test_with_auth_off_the_answers_tool_calls_run_in_the_answers_class(
     token carries that class, or its tool calls would be classed by the namespace row."""
     from server.auth.jwt import verify_token
     from server.observability.traffic_class import SOURCE_HINT, set_current_traffic_class
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
 
     you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
+    op = OPERATIONS_BY_NAME["memory.search"]
 
-    async def minted(cls: str) -> str:
+    async def tool_call_class(cls: str) -> tuple[str, str]:
         set_current_traffic_class(cls, SOURCE_HINT)
-        return await runtime.answer_token(you, ORG, NS)
+        answer = verify_token(await runtime.answer_token(you, ORG, NS))
+        target = gates.authz_target(op, org=ORG, namespace=NS, auth=answer)
+        return await gates.traffic_class(op, answer, target, {})
 
-    assert verify_token(asyncio.run(minted("bench"))).traffic_class == "bench"
-    assert verify_token(asyncio.run(minted("background"))).traffic_class == ""
+    assert asyncio.run(tool_call_class("bench")) == ("bench", "claim")
+    assert asyncio.run(tool_call_class("background")) == ("background", "claim")
 
 
 def test_a_tool_call_under_an_auth_off_answer_token_provisions_nothing(
