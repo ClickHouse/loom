@@ -195,7 +195,12 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
 # A new op whose answer holds no stored row, so no row out of the caller's reach can show in
 # it: the op → what it writes and what it answers. Every other new op has an out-of-reach
 # case under tests/integration/, and so does one an org-wide id alone addresses.
-WRITE_ONLY: dict[str, str] = {}
+WRITE_ONLY: dict[str, str] = {
+    "delegation.consent_link": (
+        "writes its audit row and answers a signed link for the calling bot itself, built "
+        "from the bot's own row and the request; it reads no row of a person"
+    ),
+}
 
 # A hidden op that no command finishes, only a page in the person's browser: its refusal
 # names the place alone. The op → why no command finishes it.

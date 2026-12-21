@@ -9,6 +9,7 @@ import argparse
 import asyncio
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -37,6 +38,8 @@ def _args(key: Path) -> argparse.Namespace:
         read_only=False,
         grants_only=None,
         acting_for="attribution",
+        delegation="",
+        redirect_uri=[],
         replace=False,
         clear_flags=False,
     )
@@ -357,3 +360,90 @@ def test_a_strict_bot_is_told_when_it_acts_for_nobody(
     assert "  flags: strict acting-for" in out
     warning = "  ! acting_for strict: add sa:triage to trusted_callers for it to act for people"
     assert (warning in out) is not trusted
+
+
+_CALLBACK = "https://helpdesk.example.com/loom/callback"
+
+
+def _consented(key: Path) -> argparse.Namespace:
+    args = _args(key)
+    args.delegation, args.redirect_uri = "consented", [_CALLBACK]
+    return args
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"redirect_uri": []}, "at least one redirect URI"),
+        ({"generate_key": None}, "needs a key"),
+        ({"redirect_uri": ["http://helpdesk.example.com/cb"]}, "a redirect URI is https"),
+        ({"redirect_uri": [f"{_CALLBACK}#frag"]}, "no fragment"),
+        ({"redirect_uri": ["https://user@helpdesk.example.com/cb"]}, "no user name"),
+        ({"delegation": ""}, "give it with delegation consented"),
+        ({"platform_admin": True, "namespace_role": []}, "cannot read as a person"),
+    ],
+)
+def test_a_delegating_bot_is_refused_without_what_it_needs(
+    monkeypatch, tmp_path, capsys, change: dict[str, Any], said: str
+) -> None:
+    create = AsyncMock()
+    monkeypatch.setattr(account_admin, "create_bot", create)
+    key = tmp_path / "bot.pem"
+    args = _consented(key)
+    for name, value in change.items():
+        setattr(args, name, value)
+    if args.generate_key is None:
+        args.issuer, args.audience, args.claim = "https://ci.example.com", "loom", ["repo=acme/x"]
+    assert bots._cmd_create(args) == 2
+    assert said in capsys.readouterr().err and not create.await_count and not key.exists()
+
+
+def test_a_delegating_bot_is_saved_with_its_redirect_uris(monkeypatch, tmp_path, capsys) -> None:
+    saved: list[Any] = []
+
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
+        saved.append(bot)
+
+    monkeypatch.setattr(account_admin, "create_bot", create_bot)
+    args = _consented(tmp_path / "bot.pem")
+    args.redirect_uri = [_CALLBACK, _CALLBACK]
+    assert bots._cmd_create(args) == 0
+    assert saved[0]["delegation"] == "consented" and saved[0]["redirect_uris"] == [_CALLBACK]
+    assert f"delegation: consented, back to {_CALLBACK}" in capsys.readouterr().out
+
+
+def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(
+    saved, tmp_path, capsys
+) -> None:
+    """Fails when a key rotation that leaves out --delegation turns delegation off."""
+    held: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
+    held |= {"delegation": "consented", "redirect_uris": [_CALLBACK], "public_keys": "k"}
+    held |= {"active": True}
+    saved.bots["triage"] = held
+    args = _args(tmp_path / "bot.pem")
+    args.replace = True
+    assert bots._cmd_create(args) == 2
+    said = capsys.readouterr().err
+    assert f"--delegation consented, --redirect-uri {_CALLBACK}" in said
+    assert "this release cannot set it" not in said
+    assert saved.writes == [] and not (tmp_path / "bot.pem").exists()
+    again = _consented(tmp_path / "again.pem")
+    again.replace = True
+    again.redirect_uri = ["https://helpdesk.example.com/other"]  # a changed list drops nothing
+    assert bots._cmd_create(again) == 0
+    assert saved.writes[0]["delegation"] == "consented"
+    assert saved.writes[0]["redirect_uris"] == ["https://helpdesk.example.com/other"]
+
+
+def test_bot_list_says_a_bot_reads_as_consenting_people(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 1, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("triage", "writer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "helpdesk", "delegation": "consented"}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    assert capsys.readouterr().out.rstrip().endswith(" key  reads as consenting people")

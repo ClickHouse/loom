@@ -427,6 +427,13 @@ _INSTEAD: dict[str, str] = {
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
     ),
+    # Only the person approves a bot reading as them, signed in on the page the link opens.
+    "delegation.grant": person_decision(
+        "on the authorization page the bot's consent link opens (/oauth/delegate), signed in "
+        "as the person",
+        "the CLI's `loom call` with this operation and the link's state, from the person's own "
+        "sign-in",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),

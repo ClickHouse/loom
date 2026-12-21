@@ -1,0 +1,331 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
+"""The authorization page a bot's consent link opens (`server.auth.delegation_page`): it
+shows the signed-in person the bot's ceiling cut to their own view, records exactly what it
+showed on Approve and nothing on Deny, and refuses another person, a stale link and a
+ticket of another kind."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server.auth import consent, machines, oauth, org_view, scim
+from server.auth.oauth_store import token_id
+from server.auth.org_view import OrgWideView
+from server.observability import metrics
+from server.settings import settings
+from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from tests.unit.test_consent import (  # noqa: F401 — the fixtures
+    RETURN,
+    Store,
+    _bot,
+    _link,
+    directory,
+    store,
+)
+
+pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
+
+BASE = "https://loom.example.com"
+PEOPLE = {"ada": ("ada", "acme", ["ada"], ["writer"]), "bob": ("bob", "acme", ["bob"], ["writer"])}
+
+
+@pytest.fixture
+def site(
+    monkeypatch: pytest.MonkeyPatch, store: Store, directory: dict[str, Any]
+) -> dict[str, Any]:
+    """A password deployment with delegation on, one consented bot whose ceiling holds
+    `support`, `faq` and the restricted `secret`, which ada's view hides."""
+    from server.auth import login
+
+    seen: dict[str, Any] = {"view": OrgWideView(hidden=frozenset({"secret"}), readable=None)}
+    seen["outcomes"] = []
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "oauth_login_provider", "password")
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(oauth, "host_connection", AsyncMock(return_value=None))
+    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=True))
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+
+    async def live_roles(m: Any) -> list[tuple[str, str]]:
+        return list(m["ns_roles"])
+
+    async def view(auth: Any, org: str, **_: Any) -> OrgWideView | None:
+        return seen["view"]
+
+    async def credentials(identifier: str, password: str, **_: Any) -> Any:
+        return PEOPLE.get(identifier) if password == "pw" else None
+
+    monkeypatch.setattr(machines, "live_roles", live_roles)
+    monkeypatch.setattr(org_view, "org_wide_view", view)
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+    monkeypatch.setattr(login, "sso_only_refusal", AsyncMock(return_value=""))
+    monkeypatch.setattr(scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        metrics, "record_delegation", lambda *, outcome: seen["outcomes"].append(outcome)
+    )
+    return seen
+
+
+def _client() -> TestClient:
+    return TestClient(oauth_app(), base_url=BASE, follow_redirects=False)
+
+
+def _sign_in(client: TestClient, state: str, who: str = "ada") -> Any:
+    form = {"state": state, "org": "acme", "identifier": who, "password": "pw"}
+    return client.post(consent.PAGE_PATH, data=form, headers={"x-request-id": "req-1"})
+
+
+def _ticket(page: Any) -> str:
+    found = re.search(r'name="ticket" value="([^"]+)"', page.text)
+    assert found is not None, page.text
+    return found.group(1)
+
+
+def _decide(client: TestClient, ticket: str, decision: str) -> Any:
+    return client.post(
+        f"{consent.PAGE_PATH}/decide",
+        data={"ticket": ticket, "decision": decision},
+        headers={"x-request-id": "req-2"},
+    )
+
+
+def test_the_link_opens_the_sign_in_form_where_there_is_no_identity_provider(
+    site: dict[str, Any],
+) -> None:
+    r = _client().get(consent.PAGE_PATH, params={"state": _link()})
+    assert r.status_code == 200
+    assert f'action="{consent.PAGE_PATH}"' in r.text and 'name="password"' in r.text
+    assert "helpdesk" in r.text
+
+
+def test_with_an_identity_provider_the_link_starts_a_delegation_sign_in_in_its_org(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    started = AsyncMock(return_value=oauth.html_page("idp", "to the idp"))
+    monkeypatch.setattr(oauth, "start_oidc_login", started)
+    state = _link()
+    assert _client().get(consent.PAGE_PATH, params={"state": state}).status_code == 200
+    (kind, _address), data = started.await_args.args, started.await_args.kwargs
+    assert kind == "delegation" and data["link"] == state and data["org"] == "acme"
+    assert not oauth.refreshes("delegation", {})
+    assert oauth.restart_url({"kind": "delegation", "link": state}).startswith(
+        f"{consent.PAGE_PATH}?state="
+    )
+
+
+def test_the_page_names_the_bot_what_it_reads_the_audiences_and_the_expiry(
+    site: dict[str, Any], store: Store
+) -> None:
+    page = _sign_in(_client(), _link())
+    assert page.status_code == 200
+    text = page.text
+    assert "Signed in as <b>ada</b>" in text and "helpdesk" in text
+    assert "<td>support</td><td>writer</td>" in text and "<td>faq</td><td>viewer</td>" in text
+    assert "It reads for you only what you can read yourself." in text
+    assert "Audiences: only you" in text and "Until: " in text
+    assert "helpdesk.example.com" in text
+    assert store.rows == []
+
+
+async def test_a_namespace_the_person_cannot_read_is_never_shown_nor_recorded(
+    site: dict[str, Any], store: Store
+) -> None:
+    client = _client()
+    page = _sign_in(client, _link())
+    assert "secret" not in page.text
+    ticket = _ticket(page)
+    held = await oauth.store.pending(token_id(ticket))
+    assert held is not None and held["namespaces"] == ["support", "faq"]
+    r = _decide(client, ticket, "approve")
+    assert r.status_code == 303
+    (row,) = store.rows
+    assert row["namespaces"] == ["support", "faq"]
+
+
+def test_a_view_that_cannot_be_told_shows_the_unrecorded_page_and_saves_no_ticket(
+    site: dict[str, Any],
+) -> None:
+    site["view"] = None
+    page = _sign_in(_client(), _link())
+    assert page.status_code == 503 and "req-1" in page.text
+    assert 'name="ticket"' not in page.text
+
+
+def test_a_ceiling_the_view_reaches_none_of_has_nothing_to_approve(
+    site: dict[str, Any], store: Store
+) -> None:
+    site["view"] = OrgWideView(hidden=frozenset({"support", "faq", "secret"}), readable=None)
+    page = _sign_in(_client(), _link())
+    assert "nothing to approve" in page.text and 'name="ticket"' not in page.text
+    assert store.rows == []
+
+
+def test_deny_records_nothing_and_sends_access_denied_with_the_bots_state(
+    site: dict[str, Any], store: Store
+) -> None:
+    client = _client()
+    r = _decide(client, _ticket(_sign_in(client, _link())), "deny")
+    assert r.status_code == 303
+    query = parse_qs(urlsplit(r.headers["location"]).query)
+    assert query == {"error": ["access_denied"], "state": ["s-1"]}
+    assert store.rows == [] and site["outcomes"] == ["denied"]
+
+
+def test_approve_records_one_consent_and_sends_a_code_with_the_bots_state(
+    site: dict[str, Any], store: Store
+) -> None:
+    client = _client()
+    ticket = _ticket(_sign_in(client, _link()))
+    r = _decide(client, ticket, "approve")
+    assert r.status_code == 303
+    url = urlsplit(r.headers["location"])
+    assert f"{url.scheme}://{url.netloc}{url.path}" == RETURN
+    query = parse_qs(url.query)
+    assert set(query) == {"code", "state"} and query["state"] == ["s-1"]
+    assert len(store.rows) == 1 and store.rows[0]["person_id"] == "ada"
+    assert site["outcomes"] == ["approved"]
+    # The ticket is spent: a second post of it finds nothing.
+    assert _decide(client, ticket, "approve").status_code == 400
+
+
+def test_an_approvals_journal_record_names_the_person(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the page's approval records its widening with no actor: the request
+    that approves is not the one that signed the person in, and binds no caller of its
+    own."""
+    from server.core import governance_journal
+    from server.memory.app.provenance import writer_actor
+
+    monkeypatch.setattr(governance_journal, "_actor", writer_actor)
+    client = _client()
+    assert _decide(client, _ticket(_sign_in(client, _link())), "approve").status_code == 303
+    (record,) = [change for step, change in store.log if step == "widening"]
+    assert record.actor == "human:ada"
+
+
+def test_a_link_approved_once_is_refused_a_second_time(site: dict[str, Any], store: Store) -> None:
+    client, state = _client(), _link()
+    first, second = _ticket(_sign_in(client, state)), _ticket(_sign_in(client, state))
+    assert _decide(client, first, "approve").status_code == 303
+    again = _decide(client, second, "approve")
+    assert again.status_code == 409 and "used already" in again.text
+    assert len(store.rows) == 1
+
+
+def test_a_consent_that_cannot_be_written_shows_the_page_that_asks_for_a_new_link(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "insert", AsyncMock(side_effect=RuntimeError("CH away")))
+    client = _client()
+    r = _decide(client, _ticket(_sign_in(client, _link())), "approve")
+    assert r.status_code == 503
+    assert "Loom could not record this now. Ask the bot for a new link and approve again." in (
+        r.text
+    )
+    assert "req-2" in r.text and "try again" not in r.text.lower()
+    assert store.rows == []
+
+
+def test_another_person_gets_the_refusal_page_and_nothing_is_recorded(
+    site: dict[str, Any], store: Store
+) -> None:
+    page = _sign_in(_client(), _link(), who="bob")
+    assert page.status_code == 403 and "made for another account" in page.text
+    assert "Signed in as <b>bob</b>" in page.text and 'name="ticket"' not in page.text
+    assert store.rows == [] and site["outcomes"] == ["hint_mismatch"]
+
+
+def test_a_person_of_another_org_gets_the_refusal_page(site: dict[str, Any], store: Store) -> None:
+    PEOPLE["eve"] = ("ada", "other", ["ada"], ["writer"])
+    try:
+        page = _sign_in(_client(), _link(), who="eve")
+    finally:
+        del PEOPLE["eve"]
+    assert page.status_code == 403 and store.rows == []
+
+
+def test_an_expired_link_answers_gone_and_records_nothing(
+    site: dict[str, Any], store: Store
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    old = datetime.now(UTC) - timedelta(seconds=settings.auth_delegation_link_ttl_s + 120)
+    r = _client().get(consent.PAGE_PATH, params={"state": _link(old)})
+    assert r.status_code == 410 and "Ask the bot for a new one" in r.text
+    assert _sign_in(_client(), _link(old)).status_code == 410
+    assert store.rows == []
+
+
+def test_with_delegation_off_the_page_says_so(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+    r = _client().get(consent.PAGE_PATH, params={"state": _link()})
+    assert r.status_code == 403 and "Bots cannot read as people on this server" in r.text
+
+
+def test_before_every_replica_serves_the_page_it_waits(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=False))
+    assert _client().get(consent.PAGE_PATH, params={"state": _link()}).status_code == 503
+
+
+async def test_a_ticket_of_another_kind_is_refused_and_left_as_it_was(
+    site: dict[str, Any],
+) -> None:
+    await oauth.store.save_pending(token_id("connect-ticket"), {"kind": "connect"})
+    r = _decide(_client(), "connect-ticket", "approve")
+    assert r.status_code == 400
+    assert await oauth.store.pending(token_id("connect-ticket")) == {"kind": "connect"}
+
+
+async def test_an_identity_provider_sign_in_ends_on_the_page_as_the_verified_email(
+    site: dict[str, Any],
+) -> None:
+    pending = {"kind": "delegation", "link": _link(), "org": "acme"}
+    identity = ("ada", "acme", ["ada"], ["writer"])
+    page = await oauth._signed_in_as(pending, identity, "", "ada@example.com")
+    assert page.status_code == 200 and "Signed in as <b>ada@example.com</b>" in page.body.decode()
+
+
+async def test_a_keyring_that_cannot_be_read_still_says_who_is_signed_in(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import delegation_page
+
+    state = _link()
+    unread = Mock(side_effect=consent.ConsentUnavailable("the keyring is not read"))
+    monkeypatch.setattr(consent, "read_link", unread)
+    pending = {"kind": "delegation", "link": state}
+    page = await delegation_page.consent_page(pending, PEOPLE["ada"], "ada@example.com")
+    assert page.status_code == 503 and "Signed in as <b>ada@example.com</b>" in page.body.decode()
+
+
+async def test_the_longest_link_fits_a_sign_in_at_the_identity_provider(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link `delegation.consent_link` issues seals into a sign-in cookie
+    past what a browser keeps, so the person never reaches the page."""
+    from server.auth import oidc
+    from tests.unit.org_connection_fake import connection
+
+    authorize = AsyncMock(return_value="https://idp.acme.example/authorize")
+    monkeypatch.setattr(oidc, "build_authorize_url", authorize)
+    started = await oauth.start_oidc_login(
+        "delegation",
+        "203.0.113.5",
+        connection=connection(),
+        link="x" * consent.STATE_MAX,
+        org="acme",
+    )
+    assert started.status_code == 302

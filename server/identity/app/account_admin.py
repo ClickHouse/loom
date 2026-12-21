@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
@@ -531,6 +532,8 @@ def bot_from(
     grants_only: bool = False,
     grants_only_max_role: str = "viewer",
     acting_for: str = "attribution",
+    delegation: str = "",
+    redirect_uris: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -540,7 +543,9 @@ def bot_from(
     names no namespace and tells no agents apart. The flags narrow the bot
     (server/auth/bot_flags.py): `read_only` holds every role at viewer, `grants_only`
     manages persons' grants up to `grants_only_max_role` and reads nothing, and
-    `acting_for` `strict` reads for a person only what that person may read."""
+    `acting_for` `strict` reads for a person only what that person may read. With
+    `delegation` `consented`, the bot asks people for consent to read as them
+    (server/auth/consent.py), and sends each back to one of its `redirect_uris`."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -596,6 +601,9 @@ def bot_from(
         raise ValueError("an agent claim needs a workload trust and no key: a key is one bot")
     if agent_claim and f"{name}-".startswith(SSO_NAMESPACE_PREFIX):
         raise ValueError(f"name: its agents' namespaces would take SSO's {SSO_NAMESPACE_PREFIX}")
+    uris = _delegation_checked(
+        delegation, redirect_uris or [], has_key=bool(public_key_pem), platform_admin=platform_admin
+    )
     if agent_claim:
         # Every agent's token names these and its own namespace (an agent name
         # is at most 63 characters): they must fit before anything is lent.
@@ -625,15 +633,58 @@ def bot_from(
         "grants_only": grants_only,
         "grants_only_max_role": "writer" if grants_only_max_role == "writer" else "",
         "acting_for": "strict" if acting_for == "strict" else "",
-        # The attributes no input of this build sets.
+        "delegation": delegation,
+        "redirect_uris": uris,
+        # The flag and attributes no input of this build sets.
         "require_audience": False,
-        "delegation": "",
         "public_client": False,
         "client_id_url": "",
-        "redirect_uris": [],
         "reads_as": [],
         "audience_groups": [],
     }
+
+
+_MAX_REDIRECT_URIS = 10
+_MAX_URI_CHARS = 2048
+
+
+def _delegation_checked(
+    delegation: str, redirect_uris: list[str], *, has_key: bool, platform_admin: bool
+) -> list[str]:
+    """The bot's redirect URIs, once each, when `delegation` and they make a bot that may
+    ask people for consent; ValueError otherwise."""
+    if delegation not in ("", "consented"):
+        raise ValueError(f"delegation is consented, or none; got {quoted_name(delegation)}")
+    uris = list(dict.fromkeys(u.strip() for u in redirect_uris))
+    if len(uris) > _MAX_REDIRECT_URIS:
+        raise ValueError(f"a bot has at most {_MAX_REDIRECT_URIS} redirect URIs")
+    for uri in uris:
+        parts = urlsplit(uri)
+        if (
+            len(uri) > _MAX_URI_CHARS
+            or parts.scheme != "https"
+            or not parts.hostname
+            or "#" in uri
+            or "@" in parts.netloc
+        ):
+            raise ValueError(
+                f"a redirect URI is https, at most {_MAX_URI_CHARS} characters, with no "
+                f"fragment and no user name; got {quoted_name(uri)}"
+            )
+    if not delegation:
+        if uris:
+            raise ValueError(
+                "a redirect URI is where a person who approves the bot is sent back: give it "
+                "with delegation consented"
+            )
+        return uris
+    if not uris:
+        raise ValueError("delegation consented needs at least one redirect URI")
+    if not has_key:
+        raise ValueError("delegation consented needs a key (a generated or a given public key)")
+    if platform_admin:
+        raise ValueError("a platform-admin bot cannot read as a person")
+    return uris
 
 
 def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:

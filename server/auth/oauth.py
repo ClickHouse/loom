@@ -718,11 +718,11 @@ async def start_oidc_login(
 
 def refreshes(kind: str, data: dict[str, str]) -> bool:
     """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's, an owner
-    claim's and an alias proof's never refresh; a hand-off's round trip asks as its org
-    host's sign-in does."""
+    claim's, an alias proof's and a delegation approval's never refresh; a hand-off's round
+    trip asks as its org host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
-    return kind not in ("dashboard", "org_claim", "alias_confirm")
+    return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 
 _refused_logged_at: dict[str, float] = {}
@@ -854,6 +854,10 @@ def restart_url(pending: dict[str, Any]) -> str:
         from server.auth import alias_proof
 
         return alias_proof.PLACE  # where the person presses Confirm again
+    if pending["kind"] == "delegation":  # the bot's link, opened again
+        from server.auth import consent
+
+        return f"{consent.PAGE_PATH}?" + urlencode({"state": pending["link"]})
     if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
         keys = ("org", "b", "offline", *(("p",) if pending.get("p") else ()))
         return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
@@ -1297,6 +1301,11 @@ async def _signed_in_as(
         return await _dashboard_signed_in(
             identity, pending, verified_email=email, upstream=upstream
         )
+    if pending["kind"] == "delegation":
+        from server.auth import delegation_page
+
+        await revoke_at(pending, upstream)  # the approval keeps no IdP token
+        return await delegation_page.consent_page(pending, identity, email)
     return await _connect_consent(pending, identity, upstream, verified_email=email)
 
 
@@ -2749,7 +2758,7 @@ def _busy_response(request: Request, exc: Exception) -> JSONResponse:
 def attach(app: Any) -> None:
     """Mount sign-in wherever there is something to sign in to, and MCP
     connect (dynamic client registration, an opt-in surface) only when enabled."""
-    from server.auth import alias_proof, device, oidc, platform_signin
+    from server.auth import alias_proof, delegation_page, device, oidc, platform_signin
 
     if settings.auth_actually_required() or settings.oauth_enabled:
         oidc.validate_config()  # fail fast if provider=oidc but IdP config missing
@@ -2758,6 +2767,7 @@ def attach(app: Any) -> None:
         app.include_router(router)
         app.include_router(platform_signin.router)
         app.include_router(alias_proof.router)
+        app.include_router(delegation_page.router)
         app.include_router(device.router)
     if settings.oauth_enabled:
         app.include_router(connect_router)

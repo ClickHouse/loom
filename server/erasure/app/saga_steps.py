@@ -20,6 +20,7 @@ from server.auth.grant_claims import account_change, collections_change, group_c
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, leases, pg, pg_groups
+from server.core.background import bounded_gather
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -81,6 +82,7 @@ from server.workers.registry import DEADLINE_CAP_SECONDS
 log = logging.getLogger(__name__)
 
 _NS = str | Sequence[str]
+CONSENT_REVOKE_CONCURRENCY = 8  # not a setting: a scope's consents revoked at once
 
 
 class ErasureResidueError(RuntimeError):
@@ -501,6 +503,45 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
         await forget_maker(org, principal)
     await principal_steps.delete_grant_rows_of_user(org, user_id)
     return revoked
+
+
+async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
+    """The consents the user gave a bot or approved: each live one revoked, then every
+    version deleted. Returns the rows deleted."""
+    from server.erasure.store.predicates import CONSENT_PERSON
+
+    return await _delete_consents(org, CONSENT_PERSON, {"uid": user_id})
+
+
+async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
+    """Every consent a version of which names the namespace, whole: the set the person
+    approved has changed. Each live one revoked, then every version deleted."""
+    from server.erasure.store.predicates import CONSENT_NS
+
+    scope = namespace if isinstance(namespace, str) else list(namespace)
+    return await _delete_consents(org, CONSENT_NS, {"ns": scope})
+
+
+async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
+    """Every consent with a version `where` matches: each live one revoked first
+    (`consent.revoke`: its tokens refused, then its tombstone with the restrictive record),
+    then every version of each deleted, so no older version is served as the consent
+    again. A consent revoked already is left as it is, so a resumed saga writes nothing
+    twice."""
+    from server.auth import consent
+    from server.memory.app.provenance import writer_actor
+
+    matched = await principal_steps.matched_consents(org, where, params)
+    by = writer_actor("-")
+    await bounded_gather(
+        CONSENT_REVOKE_CONCURRENCY,
+        [
+            consent.revoke(org, cid, by=by, reason="erasure")
+            for cid, live in matched.items()
+            if live
+        ],
+    )
+    return await principal_steps.delete_consents(org, matched)
 
 
 async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:
@@ -1566,6 +1607,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
     ("pg_invites.forget_maker", _step_forget_pg_invite_maker_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
+    # The consents the user gave bots or approved: each revoked, then deleted.
+    ("delegation_consents.delete", _step_delete_consents_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -1625,6 +1668,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_namespace),
     # Before `pg_knowledge.delete` removes the account rows that name the tokens.
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
+    # Early, as a credential's: no bot reads as a person here once the consent is revoked.
+    ("delegation_consents.delete", _step_delete_consents_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),

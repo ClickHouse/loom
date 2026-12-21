@@ -1276,6 +1276,17 @@ settings:
   # [live]
   # policy_namespace_rows_ttl_seconds: 300
 
+  # Lets bots registered with delegation consented ask people for consent to read as
+  # them. Off: no consent link is issued and no approval is recorded. Turn it on once
+  # every replica runs a build that serves the authorization page. [live]
+  # auth_delegation_enabled: false
+
+  # Days a consent lasts from its approval. [live]
+  # auth_delegation_max_days: 90
+
+  # Seconds a consent link can be opened; a stale link records nothing. [live]
+  # auth_delegation_link_ttl_s: 600
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]
