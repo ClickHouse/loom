@@ -41,8 +41,9 @@ SHARED_FIELDS: dict[str, str] = {
 REQUEST_OPTIONS = frozenset({"dry_run", "preview_sha256"})
 # A namespace's own setting, which a collection does not take, with why.
 NAMESPACE_ONLY: dict[str, str] = {
-    "classification": "the restricted gate of a registered namespace; a collection is reached "
-    "only through its grants, inherited down its tree, and no collection operation restricts one",
+    "classification": "restricts a registered namespace to a token that names it and a direct "
+    "grant of the caller's own; a collection's readers come through grants inherited down its "
+    "tree, and namespace.register refuses a collection's name",
 }
 # A field set on both that the settings dialogs show no row for, with why.
 NO_ROW: dict[str, str] = {
