@@ -1,6 +1,9 @@
 """Every table that names a memory by key or id is purged with an extractor decision or
-says why not: a table added with such a column and in neither map fails here. Postgres
-tables are pinned in tests/unit/test_pg_authority.py."""
+says why not: a table added with such a column and in neither map fails here, and so
+does a ClickHouse table the purge deletes from outside the journal paths it holds.
+Postgres tables are pinned in tests/unit/test_pg_authority.py, and the purge's Postgres
+deletes are held to their path by `DELETE_SITES` in
+tests/unit/test_governance_removal_paths.py."""
 
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ def test_every_table_naming_a_memory_is_purged_or_says_why_not() -> None:
     assert not _CH & set(decision_purge.NOT_PURGED)
 
 
-def test_every_purged_table_is_inside_a_path_the_purge_holds() -> None:
+def test_every_purged_clickhouse_table_is_inside_a_path_the_purge_holds() -> None:
     """The purge runs inside `decision.purge`: a delete on a table neither that path nor
     the store's own holds counts a governance bypass in the running server."""
     paths = governance_journal.REMOVAL_PATHS

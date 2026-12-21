@@ -235,7 +235,9 @@ async def test_the_erasure_form_counts_the_keys_left_with_no_edge(ch: KeptCH) ->
     assert left == [{"memory_key": "decision:j"}]
 
 
-@pytest.mark.parametrize(("cause", "heads"), [("retention", ["deleted"]), ("erasure", [])])
+@pytest.mark.parametrize(
+    ("cause", "heads"), [("retention", ["deleted"]), ("erasure", [])], ids=["retention", "erasure"]
+)
 async def test_a_deleted_edge_goes_inside_the_derived_rows_path(
     ch: KeptCH, census_guard: Callable[[Any], None], cause: str, heads: list[str]
 ) -> None:
