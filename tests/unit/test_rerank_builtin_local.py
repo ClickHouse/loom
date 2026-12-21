@@ -2203,6 +2203,61 @@ async def test_a_head_ending_mid_batch_is_priced_and_run_at_its_own_padding(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("threads", "budget"), [(3, 1.2), (8, 2.1)], ids=["one", "eight"])
+async def test_a_long_pair_first_prices_only_its_own_batch(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    threads: int,
+    budget: float,
+) -> None:
+    """A run judges its next batch by its padded characters at the slowest batch's seconds
+    per character, so a long pair before short ones prices only its own batch. At 1 ms a
+    padded character, with the rate the same, a long pair (393) and seven short ones (104
+    each) fit 1.2 s one at a time (1.121 s) and 2.1 s in batches of four (1.988 s), and the
+    run scores all eight; priced at the long pair's seconds per pair, the short ones after
+    it would stop the run at five, or at four in batches of four."""
+    monkeypatch.setattr(local_rerank, "onnx_threads", lambda: threads)
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    stub_model.clock, stub_model.char_s = clock, 0.001
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    turns = local_rerank._turns()
+    turns.rate[alias] = 0.001
+    texts = [_LONG, "a 1", "b 2", "c 3", "d 4", "e 5", "f 6", "g 7"]
+    handed = _handed(monkeypatch)
+    degradations.begin()
+    out = await _local(_cands(*texts), timeout_s=budget)
+    assert handed == [texts] and stub_model.calls == [("q", texts)]
+    assert [c.content_excerpt for c in out][0] == _LONG
+    assert degradations.current() == []
+    assert turns.rate[alias] == pytest.approx(0.001)
+
+
+def test_a_batch_slow_for_its_size_prices_the_batches_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch that runs slow for its size, as on a busier CPU, prices the batches after
+    it, not the run's average: of five pairs of one size, one at a time, the third takes 3
+    s where the others take 1 s. After it, at 5 s, the next pair is priced at 3 s and would
+    end at 8 s, past 7 s, so the run stops at three; the run's average, 1.67 s a pair, would
+    let it score a fourth."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+
+    class _ThirdSlow:
+        def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
+            for i, text in enumerate(documents):
+                clock.advance(3.0 if i == 2 else 1.0)  # run as its score is read
+                yield float(text.rsplit(" ", 1)[-1])
+
+    passages = ["a 1", "b 2", "c 3", "d 4", "e 5"]
+    assert local_rerank.score(_ThirdSlow(), "q", passages, 1, 7.0) == [1.0, 2.0, 3.0]
+    assert clock.t == 5.0
+
+
+@pytest.mark.asyncio
 async def test_a_partly_reranked_search_records_what_it_scored_on_its_span(
     stub_model: type[_StubCrossEncoder], in_memory_spans: Any
 ) -> None:

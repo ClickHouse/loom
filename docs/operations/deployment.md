@@ -1054,11 +1054,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     when the running inference should end, so a search that would fit were the running
     inference faster can still keep its order; waiting on that chance, it would keep
     other searches from the wait.
-  - **The stop.** An inference that runs slower than the last rate, as on denser text,
-    or the first after a load, which has none, stops between batches before one it
-    expects to end past the rerank timeout and keeps the scores it has, named as
-    `partly_reranked` too. A batch that runs past the timeout all the same ends the
-    rerank, and the search keeps its fused order.
+  - **The stop.** An inference that runs slower than the last rate, as on denser text or
+    a busier CPU, or the first after a load, which has none, stops between batches before
+    one that would end past the rerank timeout at the slowest seconds per character of
+    the batches it ran, and keeps the scores it has, named as `partly_reranked` too. A
+    long candidate prices only its own batch. A batch that runs past the timeout all the
+    same ends the rerank, the search keeps its fused order, and the inference stops after
+    that batch.
   - **The cut.** A waiting search keeps its order when its rerank timeout passes or its
     `search.query` section deadline comes within 500 ms. In `code.search` the head fits
     the rerank timeout or what `deadline_ms` leaves the stage, whichever ends first, and

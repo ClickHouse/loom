@@ -107,12 +107,12 @@ def _rerank_plan(
     for this search, or ("", 0, 0, None) when it has none to call: the request's endpoint
     over the top 50, or the deployment's kind-gated default over its own top and excerpt
     size when the request names none and the question is prose; "none" turns both off.
-    builtin:local scores at most the first 30 of them, and `_rerank_units` counts as
-    ordered only the units a reranker ordered (`ordered_count`). A request's
-    `builtin:pick` is the listwise pick (`_pick_units`) over its own pool, for an
-    issue-shaped query (`issue`) on a deployment that names a pick model; anywhere else it
-    has none to call. Resolved once, before the kind stage, which reads whether there is
-    one."""
+    builtin:local scores at most the first 30 of them, and `_rerank_units` counts the
+    units through the last one the reply scored, all of them for an unscored reorder
+    (`ordered_count`). A request's `builtin:pick` is the listwise pick (`_pick_units`)
+    over its own pool, for an issue-shaped query (`issue`) on a deployment that names a
+    pick model; anywhere else it has none to call. Resolved once, before the kind stage,
+    which reads whether there is one."""
     if rerank_endpoint == "none" or not ranked:
         return "", 0, 0, None
     if rerank_endpoint == BUILTIN_PICK:

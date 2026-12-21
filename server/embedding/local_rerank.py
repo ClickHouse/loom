@@ -115,8 +115,8 @@ def _head_sizes(query: str, passages: list[str], batch: int) -> list[int]:
 
 
 def _clock() -> float:
-    """The time an inference reads between its batches (`score`), off the event loop's
-    thread, where the loop's own clock is not read."""
+    """The clock `score` reads between batches, off the event loop's thread, where the
+    loop's own clock is not read; `scores` converts its deadline to it (`until`)."""
     return time.monotonic()
 
 
@@ -141,12 +141,13 @@ def score(
     """The scores of the first passages, in input order, `batch` pairs per ONNX run.
 
     With `until`, a `_clock` time, it stops before a batch whose estimated end falls past
-    `until`: now plus the larger of the slowest batch's seconds per pair times the batch's
-    pairs, and the run's seconds per padded character times the batch's padded characters
-    (`_head_sizes`). The first batch always runs. A model that reads passages past the
-    batch it scores is not stopped (`_warn_read_ahead`). Raises ScoreCount, a ValueError,
-    when a run that is not stopped answers another count of scores than the passages it
-    was handed."""
+    `until`: now plus the batch's padded characters (`_head_sizes`) at the slowest seconds
+    per padded character of the batches it ran. So a batch that ran slow for its size, as
+    on a busier CPU, prices the batches after it, and a long pair prices only its own
+    batch; `PAIR_CHARS` in each pair's size is its fixed cost. The first batch always
+    runs. A model that reads passages past the batch it scores is not stopped
+    (`_warn_read_ahead`). Raises ScoreCount, a ValueError, when a run that is not stopped
+    answers another count of scores than the passages it was handed."""
     heads = _head_sizes(query, passages, batch)
     scores: list[float] = []
     read = 0
@@ -157,8 +158,8 @@ def score(
             read += 1
             yield passage
 
-    started = mark = _clock()
-    per_pair = 0.0
+    mark = _clock()
+    per_char = 0.0
     # fastembed reads a batch's passages and runs it as its first score is read, so the
     # inference can stop between two batches
     for s in model.rerank(query, reading(), batch_size=batch):
@@ -173,11 +174,11 @@ def score(
                 until = None
                 continue
             now = _clock()
-            per_pair, mark = max(per_pair, (now - mark) / batch), now
-            per_char = (now - started) / heads[done - 1]
+            ran = heads[done - 1] - (heads[done - batch - 1] if done > batch else 0)
+            per_char, mark = max(per_char, (now - mark) / ran), now
             pairs = min(batch, len(passages) - done)
             chars = heads[done + pairs - 1] - heads[done - 1]
-            if now + max(per_pair * pairs, per_char * chars) > until:
+            if now + per_char * chars > until:
                 return scores
     if len(scores) != len(passages):
         raise ScoreCount(f"{len(scores)} scores for {len(passages)} passages")
@@ -449,8 +450,8 @@ class LocalReranker:
             if task.cancelled():
                 return
             if (error := task.exception()) is None:
-                scored = heads[len(task.result()) - 1]
-                turns.rate[self.alias] = (loop.time() - started) / scored
+                chars = heads[len(task.result()) - 1]
+                turns.rate[self.alias] = (loop.time() - started) / chars
                 return
             # A shield whose caller left stops reading the inference (it drops its own
             # callback), so the error is read here and named, as nobody else will.
