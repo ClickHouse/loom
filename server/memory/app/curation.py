@@ -1010,7 +1010,7 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    _, shared_keys = await _scrub_shared_copies(org, target_key, target.content_sha256, head_now)
+    _, shared_keys = await _scrub_shared_copies(target_key, target.content_sha256, head_now)
     from server.memory.app.definition_review import redact_candidates
 
     await redact_candidates(org, target, head_now, copies)
@@ -1226,35 +1226,32 @@ async def _scrub_profile_derivatives(
 
 
 async def _scrub_shared_copies(
-    org: str,
-    key: IdentityKey,
-    content_sha256: str,
-    head_now: MemoryRow | None,
-    *,
-    apply: bool = True,
+    key: IdentityKey, content_sha256: str, head_now: MemoryRow | None, *, apply: bool = True
 ) -> tuple[bool, set[str]]:
     """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
     `content_sha256`, or that an earlier run scrubbed, and their search rows; return
-    whether any held the text, and the copies' keys. Without `apply`, nothing is written."""
+    whether any of those rows held text, and the copies' keys. Without `apply`, counted and
+    left."""
     import server.memory.store as memory_repo
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
         return False, set()
-    namespace, source = key[1], promotion_source(*key)
+    org, namespace, source = key[0], key[1], promotion_source(*key)
     shared = [
         c
         for c in await memory_repo.shared_copies(org, namespace, source)
         if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256
     ]
-    if shared and apply:
-        await memory_repo.scrub_shared_copies(org, namespace, source, shared)
+    if not shared:
+        return False, set()
+    held = await memory_repo.scrub_shared_copies(org, namespace, source, shared, apply=apply)
+    if apply:
         # A mutation moves no write mark: an answer from before the scrub is not reused.
         await namespace_write_marks.bump(org, namespace, "memory")
-    return any(c.value != REDACTED_VALUE for c in shared), {c.memory_key for c in shared}
+    return any(held.values()), {c.memory_key for c in shared}
 
 
 async def scrub_absent_version(
-    org: str,
     key: IdentityKey,
     memory_id: str,
     content_sha256: str,
@@ -1280,7 +1277,7 @@ async def scrub_absent_version(
     from server.code.domain.index.repos import require_registry_read
     from server.memory.app import link_suggestions
 
-    _, namespace, agent, user_id, session_id, memory_key = key
+    org, namespace, agent, user_id, session_id, memory_key = key
     require_registry_read()  # the live head's link inputs read it
     head = await memory_repo.get_by_key(
         Identity(org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id),
@@ -1305,15 +1302,12 @@ async def scrub_absent_version(
             through=memory_repo.next_version(),
             redacted_sha=content_sha256,
             live_sha=_live_sha(head),
-            set_chunks_kept=await _copy_set_chunks(org, key, head),
+            set_chunks_kept=await _copy_set_chunks(key, head),
         )
         found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
     keys: set[str] = set()
     if shared:
-        held, keys = await _scrub_shared_copies(org, key, content_sha256, head, apply=False)
-        # Copies an earlier apply scrubbed alone are not written again.
-        if held and apply:
-            await _scrub_shared_copies(org, key, content_sha256, head)
+        held, keys = await _scrub_shared_copies(key, content_sha256, head, apply=apply)
         found = found or held
     if suggestions and content_sha256 != _live_sha(head):
         args = (org, namespace, memory_key, memory_id, content_sha256)
@@ -1324,7 +1318,7 @@ async def scrub_absent_version(
     return found, keys
 
 
-async def _copy_set_chunks(org: str, key: IdentityKey, head: MemoryRow | None) -> list[str]:
+async def _copy_set_chunks(key: IdentityKey, head: MemoryRow | None) -> list[str]:
     """The chunk hashes a restored copy's live heads of the memory key write: `head`, the
     copy's head of `key`, and the rows search serves under every other identity
     (`served_key_rows`). A backup that copied the chunk table after the memory tables holds
@@ -1334,7 +1328,7 @@ async def _copy_set_chunks(org: str, key: IdentityKey, head: MemoryRow | None) -
     import server.memory.store as memory_repo
     from server.memory.app.set_chunks import set_chunk_identities
 
-    _, namespace, agent, user_id, session_id, memory_key = key
+    org, namespace, agent, user_id, session_id, memory_key = key
     rows = await memory_repo.served_key_rows(
         org, namespace, memory_key, besides=(agent, user_id, session_id), scope=WHOLE_NAMESPACE
     )

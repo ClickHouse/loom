@@ -1333,9 +1333,9 @@ that copied other tables after the memory tables can hold rows of its text: what
 store's redaction takes by the key or by the text, rather than by the version's rows, is
 scrubbed by the key and hash the record holds of the version, against the copy's head, on
 every apply, and the dry run counts it. That is the key's search, chunk and code-link
-rows that hold text the copy's heads do not, or the version's, a chunk judged by the
-values of the copy's heads of the key rather than by the chunks it holds live, which may
-be a later write's; the shared copies of the text promoted from the key, with their
+rows that hold text the copy's heads do not, or the version's, a `memory.set` chunk
+judged by the values of the copy's heads of the key rather than by the chunks it holds
+live, which may be a later write's; the shared copies of the text promoted from the key, with their
 search rows, and the link and kind suggestions bound to it, unless the copy's head holds
 the same text; and the cached answers and precedents of the key and of those copies'
 keys. The version's typed records, and the corrections and drafts made from it, are not

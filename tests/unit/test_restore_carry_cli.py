@@ -673,7 +673,7 @@ class _Copy:
             self.history.append((key, memory_id, version, self.names()))
 
         async def scrub_absent(
-            org: str, key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
+            key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
         ) -> tuple[bool, set[str]]:
             self.absent.append((key, memory_id, sha, flags))
             found, keys = self.texts.get(key, (False, set()))

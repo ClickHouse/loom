@@ -1093,13 +1093,14 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The backup copied the memory tables before the first version was written, and the
-    search and cache tables once its search row was written and an answer and a precedent
-    quoting it were stored, the key in their windows. After the backup the store replaced
-    the version and redacted it, which scrubbed all three. The copy does not hold the
-    version: the apply scrubs the key's search row holding its text, which
-    `memory.search_trace` reads directly, and deletes the cached answer and the precedent of
-    its key; the dry run counts them and leaves them, and a second apply finds nothing
-    left."""
+    search and cache tables once its search row was written, it was promoted to a shared
+    copy with its own search row, and an answer and a precedent quoting it were stored, the
+    key in their windows. After the backup the store replaced the version and redacted it,
+    which scrubbed all of them; the backup copied the shared copies after that. The copy
+    does not hold the version: the apply scrubs the key's search row holding its text,
+    which `memory.search_trace` reads directly, and the shared copy's, whose value the copy
+    holds scrubbed, and deletes the cached answer and the precedent of its key; the dry run
+    counts them and leaves them, and a second apply finds nothing left."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1122,6 +1123,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in late}
     k = {"agent": "a", "user_id": "u", "memory_key": key}
     first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+    await o.call("memory.promote", k)
     quote = f"the answer quotes {_HEAD_SECRET}"
     ch_client.insert(
         "loom.llm_response_cache",
@@ -1141,30 +1143,46 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
             "window_keys",
         ],
     )
+    excerpt = "memory_key = {k:String} AND position(content_excerpt, {s:String}) > 0"
+    # What holds the text, by the table it is in: the key's own search row and the shared
+    # copy's, apart.
     quoting = {
-        "llm_response_cache": "has(window_keys, {k:String})",
-        "memory_ask_precedents": "has(window_keys, {k:String})",
-        "memory_embeddings": "memory_key = {k:String} AND position(content_excerpt, {s:String}) > 0",
+        "llm_response_cache": ("llm_response_cache", "has(window_keys, {k:String})"),
+        "memory_ask_precedents": ("memory_ask_precedents", "has(window_keys, {k:String})"),
+        "search row": ("memory_embeddings", f"{excerpt} AND scope != 'shared'"),
+        "shared search row": ("memory_embeddings", f"{excerpt} AND scope = 'shared'"),
     }
 
-    def held(table: str) -> int:
-        sql = f"SELECT count() FROM loom.{table} WHERE org = {{o:String}} AND {quoting[table]}"
+    def held(name: str) -> int:
+        table, where = quoting[name]
+        sql = f"SELECT count() FROM loom.{table} WHERE org = {{o:String}} AND {where}"
         return _count(ch_client, sql, o.org, k=key, s=_HEAD_SECRET)
 
-    assert all(held(t) for t in late), {t: held(t) for t in late}
+    texts = tuple(quoting)
+    assert all(held(t) for t in texts), {t: held(t) for t in texts}
     backup |= {t: _rows(ch_client, o.org, t) for t in late}  # copied after the memory tables
     ended = datetime.now(UTC)
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
-    assert not any(held(t) for t in late), {t: held(t) for t in late}  # the store's scrub
+    assert not any(held(t) for t in texts), {t: held(t) for t in texts}  # the store's scrub
+    shared = ("shared", "shared_versions")
+    backup |= {t: _rows(ch_client, o.org, t) for t in shared}  # copied after the redaction
+    assert _count(
+        ch_client,
+        "SELECT count() FROM loom.shared WHERE org = {o:String} AND memory_key = {k:String} "
+        "AND value = {r:String}",
+        o.org,
+        k=key,
+        r='"[REDACTED]"',
+    )
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
 
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
-    copied = {t: held(t) for t in late}
+    copied = {t: held(t) for t in texts}
     assert all(copied.values()), copied
 
     async def traced() -> list[str]:
@@ -1185,7 +1203,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v" in x]
         assert (cleared in line) is (n < 2), line
         assert line.split(": ", 1)[1].startswith("would issue") is (n == 0), line
-        assert {t: held(t) for t in late} == ({t: 0 for t in late} if apply else copied), out
+        assert {t: held(t) for t in texts} == ({t: 0 for t in texts} if apply else copied), out
         assert bool(await traced()) is not apply, out
 
 

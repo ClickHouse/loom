@@ -31,7 +31,7 @@ LONG = " ".join(f"line {i} of the older head" for i in range(200))
 def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The copy: no live head of the key, a search row of the version's text, a shared copy
     promoted from the key holding it, and a suggestion bound to it."""
-    seen: dict[str, Any] = {"head": None, "rows": 1, "others": []}
+    seen: dict[str, Any] = {"head": None, "rows": 1, "others": [], "shared_rows": 1}
     seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET))]
     seen |= {"derived": [], "runs": [], "read": [], "scrubbed": [], "held": [], "dropped": []}
 
@@ -56,9 +56,17 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["read"].append(source)
         return seen["copies"]
 
-    async def scrub_copies(org: str, namespace: str, source: str, copies: Any) -> None:
-        seen["scrubbed"].append([c.memory_key for c in copies])
-        seen["copies"] = [c._replace(value=REDACTED_VALUE) for c in seen["copies"]]
+    async def scrub_copies(
+        org: str, namespace: str, source: str, copies: Any, *, apply: bool
+    ) -> dict[str, int]:
+        # The copies' search rows, then their values, as `scrub_shared_copies` counts them.
+        held = {"loom.memory_embeddings": seen["shared_rows"]}
+        held["loom.shared"] = sum(c.value != REDACTED_VALUE for c in copies)
+        if apply and any(held.values()):
+            seen["scrubbed"].append([c.memory_key for c in copies])
+            seen["copies"] = [c._replace(value=REDACTED_VALUE) for c in seen["copies"]]
+            seen["shared_rows"] = 0
+        return held
 
     async def bump(*_: Any) -> None:
         return None
@@ -91,7 +99,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 async def _scrub(apply: bool, **flags: bool) -> tuple[bool, set[str]]:
-    return await curation.scrub_absent_version("acme", KEY, MID, SHA, apply=apply, **flags)
+    return await curation.scrub_absent_version(KEY, MID, SHA, apply=apply, **flags)
 
 
 def _head(value: Any, memory_type: str = "semantic") -> Any:
@@ -150,6 +158,14 @@ async def test_a_second_apply_writes_no_copy_an_earlier_one_scrubbed(
     monkeypatch.setattr(link_suggestions, "redacted_held", none_held)
     assert await _scrub(True) == (False, {"k-shared"})
     assert seen["scrubbed"] == [["k-shared"]]
+
+
+async def test_a_scrubbed_copy_s_search_row_is_still_purged(seen: dict[str, Any]) -> None:
+    """The backup copied the shared copies after the store scrubbed them, and their search
+    rows before: a copy holds the marker, its search row the text, which search serves."""
+    seen["copies"] = [SharedCopy("k-shared", 4, 0, REDACTED_VALUE)]
+    assert await _scrub(False) == (True, {"k-shared"}) and seen["scrubbed"] == []
+    assert await _scrub(True) == (True, {"k-shared"}) and seen["scrubbed"] == [["k-shared"]]
 
 
 async def test_a_head_holding_the_text_keeps_its_copies_and_suggestions(

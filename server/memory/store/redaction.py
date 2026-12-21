@@ -1087,15 +1087,17 @@ async def scrub_shared_copies(
     source: str,
     copies: Sequence[SharedCopy],
     *,
+    apply: bool = True,
     ch: _CHClient | None = None,
-) -> None:
+) -> dict[str, int]:
     """Purge the shared search rows under the `copies`' keys, then scrub the copies'
-    values. A key's rows go below the next shared version after its last copy, or all of
-    them when that copy is the newest: a promotion writes its vector at the copy's
-    version, a demote and the embedding worker above it, and the rows below are older
-    shared versions it replaced, which `FINAL` would serve once the copy's rows are gone.
-    The counts that decide whether a statement runs read sequentially, so they see a
-    vector another replica just wrote, such as the embedding worker's for a copy's stub."""
+    values; the rows that held text, per table (without `apply`, counted and left). A
+    key's rows go below the next shared version after its last copy, or all of them when
+    that copy is the newest: a promotion writes its vector at the copy's version, a demote
+    and the embedding worker above it, and the rows below are older shared versions it
+    replaced, which `FINAL` would serve once the copy's rows are gone. The counts that
+    decide whether a statement runs read sequentially, so they see a vector another
+    replica just wrote, such as the embedding worker's for a copy's stub."""
     # Each key's last copy decides its bound.
     bounds = {c.memory_key: c.next_shared_version for c in sorted(copies, key=lambda c: c.version)}
     ns_params = {"org": org, "ns": namespace}
@@ -1131,7 +1133,7 @@ async def scrub_shared_copies(
         Scrub("loom.shared_versions", _SHARED_VERSIONS_SCRUB, copies_where, copies_params),
     ]
     with sequential_reads():
-        await run_scrubs(scrubs, apply=True, ch=ch)
+        return await run_scrubs(scrubs, apply=apply, ch=ch)
 
 
 async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:

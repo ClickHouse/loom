@@ -2898,7 +2898,6 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
     derived, shared, suggestions = (u not in run.taken for u in _taken_by(e))
     if derived or shared or suggestions:
         found, keys = await scrub_absent_version(
-            org,
             _entry_key(e),
             str(e["memory_id"]),
             str(e["sha"]),

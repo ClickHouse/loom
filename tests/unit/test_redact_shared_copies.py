@@ -56,10 +56,14 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["read"].append((org, namespace, source))
         return copies
 
-    async def scrub(org: str, namespace: str, source: str, scrubbed: Any) -> None:
-        seen["scrubbed"].append(
-            (source, sorted((c.memory_key, c.version, c.next_shared_version) for c in scrubbed))
-        )
+    async def scrub(
+        org: str, namespace: str, source: str, scrubbed: Any, *, apply: bool
+    ) -> dict[str, int]:
+        if apply:
+            seen["scrubbed"].append(
+                (source, sorted((c.memory_key, c.version, c.next_shared_version) for c in scrubbed))
+            )
+        return {"loom.shared": sum(c.value != REDACTED_VALUE for c in scrubbed)}
 
     async def bump(org: str, namespace: str, plane: str) -> None:
         seen["bumps"].append((org, namespace, plane))
@@ -79,7 +83,7 @@ async def _held_and_keys(
     t: HistoryTarget, head: Any = None, *, apply: bool = True
 ) -> tuple[bool, set[str]]:
     key = ("acme", t.namespace, t.agent, t.user_id, t.session_id, t.memory_key)
-    return await curation._scrub_shared_copies("acme", key, t.content_sha256, head, apply=apply)
+    return await curation._scrub_shared_copies(key, t.content_sha256, head, apply=apply)
 
 
 async def test_the_copies_holding_the_text_are_scrubbed(calls: dict[str, Any]) -> None:
