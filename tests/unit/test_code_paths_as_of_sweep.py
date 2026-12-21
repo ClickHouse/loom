@@ -1,12 +1,12 @@
 """Every answer of the code plane makes its freshness block across its reads.
 
 `index_as_of` says what the index is at the moment it is called. An answer reads its
-rows before that, so for an entry another Loom instance indexes it takes the shipment
-marks before its first read and hands them to the block (`since`). `as_of_watch` in
-`server/code/app/common.py` does that, and this sweep holds every other reference to
-`index_as_of` in the server to a call with `since`: a handler that calls it on its own,
-or imports it under another name, makes a block that says nothing of the rows the
-handler read.
+rows before that, so for an entry another Loom instance indexes it reads the entry's
+state before its first read and hands that read's watch to the block (`since`).
+`as_of_watch` in `server/code/app/common.py` does that, and this sweep holds every other
+reference to `index_as_of` in the server to a call with a `since` other than a literal
+None: a handler that calls it on its own, or imports it under another name, makes a
+block that says nothing of the rows the handler read.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ DIRECT = {
     ("code/app/common.py", "_trace_as_of"): (
         "the stamp of a trace row, written after the answer: it describes no rows returned"
     ),
-    ("code/app/common.py", "as_of_watch"): (
+    ("code/app/common.py", "start"): (
         "the block of an entry indexed here, started beside the answer's reads: such an "
         "entry has no shipment state to read before them"
     ),
@@ -61,13 +61,19 @@ def _functions(tree: ast.AST) -> dict[int, str]:
     return held
 
 
+def _since(keyword: ast.keyword) -> bool:
+    """A `since` argument that may carry a watch: not a literal None."""
+    literal_none = isinstance(keyword.value, ast.Constant) and keyword.value.value is None
+    return keyword.arg == "since" and not literal_none
+
+
 def _direct_references(tree: ast.AST) -> list[str]:
     """The function of each import of `index_as_of` under another name, then of each
-    reference to it that is not called with `since`."""
+    reference to it that is not called with `since`, or is called with `since=None`."""
     through = {
         id(node.func)
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and any(k.arg == "since" for k in node.keywords)
+        if isinstance(node, ast.Call) and any(_since(k) for k in node.keywords)
     }
     held = _functions(tree)
     renamed = [
@@ -101,8 +107,8 @@ def test_every_freshness_block_is_made_across_the_reads_of_its_answer() -> None:
 
 def test_the_sweep_sees_a_block_made_on_its_own() -> None:
     """The sweep's own cases: an import under another name, a bare call, a
-    module-qualified one and a reference handed on are found, a call with `since` is
-    not."""
+    module-qualified one, a reference handed on and a call with `since=None` are found, a
+    call with a `since` that may carry a watch is not."""
     source = """
 from server.code.app.common import index_as_of as block_of
 
@@ -115,12 +121,16 @@ async def qualified(repo, org, ns):
 async def handed(repo, org, ns):
     return await asyncio.ensure_future(index_as_of(repo, org, ns))
 
+async def nothing_before(repo, org, ns):
+    return await index_as_of(repo, org, ns, since=None)
+
 async def across(repo, org, ns, watch):
     return await index_as_of(repo, org, ns, since=watch), await common.index_as_of(
         repo, org, ns, since=watch
     )
 """
-    assert _direct_references(ast.parse(source)) == ["", "bare", "qualified", "handed"]
+    found = _direct_references(ast.parse(source))
+    assert found == ["", "bare", "qualified", "nothing_before", "handed"]
 
 
 def test_a_module_that_resolves_at_commit_confirms_it_after_its_reads() -> None:

@@ -38,6 +38,7 @@ from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
+from server.code.app.stable_head import unread
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index import repo_documents
@@ -52,7 +53,6 @@ from server.code.domain.index.state import (
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
 from server.core.ch import sequential_reads
-from server.core.errors import BackendUnavailableError
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -812,10 +812,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     if external:
         if read is None:
             # the whole status is this one read's: no head, counts or shipment are known
-            raise BackendUnavailableError(
-                "code.index_status: the index state could not be read; retry shortly",
-                retry_after_s=1,
-            )
+            raise unread()
         # another process applies the shipments
         st = await _repo_status(entry, state=read)
     else:

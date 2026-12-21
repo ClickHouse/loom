@@ -43,7 +43,7 @@ async def member_stamps(
             state = rnd.latest(m)
             if state is None:
                 raise unread()
-            if shipments.marks_of(state).unfinished:
+            if shipments.watch_of(state).unfinished:
                 raise unfinished("drawing")
             states[(org, m)] = state
     stamps: dict[str, tuple[str, str]] = {}

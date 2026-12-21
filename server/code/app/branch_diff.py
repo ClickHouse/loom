@@ -462,7 +462,7 @@ async def _settled(
     still run. An older publication without a cursor, evidence in the checked
     rows or a usable mirror can be invisible to this fence.
 
-    An entry another Loom instance indexes is fenced by its shipment marks instead of the
+    An entry another Loom instance indexes is fenced by its state reads instead of the
     row versions (`applied`, as the first state read found them): a snapshot of the head's
     own commit writes rows after a `git_head` row it leaves as it was, which would read as
     unpublished.

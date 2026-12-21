@@ -126,6 +126,9 @@ class _Call:
     degraded: list[str] = field(default_factory=list)  # first seen first, once a code
     cost_usd: float = 0.0  # model spend, a refused write's too
     across: AsOfAcross | None = None  # the answer's block, made across its reads of the trunk
+    # whether the call read the trunk's state after its last read of the trunk's rows: a
+    # build at one head does (`at_stable_head`), and the block is then made from that read
+    settled: bool = False
 
     def degrade(self, code: str) -> None:
         if code not in self.degraded:
@@ -188,8 +191,8 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         input=input,
         started=time.monotonic(),
     )
-    # For an entry another Loom instance indexes, the marks are taken before the first
-    # read of the trunk's rows and the block served is made after the last one.
+    # For an entry another Loom instance indexes, the state is read before the first read
+    # of the trunk's rows and the block served is made after the last one.
     call.across = await as_of_watch(repo, org, call.trunk)
     as_of = await index_as_of(repo, org, call.trunk)
     if not as_of:
@@ -388,6 +391,7 @@ async def _gathered(call: _Call, sf: ScopeFiles) -> tuple[_Gathered, str]:
     gathered, head, _keepable = await at_stable_head(
         call.repo, call.org, call.trunk, build, what="drafting a document"
     )
+    call.settled = True
     return gathered, head
 
 
@@ -550,6 +554,7 @@ async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
     VERIFY_GROUPS_AT_ONCE at a time."""
     if not facts:
         return set()
+    call.settled = False  # the trunk's rows are read below
     judged = [
         (
             f,
@@ -814,7 +819,7 @@ async def _after(call: _Call, as_of: dict[str, Any]) -> dict[str, Any]:
     call's last read of the trunk's rows, across them; `as_of`, read at the start,
     otherwise."""
     across = _across(call)
-    return as_of if across.watch is None else await across.after()
+    return as_of if across.watch is None else await across.after(settled=call.settled)
 
 
 def _answer(
@@ -870,6 +875,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         if len(rows) >= call.input.max_documents or (done and call.elapsed() > START_CUTOFF_S):
             break
         group_path = str(g["group_path"])
+        call.settled = False  # the module's files are read with no build after them yet
         sg = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, group_path)
         # A module whose files went away since the groups read is passed over; so is one
         # whose paths entry the anchor grammar refuses, as a one-path call refuses it.
@@ -946,6 +952,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         groups, head, _keepable = await at_stable_head(
             call.repo, call.org, call.trunk, modules, what="drafting the index page"
         )
+        call.settled = True
     else:
         groups = await modules(head)
     # A read that hit its limit says more than TREE_GROUPS_READ - 1 modules: `2,000+`.

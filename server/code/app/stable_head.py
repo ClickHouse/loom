@@ -10,17 +10,17 @@ from collections.abc import Awaitable, Callable
 from server.code.app import shipments
 from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.observability import degradations
 from server.settings import settings
 
 
 async def indexed_head(repo: CodeRepo, org: str, ns: str) -> str:
     """The namespace's indexed head: a point read, or for an entry another Loom instance
-    indexes the call's state read's (`marked`)."""
+    indexes the head the call's read before names (`watch_before`)."""
     if not shipments.external(org, ns):
         return await repo.get_state(org, ns, "git_head") or ""
-    return (await marked(repo, org, ns)).head
+    return (await watch_before(repo, org, ns)).head
 
 
 async def indexed_state(repo: CodeRepo, org: str, ns: str) -> IndexState:
@@ -35,14 +35,14 @@ async def indexed_state(repo: CodeRepo, org: str, ns: str) -> IndexState:
     return state
 
 
-async def marked(repo: CodeRepo, org: str, ns: str) -> shipments.ShipmentWatch:
-    """The call's first state read of an entry another Loom instance indexes (made here
-    when there is none). A failed read refuses: the head cannot be trusted."""
+async def watch_before(repo: CodeRepo, org: str, ns: str) -> shipments.ShipmentWatch:
+    """The watch of the call's read before of an entry another Loom instance indexes (made
+    here when there is none). A failed read refuses: the head cannot be trusted."""
     rnd = await shipments.begin(repo, org, [ns])
-    marks = rnd.watch(ns) if rnd is not None else shipments.ShipmentWatch(unread=True)
-    if marks.unread:
+    watch = rnd.watch(ns) if rnd is not None else shipments.ShipmentWatch(unread=True)
+    if watch.unread:
         raise unread()
-    return marks
+    return watch
 
 
 def kept_under(org: str, ns: str, head: str) -> str:
@@ -98,7 +98,7 @@ async def _at_stable_shipment[T](
     rnd = await shipments.begin(repo, org, [ns])
     assert rnd is not None  # the entry is external, so the round covers it
     for _ in range(settings.code_map_render_attempts):
-        before = await marked(repo, org, ns)
+        before = await watch_before(repo, org, ns)
         if before.unfinished:
             raise unfinished(what)
         with degradations.scoped() as noted:
@@ -108,7 +108,7 @@ async def _at_stable_shipment[T](
         later = rnd.after[ns]
         if later is None:
             raise unread()
-        if before.moved(shipments.marks_of(later)):
+        if before.moved(shipments.watch_of(later)):
             rnd.before[ns] = later  # the next attempt starts from this read
             continue
         if not kept:
@@ -129,5 +129,9 @@ def unfinished(what: str) -> OverloadedError:
     )
 
 
-def unread() -> OverloadedError:
-    return OverloadedError("The repository's index state could not be read; retry shortly.")
+def unread() -> BackendUnavailableError:
+    """The refusal of an answer whose state read of an entry another Loom instance indexes
+    failed: neither its head nor its shipments are known."""
+    return BackendUnavailableError(
+        "The repository's index state could not be read; retry shortly.", retry_after_s=1
+    )

@@ -263,9 +263,9 @@ async def _readable_namespaces(org: str, ns: str, base: str) -> list[str]:
 
 
 async def _read_ns(across: AsOfAcross, ns: str, cits: list[cit.Citation]) -> _Index:
-    """The rows of `ns` that `cits` name. The namespace's shipment marks are taken
-    before its first read (`AsOfAcross.also`): the answer's block is the addressed
-    namespace's, made across the reads of every namespace."""
+    """The rows of `ns` that `cits` name. The namespace's state is read before its rows
+    (`AsOfAcross.also`): the answer's block is the addressed namespace's, made across the
+    reads of every namespace."""
     await across.also(ns)
     repo, org = across.repo, across.org
     idx = _Index(namespace=ns)

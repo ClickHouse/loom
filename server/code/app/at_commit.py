@@ -18,17 +18,18 @@ at the head carries the flag too.
 
 The commit must be one the indexed head contains, on the mirror of the namespace's
 repository entry; the indexed head's full sha needs no mirror. For an entry another Loom
-instance indexes the head is the call's state read's (`server.code.app.shipments`): while
-a shipment is half applied, or when one was applied during the answer's reads (`confirm`),
-the call is refused with a retryable 503, `reason: shipment_unfinished`. A namespace with
-no indexed head is refused before any mirror read, and one no entry indexes is refused
-with `mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`)
-included. A commit the mirror lacks or places outside the head, an abbreviation that
-matches more than one object on it and no single commit, or hex git reads as a ref to a
-commit whose sha does not start with it, is refused with a validation error. The refusal
-of a commit the mirror lacks or places outside the head carries
-`reason: outside_indexed_head` (OUTSIDE_HEAD), so a client tells a commit the index has
-not reached, as right after a pull, from the other refusals. An entry's mirror still
+instance indexes, the head is the one the call's read before names
+(`server.code.app.shipments`): while a shipment is half applied, or when one was applied
+during the answer's reads (`confirm`), the call is refused with a retryable 503,
+`reason: shipment_unfinished`, and when that state cannot be read, with a retryable 503
+(`stable_head.unread`). A namespace with no indexed head is refused before any mirror read,
+and one no entry indexes is refused with `mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the
+scalar entry's (`LOOM_CODE_*`) included. A commit the mirror lacks or places outside the
+head, an abbreviation that matches more than one object on it and no single commit, or hex
+git reads as a ref to a commit whose sha does not start with it, is refused with a
+validation error. The refusal of a commit the mirror lacks or places outside the head
+carries `reason: outside_indexed_head` (OUTSIDE_HEAD), so a client tells a commit the index
+has not reached, as right after a pull, from the other refusals. An entry's mirror still
 cloning, retrying a failed clone or not yet holding the indexed head answers
 `BackendUnavailableError`, a retry, when this host clones or fetches it: the read starts
 that clone or fetch. Otherwise (this host neither clones nor fetches it) what the mirror
@@ -48,7 +49,7 @@ from server.code.app import shipments
 from server.code.app.index import commit_coverage, gitrepo, mirrors
 from server.code.app.index.bootstrap import fetches_into
 from server.code.app.spans import code_span
-from server.code.app.stable_head import unfinished
+from server.code.app.stable_head import unfinished, unread, watch_before
 from server.code.app.symbol.test_links import Links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
@@ -144,13 +145,13 @@ async def confirm(at: AtCommit | None, *, op: str, across: AsOfAcross | None = N
         await across.after()
     else:
         await rnd.settle([ns])
-    later = rnd.after.get(ns)
-    if later is None:
-        raise retry_unread()
-    marks = shipments.marks_of(later)
-    if marks.unfinished:
+    state = rnd.after.get(ns)
+    if state is None:
+        raise unread()
+    later = shipments.watch_of(state)
+    if later.unfinished:
         raise unfinished(f"{op} at_commit {at.sha[:12]}")
-    if rnd.watch(ns).moved(marks):
+    if rnd.watch(ns).moved(later):
         # applied whole: a retry reads the new head at once
         raise OverloadedError(
             f"{op}: at_commit {at.sha[:12]}: a shipped index was applied while the answer "
@@ -162,21 +163,11 @@ async def confirm(at: AtCommit | None, *, op: str, across: AsOfAcross | None = N
 
 async def _head(repo: Any, org: str, ns: str) -> tuple[str, bool]:
     """(the indexed head, whether a shipment is half applied): for an entry another Loom
-    instance indexes, from the call's state read; for any other, a point read."""
+    instance indexes, from the call's read before; for any other, a point read."""
     if not shipments.external(org, ns):
         return str(await repo.get_state(org, ns, "git_head") or ""), False
-    rnd = await shipments.begin(repo, org, [ns])
-    marks = rnd.watch(ns) if rnd is not None else shipments.ShipmentWatch(unread=True)
-    if marks.unread:
-        raise retry_unread()
-    return marks.head, marks.unfinished
-
-
-def retry_unread() -> BackendUnavailableError:
-    return BackendUnavailableError(
-        "`at_commit`: the index state of an entry another Loom instance indexes could not be read",
-        retry_after_s=1,
-    )
+    watch = await watch_before(repo, org, ns)
+    return watch.head, watch.unfinished
 
 
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:

@@ -72,9 +72,11 @@ class Index:
     state_error: Exception | None = None
     head_error: Exception | None = None
     head_reads: int = 0
-    # the shipment marks of a trunk another Loom instance indexes (the `shipped` fixture)
+    # the shipment state of a trunk another Loom instance indexes (the `shipped` fixture),
+    # and how many times it was read
     unfinished: str = ""
     applied: str = "batch-1"
+    state_reads: int = 0
     gathered: list[str] = field(default_factory=list)  # the commit of each gather
 
     async def resolve_scope(self, _repo: Any, _org: str, _ns: str, path: str) -> Any:
@@ -113,12 +115,13 @@ class Repo:
         return {"git_head": {"value": self.index.head}}
 
     async def state_with_clock(self, _org: str, namespaces: list[str]) -> Any:
-        marks = {
+        self.index.state_reads += 1
+        values = {
             "git_head": self.index.head,
             "index_shipment": self.index.applied,
             "index_shipment_unfinished": self.index.unfinished,
         }
-        state = {k: {"value": v, "detail": "", "version": 1} for k, v in marks.items() if v}
+        state = {k: {"value": v, "detail": "", "version": 1} for k, v in values.items() if v}
         return dict.fromkeys(namespaces, state), 0
 
     async def get_state(self, _org: str, _ns: str, key: str) -> str:
@@ -1010,8 +1013,8 @@ async def test_a_single_path_drafts_cap_propagates(world: World) -> None:
 
 @pytest.fixture
 def shipped(world: World, monkeypatch: pytest.MonkeyPatch) -> Index:
-    """The trunk is an entry another Loom instance indexes: its head is read with the
-    shipment marks (`stable_head.at_stable_head`)."""
+    """The trunk is an entry another Loom instance indexes: its head is read with its
+    shipment state (`stable_head.at_stable_head`)."""
     from server.code.app import stable_head
     from server.code.domain.index import repos as repos_mod
     from tests.unit.code_paths_kit import entry
@@ -1107,6 +1110,63 @@ async def test_a_tree_writes_no_index_page_while_a_shipment_is_half_applied(
     with pytest.raises(OverloadedError, match="retry drafting the index page"):
         await _call(path="svc", tree=True)
     assert [w["uri"] for w in world.drafts.writes] == ["code-doc:svc/m0"]
+
+
+async def test_a_draft_reads_the_trunks_state_before_and_after_its_build(
+    world: World, shipped: Index
+) -> None:
+    """One document takes two state reads: the one before its first read of the trunk's
+    rows, and its build's read after them, which the answer's block is made from."""
+    out = await _call(path="svc")
+    assert out.documents[0].outcome == "draft"
+    assert out.as_of["commit"] == HEAD and not out.as_of["stale"]
+    assert shipped.state_reads == 2
+
+
+async def test_a_model_purpose_is_verified_before_the_blocks_read(
+    world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sentences a model wrote are verified against the trunk's rows after the build,
+    so the block is made from a read taken after that verification."""
+    _with_model(monkeypatch, Model("It handles uploads (svc/a.py:12-14)."))
+    verified_at: list[int] = []
+    verify = shipped.verify
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        verified_at.append(shipped.state_reads)
+        return await verify(*args, **kwargs)
+
+    monkeypatch.setattr(handler, "verify_index_citations", counted)
+    (row,) = (await _call(path="svc")).documents
+    assert row.purpose_from == "model"
+    assert verified_at == [1, 2]  # the facts in the build, the sentence after its read
+    assert shipped.state_reads == 3
+
+
+async def test_a_tree_reads_the_trunks_state_once_per_build(world: World, shipped: Index) -> None:
+    """A tree reads the state before its first read and once after each build at one
+    head (each module's and the index page's); its block is made from the last of them."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,), "svc/m1": (PUBLIC,)}
+    world.index.groups = ["svc/m0", "svc/m1"]
+    out = await _call(path="svc", tree=True)
+    uris = ["code-doc:svc/m0", "code-doc:svc/m1", "code-doc-index:svc"]
+    assert [r.source_uri for r in out.documents] == uris
+    assert shipped.state_reads == 4
+
+
+async def test_a_tree_reads_the_state_after_a_module_it_passed_over(
+    world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A module whose files went away is read and passed over with no build after it: the
+    block of a tree that stops there is made from a read of its own."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,)}
+    world.index.groups = ["svc/m0", "svc/m1"]  # svc/m1 is no longer indexed
+    # within the cutoff at the second module, past it before the index page
+    elapsed = iter([0.0, handler.START_CUTOFF_S + 1.0])
+    monkeypatch.setattr(handler._Call, "elapsed", lambda _: next(elapsed))
+    out = await _call(path="svc", tree=True)
+    assert [r.source_uri for r in out.documents] == ["code-doc:svc/m0"]
+    assert shipped.state_reads == 3  # before, after svc/m0's build, after svc/m1's read
 
 
 async def test_the_code_scope_fills_repo_not_the_target_namespace() -> None:

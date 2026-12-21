@@ -115,7 +115,7 @@ async def indexed_head(org: str, namespace: str) -> str:
     if shipments.external(org, namespace):
         state = shipments.recorded_state(org, namespace)
         if state is not None:
-            return shipments.marks_of(state).head
+            return shipments.watch_of(state).head
     return await CodeRepo().get_state(org, namespace, "git_head")
 
 

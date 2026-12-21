@@ -1523,8 +1523,7 @@ class OverloadedError(LoomServerError):
     whose start or part lease another upload holds (`retry_after_s` 1); a result a code
     op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
     plan) while a shipped index is half applied to an entry another Loom instance indexes
-    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built), or while that
-    entry's index state cannot be read (`retry_after_s` 1).
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

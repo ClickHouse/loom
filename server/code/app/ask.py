@@ -54,9 +54,9 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
     """(the answer's block across its reads, the block when it is read here, the index
     head that keys the negative cache). For an entry this deployment indexes itself the
     block is the 30 s per-namespace one the output carries, read here, and the head is
-    its commit. For an entry another Loom instance indexes the head is that of the marks
-    read here, before the answer, and the block is made after the answer, across it;
-    while those marks name an unfinished shipment no head keys the cache."""
+    its commit. For an entry another Loom instance indexes, the head is the one named by
+    the state read here before the answer, and the block is made after the answer, across
+    it; while that read names an unfinished shipment no head keys the cache."""
     across = await as_of_watch(repo, org, ns)
     if across.watch is None:
         as_of = await across.after()

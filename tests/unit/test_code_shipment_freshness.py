@@ -50,7 +50,7 @@ def _repo() -> Any:
     return CodeRepo()
 
 
-# The marks
+# The watch of a state read
 
 
 def test_moved_by_a_shipment_named_at_either_read() -> None:
@@ -67,10 +67,10 @@ def test_moved_by_a_shipment_applied_whole_in_between() -> None:
     assert before.moved(ShipmentWatch(head=NEXT, applied="s2"))
 
 
-def test_marks_of_unread_state() -> None:
-    assert shipments.marks_of(None).unread
-    marks = shipments.marks_of({"git_head": {"value": HEAD}, "index_shipment": {"value": "s1"}})
-    assert (marks.head, marks.applied, marks.unfinished, marks.unread) == (HEAD, "s1", False, False)
+def test_watch_of_unread_state() -> None:
+    assert shipments.watch_of(None).unread
+    watch = shipments.watch_of({"git_head": {"value": HEAD}, "index_shipment": {"value": "s1"}})
+    assert (watch.head, watch.applied, watch.unfinished, watch.unread) == (HEAD, "s1", False, False)
 
 
 # The round
@@ -360,7 +360,7 @@ async def test_single_namespace_search_makes_two_state_reads(
 
 
 @pytest.mark.asyncio
-async def test_local_entries_read_no_marks(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_local_entries_read_no_state(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.api.models_search import CodeSearchInput
     from server.code.app.search.handler import handle_code_search
 
@@ -370,6 +370,85 @@ async def test_local_entries_read_no_marks(monkeypatch: pytest.MonkeyPatch) -> N
     _call()
     await handle_code_search(CodeSearchInput(org=ORG, namespaces=namespaces, query="retry"))
     assert not ch.statements("now_ns")  # no statement added for an entry indexed here
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["cut", "failed"])
+async def test_a_block_started_beside_the_reads_stops_with_its_answer(
+    monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """The block of an entry indexed here, started beside the answer's reads, is cancelled
+    when the answer is cut or fails before awaiting it: a cut fan-out member reads on no
+    further."""
+    import asyncio
+
+    from server.code.app import common
+
+    _shipped(monkeypatch, local=(NS,))
+    reading, started, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow(*_a: Any) -> dict[str, Any]:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+        return {}
+
+    async def answer() -> dict[str, Any]:
+        across = await common.as_of_watch(_repo(), ORG, NS, beside=True)
+        reading.set()
+        if ends == "failed":
+            await started.wait()
+            raise RuntimeError("the answer's read failed")
+        await asyncio.sleep(60)  # the answer's reads, cut below
+        return await across.after()
+
+    monkeypatch.setattr(common, "_local_as_of", slow)
+    _call()
+    task = asyncio.ensure_future(answer())
+    await reading.wait()
+    await started.wait()
+    if ends == "cut":
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if ends == "cut" else RuntimeError):
+        await task
+    await asyncio.wait_for(stopped.wait(), 5)
+
+
+@pytest.mark.asyncio
+async def test_a_bundle_reads_the_state_twice_built_or_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`code.read` with `prefix`: a bundle built at one head makes its block from the
+    build's read after; a kept one reads after itself."""
+    from tests.unit.code_bundle_fakes import HEAD as BUNDLE_HEAD
+    from tests.unit.code_bundle_fakes import FakeRepo, World, install, py_file
+
+    world = World()
+    text, units = py_file(["f", "g"])
+    world.add("src/a.py", text, units=units)
+    env = install(monkeypatch, world)
+    reads = 0
+
+    async def state_with_clock(_self: Any, _org: str, namespaces: list[str]) -> Any:
+        nonlocal reads
+        reads += 1
+        state = {
+            "git_head": {"value": BUNDLE_HEAD, "detail": "", "version": 1},
+            "index_shipment": {"value": "s1", "detail": "", "version": 1},
+        }
+        return dict.fromkeys(namespaces, state), 0
+
+    monkeypatch.setattr(FakeRepo, "state_with_clock", state_with_clock, raising=False)
+    monkeypatch.setattr(shipments, "external", lambda _org, _ns: True)
+    _call()
+    built = await env.acall(prefix="src/")
+    assert built.bundle is not None and reads == 2  # before, and the build's read after
+    _call()
+    kept = await env.acall(prefix="src/")
+    assert kept.bundle == built.bundle and reads == 4  # before and after
 
 
 @pytest.mark.asyncio
@@ -521,6 +600,26 @@ class _Flaky(dict):
 
 
 @pytest.mark.asyncio
+async def test_at_stable_head_with_its_state_unread_is_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.stable_head import at_stable_head
+
+    _shipped(monkeypatch, NS)
+    states = _Flaky({NS: dict(APPLIED)})
+    states.down = True
+    _store(monkeypatch, states)
+    _call()
+
+    async def build(_head: str) -> str:
+        raise AssertionError("nothing is built at a head that could not be read")
+
+    with pytest.raises(BackendUnavailableError) as err:
+        await at_stable_head(_repo(), ORG, NS, build, what="drawing")
+    assert err.value.extra["retry_after_s"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("later", "retry_after_s"),
     [({"git_head": HEAD, "index_shipment": "s2"}, 1), (HALF, 60)],  # applied whole, half
@@ -631,15 +730,18 @@ async def test_index_status_asks_no_compiler_tier_of_a_shipped_entry(
     from server.code.app.index import producer_inference
     from server.code.app.index_status import handle_code_index_status
 
-    async def tree_producers(*_a: Any) -> list[str]:
-        raise AssertionError("no index read for an entry another Loom instance indexes")
+    asked: list[Any] = []
+
+    async def tree_producers(*args: Any) -> list[str]:
+        asked.append(args)  # status swallows a raise here as an advisory note
+        return []
 
     monkeypatch.setattr(producer_inference, "tree_producers", tree_producers)
     _shipped(monkeypatch, NS)
     _store(monkeypatch, {NS: APPLIED})
     _call()
     st = await handle_code_index_status(CodeIndexStatusInput(org=ORG, namespace=NS))
-    assert st.git_head == HEAD
+    assert st.git_head == HEAD and asked == []
 
 
 @pytest.mark.asyncio

@@ -109,7 +109,7 @@ async def _shipped_guard_converged(repo: Any, org: str, ns: str) -> bool:
     if rnd is None or state is None or rnd.watch(ns).unread:
         degradations.partial("code_index", "guard_stage_unread", "index state unread")
         return True
-    if rnd.watch(ns).moved(shipments.marks_of(state)):
+    if rnd.watch(ns).moved(shipments.watch_of(state)):
         return False
     return shipped_stage_converged(state, "guard")
 
@@ -169,7 +169,7 @@ async def handle_code_path_guards(input: CodePathGuardsInput) -> CodePathGuardsO
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    # the shipment marks before the first index read (`_shipped_guard_converged`)
+    # the state read before the first index read (`_shipped_guard_converged`)
     await shipments.begin(repo, org, [ns])
 
     out = await _path_guards(input, repo, org, ns)

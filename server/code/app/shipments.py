@@ -48,7 +48,7 @@ class ShipmentWatch:
         return named or (self.head, self.applied) != (later.head, later.applied)
 
 
-def marks_of(state: IndexState | None) -> ShipmentWatch:
+def watch_of(state: IndexState | None) -> ShipmentWatch:
     """The watch of one state read's rows; `unread` for None."""
     if state is None:
         return ShipmentWatch(unread=True)
@@ -92,7 +92,7 @@ class Round:
 
     def watch(self, ns: str) -> ShipmentWatch:
         """The watch of the `before` read."""
-        return marks_of(self.before.get(ns))
+        return watch_of(self.before.get(ns))
 
     def latest(self, ns: str) -> IndexState | None:
         """The rows of the newest read of `ns`."""

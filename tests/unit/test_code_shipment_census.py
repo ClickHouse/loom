@@ -1,13 +1,13 @@
-"""Every code.* answer that carries freshness takes it from the shipment marks of an entry
+"""Every code.* answer that carries freshness takes it from the state reads of an entry
 another Loom instance indexes, and every code table is classified by what keeps its rows
 current for such an entry.
 
 The op census walks the registered output models of the code.* ops for the fields that
 carry freshness. Each op it matches is either called with a sample input over a fake store
 whose state names a half-applied shipment, and must label its answer (a block stale with
-`stale_reason: shipment_unfinished`, a verdict unknown for that reason, a commit waiting
-on it, or a refusal naming it) where the same call over a settled state does not; or it
-names why it reads no index row of such an entry. A new op or field fails until it is in
+`stale_reason: shipment_unfinished`, a verdict unknown for that reason, a commit waiting on
+it, or a refusal naming it) where the same call over a settled state answers without it; or
+it names why it reads no index row of such an entry. A new op or field fails until it is in
 the table.
 """
 
@@ -17,13 +17,16 @@ import re
 import typing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
 from server.core import request_work
+from server.core.errors import LoomServerError
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_paths_kit import COMMIT, NS, ORG, entry, serve_state
 
@@ -67,6 +70,8 @@ def _draftable(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _registered_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller may watch the inbox, the commit is known, and a ready watch is delivered
+    (as `watches.deliver` posts its event)."""
     from server.code.app import coverage_watch, watches
 
     async def nothing(*_a: Any) -> None:
@@ -75,12 +80,18 @@ def _registered_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
     async def full_sha(_cfg: Any, _commit: str) -> str:
         return COMMIT
 
-    async def watch(*_a: Any) -> Any:
-        return type("Watch", (), {"delivered_at": None})()
+    async def watch(org: str, ns: str, sha: str, inbox: str, _subject: str) -> Any:
+        return SimpleNamespace(
+            org=org, namespace=ns, commit_sha=sha, inbox=inbox, delivered_at=None
+        )
+
+    async def deliver(watch: Any, _coverage: dict[str, Any]) -> tuple[bool, Any]:
+        return True, SimpleNamespace(**{**vars(watch), "delivered_at": datetime(2026, 12, 1)})
 
     monkeypatch.setattr(coverage_watch, "_authorize", nothing)
     monkeypatch.setattr(coverage_watch, "_full_sha", full_sha)
     monkeypatch.setattr(watches, "watch", watch)
+    monkeypatch.setattr(watches, "deliver", deliver)
 
 
 def _unsearchable(out: dict[str, Any]) -> bool:
@@ -222,7 +233,7 @@ def _two_entries(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "sample"), _samples())
-async def test_freshness_comes_from_the_marks(
+async def test_freshness_comes_from_the_state_reads(
     name: str, sample: Sample, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _two_entries(monkeypatch)
@@ -231,6 +242,10 @@ async def test_freshness_comes_from_the_marks(
     half = await _answer(name, sample, HALF, monkeypatch)
     assert _labelled(sample, half), half
     settled = await _answer(name, sample, SETTLED, monkeypatch)
+    if isinstance(settled, Exception):
+        # a refusal of the sample over a store with no rows (no such path or symbol),
+        # never a crash or a server error
+        assert isinstance(settled, LoomServerError) and settled.status_code < 500, settled
     assert not _labelled(sample, settled), settled
 
 
@@ -315,10 +330,10 @@ DERIVED = {
 }
 # no freshness-bearing answer reads them as index rows
 UNREAD = {
-    "code_index_state": "the state the marks are read from (`shipments.Round`)",
+    "code_index_state": "the state itself, read before and after (`shipments.Round`)",
     "code_repos": "the registry of entries",
     "code_repo_groups": "the registry of repository groups",
-    "code_coverage_watches": "watch registrations; readiness is the marks' (code.coverage.watch)",
+    "code_coverage_watches": "watch registrations; readiness is the state read's",
     "code_gh_items": "issues and PRs mirrored from the forge",
     "code_pr_history": "merged PRs mirrored from the forge",
     "code_pr_reviews": "review comments of merged PRs, from the forge",
