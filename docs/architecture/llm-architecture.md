@@ -234,9 +234,11 @@ counts a provider failure, and none starts an inference. Operator sizing is in
 - **A free slot.** A search that finds the slot free starts its inference whatever the
   estimate, so the rate stays current, unless its caller's cut is already due (`busy`),
   or the checks before the inference left less time than the rate needs where the time
-  from the rerank's call to its deadline would have been enough (`Spent`). That refusal
-  names `rerank:local: input_order_kept (timeout spent before inference)`, as does a
-  search whose deadline passes during those checks, before it asks for the slot.
+  from the rerank's call to its deadline would have been enough (`Spent`). That refusal,
+  and a search whose deadline passes during those checks, before it asks for the slot,
+  name what set the deadline:
+  `rerank:local: input_order_kept (timeout spent before inference)`, or
+  `deadline spent before inference` when a `code.search`'s `deadline_ms` did.
 - **A cut inference.** No cut stops a started inference. A search whose inference
   outlasts its rerank timeout stops waiting at it, which memory search and `code.search`
   count as a provider failure and `knowledge.search` names in `degraded` without one.

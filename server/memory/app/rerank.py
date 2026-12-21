@@ -380,8 +380,10 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 # (org, namespace) pairs whose stored builtin:local alias this install does not serve,
 # logged once per process so an operator can find the rows to change.
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
-# The kept order's reason when the time before the inference leaves it too little.
+# The kept order's reason when the time before the inference leaves it too little, named
+# by what set its deadline: the rerank timeout, or the caller's `left_s` when sooner.
 _SPENT_BEFORE_INFERENCE = "timeout spent before inference"
+_DEADLINE_SPENT_BEFORE_INFERENCE = "deadline spent before inference"
 
 
 async def _rerank_with_builtin_local(
@@ -432,10 +434,12 @@ async def _rerank_with_builtin_local(
     head, tail = candidates[:LOCAL_RERANK_TOP], candidates[LOCAL_RERANK_TOP:]
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     timeout = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
+    by_left = left_s is not None and left_s < timeout
     deadline = called + (timeout if left_s is None else min(timeout, left_s))
+    spent = _DEADLINE_SPENT_BEFORE_INFERENCE if by_left else _SPENT_BEFORE_INFERENCE
     if deadline <= loop.time():
         # no provider was waited on: a kept order, not a failed call
-        _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
+        _degradations.partial("rerank:local", "input_order_kept", spent)
         return candidates
     try:
         with traced("rerank.local", model=alias, candidates=len(head)):
@@ -455,7 +459,7 @@ async def _rerank_with_builtin_local(
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
                 return candidates
             except local_rerank.Spent:
-                _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
+                _degradations.partial("rerank:local", "input_order_kept", spent)
                 return candidates
             except TimeoutError as cut:
                 if not own_deadline:

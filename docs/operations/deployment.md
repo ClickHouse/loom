@@ -1030,9 +1030,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   running inference's, when its wait would end before the running inference should; a
   waiting search does the same when its time runs out. A search that finds the slot free
   starts its inference, unless the time spent before it, such as a store read, left too
-  little of its rerank timeout for the rate, where the time from the rerank's call to
-  its deadline would have been enough; it then names
-  `rerank:local: input_order_kept (timeout spent before inference)`. Neither counts a
+  little before its deadline for the rate, where the time from the rerank's call to that
+  deadline would have been enough; it then names
+  `rerank:local: input_order_kept (timeout spent before inference)`, or
+  `deadline spent before inference` when a `code.search`'s `deadline_ms` set that
+  deadline, leaving the rerank stage less than its rerank timeout. Neither counts a
   provider failure. To have fewer searches keep their order, give each web process more
   CPUs (memory and CPU, above), or raise `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S`
   (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for `knowledge.search`) or, for a

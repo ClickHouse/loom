@@ -2647,6 +2647,50 @@ async def test_code_search_starts_no_inference_its_checks_leave_too_little(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("spent_s", "cut"),
+    [(0.2, []), (1.5, ["rerank cut at the deadline"])],
+    ids=["too little left", "none left"],
+)
+async def test_code_search_names_the_deadline_its_checks_spent_when_its_stage_set_it(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    spent_s: float,
+    cut: list[str],
+) -> None:
+    """A code.search whose `deadline_ms` leaves the rerank stage 1 s, sooner than the 8 s of
+    LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, reranks to that 1 s. With the units priced at
+    0.9 s, checks that leave too little of it, or none, start no inference, and the kept
+    order names the deadline they spent, not the rerank timeout, which a longer one would
+    not have helped."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    _spending_checks(monkeypatch, spent_s)
+    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    _priced(units, 0.9)
+    dropped: list[str] = []
+    budget = SimpleNamespace(
+        left_ms=lambda: 1_000 + code_rerank._PAGE_RESERVE_MS, drop=dropped.append
+    )
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    work: dict[str, Any] = {}
+    degradations.begin()
+    plan = ("builtin:local", 50, 300, None)
+    assert await code_rerank._rerank_stage(plan, "q", units, work, result, org="o") == (
+        units,
+        frozenset(),
+    )
+    assert stub_model.calls == [] and dropped == cut and "inline_rerank_used" not in work
+    assert degradations.current() == [
+        "rerank:local: input_order_kept (deadline spent before inference)"
+    ]
+    assert not local_rerank._turns().slot.locked()
+
+
+@pytest.mark.asyncio
 async def test_code_search_starts_an_inference_its_stage_leaves_too_little_and_writes_its_rate(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
