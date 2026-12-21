@@ -608,10 +608,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 async def test_the_registry_reads_of_a_repository_namespace_are_decision_reads(
     monkeypatch: pytest.MonkeyPatch, self_service: bool
 ) -> None:
-    """Whether a namespace is a repository's admits or refuses platform authority on it
-    and decides whether a retired repository's ref rows are deleted: the point read and
-    the read of an org's namespaces are current and send the condition cache off, with
-    self-service on and for the gate's read with it off."""
+    """Whether a namespace is a repository's admits or refuses platform or org admin
+    authority on it and decides whether a retired repository's ref rows are deleted: the
+    point read and the read of an org's namespaces are current and send the condition
+    cache off, with self-service on and for the gate's read with it off."""
     client = _SettingsRecorder()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr("server.settings.settings.code_self_service_enabled", self_service)

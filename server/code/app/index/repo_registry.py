@@ -480,8 +480,8 @@ async def registered(org: str, namespace: str, *, self_service_off_too: bool = F
     process's snapshot reads it. False with self-service off, where the snapshot reads no
     registry either, unless `self_service_off_too`: an org admin's reach leaves out a
     namespace the registry holds whether or not self-service is on (`authz.org_reach`).
-    A decision statement: the answer admits or refuses platform authority on the
-    namespace, and decides whether a retired repository's rows are deleted."""
+    A decision statement: the answer admits or refuses platform or org admin authority
+    on the namespace, and decides whether a retired repository's rows are deleted."""
     if not (settings.code_self_service_enabled or self_service_off_too):
         return False
     from server.code.store.index import CodeRepo
@@ -494,7 +494,7 @@ async def registered(org: str, namespace: str, *, self_service_off_too: bool = F
 async def registered_namespaces(org: str, *, self_service_off_too: bool = False) -> frozenset[str]:
     """The namespaces of `org` that `registered` answers True for, in one read at the
     call: for a check over many namespaces of one org. Empty with self-service off unless
-    `self_service_off_too`, as `registered`, and a decision statement as it is."""
+    `self_service_off_too`, as `registered`, and, like it, a decision statement."""
     if not (settings.code_self_service_enabled or self_service_off_too):
         return frozenset()
     from server.code.store.index import CodeRepo
