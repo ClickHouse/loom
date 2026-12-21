@@ -13166,21 +13166,68 @@ in ClickHouse as before.
      base's answers to the flagged tokens, and N's refusal of a write by the read-only
      bot's token the base mints.
 
-601. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
+601. **`memory.export_evidence` lists a caller's own links** (no migration, no stored
+     form; wire change): N's `memory.export_evidence` takes `own` with `kind: edges`,
+     lists only the links the token's subject holds a live row of, each with that row's
+     fields, and answers `own: true`; with any other `kind` it refuses `own` with 422
+     `VALIDATION_FAILED`. N-1 names `own` in `ignored_args`, lists every author's links
+     once and answers no `own`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
+     raise their not-applied error (`APPLIED_FIELDS`). N's `loom import --prune` reads
+     its own links this way to retract the ones that left the bundle, and takes a page
+     as the caller's only when the answer says `own`: against N-1 it retracts no link,
+     says so in its last line, prints the not-applied line and exits as it otherwise
+     would. A later run against N retracts the links whose two keys are still in the
+     bundle; a link at a row the run against N-1 pruned stays, counted as kept on each
+     later run, until it is retracted by hand. The retraction is `memory.link`
+     with `tombstone`, which N-1 serves. N's `loom export` writes
+     `loom.links_complete` into a bundle's root index; N-1's import and lint ignore the
+     key, and N's import retracts no link from a bundle without it, as N-1's export
+     writes. Nothing is stored apart from the tombstones, so a rollback leaves nothing
+     behind. `tests/unit/test_okf_cli_sync.py` checks the import against a server that
+     does not know `own`; the mixed-version gate does not check this rule.
+
+602. **Items own their links** (`324_item_link_writers.sql`, no statement;
+     `item_links_write.LINK_WRITE_MIGRATION`; the sync-state keys `links_written`,
+     `links_retracted`, `links_invalid`, `links_capped` and `links_refused`): N writes
+     the rows of `loom.item_links`, `loom.address_aliases` and `loom.item_derivations`
+     that migration 317 created, which N-1 neither reads nor writes. N writes a link, an
+     alias or a record only once `machines.fleet_at` says every live replica runs
+     migration 324 (`links_open`), so no row exists while N-1 serves: until then a
+     document write derives nothing, and `assert_links` and `assert_aliases` answer 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30). A deletion, a
+     source's removal and a move touch only rows that exist, so they run whenever a row
+     may (`may_hold_rows`): a replica whose kept answer reads closed reads the fleet
+     again. N's `knowledge.source.remove` retracts the source's links before it records
+     the removal, and answers 503 `BACKEND_UNAVAILABLE` (`retry_after_s` 5) with the
+     source still active when that fails; N-1 removes a source without retracting,
+     which is safe because no row exists while N-1 serves. N's sync turn writes the five
+     sync-state keys, zeros while the gate is closed. N-1's turn keeps them as stored,
+     since its writers carry keys they do not know, and N-1's `knowledge.source.list`
+     and `knowledge.source.inspect` show none of them, which `loom knowledge source list`
+     and the dashboard read as no counts. A rollback below 324 after rows were written
+     leaves a gap: while any live replica is behind, `may_hold_rows` reads closed, so a
+     deletion, a removal or a move retracts nothing, and N-1 retracts nothing either.
+     Those rows stay live after the roll-forward until a later write of their address
+     replaces its writer's set or a privacy purge removes them, and a sync state shows
+     the counts of the last turn N ran until N's next turn of the source
+     ([links](links.md#rolling-upgrade)). `tests/unit/test_item_links_write.py` checks
+     the gate; the mixed-version gate does not check this rule.
+
+603. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
      and the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `324_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `325_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against
      a `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 324,
+     replica, in every deployment sharing the database, has a schema version below 325,
      or no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass waits as `instance.absorb` does, while a replica runs below 324 or no heartbeat
+     pass waits as `instance.absorb` does, while a replica runs below 325 or no heartbeat
      is read: it lands the orgs' bots with their flags, which a build before them leaves
      out of a bot's tokens (rule 598). N's boot refuses stores a move recorded as moved
      (`server/core/moved_away.py`); a build before N does not read that record, so a
