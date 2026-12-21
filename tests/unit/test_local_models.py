@@ -13,7 +13,7 @@ import sys
 import tempfile
 import types
 import urllib.error
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -450,7 +450,7 @@ class _CrossEncoder:
             }
         )
 
-    def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
+    def rerank(self, query: str, documents: Iterable[str], batch_size: int = 64) -> list[float]:
         _CrossEncoder.batch_sizes.append(batch_size)
         return [float("model file" in d) for d in documents]
 

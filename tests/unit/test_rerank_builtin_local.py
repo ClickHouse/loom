@@ -2163,6 +2163,45 @@ def test_a_model_that_starts_reading_one_batch_ahead_later_runs_on_from_there(
 
 
 @pytest.mark.asyncio
+async def test_a_model_that_reads_ahead_scores_every_candidate_and_rates_every_pair(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Through `LocalReranker.scores`, a model that reads every passage before its first
+    score runs to its end. Its first pair takes 0.6 s, which prices the next past the 1 s
+    deadline less HANDOFF_S, and the two after it 0.1 s each: the search gets a score for
+    each of its three candidates, and the rate the run writes is its 0.8 s over all three
+    pairs, not over the one a stopped run would keep."""
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    local_rerank._warn_read_ahead.cache_clear()
+    took = iter([0.6, 0.1, 0.1])
+
+    def _ahead(
+        self: Any, query: str, documents: Iterable[str], batch_size: int = 64
+    ) -> Iterator[float]:
+        texts = list(documents)
+        for text in texts:
+            clock.advance(next(took))
+            yield float(text.rsplit(" ", 1)[-1])
+
+    monkeypatch.setattr(_StubCrossEncoder, "rerank", _ahead)
+    passages = ["a 1", "b 2", "c 3"]
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+    with caplog.at_level(logging.WARNING, logger=local_rerank.log.name):
+        assert await reranker.scores("q", passages, org="o", **_within(1.0)) == [1.0, 2.0, 3.0]
+    turns = local_rerank._turns()
+    await _until(lambda: not turns.slot.locked())
+    heads = local_rerank._head_sizes("q", passages, local_rerank.batch_for(3))
+    assert turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] * heads[-1] == pytest.approx(0.8)
+    assert len(_warned(caplog)) == 1
+    local_rerank._warn_read_ahead.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_an_inference_is_fitted_and_stopped_a_hand_off_before_its_deadline(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2685,6 +2724,43 @@ def test_a_run_that_can_stop_refuses_more_scores_than_passages_read(
 
     with pytest.raises(local_rerank.ScoreCount, match=r"^2 scores for 1 passages$"):
         local_rerank.score(_TwoPerPair(), "q", ["a 1", "b 2", "c 3"], 1, 2.5)
+
+
+@pytest.mark.asyncio
+async def test_more_scores_than_passages_read_keep_the_order_as_an_inference_error(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A model that answers a score before reading its passage fails the run at the first
+    batch end where it could stop (`ScoreCount`), through `scores` to the rerank: the
+    search keeps its order and names it in `degraded`, counted as a provider failure as
+    any inference error is, and the slot is free again. Not checked there, the run would
+    end with as many scores as passages and serve them."""
+    await _loaded()
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+
+    def _unread(
+        self: Any, query: str, documents: Iterable[str], batch_size: int = 64
+    ) -> Iterator[float]:
+        yield 1.0  # before it reads a passage
+        yield from (float(text.rsplit(" ", 1)[-1]) for text in list(documents)[1:])
+
+    monkeypatch.setattr(_StubCrossEncoder, "rerank", _unread)
+    cands = _cands("a 1", "b 2")
+    degradations.begin()
+    with caplog.at_level(logging.WARNING):
+        assert await _local(cands) is cands
+    assert degradations.current() == ["rerank:local: input_order_kept (ScoreCount)"]
+    assert failures == ["rerank:local"]
+    assert _warned(caplog) == [
+        "builtin:local rerank failed (ScoreCount('1 scores for 0 passages')); "
+        "falling back to input order"
+    ]
+    await _until(lambda: not local_rerank._turns().slot.locked())
 
 
 @pytest.mark.asyncio
