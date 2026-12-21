@@ -12793,7 +12793,7 @@ in ClickHouse as before.
      it groups the branches of one repository, so a replica agrees with itself. The
      mirror of a registry entry is named from its org and that key, so the mirror of
      an entry whose remote is such a URL has another name on N than on N-1. N-1 can
-     hold one such entry: a branch `code.repo.add_branch` added from an operator's
+     hold one kind of such entry: a branch `code.repo.add_branch` added from an operator's
      entry whose remote is such a URL. Each host of N clones the mirror of such an
      entry again under N's name, and its sweep then removes the directory under
      N-1's name; a row N stored is cloned by each build under its own name. The rule
