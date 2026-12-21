@@ -22,7 +22,7 @@ from server.code.store.index.rows import (
     VERSION_INVARIANT_COLS,
     _mirror_row,
 )
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
@@ -429,9 +429,10 @@ class CodeRepoBase:
 
     async def delete_state_keys(self, org: str, ns: str, keys: list[str]) -> None:
         """Every version of those state rows: a cursor that named an address leaves no
-        older version behind."""
+        older version behind. The rows are a worker's cursors and owed items whose work
+        is done, so the delete is housekeeping whichever pass or op calls it."""
         for part in chunks(sorted(keys)):
-            with _fenced():
+            with _fenced(), governance_journal.not_journalled("store.settled"):
                 await self._ch.execute(
                     "DELETE FROM loom.code_index_state WHERE org = {org:String}"
                     " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"

@@ -25,7 +25,7 @@ from server.code.domain.index import tier_health
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import build_row
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
-from server.core import leases
+from server.core import governance_journal, leases
 from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
@@ -673,6 +673,27 @@ async def test_every_code_store_write_checks_the_fenced_lease_first(write: str) 
     assert once > 0 and sent() == once
     await _WRITES[write](repo)  # outside the block nothing is checked
     assert sent() == 2 * once
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_delete_enters_the_settled_work_path_itself(
+    strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cursor table holds content, so the guard refuses a delete outside a path: the
+    store function enters `store.settled` for its own statement, whichever pass or op
+    calls it, and leaves no path open."""
+    monkeypatch.setattr(governance_journal, "_census", frozenset({"loom.code_index_state"}))
+
+    class Client(_FakeCH):  # hands each statement to the guard, as `CHClient.execute` does
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            governance_journal.observe_statement(sql)
+            await super().execute(sql, params)
+
+    ch = Client()
+    await CodeRepoBase(ch).delete_state_keys("", "worker_cursors", ["k"])
+    [sql] = ch.executed
+    assert sql.startswith("DELETE FROM loom.code_index_state ")
+    assert governance_journal.scope_tables() == frozenset()
 
 
 @pytest.mark.usefixtures("_vector_tables")

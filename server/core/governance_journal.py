@@ -640,6 +640,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_extraction_queue",
                 "loom.memory_projection_failures",
                 "loom.code_coverage_watches",
+                "loom.code_index_state",
                 "loom.knowledge_uploads",
                 "loom.learnings_queue",
                 "loom.instance_transfer_parts",
@@ -661,9 +662,9 @@ _PATHS: dict[str, PathRule] = {
         ),
         "worker",
         reason=(
-            "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
-            "is done, and an account link nothing activated, or a row the authority holds a "
-            "copy of; no reader is served them"
+            "drops queue, outbox, delivery, staging, claim and challenge rows and a worker's "
+            "cursors once their work is done, and an account link nothing activated, or a row "
+            "the authority holds a copy of; no reader is served them"
         ),
     ),
     "knowledge.gaps_off": PathRule(

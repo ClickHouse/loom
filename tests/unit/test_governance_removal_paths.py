@@ -53,7 +53,7 @@ ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 DELETE_SITES: dict[str, str] = {
     "server.code.store.coverage_watches:clear_watches": "store.settled",
     "server.code.store.index.answers:delete_answer_entry": "code.answer_cache",
-    "server.code.store.index.base:delete_state_keys": "code.reindex",
+    "server.code.store.index.base:delete_state_keys": "store.settled",
     "server.core.idempotency:_pg_release": "store.settled",
     "server.core.idempotency:check_owned": "store.settled",
     "server.core.idempotency:sweep_expired": "pg.retention_sweep",
