@@ -549,7 +549,12 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     once it is restricted: a token that names the namespace and a live direct admin grant
     of their own. Answers the person's actor, which the change's audit row names. The
     caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
-    from server.auth.authz import note_admitted, restricted_refusal
+    from server.auth.authz import (
+        UnwieldedRefusal,
+        note_admitted,
+        restricted_refusal,
+        unwielded_note,
+    )
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.identity.app import reviewers
@@ -582,10 +587,14 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
         raise ValidationError("Sign in to restrict a namespace.", reason="signed_out")
     refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
     if refused is not None:
-        raise AuthInsufficientError(
+        refusal = (
             f"restricting {quoted_name(input.namespace)} needs a token that names it and a "
-            "direct admin grant of your own there; with this token you would lose access",
-            reason="restrict_would_lock_out",
+            "direct admin grant of your own there; with this token you would lose access"
+        )
+        # Where wielding a held platform_admin would pass, the gate says so.
+        noted = isinstance(refused, UnwieldedRefusal)
+        raise AuthInsufficientError(
+            unwielded_note(refusal, noted, person), reason="restrict_would_lock_out"
         ) from refused
     # Decided here and not by the gate, which notes what it admits. An owner completing
     # the registration passed no admin check in `require_admin_of_existing`, so without

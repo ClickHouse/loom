@@ -25,6 +25,8 @@ from server.operations.reply_shape import ReplyChars
 
 # A date with no time: `until` reads it as the whole day.
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# not a setting: the wire bound of conversation.search's top_k
+CONVERSATION_TOP_K_MAX = 200
 
 
 class ConversationCreateInput(BaseModel):
@@ -570,7 +572,7 @@ class ConversationSearchInput(ReplyChars, PerItemInput):
     # users from one namespace set it so a search cannot cross their user boundary.
     user_id: str | None = None
     # At most this many hits (1-200).
-    top_k: int = Field(default=20, ge=1, le=200)
+    top_k: int = Field(default=20, ge=1, le=CONVERSATION_TOP_K_MAX)
     # "all_mine" also reads the caller's own namespaces, up to
     # `memory_search_fanout_max_namespaces`.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"

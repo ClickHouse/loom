@@ -1,6 +1,6 @@
-// Date / value formatters shared across views. The shell imports none of them, so they load
-// with the first view: what the shell reads is in lib/chTime.ts, lib/errors.ts and
-// lib/grantSubject.ts.
+// Date / value formatters, and the parser of a comma-separated field, shared across views.
+// The shell imports none of them, so they load with the first view: what the shell reads is
+// in lib/chTime.ts, lib/errors.ts and lib/grantSubject.ts.
 
 import { parseChTime } from "./chTime";
 
@@ -203,6 +203,11 @@ export function truncate(s: string, max: number): string {
     kept += c;
   }
   return `${kept.trimEnd()}…`;
+}
+
+/** The entries of a comma-separated field, as typed: trimmed, once each, none empty. */
+export function commaEntries(typed: string): string[] {
+  return [...new Set(typed.split(",").map((entry) => entry.trim()))].filter(Boolean);
 }
 
 /** A bounded preview of a value for a card: the first `max` characters of the string, or

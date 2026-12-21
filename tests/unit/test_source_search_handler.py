@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.diagnostics import codes_only
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app import source_access, source_search_passes
@@ -86,7 +87,9 @@ def world(monkeypatch):
 
         return search
 
-    async def rerank(_endpoint, _query, hits, _pool):
+    async def rerank(_endpoint, _query, hits, _pool, *, org):
+        # a marked search reranks as private work, under the org it addresses
+        assert (org, codes_only()) == ("acme", True)
         phases.append("rerank")
         return hits, False
 

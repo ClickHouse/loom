@@ -1105,6 +1105,7 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("server.code.store.index.CodeRepo", _CodeIndex)
     monkeypatch.setattr(handler, "CodeRepo", _CodeIndex)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     monkeypatch.setattr(handler, "embedding_coverage_note", no_note)
     monkeypatch.setattr(handler, "_user_recent_dirs", no_dirs)

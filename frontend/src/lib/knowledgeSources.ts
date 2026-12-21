@@ -12,7 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
-import type { SourceLifecycle } from "./sourceArchive";
+import type { SourceCardSummary } from "../api/catalog";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -692,9 +692,10 @@ export function digestPrefix(digest: string): string {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** The source's card: here only its archive, null when no archive date is set. Absent from
-   *  an older server, and null when the cards could not be read. */
-  card?: { lifecycle?: SourceLifecycle | null } | null;
+  /** The source's card: its description, tags, authority grade and archive, and to a
+   *  namespace admin its item descriptions and tags. Absent from an older server, and null
+   *  when the cards could not be read. */
+  card?: Partial<SourceCardSummary> | null;
   /** What the subject that assigned a source wrote for it, answered to that subject alone:
    *  the host's connection and its generation, the approved profile, how the items are
    *  read and whether a pass asks only for changes. Null or absent to anyone else. */
@@ -3180,8 +3181,6 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
   kind_options: "the source's options",
-  archived_on: "the archive date",
-  preferred_sources: "the preferred sources",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
 };

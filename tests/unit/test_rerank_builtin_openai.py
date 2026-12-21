@@ -66,6 +66,7 @@ async def test_builtin_openai_reranks_by_ranked_indices(
         prompt_template="",
         query="anything",
         candidates=candidates,
+        org="o",
     )
     assert [c.memory_key for c in out] == ["c", "a", "b"]
     assert len(llm.calls) == 1
@@ -89,6 +90,7 @@ async def test_builtin_openai_fails_open_on_malformed_response(
         prompt_template="",
         query="anything",
         candidates=candidates,
+        org="o",
     )
     assert [c.memory_key for c in out] == ["a", "b"]
 
@@ -117,6 +119,7 @@ async def test_builtin_openai_model_override(
         prompt_template="",
         query="anything",
         candidates=[_cand("a"), _cand("b")],
+        org="o",
     )
     assert asked == ["gpt-4o"]
     assert [c.memory_key for c in out] == ["b", "a"]
@@ -144,5 +147,6 @@ async def test_builtin_openai_skips_when_fake_llm_active(
         prompt_template="",
         query="anything",
         candidates=candidates,
+        org="o",
     )
     assert [c.memory_key for c in out] == ["a", "b", "c"]

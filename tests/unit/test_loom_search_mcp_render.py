@@ -1323,6 +1323,57 @@ def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: pytest.MonkeyP
     assert shown[0] == f"{served_label.OUT_OF_DATE_PART}."
 
 
+def _listing_page(uris: list[str], cut: bool = True) -> dict[str, Any]:
+    """A `search.query` answer whose knowledge section holds a document hit for each of
+    `uris`, and names the page of the next documents when `cut`."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    hits = [
+        _SearchHit(
+            source_uri=uri, chunk_idx=0, content=uri, tags=[], distance=1.0, similarity=0.0
+        ).model_dump()
+        for uri in uris
+    ]
+    knowledge: dict[str, Any] = {"results": hits}
+    if cut:
+        call = {"op": "search.query", "arguments": {"page": "page/x@0"}}
+        knowledge["cut"] = {"reason": "limit", "next": call}
+    return {
+        "memory": {"results": []},
+        "knowledge": knowledge,
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+
+
+def test_a_listing_with_more_documents_says_which_call_lists_them() -> None:
+    """Fails when the text of a listing whose knowledge section names the page of its next
+    documents does not say so, also when the page holds no hit the agent-rule filter
+    kept, so a reader of the text alone stops early, or a section with no such page says
+    it."""
+    from server.transport.mcp_tools import KNOWLEDGE_CUT_LINE, search_answer
+
+    for uris in (["docs/a.md"], []):
+        text = search_answer(_listing_page(uris), {"query": ""}, "team")["content"][0]["text"]
+        assert text.splitlines()[-1] == KNOWLEDGE_CUT_LINE, uris
+    text = search_answer(_listing_page(["docs/a.md"], cut=False), {"query": ""}, "team")
+    assert KNOWLEDGE_CUT_LINE not in text["content"][0]["text"]
+
+
+def test_a_page_shows_every_document_it_served() -> None:
+    """A page of a listing first called with `top_k` 20 serves 20 documents, and its call
+    sends no `top_k`. Fails when its text shows fewer than the page served, so a reader of
+    the text alone skips the documents the next page continues past."""
+    from server.transport.mcp_tools import search_answer
+
+    uris = [f"docs/{n:02d}.md" for n in range(20)]
+    page = {"query": "", "page": "page/x@0", "top_k": 5}
+    text = search_answer(_listing_page(uris), page, "team")["content"][0]["text"]
+    assert all(uri in text for uri in uris)
+    first = search_answer(_listing_page(uris), {"query": "", "top_k": 5}, "team")
+    assert sum(uri in first["content"][0]["text"] for uri in uris) == 5
+
+
 def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:
     """Fails when a knowledge hit of a meeting prints no speaker, time or offset in its
     bracket, prints its link twice, or when the legend under the hits header explains a

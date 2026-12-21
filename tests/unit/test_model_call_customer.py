@@ -468,6 +468,7 @@ def test_an_operator_reranker_carries_the_customer_and_refuses_outside_its_fail_
                 prompt_template="",
                 query="q",
                 candidates=candidates,
+                org="o",
             )
         )
 
@@ -569,7 +570,7 @@ def test_code_search_rerank_lets_a_refusal_through(metered, monkeypatch, held: s
     error = customer.SwitchUnread if held == "stale" else customer.Unattributed
     monkeypatch.setattr(rerank_mod, "rerank", refusing)
     with pytest.raises(error):  # not "fused order kept"
-        asyncio.run(code_rerank._rerank_units("ops", "q", []))
+        asyncio.run(code_rerank._rerank_units("ops", "q", [], org="o"))
 
 
 def test_inline_classify_lets_an_unread_switch_through(metered, monkeypatch) -> None:

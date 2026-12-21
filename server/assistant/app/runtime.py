@@ -514,7 +514,9 @@ async def _stream(
     *,
     live: bool,
 ) -> AsyncGenerator[bytes]:
-    state = agent.State()
+    state = agent.State(
+        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
+    )
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
     source = agent.run(
@@ -527,7 +529,7 @@ async def _stream(
         reads_mirrors=ticket.reads_mirrors,
     )
     try:
-        async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):
+        async with asyncio.timeout_at(state.ends):
             async with contextlib.aclosing(source):
                 async for frame in source:
                     if live and frame.get("object") in ("loom.context", "loom.tool"):

@@ -2741,6 +2741,11 @@ versions.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
+- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
+  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
+  any writer in the org that name the user as their verifier. It keeps each row's
+  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
+  census counts the rows that still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -2983,6 +2988,11 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A step whose reads are told apart from the rest of its request runs them under
+`server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
+tag and so keeps the operation and the request id first: `namespace.tune <id>
+code.domain_types` for the reads that draft entity types from code, and `facts.traverse
+<id> memory.facts_closure` for a closure's hops.
 
 ```sql
 -- ClickHouse work per operation over the last hour

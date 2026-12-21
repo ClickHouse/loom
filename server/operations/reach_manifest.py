@@ -636,6 +636,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.catalog": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "knowledge.citations.check": (
         "sdk_method",

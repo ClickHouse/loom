@@ -1033,6 +1033,7 @@ type CatalogCard struct {
 	Probe         Optional[ProbeView]           `json:"probe,omitempty"`
 	MissingFields *[]string                     `json:"missing_fields,omitempty"`
 	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Cost30D       Optional[CostView]            `json:"cost_30d,omitempty"`
 	Continued     *bool                         `json:"continued,omitempty"`
 }
 
@@ -6158,6 +6159,14 @@ type CostSummaryRow struct {
 	EstimatedCostUsd    Optional[float64]   `json:"estimated_cost_usd,omitempty"`
 }
 
+// CostView is a model used by Loom operations.
+type CostView struct {
+	EmbeddingUsd    float64 `json:"embedding_usd"`
+	ExtractionUsd   float64 `json:"extraction_usd"`
+	IncludesMirrors bool    `json:"includes_mirrors"`
+	WindowDays      *int64  `json:"window_days,omitempty"`
+}
+
 // CountBlock is a model used by Loom operations.
 type CountBlock struct {
 	TotalTokens  int64         `json:"total_tokens"`
@@ -11033,6 +11042,9 @@ type KnowledgeSearchInput struct {
 	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
 	Since              Optional[string] `json:"since,omitempty"`
 	Until              Optional[string] `json:"until,omitempty"`
+	Date               *string          `json:"date,omitempty"`
+	Sources            *[]string        `json:"sources,omitempty"`
+	Kinds              *[]string        `json:"kinds,omitempty"`
 	TopK               *int64           `json:"top_k,omitempty"`
 	NamespaceScope     *string          `json:"namespace_scope,omitempty"`
 	Namespaces         *[]string        `json:"namespaces,omitempty"`
@@ -22245,6 +22257,10 @@ type SearchInput struct {
 	AsOf           Optional[string]   `json:"as_of,omitempty"`
 	Since          Optional[string]   `json:"since,omitempty"`
 	Until          Optional[string]   `json:"until,omitempty"`
+	Date           *string            `json:"date,omitempty"`
+	Sources        *[]string          `json:"sources,omitempty"`
+	Kinds          *[]string          `json:"kinds,omitempty"`
+	Order          Optional[string]   `json:"order,omitempty"`
 	Recipe         *string            `json:"recipe,omitempty"`
 	Bodies         *string            `json:"bodies,omitempty"`
 	Explain        *bool              `json:"explain,omitempty"`
@@ -22271,6 +22287,7 @@ type SearchOutput struct {
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
 	Applied       *[]Applied                           `json:"applied,omitempty"`
 	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
+	SetChanged    Optional[bool]                       `json:"set_changed,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
