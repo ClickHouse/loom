@@ -1,0 +1,335 @@
+"""Freeing a repository's store: what a branch names stays, what nobody names goes, and a row
+written while the freeing runs is kept in either order, whatever the writers' clocks say."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import pytest
+
+from server.code.app.index import store_sweep
+from server.code.domain.index import content_stores, repos
+from server.code.store.index import CodeRepo, content_store
+from server.code.store.index.content_store import write_chunk_rows
+from tests.integration import test_code_content_store_live as live
+from tests.integration.test_code_content_store_live import IDS, MODEL
+
+ORG = ""  # one org per test: the freeing counts a member row whatever its namespace
+STORE = ""
+REPO = ""
+A = B = ""
+REG: list[dict[str, Any]] = []
+
+
+def _reg(ns: str, store: str) -> dict[str, Any]:
+    """A registry row as `CodeRepo.registry_rows` reads it."""
+    return {
+        "org": ORG,
+        "namespace": ns,
+        "repo": REPO,
+        "active": True,
+        "content_store": store,
+    }
+
+
+def _row(ns: str, i: int, path: str, start: int, text: str) -> dict[str, Any]:
+    return {**live._row(ns, i, path, start, text), "org": ORG}
+
+
+@pytest.fixture
+async def repo(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from server.core.ch import get_client
+
+    global A, B, STORE, REPO, ORG
+    tag = os.urandom(4).hex()
+    ORG = f"sweep-{tag}"
+    A, B, REPO = f"sweep-a-{tag}", f"sweep-b-{tag}", f"sweep/{tag}"
+    STORE = content_stores.store_namespace(ORG, REPO)
+    await get_client().connect()
+    monkeypatch.setattr(repos, "_content_stores", {(ORG, A): STORE, (ORG, B): STORE})
+    global REG
+    REG = [_reg(n, STORE) for n in (A, B)]
+
+    async def registry_rows(self: Any) -> list[dict[str, Any]]:
+        return REG
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    store_sweep._own_since.clear()
+    return CodeRepo()
+
+
+async def _store_ids(repo: Any) -> set[str]:
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
+        {"o": ORG, "s": STORE},
+    )
+    return {str(r["chunk_id"]) for r in rows}
+
+
+async def _read(repo: Any, ns: str) -> list[str]:
+    rows = await repo.chunks_for_paths(ORG, ns, MODEL, ["a.py"])
+    return sorted(r["content"] for r in rows)
+
+
+async def test_two_branches_name_a_chunk_and_one_goes_the_other_still_answers(repo: Any) -> None:
+    c0, c1, c2 = (_row(A, i, "a.py", 1 + 5 * i, t) for i, t in enumerate(["zero", "one", "two"]))
+    await write_chunk_rows(repo, ORG, A, new=[c0, c1])
+    await write_chunk_rows(repo, ORG, B, new=[{**c1, "namespace": B}, {**c2, "namespace": B}])
+    assert await store_sweep.free_store(ORG, STORE) == 0, "every row is named"
+
+    # a no longer holds chunk 0; b goes away altogether
+    await write_chunk_rows(repo, ORG, A, gone=[CodeRepo.tombstone_of("code_chunks", c0)])
+    await write_chunk_rows(
+        repo,
+        ORG,
+        B,
+        gone=[CodeRepo.tombstone_of("code_chunks", {**c, "namespace": B}) for c in (c1, c2)],
+    )
+    assert await store_sweep.free_store(ORG, STORE) == 2
+    assert await _read(repo, A) == ["one"], "chunk one is still a's"
+    assert len(await _store_ids(repo)) == 1
+
+
+async def test_a_row_with_a_far_older_version_has_its_member_row_and_stays(repo: Any) -> None:
+    """A writer whose clock is far behind: its store row's version is older than anything the
+    freeing could stamp, but its member row was written first and names it."""
+    await write_chunk_rows(repo, ORG, A, new=[{**_row(A, 0, "a.py", 1, "zero"), "version": 1}])
+    assert await store_sweep.free_store(ORG, STORE) == 0
+    assert await _read(repo, A) == ["zero"]
+
+
+async def test_a_row_with_a_far_newer_version_that_nobody_names_goes(repo: Any) -> None:
+    """A writer whose clock is far ahead: nobody names its row, so the freeing takes it, as it
+    takes any other."""
+    await repo.insert_rows("code_chunks", [{**_row(STORE, 1, "a.py", 1, "one"), "version": 2**62}])
+    assert await store_sweep.free_store(ORG, STORE) == 1
+    assert not await _store_ids(repo)
+
+
+async def test_a_row_nobody_names_goes(repo: Any) -> None:
+    await repo.insert_rows("code_chunks", [_row(STORE, 2, "a.py", 1, "two")])
+    assert await store_sweep.free_store(ORG, STORE) == 1
+    assert IDS[2] not in await _store_ids(repo)
+
+
+async def test_nothing_of_an_erased_branch_is_left_when_nobody_else_names_it(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    only, shared = _row(B, 0, "a.py", 1, "only b"), _row(A, 1, "a.py", 1, "both")
+    await write_chunk_rows(repo, ORG, B, new=[only, {**shared, "namespace": B}])
+    await write_chunk_rows(repo, ORG, A, new=[shared])
+    # b is erased: its rows go with its namespace and its registry row is gone
+    await repo._ch.execute(
+        "DELETE FROM loom.code_chunk_members WHERE org = {o:String} AND namespace = {n:String}",
+        {"o": ORG, "n": B},
+    )
+    monkeypatch.setattr(
+        repos, "_registry_repos", [r for r in repos._registry_repos if r.namespace == A]
+    )
+
+    assert await store_sweep.free_store(ORG, STORE) == 1
+    assert await _read(repo, A) == ["both"]
+    assert await _store_ids(repo) == {IDS[1]}
+
+
+async def test_a_build_that_writes_while_the_store_is_freed_loses_nothing(repo: Any) -> None:
+    import asyncio
+    import uuid
+
+    ids = [str(uuid.uuid4()) for _ in range(12)]
+
+    async def build() -> None:
+        for i, chunk_id in enumerate(ids):
+            row = {**_row(A, 0, "a.py", 1 + i, f"text {i}"), "chunk_id": chunk_id}
+            await write_chunk_rows(repo, ORG, A, new=[row])
+            await asyncio.sleep(0)
+
+    async def free() -> None:
+        for _ in range(8):
+            await store_sweep.free_store(ORG, STORE)
+            await asyncio.sleep(0)
+
+    await asyncio.gather(build(), free())
+    assert set(ids) <= await _store_ids(repo)
+    assert len(await repo.live_chunk_index_for_path(ORG, A, "a.py", MODEL)) == len(ids)
+
+
+async def test_a_branch_registered_after_the_registry_was_read_keeps_what_it_wrote(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry is read, a new shared branch registers and its build writes, and then
+    the DELETE runs: the branch is in no list the freeing holds, and its rows stay."""
+    late = f"sweep-c-{A[-8:]}"
+    monkeypatch.setitem(repos._content_stores, (ORG, late), STORE)
+    read = CodeRepo.registry_rows
+
+    async def read_then_register(self: Any) -> list[dict[str, Any]]:
+        rows = await read(self)
+        await write_chunk_rows(repo, ORG, late, new=[_row(late, 3, "c.py", 1, "three")])
+        return rows
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", read_then_register)
+    assert await store_sweep.free_store(ORG, STORE) == 0
+    assert IDS[3] in await _store_ids(repo)
+
+
+async def test_a_registry_that_cannot_be_read_frees_nothing(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await repo.insert_rows("code_chunks", [_row(STORE, 2, "a.py", 1, "two")])
+
+    async def unreadable(self: Any) -> list[dict[str, Any]]:
+        raise TimeoutError("the registry cannot be read")
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", unreadable)
+    with pytest.raises(TimeoutError):
+        await store_sweep.free_store(ORG, STORE)
+    assert IDS[2] in await _store_ids(repo)
+
+
+async def test_a_branch_this_process_has_not_heard_of_keeps_its_chunks(repo: Any) -> None:
+    """The process's snapshot knows no branch of the store; the registry rows name one."""
+    await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
+    assert await store_sweep.free_store(ORG, STORE) == 0
+    assert await _store_ids(repo) == {IDS[0]}
+
+
+async def test_the_member_rows_of_a_pinned_branch_go_when_this_process_has_read_it_so_for_an_hour(
+    repo: Any,
+) -> None:
+    await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
+    members = (
+        "SELECT count() AS n FROM loom.code_chunk_members FINAL WHERE org = {o:String}"
+        " AND namespace = {n:String}"
+    )
+    # first read as pinned: a process that has not heard of it reads the store through them
+    REG[:] = [_reg(A, "")]
+    await store_sweep.free_store(ORG, STORE)
+    assert (await repo._ch.query_one(members, {"o": ORG, "n": A}))["n"] == 1
+    assert await _store_ids(repo) == {IDS[0]}
+    # read as pinned an hour ago
+    store_sweep._own_since[(ORG, A)] -= 7200
+    await store_sweep.free_store(ORG, STORE)
+    assert (await repo._ch.query_one(members, {"o": ORG, "n": A}))["n"] == 0
+    assert await _store_ids(repo) == set()
+
+
+async def test_a_chunk_of_two_models_is_read_and_freed_per_model(repo: Any) -> None:
+    """`chunk_id` has no model in it, a member row has: the model a branch retires does not
+    hide the one it keeps, and its store row is freed while the other's stays."""
+    keep, retired = (
+        _row(A, 0, "a.py", 1, "zero"),
+        {**_row(A, 0, "a.py", 1, "zero"), "embedding_model": "model-b"},
+    )
+    await write_chunk_rows(repo, ORG, A, new=[keep, retired])
+    gone = CodeRepo.tombstone_of("code_chunks", retired)
+    await write_chunk_rows(repo, ORG, A, gone=[gone])
+
+    read = await repo.chunk_query_all(
+        ORG,
+        A,
+        "SELECT embedding_model FROM loom.code_chunks FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND tombstoned_at IS NULL",
+        {"org": ORG, "ns": A},
+    )
+    assert [r["embedding_model"] for r in read] == [MODEL]
+    assert await store_sweep.free_store(ORG, STORE) == 1
+    left = await repo._ch.query_all(
+        "SELECT embedding_model FROM loom.code_chunks FINAL WHERE org = {o:String} "
+        "AND namespace = {s:String}",
+        {"o": ORG, "s": STORE},
+    )
+    assert [r["embedding_model"] for r in left] == [MODEL]
+
+
+async def test_the_member_rows_of_another_repositorys_pinned_branch_stay(repo: Any) -> None:
+    """The freeing holds the lease of one repository's store: it drops the member rows of that
+    repository's pinned branches only."""
+    other = f"sweep-o-{A[-8:]}"
+    REG.append({**_reg(other, ""), "repo": f"other/{A[-8:]}"})
+    row = _row(other, 1, "o.py", 1, "other")
+    await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
+    store_sweep._own_since[(ORG, other)] = -7200.0
+    await store_sweep.free_store(ORG, STORE)
+    kept = await repo._ch.query_one(
+        "SELECT count() AS n FROM loom.code_chunk_members FINAL WHERE org = {o:String} "
+        "AND namespace = {n:String}",
+        {"o": ORG, "n": other},
+    )
+    assert kept["n"] == 1
+
+
+async def test_the_store_of_a_repository_whose_last_shared_branch_was_pinned_is_swept(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No branch names the store any more, but the registry still lists the repository: the
+    daily freeing finds its store and frees what the pinned branch's member rows no longer name."""
+    from types import SimpleNamespace
+
+    await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
+    REG[:] = [_reg(A, "")]
+    store_sweep._own_since[(ORG, A)] = -7200.0
+    store_sweep._freed.clear()
+    pinned = SimpleNamespace(org=ORG, repo=REPO, namespace=A, content_store="")
+    monkeypatch.setattr(repos, "registry_repos", lambda: [pinned])
+
+    await store_sweep.sweep_when_due()
+
+    assert await _store_ids(repo) == set()
+
+
+async def test_free_org_finds_a_store_whose_rows_sit_in_a_mapped_table(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model mapped to its own table holds its rows there alone: the stores of an org are
+    found from every chunk table."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    table = "loom.code_chunks_routed_sweep"
+    await repo._ch.execute(f"CREATE TABLE IF NOT EXISTS {table} AS loom.code_chunks")
+    monkeypatch.setattr(
+        settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}})
+    )
+    code_tables.reset()
+    try:
+        await repo.insert_rows("code_chunks", [_row(STORE, 2, "a.py", 1, "two")])
+        assert await store_sweep.free_org(ORG) == 1
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+async def test_a_prefix_twin_of_a_shared_branch_is_read_and_kept_through_its_models_member_rows(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A twin's rows carry the twin's label, the branch's member rows the model's: the view
+    joins them by the model the label stands for, and the freeing names them the same way."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    label = f"prefix:3:{MODEL}"
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps({label: {"table": "loom.code_chunks_prefix", "dim": 3}}),
+    )
+    code_tables.reset()
+    try:
+        await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
+        read = await repo.chunk_query_all(
+            ORG,
+            A,
+            "SELECT embedding_model FROM loom.code_chunks_prefix FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND tombstoned_at IS NULL",
+            {"org": ORG, "ns": A},
+        )
+        assert [r["embedding_model"] for r in read] == [label]
+        assert await store_sweep.free_store(ORG, STORE) == 0, "the member rows name the twin's row"
+    finally:
+        code_tables.reset()

@@ -59,7 +59,9 @@ class EmbedQueueMixin(CodeRepoBase):
             else "AND argMax(embed_attempts, version) < {max_attempts:UInt16}"
             " AND argMax(embed_failed_at IS NULL, version) = 1"
         )
-        candidates = await self._ch.query_all(
+        candidates = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT path, chunk_id FROM loom.code_chunks
             WHERE org = {{org:String}} AND namespace = {{ns:String}}

@@ -43,11 +43,20 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 def _postgres_columns() -> list[str]:
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
-    return [
+    created = [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
+    added = [
+        m.group(1)
+        for later in sorted(MIGRATION.parent.glob("*.sql"))
+        if later.name > MIGRATION.name
+        for m in re.finditer(
+            r"ALTER TABLE loom\.code_repos ADD COLUMN IF NOT EXISTS (\w+)", later.read_text()
+        )
+    ]
+    return created + added
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
@@ -478,6 +487,7 @@ def _source_row(namespace: str, **over: Any) -> dict[str, Any]:
         exclude_generated=False,
         include_contrib=0,
         ignore_file=None,
+        content_store="",
         created_at=at,
         updated_at=at,
         version=1_700_000_000_000_000_123,

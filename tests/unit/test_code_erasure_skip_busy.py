@@ -56,6 +56,8 @@ class _World:
         )
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "startsWith(namespace, 'crs-')" in sql:  # the stores the purge then frees: none
+            return []
         assert "code_index_state" in sql
         return [{"namespace": ns} for ns in self.indexed if ns in params["ns"]]
 

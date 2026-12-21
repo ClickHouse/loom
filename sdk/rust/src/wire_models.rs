@@ -2300,6 +2300,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("code.repo.pin", true, false, &["namespace", "org"], &[]),
     ("code.repo.remove", true, false, &["namespace", "org"], &[]),
     (
         "code.repo.remove_all",
@@ -22501,6 +22502,12 @@ pub struct CodeRepoAddBranchInput {
     )]
     pub namespace: Option<String>,
     pub branch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned: Option<bool>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -22508,6 +22515,65 @@ impl CodeRepoAddBranchInput {
             org: None,
             namespace: None,
             branch: branch.into(),
+            pinned: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = Some(pinned);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoAddOutput>, crate::CallFailure> {
+        client.call("code.repo.add_branch", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoPinOutput {
+    pub org: String,
+    pub namespace: String,
+    pub store: String,
+    pub chunks: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoPinInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+}
+impl Default for CodeRepoPinInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodeRepoPinInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -22522,8 +22588,8 @@ impl CodeRepoAddBranchInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<CodeRepoAddOutput>, crate::CallFailure> {
-        client.call("code.repo.add_branch", &self, options).await
+    ) -> Result<crate::CallResult<CodeRepoPinOutput>, crate::CallFailure> {
+        client.call("code.repo.pin", &self, options).await
     }
 }
 

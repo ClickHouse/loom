@@ -33,7 +33,9 @@ class CrossrefMixin(CodeRepoBase):
         aggregate and table-function registries, and the Settings declarations (and
         their aliases). A name registered in several files comes back once, with any
         one of them."""
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT name, any(path) AS path
             FROM (
@@ -88,7 +90,9 @@ class CrossrefMixin(CodeRepoBase):
         """`test_path`, `names` for every test file of the namespace that calls one of
         `names` (`name(` under `tests/queries/` and `tests/integration/`) or sets it
         (`SET`/`SETTINGS name` under `tests/`), the names the file uses, at most 1000."""
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT path AS test_path, groupUniqArray(1000)(name) AS names
             FROM (

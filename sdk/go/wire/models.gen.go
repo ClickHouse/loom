@@ -3244,6 +3244,7 @@ type CodeRepoAddBranchInput struct {
 	Org       string `json:"org"`
 	Namespace string `json:"namespace"`
 	Branch    string `json:"branch"`
+	Pinned    *bool  `json:"pinned,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -3363,6 +3364,24 @@ type CodeRepoGroupSetOutput struct {
 	Created     bool               `json:"created"`
 	Added       *[]string          `json:"added,omitempty"`
 	Removed     *[]string          `json:"removed,omitempty"`
+}
+
+// CodeRepoPinInput is the request to code.repo.pin.
+type CodeRepoPinInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
+
+// CodeRepoPinOutput is the response from code.repo.pin.
+type CodeRepoPinOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Namespace   string             `json:"namespace"`
+	Store       string             `json:"store"`
+	Chunks      int64              `json:"chunks"`
 }
 
 // CodeRepoPrDecisions is a model used by Loom operations.

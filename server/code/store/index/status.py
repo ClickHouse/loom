@@ -229,7 +229,9 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
-        chunks = await self._ch.query_all(
+        chunks = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT f.lang AS lang, count() AS chunks,
                    countIf(c.embedding_dim > 0) AS embedded,
@@ -491,7 +493,9 @@ class StatusMixin(CodeRepoBase):
             "code_summaries",
             "code_context_packs",
         ):
-            row = await self._ch.query_one(
+            row = await self.chunk_query_one(
+                org,
+                ns,
                 f"""
                 SELECT count() AS n FROM loom.{table} FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -521,7 +525,9 @@ class StatusMixin(CodeRepoBase):
         stored) and `embeddable` (all but the reference fixtures that are
         unembedded by design). One aggregate scan of the
         UInt16 / String columns; the vector is not read."""
-        row = await self._ch.query_one(
+        row = await self.chunk_query_one(
+            org,
+            ns,
             """
             SELECT count() AS n,
                    countIf(embedding_dim > 0) AS embedded,
@@ -547,7 +553,9 @@ class StatusMixin(CodeRepoBase):
     async def has_embedded_chunk(self, org: str, ns: str, model: str) -> bool:
         """Whether one live chunk carries a vector under `model`, read in the table that
         label's rows live in (`code_vector_table`)."""
-        row = await self._ch.query_one(
+        row = await self.chunk_query_one(
+            org,
+            ns,
             f"""
             SELECT 1 AS one FROM {code_vector_table(model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}

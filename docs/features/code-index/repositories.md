@@ -92,6 +92,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
 | `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
+| `code.repo.pin`             | admin  | give a branch that shares its repository's chunk content rows of its own ([Branches that share chunk content](#branches-that-share-chunk-content))                                       |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
 | `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
@@ -707,6 +708,41 @@ option is on, the card's **Documents** panel lists the files under the list, wit
 stale sections ([living documents in the dashboard](../living-documents.md#repositories)).
 `knowledge.list` on the trunk namespace without the field lists both kinds, and a search
 finds both.
+
+## Branches that share chunk content
+
+A branch added with `code.repo.add_branch` shares its chunk content with the repository's
+other shared branches unless it is added with `pinned: true` or is restricted. The content
+(text, vector, description) lives once in the repository's store, a namespace of the form
+`crs-<24 hex>` named by the org and the repository; the branch holds only its own lines, kind
+and commit of each chunk. A branch added before this existed, the main line the others are
+built from, and a repository's only branch keep chunk rows of their own and are read as
+before. Reads, grep, search and the status counts answer a shared branch as they answer a
+branch with rows of its own.
+
+- **Adding.** A shared branch is added once every live server runs the version that reads
+  it; until then the call answers `rollout_incomplete`, and `pinned: true` still works. The
+  branch is indexed in full, as any branch is, and writes the store only the content it
+  lacks: a chunk's id is made from the store's name, so a branch that holds a chunk another
+  branch holds gives it the same id.
+- **Removing and freeing.** Removing or erasing a branch deletes its member rows; what no
+  other branch names is then deleted from the store, and the same freeing runs once a day.
+  Two branches that name a chunk keep it until both let go.
+- **Access.** A shared branch is read by the org's own principals. A restriction
+  (`code.repo.set_access` to `restricted`) and a grant for a service's end user are refused
+  with `PIN_FIRST`: pin the branch first.
+- **Pinning.** `code.repo.pin` copies the branch's view of the store into rows of its own
+  and clears its `content_store`. It is one way. A server that has not heard of it yet still
+  reads the store correctly. From then on the branch makes its chunk ids from its own name:
+  the chunks of a file edited after the pin get new ids once, and the old ones are retired.
+- **Rolling back.** A server older than this change reads no shared branch: it finds no chunk
+  rows under the branch's namespace. Before rolling back, pin every shared branch
+  (`code.repo.pin`) or remove it; a pinned branch has rows of its own, which the older server
+  reads as before.
+- **Caller context.** An index built with `loom code backfill --context-callees` puts the
+  callee outline into a function chunk's embedded text and lexemes. A shared chunk holds the
+  text of the branch that wrote it last, so another branch reads that branch's caller names
+  for it. This is a known limit; a branch with rows of its own keeps its own text.
 
 ## Repository profiles and compiler preflight
 

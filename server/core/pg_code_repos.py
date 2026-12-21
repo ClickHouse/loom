@@ -68,6 +68,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("content_store", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -157,6 +158,7 @@ SELECT org, namespace,
        CASE WHEN active THEN github_token_enc ELSE '' END AS github_token_enc,
        CASE WHEN active THEN git_proxy_identity ELSE '' END AS git_proxy_identity,
        CASE WHEN active THEN base_namespace ELSE '' END AS base_namespace,
+       CASE WHEN active THEN content_store ELSE '' END AS content_store,
        exclude_generated, scip_producer,
        CASE WHEN active THEN forge ELSE '' END AS forge,
        CASE WHEN active THEN depends_on ELSE '{}' END AS depends_on,
@@ -164,7 +166,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, row_kind, active
+       ignore_file, row_kind, active, updated_at
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 

@@ -64,7 +64,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
 from server.code.domain.git_blob import blob_sha
-from server.code.store.index import CodeRepo, build_row
+from server.code.store.index import CodeRepo, build_row, content_store
 from server.llm import customer
 
 if TYPE_CHECKING:
@@ -538,9 +538,10 @@ async def _chunk_stage(
     # rows — vector included, a mirrored version must carry every column — are fetched
     # afterwards for just the chunks it rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
+    seed = content_store.chunk_seed(org, ns)
     diff = diff_chunks(
         existing,
-        [(c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        [(c.chunk_id(seed), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
         commit_sha,
     )
     to_insert = [chunks[i] for i in diff.new]
@@ -607,7 +608,7 @@ async def _chunk_stage(
             ns,
             embedding_model,
             path,
-            chunk_id=c.chunk_id(ns),
+            chunk_id=c.chunk_id(seed),
             scope=c.scope,
             kind=c.kind,
             start_line=c.start_line,
@@ -640,7 +641,9 @@ async def _chunk_stage(
         )
     )
 
-    await repo.insert_rows("code_chunks", chunk_rows + moved_rows + tombstones)
+    await content_store.write_chunk_rows(
+        repo, org, ns, new=chunk_rows, moved=moved_rows, gone=tombstones
+    )
     return bool(chunk_rows or moved_rows or tombstones)
 
 
@@ -860,7 +863,9 @@ async def tombstone_file(
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
-    await repo.insert_rows("code_chunks", [CodeRepo.tombstone_of("code_chunks", r) for r in chunks])
+    await content_store.write_chunk_rows(
+        repo, org, ns, gone=[CodeRepo.tombstone_of("code_chunks", r) for r in chunks]
+    )
     stats.chunks_tombstoned = len(chunks)
     syms = await repo.live_symbols_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_symbols", [CodeRepo.tombstone_of("code_symbols", r) for r in syms])

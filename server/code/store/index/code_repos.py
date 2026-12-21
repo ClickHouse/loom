@@ -41,13 +41,14 @@ class CodeReposMixin(CodeRepoBase):
                    if(active, github_token_enc, '') AS github_token_enc,
                    if(active, git_proxy_identity, '') AS git_proxy_identity,
                    if(active, base_namespace, '') AS base_namespace,
+                   if(active, content_store, '') AS content_store,
                    exclude_generated, toString(scip_producer) AS scip_producer,
                    if(active, toString(forge), '') AS forge,
                    if(active, depends_on, []) AS depends_on,
                    if(active, scip_extra_producers, []) AS scip_extra_producers,
                    if(active, scip_ts_projects, []) AS scip_ts_projects,
                    include_contrib, if(active, include_contrib_paths, []) AS include_contrib_paths,
-                   ignore_file, row_kind, active
+                   ignore_file, row_kind, active, updated_at
             FROM loom.code_repos FINAL
             WHERE active OR row_kind = 'page'
             ORDER BY org, namespace
@@ -116,6 +117,18 @@ class CodeReposMixin(CodeRepoBase):
             {"org": org},
         )
         return frozenset(str(r["namespace"]) for r in rows)
+
+    async def content_store_of(self, org: str, ns: str) -> str:
+        """The store the active registry row of `ns` names, '' for none, read now."""
+        if pg.enabled():
+            row = await pg_code_repos.row(org, ns)
+        else:
+            row = await self._ch.query_one(
+                "SELECT content_store, active FROM loom.code_repos FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": ns},
+            )
+        return str(row["content_store"] or "") if row and row["active"] else ""
 
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         """Write a new version row. Under Postgres a row the head cannot store is refused

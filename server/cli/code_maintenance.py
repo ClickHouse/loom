@@ -592,7 +592,7 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.context_text import build_context_text, with_description
     from server.code.domain.extract.lang_reference import unembedded_by_design
-    from server.code.store.index import CodeRepo
+    from server.code.store.index import CodeRepo, content_store
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client, llm_is_fake
@@ -687,7 +687,7 @@ async def _describe(args: argparse.Namespace) -> int:
             embedding=vec,
             embedding_dim=len(vec),
         )
-        await repo.insert_rows("code_chunks", [row])
+        await content_store.write_chunk_rows(repo, org, ns, new=[row])
         return True
 
     async def _one(path: str, live: dict[str, Any], card: str) -> None:

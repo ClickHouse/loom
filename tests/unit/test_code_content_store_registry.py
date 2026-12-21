@@ -1,0 +1,61 @@
+"""The registry names the store a branch reads its chunk content from: the column
+`content_store` of `loom.code_repos`, empty for a branch with rows of its own."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from server.code.app.index import repo_registry
+from server.core import pg_code_repos
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _row(**over: object) -> dict[str, object]:
+    return {"org": "o", "namespace": "n", "repo": "acme/r", "active": True, **over}
+
+
+def test_a_row_names_its_store_and_an_entry_without_one_reads_its_own_rows() -> None:
+    assert repo_registry.row_to_config(_row(content_store="crs-0123")).content_store == "crs-0123"
+    assert repo_registry.row_to_config(_row()).content_store == ""
+    assert repo_registry.row_to_config(_row(content_store=None)).content_store == ""
+
+
+def test_a_removed_row_names_no_store_on_either_authority() -> None:
+    clickhouse = (ROOT / "server/code/store/index/code_repos.py").read_text()
+    assert "if(active, content_store, '') AS content_store" in clickhouse
+    assert "CASE WHEN active THEN content_store ELSE '' END AS content_store" in (
+        pg_code_repos._REGISTRY
+    )
+
+
+def test_the_members_table_is_keyed_like_the_chunk_table_it_names_rows_of() -> None:
+    sql = (ROOT / "schemas" / "schema.sql").read_text()
+    keys = []
+    for table in ("code_chunks", "code_chunk_members"):
+        body = sql.split(f"CREATE TABLE IF NOT EXISTS loom.{table}\n", 1)[1]
+        keys.append(next(ln for ln in body.splitlines() if ln.startswith("ORDER BY")))
+    assert keys[0] == keys[1] == "ORDER BY (org, namespace, embedding_model, path, chunk_id)"
+
+
+async def test_a_grant_for_a_services_end_user_is_refused_on_a_shared_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The registry is read for the one grant that could reach beyond the org rule, so a branch
+    added a moment ago on another server counts."""
+    from unittest.mock import AsyncMock
+
+    from server.code.store.index import CodeRepo
+    from server.core.errors import ValidationError
+    from server.identity.app import grants
+
+    shared = AsyncMock(return_value="crs-x")
+    monkeypatch.setattr(CodeRepo, "content_store_of", shared)
+    with pytest.raises(ValidationError, match="pin it first"):
+        await grants._refuse_outside_org_rule("o", "n", "user:abc123")
+    await grants._refuse_outside_org_rule("o", "n", "alice")  # the org rule admits an org principal
+    assert shared.await_count == 1, "only a grant that could reach beyond the org rule reads it"
+    monkeypatch.setattr(CodeRepo, "content_store_of", AsyncMock(return_value=""))
+    await grants._refuse_outside_org_rule("o", "other", "user:abc123")  # rows of its own

@@ -88,6 +88,9 @@ class RepoConfig:
     # shares >90% of its files with master, so pointing it here turns most
     # of a backfill's embedding spend into a lookup.
     embed_reuse_from: str = ""
+    # The store namespace this branch reads its chunk content from
+    # (loom.code_repos.content_store); "" for a branch with rows of its own.
+    content_store: str = ""
     # Ingest denylist overrides (code/app/index/denylist.py): globs
     # never indexed for this entry; whether `contrib/` is indexed when the
     # built-in rules are on; the repo-local ignore file honoured at the
@@ -345,6 +348,8 @@ def registry_repos() -> list[RepoConfig]:
 
 
 _registry_namespaces: frozenset[tuple[str, str]] = frozenset()
+# (org, namespace) -> the store the branch reads its chunk content from (`content_store`).
+_content_stores: dict[tuple[str, str], str] = {}
 # Namespaces the page owns (`set_registry_repos`): a branch a member added, active or
 # removed, and an operator entry a maintainer retired (`repo_registry.retire_operator_entry`).
 _page_namespaces: frozenset[tuple[str, str]] = frozenset()
@@ -368,7 +373,9 @@ def set_registry_repos(entries: list[RepoConfig], page: frozenset[tuple[str, str
     (org, namespace) of every page row, removed ones too: a branch a member added, or an
     operator entry a maintainer retired."""
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
+    global _content_stores
     _registry_repos = list(entries)
+    _content_stores = {(c.org, c.namespace): c.content_store for c in _registry_repos}
     # An access row is not a branch (`_with_registry`).
     _registry_namespaces = frozenset(
         (c.org, c.namespace) for c in _registry_repos if c.row_kind != "access"
@@ -390,6 +397,12 @@ def replace_registry_orgs(
     )
 
 
+def content_store_of(org: str, namespace: str) -> str:
+    """The store `namespace` reads its chunk content from, "" for a branch with rows of its
+    own (no I/O: the registry snapshot)."""
+    return _content_stores.get((org, namespace), "")
+
+
 def page_namespaces() -> frozenset[tuple[str, str]]:
     """(org, namespace) of every branch added from the page, removed ones too, and of every
     operator entry retired there (no I/O); empty while self-service is off."""
@@ -403,7 +416,9 @@ _skipped_logged: set[str] = set()
 def reset_for_tests() -> None:
     """No registry read yet, an empty snapshot, and each skipped entry logged again."""
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
+    global _content_stores
     _registry_repos, _registry_namespaces, _page_namespaces = [], frozenset(), frozenset()
+    _content_stores = {}
     _registry_loaded = False
     _skipped_logged.clear()
 

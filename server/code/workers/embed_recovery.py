@@ -255,7 +255,7 @@ async def run_pass() -> CodeEmbedRecoveryResult:
 
 
 async def _run(result: CodeEmbedRecoveryResult) -> None:
-    from server.code.domain.index.repos import configured_repos
+    from server.code.domain.index.repos import configured_repos, content_store_of
     from server.code.store.index import CodeRepo
     from server.embedding.embedder import get_embedder
 
@@ -282,11 +282,14 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         and org_registry.takes_work(cfg.org, refused)
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
+    # The chunks of shared branches are rows of their repository's store: it is scanned beside
+    # the branches, which hold none.
+    stores = sorted({(org, store) for org, ns in repos if (store := content_store_of(org, ns))})
     calls = _org_calls
     calls.start_pass()
     for table, text_of in _TABLES:
         # An org the last table may no longer call sends no call on this one.
-        scanned = [(org, ns) for org, ns in repos if calls.may_call(org)]
+        scanned = [(org, ns) for org, ns in [*repos, *stores] if calls.may_call(org)]
         if repos and not scanned:  # no call for it this pass
             if result.full_scan:
                 _watermark[table] = 0  # the scan from version 0 it owed comes next pass

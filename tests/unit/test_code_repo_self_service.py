@@ -344,6 +344,11 @@ class _CH:
         self.inserted.append((table, rows))
 
 
+@pytest.fixture(autouse=True)
+def _every_server_runs_this_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(admin.machines, "require_fleet", AsyncMock())
+
+
 @pytest.fixture
 def plane(monkeypatch: pytest.MonkeyPatch):
     import server.core.ch as ch_mod
@@ -2311,6 +2316,7 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "base_namespace": "code-widgets",
         "created_by": "alice@x",
         "active": True,
+        "content_store": "",  # a restricted branch has rows of its own
         **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),
     }
     # read back: an entry of the registry over a path, which the workers clone as they
@@ -2706,3 +2712,50 @@ async def test_code_repo_remote_branches_refuses_a_path_before_any_job(
     assert detail["code"] == "BAD_REPO" and detail["message"].encode() == _NO_PATH
     assert started == []
     assert (plane.ch.inserted, plane.grants, plane.states) == ([], [], [])
+
+
+async def _stored_store(monkeypatch: pytest.MonkeyPatch, **given: Any) -> str:
+    """The `content_store` of the row `code.repo.add_branch` writes for a branch."""
+    rows: list[dict[str, Any]] = []
+    real_insert = admin.reg.insert_entry
+
+    async def insert_entry(**kw: Any) -> Any:
+        rows.append(kw["columns"])
+        return await real_insert(**kw)
+
+    monkeypatch.setattr(admin.reg, "insert_entry", insert_entry)
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8", **given)
+    )
+    return str(rows[0]["content_store"])
+
+
+@pytest.mark.asyncio
+async def test_a_branch_shares_its_repositorys_store_unless_it_is_pinned(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.domain.index import content_stores
+
+    store = content_stores.store_namespace(ORG, "ClickHouse/ClickHouse")
+    assert await _stored_store(monkeypatch) == store
+    assert re.fullmatch(r"crs-[0-9a-f]{24}", store)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_branch_has_rows_of_its_own(plane, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert await _stored_store(monkeypatch, pinned=True) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_shared_branch_waits_for_every_server_and_a_pinned_one_does_not(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import OverloadedError
+
+    refused = AsyncMock(side_effect=OverloadedError("rollout", retry_after_s=30))
+    monkeypatch.setattr(admin.machines, "require_fleet", refused)
+    with pytest.raises(OverloadedError):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+        )
+    assert await _stored_store(monkeypatch, pinned=True) == ""

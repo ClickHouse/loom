@@ -213,6 +213,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         row_kind=str(r.get("row_kind") or ""),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
+        content_store=str(r.get("content_store") or ""),
         **_indexing(r),
     )
 

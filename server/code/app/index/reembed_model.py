@@ -26,7 +26,7 @@ from typing import Any
 
 from server.code.app.index.embed_text import clip_for_embedding
 from server.code.domain.extract.lang_reference import unembedded_by_design
-from server.code.store.index import CodeRepo, build_row
+from server.code.store.index import CodeRepo, build_row, content_store
 from server.embedding.documents import document_vectors
 
 logger = logging.getLogger(__name__)
@@ -185,7 +185,7 @@ async def reembed_namespace(
                 for r, vec in zip(embed, vecs, strict=True)
             ] + [_target_row(r, [], org=org, ns=ns, target=target) for r in keep]
             t1 = time.perf_counter()
-            await repo.insert_rows("code_chunks", out)
+            await content_store.write_chunk_rows(repo, org, ns, new=out)
             stats.insert_seconds += time.perf_counter() - t1
             stats.rows_written += len(out)
         if progress is not None:
