@@ -24,6 +24,7 @@ from server.core.ch import get_client  # noqa: E402
 from server.erasure.store import steps_ledgers, steps_pg  # noqa: E402
 from server.knowledge.store import reports as reports_store  # noqa: E402
 from tests.integration._eventually import overrides_adopted  # noqa: E402
+from tests.integration._publisher_wait import publisher_wait_s  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 
@@ -58,8 +59,12 @@ class _Team:
         writes, and the list and the read share the one of its other knowledge reads."""
         scope = {"org": self.org, "namespace": self.ns}
         headers = {"Authorization": f"Bearer {token}"}
+        # Under the Postgres authority a redaction waits out the version's publishers.
+        timeout = 60.0 + (publisher_wait_s() if op == "memory.redact" else 0.0)
         for _ in range(60):
-            got = await self.http.post(f"/v1/{op}", json={**scope, **body}, headers=headers)
+            got = await self.http.post(
+                f"/v1/{op}", json={**scope, **body}, headers=headers, timeout=timeout
+            )
             if got.status_code != 429:
                 break
             await asyncio.sleep(float(got.json()["detail"].get("retry_after_s") or 1))
