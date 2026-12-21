@@ -2,8 +2,8 @@
 an unconfirmed one as a lead and name where the person confirms it: the decision itself
 (its Unconfirmed label) or `loom review show <memory_id>`, since a review queue page of
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
-fields an entry takes, and `facts.traverse` says what a closure walks and what it does
-not."""
+fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
+and `namespace.confirm_ontology` says what a confirmation records."""
 
 from __future__ import annotations
 
@@ -89,3 +89,10 @@ def test_traverse_says_a_closure_walks_memories_not_code() -> None:
     )
     assistant = ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"]
     assert assistant.endswith(closure.format("code.symbol, which leads with the callers."))
+
+
+def test_confirm_ontology_says_it_records_the_commits_read() -> None:
+    assert TOOL_DESCRIPTIONS["namespace.confirm_ontology"] == (
+        "Confirm that a possibly stale team vocabulary term still matches its code, at the "
+        "commits you read (admin)."
+    )

@@ -6669,7 +6669,7 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 589),
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 591),
      `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
      their field rows' copies (rule 553), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
@@ -12754,7 +12754,47 @@ in ClickHouse as before.
      `tests/unit/test_cli_ontology.py` and the Graph's tests check the not-applied paths;
      the mixed-version gate does not check this rule.
 
-587. **A user erasure rewrites the user's name on other writers' documents in a step of
+587. **`namespace.tune`'s drafts from code** (no migration, no stored form; wire change):
+     N's `namespace.tune` takes `sources`, `max_code_proposals` and `code_repos` and
+     answers `code_skipped` and, on an entity type drafted from code,
+     `evidence.code_symbols` and `evidence.code_only`. N-1 names the three inputs in
+     `ignored_args` and drafts from memories alone; the SDKs raise `NotAppliedError`
+     (`APPLIED_FIELDS`), and N's dashboard says "This server does not draft from code
+     yet." N drafts from code only once `code_refs.code_refs_writable()` says every live
+     replica runs `VOCABULARY_MIGRATION` (entry 582), since accepting a draft stores its
+     code refs; until then it answers `code_skipped` `rollout_incomplete`. N's ontology
+     drafts send their drafted description in `reject` as well as `apply`, which N-1's
+     register stores as it stores any description. N-1's dashboard and CLI ignore the new
+     answer fields and decide a draft from code with its own `apply` and `reject`, as any
+     ontology draft. Nothing is stored apart from what a person accepts or rejects, so a
+     rollback leaves nothing behind. `tests/unit/test_namespace_tune_code.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+588. **A vocabulary entry's code refs are followed** (`316_ontology_code_refs.sql`;
+     `vocabulary.CODE_REFS_MIGRATION`): the migration creates
+     `loom.ontology_code_refs`, which N-1 never reads or writes. N writes its rows from
+     a register, a confirm, the erasure step `ontology_code_refs.purge` and two new
+     workers, `ontology_code_refs` and `ontology_code_refs_reconcile`, which N-1 does
+     not run. A register stores `code_refs` only once `machines.fleet_at` says every
+     live replica runs the migration (`code_refs.require_code_refs_writable`, which
+     every writer of refs reads): until then it answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing, and a
+     register without `code_refs` is served. N-1 still stores `code_refs` and statuses
+     and writes no row, so an entry it changed reads its old rows until the hourly
+     reconcile pass makes them match; every reader keeps only the rows of an accepted
+     entry that still stores the ref, so an orphan row is never shown. N-1 serves no
+     `refs`, `possibly_stale` or `stale_hidden` in the list, which clients default to
+     none; answers `namespace.confirm_ontology` with 404 `UNKNOWN_OP`, which
+     `loom ontology confirm` words as "this server cannot confirm a term yet"; and
+     names the worklist kind `stale_term` in `unknown_kinds`. A retirement whose
+     erasure saga N-1 runs has no `ontology_code_refs.purge` step, so it leaves the
+     rows, which N's reconcile pass deletes once the retirement is persisted. A
+     rollback leaves the table: N-1 reads none of it, and once N serves again the
+     reconcile pass repairs what N-1 changed meanwhile.
+     `tests/unit/test_ontology_refs_reconcile.py` checks the gate and the repair; the
+     mixed-version gate does not check this rule.
+
+589. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after the external backends and every delete but the removal from a
@@ -12784,7 +12824,7 @@ in ClickHouse as before.
      and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-588. **A replay after a Postgres restore rewrites an erased user's name on the restored
+590. **A replay after a Postgres restore rewrites an erased user's name on the restored
      heads and owed rows of other writers' documents**
      (`loom reconcile --restored postgres` and
      `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
@@ -12812,7 +12852,7 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-589. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+591. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
      `137_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
@@ -12835,7 +12875,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-590. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+592. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
      no stored form, no step name): in a held namespace of a namespace erasure's scope
      N's step deletes the catalog row of each original whose bytes are gone and that no
@@ -12852,7 +12892,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-591. **The time of a knowledge head's first commit** (`first_committed_at` on
+593. **The time of a knowledge head's first commit** (`first_committed_at` on
      `loom.knowledge_heads`, Postgres migration `138_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no

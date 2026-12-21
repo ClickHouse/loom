@@ -5,7 +5,7 @@ seo:
 
 # Team vocabulary
 
-A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
+A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, what happens when the code changes, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
 
 ## Terms and fields
 
@@ -40,7 +40,45 @@ A ref is stored in id form, `<repo_id>:<path>[#<Symbol>]`, which survives a repo
 
 ### Who sees which refs
 
-A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden.
+A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden, and when a repository's grant cannot be read, the refs in it are. Either listing is `degraded`: a write may then read a ref the listing hid and drop it when it is not sent back.
+
+## When the code changes
+
+Each code ref of an accepted term is followed through its repository's trunk as the index moves, the way [memories linked to code](../concepts/memory.md#memories-linked-to-code) are. `namespace.list_ontology` serves each ref you can read in `refs`, in the order of `code_refs`, with its state:
+
+| State        | Said as      | When                                                                                                                                        |
+| ------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pending`    | waiting      | no check has read the ref yet                                                                                                               |
+| `current`    | current      | the code is as it was when the term was accepted or last confirmed, or it changed quietly (below); `now` names where it is if it moved file |
+| `renamed`    | renamed      | the definition is found under another name; `now` names it                                                                                  |
+| `changed`    | changed      | the definition changed materially; `change` is `signature`, `members` or `columns`                                                          |
+| `missing`    | missing      | the file or the definition was removed                                                                                                      |
+| `unresolved` | not resolved | a check, the first or a later one, could not tell where the code is; only an admin is told, everyone else reads `current`                   |
+
+A term with a ref that reads renamed, changed or missing is possibly stale (`possibly_stale: true`) and waits in the namespace's [worklist](namespaces-and-sharing.md#the-worklist) under the kind `stale_term`, which its admins list. A stale ref carries what changed: `commit`, the commit of its newest change; `signature_before` and `signature_now`, the declaration's head at the baseline and now; and for a members or columns change, `members_before` and `members_now`, the line naming each member or column (at most 30 each). `stale_hidden: true` says a stale ref is in a repository you cannot read, and nothing else of it.
+
+A repository is checked within a minute of its index moving (`LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS`). A retired term's refs are not followed; restored, it reads as it did when it was retired, flags and confirmations included, and a change made while it was retired is flagged at the next check.
+
+### What a change flags
+
+Only a material change flags a term. A comment or docstring edit, a reformat, or a method's body edit moves the ref's baseline and flags nothing. A change to a definition's head (its parameters, bases, decorators or return type), a member added, removed, renamed or retyped, or a column or field changed flags it. A file ref never reads changed; it reads missing once the file is removed.
+
+| Language                                                | Comment or reformat | Member body edit | Member or field added or removed | Member renamed, its parameters changed, a field retyped | Head changed |
+| ------------------------------------------------------- | ------------------- | ---------------- | -------------------------------- | ------------------------------------------------------- | ------------ |
+| Python, TypeScript, JavaScript, Go, Java, Rust, C, C++  | quiet               | quiet            | changed                          | changed                                                 | changed      |
+| SQL `CREATE TABLE` and `CREATE VIEW`                    | quiet               | -                | changed                          | changed                                                 | changed      |
+| proto, Thrift, Prisma, FlatBuffers                      | quiet               | quiet            | changed                          | changed                                                 | changed      |
+| GraphQL                                                 | quiet               | -                | changed                          | changed                                                 | changed      |
+| C#, Kotlin, Swift, Scala, PHP, Ruby                     | quiet               | quiet            | changed                          | changed                                                 | changed      |
+| Markdown, plain text, a language with no comment syntax | changed             | -                | changed                          | changed                                                 | changed      |
+
+A SQL table ref follows the table's `CREATE TABLE` statement, which is the definition the index holds. An `ALTER TABLE` in a later migration is another file and flags nothing, so a team whose tables change through migrations refs the generated schema dump or the ORM model instead.
+
+### Confirming a term
+
+`namespace.confirm_ontology` (admin) records that a possibly stale term still holds. `seen_commits` names each commit you read a change at, as the stale refs' `commit` gives it (7 to 40 hex characters each), and `note` says why, at most 300 characters. Its renamed and changed refs are baselined again at what the last check read, so the term is not flagged again until its code changes again. Each ref keeps the last confirmation (`confirmed_by`, `confirmed_at`, `confirmed_note`). A term with nothing flagged answers `confirmed: false` and writes nothing.
+
+A confirm is refused while a ref is missing (remove or replace it first: no confirmation brings removed code back), when a stale ref is in a repository you cannot read, and when a ref changed at a commit you did not send, with `unseen` naming each such ref and commit. Editing a term keeps a changed ref's flag; removing or replacing the ref clears it.
 
 ## Finding a term by name
 
@@ -57,10 +95,15 @@ loom ontology set customer --usage-notes "Excludes test accounts (is_test)." \
     --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
 loom ontology retire customer --namespace billing --apply
 loom ontology restore customer --namespace billing --apply
+loom ontology stale --namespace billing
+loom ontology confirm customer --seen 3f2a9c1e0b7d --note "still the paying account" \
+    --namespace billing
 ```
 
-- `list` prints `KIND NAME STATUS REFS`: the kind as `--kind` takes it, the status as `accepted`, `pending`, `retired`, or `rejected` for a retired term never accepted, and the refs you can read with the hidden ones counted (`3 (+1 hidden)`). Without `--status` it lists every status; `--status retired` (or `--retired`) sends the wire's `tombstoned`.
-- `show NAME` prints every field of one term; `NAME` may be `kind/name`.
+- `list` prints `KIND NAME STATUS REFS STATE`: the kind as `--kind` takes it, the status as `accepted`, `pending`, `retired`, or `rejected` for a retired term never accepted, the refs you can read with the hidden ones counted (`3 (+1 hidden)`), and `possibly stale`, `waiting` while a ref waits for its first check, or `current`, with `not resolved` added for an admin. Without `--status` it lists every status; `--status retired` (or `--retired`) sends the wire's `tombstoned`, and `--stale` lists the possibly stale terms only.
+- `show NAME` prints every field of one term, each ref with its state and what changed, and the last confirmation; `NAME` may be `kind/name`. For a possibly stale term it ends with the `confirm` command, with a `--seen` for each commit a ref changed at; with why a confirm would be refused, for a missing ref or one you cannot read; or, when your grants show a role below admin, that confirming needs an admin.
+- `stale` prints each possibly stale term the same way. With `--json` it prints `{"namespace": ..., "terms": [...]}`, each term as listed with its `confirm_command`, or `null` and the `confirm_refusal` that says why.
+- `confirm NAME --seen COMMIT` confirms the term at the commits you read, with `--note`. While a check of the term's repository holds it, the command waits the time the server names and tries once more.
 - `set NAME` prints a field diff and sends nothing without `--apply`. It sends the stored description, cardinality and status back unless a flag changes them, so editing a pending term's notes keeps it pending. `--code-ref` and `--alias` replace a list, `--add-...` and `--remove-...` change the stored one, and `--no-code-refs` and `--no-aliases` clear it. When the term's listing could not read every stored ref (`degraded`, with refs counted hidden), every code ref flag is refused, dry run included: the register might read a hidden ref and drop it. A name no term has adds an entity type, accepted unless `--status` says otherwise; the dry run says so and names stored terms close to the name.
 - `retire` and `restore` change the status alone. Retiring a pending term rejects it, and restoring a rejected term brings it back as pending, with the command that accepts it.
 
@@ -70,7 +113,7 @@ A name is resolved as the list's `names` filter compares it. Where several terms
 
 Settings → Structure lists the team vocabulary of a memory namespace. The default filter shows the accepted and pending terms, pending first; **Retired and rejected** shows the others, and the address keeps that filter (`?filter=retired`). **Find a term** matches a name or an alias, with case, `-`, `_` and spaces ignored.
 
-An admin adds a term with **Add term** and edits one from its name. One dialog serves every kind: the description, usage notes, aliases (not on an attribute), code refs and status, and for a relation its graph rules (cardinality, transitive, inverse, direction, authority, endpoint types and attributes). A new name that a term of the same kind already has, at any status, or that the server folds as another term's name or alias, is refused before the save, with a button that opens that term. A code ref field suggests a repository you can read, a path from its index and a symbol the file defines; it never marks a ref wrong, since the server checks each ref at save and its refusal shows on that ref's field. A refusal of a field moves the focus to it, so its words are read. A save sends the stored description, cardinality and status unless they changed, and only the other fields that changed, so editing a pending term's notes keeps it pending.
+An admin adds a term with **Add term** and edits one from its name. **Draft from code**, beside it, opens the Assistant on a tune card of entity types drafted from the code alone, with no model call ([drafting terms from code](#drafting-terms-from-code)); it is an admin's too. One dialog serves every kind: the description, usage notes, aliases (not on an attribute), code refs and status, and for a relation its graph rules (cardinality, transitive, inverse, direction, authority, endpoint types and attributes). A new name that a term of the same kind already has, at any status, or that the server folds as another term's name or alias, is refused before the save, with a button that opens that term. A code ref field suggests a repository you can read, a path from its index and a symbol the file defines; it never marks a ref wrong, since the server checks each ref at save and its refusal shows on that ref's field. A refusal of a field moves the focus to it, so its words are read. A save sends the stored description, cardinality and status unless they changed, and only the other fields that changed, so editing a pending term's notes keeps it pending. When the listing is `degraded` and a term has hidden refs, the dialog shows a note in place of its code refs, and a save keeps them as stored.
 
 A pending row offers **Accept**, with **Reject** in its actions menu, an accepted one **Retire**, a retired one **Restore**, which brings it back accepted, and a rejected one **Restore as pending**. Retire and Reject act at once and offer **Undo**, which writes the earlier status back over the term as the list last read it, so an edit made since stays.
 
@@ -95,9 +138,13 @@ A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 ent
 
 On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
 
+## Drafting terms from code
+
+`namespace.tune` with `sources` holding `code` drafts entity types from the domain types in the code index of the namespace's repositories, each with code refs in id form to the definitions that name it and the first sentence of their doc comment as its description, with no model call ([drafts from code](namespaces-and-sharing.md#drafts-from-code)). A name the namespace holds at any status is never drafted. The tune card accepts or rejects the drafts one at a time or in bulk, and so does `loom namespace tune --from FILE --only 3,5,10-24 --apply` (`--reject` to reject them).
+
 ## Refusals
 
-Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them as sent; the `names` and `candidates` a refusal lists unquoted stay, within the ledger's 200 characters. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`. `loom ontology set` sends the stored refs before the added ones, so it prints the ref the `index` names under the refusal.
+Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do; one of `namespace.confirm_ontology` starts "Not confirmed: ". The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them as sent; the `names` and `candidates` a refusal lists unquoted stay, within the ledger's 200 characters. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`. `loom ontology set` sends the stored refs before the added ones, so it prints the ref the `index` names under the refusal.
 
 | Reason                     | When                                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -124,7 +171,19 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 | `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                             |
 | `relation_not_transitive`    | the relation is not an accepted relation marked transitive; `detail.relation` names it, and the message gives the cause and its command with `--namespace` |
 
-A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+The refusals of `namespace.confirm_ontology`:
+
+| Status                    | Reason                        | When                                                                                                            |
+| ------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 422 `VALIDATION_FAILED`   | `ontology_not_accepted`       | the term is not accepted: only an accepted term's refs are followed                                             |
+| 409 `PRECONDITION_FAILED` | `ontology_ref_unreadable`     | a stale ref is in a repository you cannot read; an admin who can read it confirms it                            |
+| 409 `PRECONDITION_FAILED` | `ontology_ref_missing`        | a ref is missing; the message names the command that removes it                                                 |
+| 409 `PRECONDITION_FAILED` | `ontology_changed_since_seen` | a ref changed at a commit not in `seen_commits`; `unseen` lists each `{ref, commit}`                            |
+| 409 `ERASURE_RUNNING`     |                               | an erasure of a stale ref's code namespace is under way, a repository's retirement included                     |
+| 503 `OVERLOADED`          | `repository_busy`             | a check of the term's repository held it for 10 seconds; `retry_after_s` is 10 and `repo` names it              |
+| 503 `BACKEND_UNAVAILABLE` | `ref_access_unread`           | the registry or a grant that decides whether you read a stale ref's repository could not be read; send it again |
+
+A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written; so does a write of `code_refs` while a replica serves that cannot follow them ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
 
 ## Related
 

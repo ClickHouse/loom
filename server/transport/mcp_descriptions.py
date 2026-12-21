@@ -2621,6 +2621,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Register an entity type or relation verb for a namespace's graph, with usage notes, "
         "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
     ),
+    "namespace.confirm_ontology": (
+        "Confirm that a possibly stale team vocabulary term still matches its code, at the "
+        "commits you read (admin)."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."

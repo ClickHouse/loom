@@ -984,6 +984,15 @@ async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await markers.write(ORG, NS, "decks", pending=False, ch=ch)
 
 
+async def _transcribe_queue_age(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import ingestions
+    from server.knowledge.store.ingestions import Lane
+
+    # The queue-age gauge's read: the transcribe lane's oldest job of each format and org,
+    # quota and spend waits in force left out.
+    await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
+
+
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """The scope holds an anchor, which one run of the long passage hits: the check then
     reads the anchors and the passage behind it."""
@@ -1071,6 +1080,12 @@ def cases() -> list[Case]:
             "workers.source_exclusions",
             "server.knowledge.store.source_exclusions",
             _source_exclusions,
+            {},
+        ),
+        Case(
+            "workers.transcribe_queue_age",
+            "server.knowledge.store.ingestions",
+            _transcribe_queue_age,
             {},
         ),
         Case(

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
@@ -55,9 +56,9 @@ class _TaxonomyCommunity(BaseModel):
     the entity_communities worker has not run for this namespace."""
 
     community_id: int
-    label: str
+    label: Annotated[str, CONTENT]
     size: int
-    top_entities: list[str] = Field(default_factory=list)
+    top_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
 class NamespaceTaxonomyOutput(BaseModel):
@@ -117,7 +118,7 @@ class NamespaceListCategoriesInput(ReplyChars):
 class _CategoryEntry(BaseModel):
     category_id: str
     name: str
-    description: str
+    description: Annotated[str, CONTENT]
     item_count: int
 
 
@@ -138,8 +139,8 @@ class NamespaceSearchCategoriesInput(ReplyChars):
 class _CategoryHit(BaseModel):
     category_id: str
     name: str
-    description: str
-    summary_excerpt: str
+    description: Annotated[str, CONTENT]
+    summary_excerpt: Annotated[str, CONTENT]
     distance: float
     similarity: float
 
@@ -168,7 +169,7 @@ class _NamespaceTypeCount(BaseModel):
 
 
 class _NamespaceTopEntity(BaseModel):
-    entity: str
+    entity: Annotated[str, CONTENT]
     degree: int
 
 
@@ -255,8 +256,8 @@ class NamespaceRegisterOntologyInput(BaseModel):
     # Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>'
     # (repo optional when the namespace has one repository; symbol optional). Each must
     # resolve in the index of a repository you can read; a ref equal to one the entry
-    # stores is kept as stored, even after its code moved; send a ref you keep in the id
-    # form list_ontology serves (code_refs_declared).
+    # stores is kept as stored while its code is not Missing, even after the code moved;
+    # send a ref you keep in the id form list_ontology serves (code_refs_declared).
     # Null keeps the stored refs, [] clears the ones you can read.
     code_refs: list[Annotated[str, Field(min_length=1, max_length=REF_TEXT_MAX)]] | None = Field(
         default=None, max_length=CODE_REFS_MAX
@@ -327,11 +328,41 @@ class _RelationAttribute(BaseModel):
     required: bool = False
 
 
+class _OntologyRef(BaseModel):
+    # The ref as declared, '<owner/name>:<path>[#<Symbol>]'.
+    ref: Annotated[str, CONTENT]
+    # The same ref in id form, '<repo_id>:<path>[#<Symbol>]', as code_refs_declared holds it.
+    declared: Annotated[str, CONTENT]
+    # current | renamed | changed | missing | unresolved (a check, the first or a later
+    # one, could not tell where the code is; served to admins only, others read current) |
+    # pending (not checked yet).
+    state: Literal["pending", "current", "renamed", "changed", "missing", "unresolved"]
+    # Where the code is now when it moved or was renamed, in the same form; "" otherwise.
+    now: Annotated[str, CONTENT] = ""
+    # changed: "signature" when the declaration head changed; else "columns" for a SQL
+    # table or view whose columns changed, and "members" for a container or a model whose
+    # members changed. A method-body edit is never a change.
+    change: Literal["", "signature", "members", "columns"] = ""
+    # The commit of the newest change since the entry was accepted or confirmed.
+    commit: str = ""
+    signature_before: Annotated[str, CONTENT] = ""
+    signature_now: Annotated[str, CONTENT] = ""
+    # change "members" or "columns" (the signature did not change): the line naming each
+    # direct member or column at the baseline and now, at most 30 each.
+    members_before: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    members_now: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # When the ref took this state.
+    since: datetime | None = None
+    confirmed_by: str = ""
+    confirmed_at: datetime | None = None
+    confirmed_note: Annotated[str, CONTENT] = ""
+
+
 class _OntologyEntry(BaseModel):
     kind: str
     name: str
     status: str
-    description: str
+    description: Annotated[str, CONTENT]
     cardinality: str = ""
     # Who made the entry's last change; "" for a seed entry.
     created_by: str
@@ -348,16 +379,25 @@ class _OntologyEntry(BaseModel):
     # here.
     origin: _Origin = "namespace"
     # Operational facts about the term.
-    usage_notes: str = ""
+    usage_notes: Annotated[str, CONTENT] = ""
     # The entry's code refs in repositories you can read, '<owner/name>:<path>[#<Symbol>]'.
-    code_refs: list[str] = Field(default_factory=list)
+    code_refs: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The same refs in id form, '<repo_id>:<path>[#<Symbol>]', in the same order. Send a
     # ref you keep back in this form: two repositories can share an owner/name.
-    code_refs_declared: list[str] = Field(default_factory=list)
+    code_refs_declared: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # How many of its refs point into repositories you cannot read (not named).
     code_refs_hidden: int = 0
     # relation_verb: A r B and B r C imply A r C.
     transitive: bool = False
+    # An accepted entry's refs in repositories you can read, each with its state.
+    refs: list[_OntologyRef] = Field(default_factory=list)
+    # A ref is renamed, changed or missing since the entry was accepted or confirmed; true
+    # also when that ref is one you cannot read.
+    possibly_stale: bool = False
+    # One of those refs is in a repository you cannot read (not named, as
+    # code_refs_hidden): a confirm by you would be refused, so an admin who can read it
+    # confirms it.
+    stale_hidden: bool = False
     # Tombstoned and never accepted (a rejected draft, or a pending entry retired):
     # restore it as pending, not accepted.
     rejected: bool = False
@@ -445,7 +485,7 @@ class _NamespaceValidateFinding(FindingContract):
     severity: _ValidateSeverity
     count: int
     # Up to `sample_limit` rows; keys vary per check (memory_key always present).
-    samples: list[dict[str, Any]] = Field(default_factory=list)
+    samples: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # One sentence: what the check means and what to do about a hit.
     detail: str
     # `count` by the check's own classes, for a check that names them in its `detail`

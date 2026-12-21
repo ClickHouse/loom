@@ -66,7 +66,8 @@ export function isSingleUser(): boolean {
   return _SINGLE_USER;
 }
 
-// Where a single-user server's calls that name no namespace land
+// Where a single-user server puts a call without a token that names no namespace, on
+// the ops whose transport fills one
 // (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
 // default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
@@ -581,24 +582,25 @@ function asDashboardCall(path: string, body: unknown): unknown {
  *  call count, the bounded signal, the session protection declaration, one resend of a
  *  call the server's request pool refused, and a typed ApiError (status, server code,
  *  message, request id) for any non-2xx — never a "403: {json}" string. Answers the ok
- *  Response. */
+ *  Response. `keepalive`: the request may outlive the page (one sent on `pagehide`). */
 export async function request(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
   signal?: AbortSignal,
   headers: Record<string, string> = {},
+  keepalive = false,
 ): Promise<Response> {
   _bump(+1);
   noteCallStart(); // the view's call count and span
   try {
     try {
-      return await send(method, path, body, signal, false, headers);
+      return await send(method, path, body, signal, false, headers, keepalive);
     } catch (e) {
       const pause = refusedPauseMs(e);
       if (pause === null) throw e;
       await wait(pause, signal);
-      return await send(method, path, body, signal, false, headers);
+      return await send(method, path, body, signal, false, headers, keepalive);
     }
   } finally {
     _bump(-1);
@@ -622,6 +624,7 @@ async function send(
   signal: AbortSignal | undefined,
   retried: boolean,
   headers: Record<string, string>,
+  keepalive = false,
 ): Promise<Response> {
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
@@ -647,6 +650,7 @@ async function send(
           },
           body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
           signal: boundedSignal(signal),
+          ...(keepalive ? { keepalive } : {}),
         }
       : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
   );
@@ -657,7 +661,7 @@ async function send(
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a
     // concurrent one dropped it), so the call goes again without it.
-    if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers);
+    if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers, keepalive);
     // A call raced by another tab's sign-in is not sent again under a token this tab has
     // not checked: Retry sends it, and the error says so instead of "sign in again".
     if (!ending && token() && ownsToken(token())) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
@@ -690,15 +694,16 @@ export async function readJson<T>(r: Response): Promise<T> {
 /** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
  *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
  *  first one did, so a retry after a lost answer writes nothing twice. `onRequestId` hears
- *  the answer's `X-Request-Id`, "" without the header: a report of a search names it. */
+ *  the answer's `X-Request-Id`, "" without the header: a report of a search names it.
+ *  `keepalive` lets the call finish after the page is gone. */
 export async function post<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void } = {},
+  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void; keepalive?: boolean } = {},
 ): Promise<T> {
   const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-  const r = await request("POST", path, body, signal, headers);
+  const r = await request("POST", path, body, signal, headers, opts.keepalive);
   opts.onRequestId?.(r.headers.get("X-Request-Id") ?? "");
   return readJson(r);
 }

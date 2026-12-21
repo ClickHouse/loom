@@ -32,6 +32,7 @@ from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
 from server.core.read_envelope import LEG_CHARS, Applied, LegCoverage
 from server.live.api.models import (
+    LiveCallEstimate,
     LiveCallIn,
     LiveCallResult,
     LiveCallSource,
@@ -51,7 +52,14 @@ from server.live.domain.model import (
     Operation,
     Registration,
 )
-from server.live.domain.spec import ParamRefusal, bind
+from server.live.domain.spec import (
+    Bound,
+    ParamRefusal,
+    RangeRefusal,
+    bind,
+    completeness,
+    window_of,
+)
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.operations.base import Role
@@ -183,13 +191,19 @@ def _refused(
     )
 
 
-def _param_refusal(
-    call_id: str, call: LiveCallIn, source: LiveCallSource, op: Operation, r: ParamRefusal
+def _bind_refusal(
+    call_id: str,
+    call: LiveCallIn,
+    source: LiveCallSource,
+    op: Operation,
+    r: ParamRefusal | RangeRefusal,
 ) -> LiveCallResult:
-    if r.reason == "required_filter_missing":
-        text = outcomes.range_text(r.param)
-    else:
-        text = outcomes.param_invalid_text(r.param, r.schema, r.value, [p.name for p in op.params])
+    if isinstance(r, RangeRefusal):
+        text = outcomes.range_text(r.param, r.pair, r.max_range_s, r.requested_s)
+        return _refused(
+            call_id, call.op, source, r.reason, {"text": text, "params": [r.param, r.pair]}
+        )
+    text = outcomes.param_invalid_text(r.param, r.schema, r.value, [p.name for p in op.params])
     rewrite = {"param": r.param, "schema": r.schema, "value": r.value, "text": text}
     return _refused(call_id, call.op, source, r.reason, rewrite)
 
@@ -249,8 +263,8 @@ async def resolve(
         }
         return _refused(call_id, call.op, source, "param_invalid", rewrite)
     bound = bind(op, call.params, utc_now(), limits=head.limits)
-    if isinstance(bound, ParamRefusal):
-        return _param_refusal(call_id, call, source, op, bound)
+    if not isinstance(bound, Bound):
+        return _bind_refusal(call_id, call, source, op, bound)
     leg = Leg(
         id=call_id,
         registration=head,
@@ -261,6 +275,7 @@ async def resolve(
         fields=fields,
         named=True,
         max_age_s=max_age_s,
+        estimate_only=call.estimate_only,
     )
     return _Planned(leg, source, call.op)
 
@@ -389,11 +404,28 @@ def _stats(r: LegResult) -> LiveCallStats | None:
         upstream_calls=r.stats.upstream_calls,
         rows_read=r.stats.rows_read,
         bytes_read=r.stats.bytes_read,
+        cancel_confirmed=r.stats.cancel_confirmed,
+    )
+
+
+def _estimate(r: LegResult) -> LiveCallEstimate | None:
+    e = r.estimate
+    if e is None:
+        return None
+    return LiveCallEstimate(
+        rows=e.rows,
+        marks=e.marks,
+        parts=e.parts,
+        ceiling=e.ceiling,
+        estimable=e.estimable,
+        counts_withheld=e.counts_withheld,
     )
 
 
 def _answer(plan: _Planned, r: LegResult) -> LiveCallResult:
-    """A leg's result as its call's answer."""
+    """A leg's result as its call's answer. An answered window that ends inside the
+    operation's ingestion lag is provisional, as of the leg's own read (a cached result's
+    read included), and one that read no rows carries the empty-window hint."""
     leg = plan.leg
     if r.state == "not_found":
         return not_found(leg.id, plan.op)
@@ -413,7 +445,8 @@ def _answer(plan: _Planned, r: LegResult) -> LiveCallResult:
         reason=r.reason,
         retry_after_s=r.retry_after_s,
         stats=_stats(r),
-        rewrite=_rewrite(leg.registration.source_name, r) if r.state == "unavailable" else None,
+        estimate=_estimate(r),
+        rewrite=_rewrite(leg.registration.source_name, r),
     )
     table = r.table
     if table is None:
@@ -421,21 +454,29 @@ def _answer(plan: _Planned, r: LegResult) -> LiveCallResult:
     names = [c for c, _ in table.columns]
     rows = [dict(zip(names, row, strict=True)) for row in table.rows]
     exact = table.total_exact
-    return answer.model_copy(
-        update={
-            "columns": [(c, t) for c, t in table.columns],
-            "rows": rows,
-            "row_count": len(rows),
-            "rows_total": table.total if exact else None,
-            "rows_total_at_least": None if exact else table.total,
-            "truncated": not exact,
-            "as_of": r.as_of,
-            "operation_digest": r.digest,
-        }
-    )
+    update: dict[str, Any] = {
+        "columns": [(c, t) for c, t in table.columns],
+        "rows": rows,
+        "row_count": len(rows),
+        "rows_total": table.total if exact else None,
+        "rows_total_at_least": None if exact else table.total,
+        "truncated": not exact,
+        "as_of": r.as_of,
+        "operation_digest": r.digest,
+    }
+    op = leg.operation
+    if op is not None and r.as_of is not None and r.state in ("searched", "partial"):
+        update["complete_through"], update["provisional"] = completeness(op, leg.params, r.as_of)
+    if op is not None and not rows and r.state == "searched" and window_of(op) is not None:
+        update["hint"] = outcomes.EMPTY_WINDOW
+    return answer.model_copy(update=update)
 
 
 def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
+    """How to fix the leg's refusal: the runner's own keys, or those of the broker's
+    reason."""
+    if r.rewrite:
+        return dict(r.rewrite)
     if r.reason == "upstream_error":
         cls = r.detail.get("class") or "other"
         identifier = r.detail.get("identifier") or None

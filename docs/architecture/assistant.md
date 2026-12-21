@@ -37,13 +37,14 @@ Admission checks the caller's viewer role, narrowed reads, expiry, org model-cal
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
 asker's own subject, for this namespace and answer lifetime, ending with the caller's
-session or revocation. No global service account authorizes a tool call.
+session or revocation. No global service account authorizes a tool call. Either
+answer token, delegated or minted with auth off, carries the answer's traffic class, so
+its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
 from, so the answer's token is minted for it with the same role, namespace and
-lifetime, and a tool call still cannot write. Either answer token carries the answer's
-traffic class, so its tool calls run in the class the answer was classed in. Admission gates that token, not the
+lifetime, and a tool call still cannot write. Admission gates that token, not the
 user: the user reaches every namespace without a token, but the answer's tool calls
 present one, which a restricted namespace or a collection admits only where the user
 holds a grant. An ask is admitted where its answer can read, and refused before any

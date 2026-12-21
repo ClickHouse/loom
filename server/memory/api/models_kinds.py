@@ -26,6 +26,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
@@ -38,7 +39,7 @@ class SetAside(BaseModel):
     # Why the row was set aside: priority, constraint, scope, premise or other.
     reason: SetAsideReason
     # The note given when it was set aside, one line of at most 300 characters; '' for none.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
     # The UTC day it was set aside, YYYY-MM-DD; '' when none was recorded.
     on: str
 

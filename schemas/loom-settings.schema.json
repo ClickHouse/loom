@@ -269,7 +269,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. An op call without one acts as the single user under the single-user identity provider, which auth off infers; under another, it names its org, and a code call takes code_org when that is set. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, and is refused when that is unset. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
@@ -3132,7 +3132,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "Where a call without a token that names no namespace lands on a single-user server, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -7363,6 +7363,32 @@
           "default": "",
           "type": "string",
           "description": "IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
+        },
+        "ontology_code_refs_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Follow vocabulary entries' code refs as their repositories' indexed heads move, and flag an entry whose code was renamed, changed or removed. Off stops the follow and the reconcile pass: refs keep their last state and owed entries wait; registers and confirms still write their rows. Memory code links do not read it."
+        },
+        "ontology_code_refs_interval_seconds": {
+          "default": 60,
+          "maximum": 3600,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds between ref follow passes."
+        },
+        "ontology_code_refs_max_pass_seconds": {
+          "default": 120.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds a follow pass may run before it stops and resumes from its cursors. Each repository is held for at most 20 s of it at a time."
+        },
+        "ontology_code_refs_reconcile_interval_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between reconcile passes, which make the ref rows match the entries' stored refs after a crash, a register an older replica served, or a deferral whose owed item could not be written."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",

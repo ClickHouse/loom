@@ -3044,6 +3044,9 @@ type LinkedRun = wire.LinkedRun
 // ListingDecision is a model used by Loom operations.
 type ListingDecision = wire.ListingDecision
 
+// LiveCallEstimate is a model used by Loom operations.
+type LiveCallEstimate = wire.LiveCallEstimate
+
 // LiveCallIn is a model used by Loom operations.
 type LiveCallIn = wire.LiveCallIn
 
@@ -3971,6 +3974,12 @@ type NamespaceCancelRequestInput = wire.NamespaceCancelRequestInput
 // NamespaceCancelRequestOutput is the response from namespace.cancel_request.
 type NamespaceCancelRequestOutput = wire.NamespaceCancelRequestOutput
 
+// NamespaceConfirmOntologyInput is the request to namespace.confirm_ontology.
+type NamespaceConfirmOntologyInput = wire.NamespaceConfirmOntologyInput
+
+// NamespaceConfirmOntologyOutput is the response from namespace.confirm_ontology.
+type NamespaceConfirmOntologyOutput = wire.NamespaceConfirmOntologyOutput
+
 // NamespaceDeleteInput is the request to namespace.delete.
 type NamespaceDeleteInput = wire.NamespaceDeleteInput
 
@@ -4192,6 +4201,9 @@ type ObserveRecordOutput = wire.ObserveRecordOutput
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry = wire.OntologyEntry
+
+// OntologyRef is a model used by Loom operations.
+type OntologyRef = wire.OntologyRef
 
 // OpCapability is a model used by Loom operations.
 type OpCapability = wire.OpCapability
@@ -5920,6 +5932,12 @@ type TuneApplyProposal = wire.TuneApplyProposal
 
 // TuneApplyResult is a model used by Loom operations.
 type TuneApplyResult = wire.TuneApplyResult
+
+// TuneCodeSkip is a model used by Loom operations.
+type TuneCodeSkip = wire.TuneCodeSkip
+
+// TuneCodeSymbol is a model used by Loom operations.
+type TuneCodeSymbol = wire.TuneCodeSymbol
 
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence = wire.TuneEvidence
@@ -11919,6 +11937,17 @@ func (s NamespaceService) CancelRequest(ctx context.Context, namespace string, o
 	return callOperation[NamespaceCancelRequestOutput](s.client, ctx, "namespace.cancel_request", in)
 }
 
+// ConfirmOntology calls namespace.confirm_ontology.
+func (s NamespaceService) ConfirmOntology(ctx context.Context, in NamespaceConfirmOntologyInput) (*NamespaceConfirmOntologyOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceConfirmOntologyOutput](s.client, ctx, "namespace.confirm_ontology", in)
+}
+
 // Delete calls namespace.delete.
 // Use WithInput to supply additional request fields.
 // The namespace must be named explicitly.
@@ -14582,6 +14611,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.audit":                        {idempotent: true, readOnly: true, replays: true},
 	"namespace.browse":                       {idempotent: true, readOnly: true, replays: true},
 	"namespace.cancel_request":               {idempotent: true, readOnly: false, replays: true},
+	"namespace.confirm_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"namespace.delete":                       {idempotent: true, readOnly: false, replays: true},
 	"namespace.findings_history":             {idempotent: true, readOnly: true, replays: true},
 	"namespace.get":                          {idempotent: true, readOnly: true, replays: true},
@@ -14845,6 +14875,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_mine":                    {{"include_review_counts", ""}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}},
 	"namespace.list_ontology":                {{"names", ""}},
+	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},

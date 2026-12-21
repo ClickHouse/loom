@@ -1476,6 +1476,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
+        # A vocabulary term's refs are listed either way; this picks whether a ref whose
+        # code could not be found reads unresolved, which only an admin is told.
+        ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
         # The restricted namespaces a platform admin's diagnostic leaves out of a listing
         # the caller did not scope; an unread restricted set answers a 503.
         ("server/insights/app/admin_routes.py", "hidden_namespaces", never),

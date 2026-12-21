@@ -122,7 +122,7 @@ export function fileVerdict(
       available: false,
       refusal:
         `${file.name} is ${mb(file.size)}; this deployment takes files up to ${mb(formats.max_upload_bytes)}.` +
-        (entry && MEDIA_FORMATS.has(entry.format) ? MEDIA_TOO_LARGE : ""),
+        tooLargeAdvice(entry),
       listed: false,
     };
   if (!entry) return { format: "", available: null, refusal: "", listed: false }; // a listing without its default format
@@ -138,9 +138,16 @@ export function fileVerdict(
 
 // The formats the server transcribes rather than extracts.
 const MEDIA_FORMATS: ReadonlySet<string> = new Set(["audio", "video"]);
-// What a person can do with a recording over the upload cap.
-const MEDIA_TOO_LARGE =
-  " Export the audio only (an audio file is a fraction of the video's size), or read long recordings from a recording source.";
+
+/** What a person can do with a file of `entry`'s format over the upload cap: a video's
+ *  audio alone is a fraction of its size, and a recording source reads a long recording of
+ *  either kind; "" for a document. */
+function tooLargeAdvice(entry: KnowledgeFormat | undefined): string {
+  if (!entry || !isMediaJob(entry)) return "";
+  return entry.format === "video"
+    ? " Export the audio only (an audio file is a fraction of the video's size), or read long recordings from a recording source."
+    : " Read long recordings from a recording source.";
+}
 
 function mb(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;

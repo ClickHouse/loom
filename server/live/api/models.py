@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Envelope
 from server.operations.base import MCP_HIDDEN
@@ -47,6 +48,8 @@ class LiveCallIn(ClosedModel):
     fields: list[Annotated[str, Field(max_length=256)]] | None = Field(
         default=None, max_length=256, fail_fast=True
     )
+    # Answer only what the call would read, its estimate, and read no data; default false.
+    estimate_only: bool = False
 
 
 class LiveQueryInput(ReplyChars):
@@ -79,9 +82,29 @@ class LiveCallStats(BaseModel):
     elapsed_ms: int
     # Statements or requests sent upstream; 0 for a cached answer.
     upstream_calls: int
-    # Rows and bytes the upstream read, where it reports them.
+    # Rows and bytes the upstream read, where it reports them; a ClickHouse source
+    # reports neither.
     rows_read: int | None = None
     bytes_read: int | None = None
+    # For a statement stopped at its deadline: whether the source confirmed it stopped.
+    cancel_confirmed: bool | None = None
+
+
+class LiveCallEstimate(BaseModel):
+    """What a call would read, estimated by the source before it runs."""
+
+    # Rows, marks and parts the statement would read; null unless every table it reads is
+    # attested to have no row policy.
+    rows: int | None = None
+    marks: int | None = None
+    parts: int | None = None
+    # The most rows the call may read; a larger estimate refuses it.
+    ceiling: int
+    # False when the source gave no estimate: a table with no marks, or an operation kind
+    # that has none.
+    estimable: bool
+    # The counts are withheld because a table read is not attested.
+    counts_withheld: bool = False
 
 
 class LiveCallResult(BaseModel):
@@ -98,7 +121,7 @@ class LiveCallResult(BaseModel):
     # Seconds to wait before asking again (rate_limited, breaker_open).
     retry_after_s: float | None = None
     # The (name, type) of each column of `rows`.
-    columns: list[tuple[str, str]] | None = None
+    columns: Annotated[list[tuple[str, str]] | None, CONTENT] = None
     # One object per row, keyed by column.
     rows: list[dict[str, Any]] | None = None
     row_count: int = 0
@@ -109,7 +132,15 @@ class LiveCallResult(BaseModel):
     truncated: bool = False
     # When the live source read the rows.
     as_of: datetime | None = None
+    # Rows up to this time have all arrived at the source; later ones may still come.
+    complete_through: datetime | None = None
+    # The window ends after `complete_through`, so a later call may answer more rows.
+    provisional: bool = False
     stats: LiveCallStats | None = None
+    # What the call would read, estimated before it ran.
+    estimate: LiveCallEstimate | None = None
+    # A fixed hint for an answered call that read no rows over a time window.
+    hint: str | None = None
     # The digest of the operation and its bound parameters.
     operation_digest: str | None = None
     # How to fix a refusal: fixed keys per reason, and a `text` sentence for a person.

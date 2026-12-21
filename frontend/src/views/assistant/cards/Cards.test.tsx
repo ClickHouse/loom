@@ -1563,7 +1563,7 @@ describe("Assistant: review changes", () => {
     expect(within(review).queryByTestId("tune-sample")).toBeNull();
   });
 
-  it("shows a guide draft's revision and arguments, and says when the writers could not be read", async () => {
+  it("shows a guide draft's revision and arguments, and says when the writers were not read", async () => {
     await renderCards();
     await userEvent.click(screen.getByRole("button", { name: "What could be improved here?" }));
     const review = await screen.findByTestId("assistant-review");
@@ -1571,7 +1571,7 @@ describe("Assistant: review changes", () => {
     expect(within(card).getByText(/Current \(revision 2\)/)).toBeInTheDocument();
     expect(within(card).getByText(/^Evidence: 12 supporting$/)).toBeInTheDocument();
     expect(within(card).getByTestId("proposal-args")).toHaveTextContent('"expected_revision": 2');
-    expect(within(card).getByText(/the namespace's writers could not be read/)).toBeInTheDocument();
+    expect(within(card).getByText(/the namespace's writers were not read/)).toBeInTheDocument();
   });
 
   it("captions a guide with no revision yet without a revision", async () => {

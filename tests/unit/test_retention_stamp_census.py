@@ -74,6 +74,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
     ),
+    ("server/knowledge/store/held_items.py", "carry_decisions"): (
+        "held-item decisions, outside namespace retention: each copied within its "
+        "(org, namespace) at its document's floor revision"
+    ),
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",

@@ -477,6 +477,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.decision_sources",
         "loom.decision_proposals",
         "loom.erasure_hold_waits",  # a wait row goes by whole key
+        # Copies of a code namespace's declaration heads and member lines: every version
+        # goes at once, and the table has no projection.
+        "loom.ontology_code_refs",
     }
 )
 

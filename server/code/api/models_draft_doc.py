@@ -5,13 +5,14 @@ reply order."""
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _KeepsNamedNamespace
 from server.code.domain.draft_doc import DraftTargetKind
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
 from server.operations.reply_shape import ReplyChars
 
 # Why a tree call stopped before its bound: a drafts cap; '' none.
@@ -81,14 +82,14 @@ class DraftDocRejection(BaseModel):
     # When, ISO 8601 UTC.
     at: str
     # The reject note.
-    note: str
+    note: Annotated[str, CONTENT]
 
 
 class DraftDocRow(BaseModel):
     # The document's address in `namespace`.
     source_uri: str
     # The directory or file it covers; '' is the root.
-    path: str
+    path: Annotated[str, CONTENT]
     # draft: a draft was written; unchanged: its inputs match an open draft or the live
     # document, nothing written; skipped: see skip_reason; edited_since_draft: people
     # edited the live document since its last draft, nothing written.
@@ -171,7 +172,7 @@ class CodeDraftTargetsInput(ReplyChars):
 
 class DraftTarget(BaseModel):
     # The directory a document would cover; '' is the repository root.
-    path: str
+    path: Annotated[str, CONTENT]
     # directory: the file's directory; module: the module above it.
     kind: DraftTargetKind
     # Live indexed files under it at the trunk's indexed head.

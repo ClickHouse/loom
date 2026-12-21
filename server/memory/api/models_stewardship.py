@@ -11,9 +11,11 @@ reads that enforce access to content, and sends it back as `if_match_sha256`.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.stewardship import (
     MAX_INTERVAL_DAYS,
     MAX_ITEMS,
@@ -74,7 +76,9 @@ class StewardshipReviewRow(StewardshipReview):
 
 class StewardshipItem(ProjectedRow):
     target_kind: TargetKind
-    target_key: str
+    # The memory key or the document's `source_uri`: it names a row a reader's
+    # permission governs.
+    target_key: Annotated[str, CONTENT]
     agent: str = "-"
     # The named steward: an account's subject or `group:<id>`; '' when nobody is named.
     steward: str = ""
