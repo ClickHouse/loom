@@ -12592,6 +12592,51 @@ type ListingDecision struct {
 	Retired       int64  `json:"retired"`
 }
 
+// LiveCallIn is a model used by Loom operations.
+type LiveCallIn struct {
+	ID     Optional[string]            `json:"id,omitempty"`
+	Op     string                      `json:"op"`
+	Params *map[string]json.RawMessage `json:"params,omitempty"`
+	Fields Optional[[]string]          `json:"fields,omitempty"`
+}
+
+// LiveCallResult is a model used by Loom operations.
+type LiveCallResult struct {
+	ID               string                                 `json:"id"`
+	Op               string                                 `json:"op"`
+	Source           Optional[LiveCallSource]               `json:"source,omitempty"`
+	Status           string                                 `json:"status"`
+	Reason           Optional[string]                       `json:"reason,omitempty"`
+	RetryAfterS      Optional[float64]                      `json:"retry_after_s,omitempty"`
+	Columns          Optional[[][2]string]                  `json:"columns,omitempty"`
+	Rows             Optional[[]map[string]json.RawMessage] `json:"rows,omitempty"`
+	RowCount         *int64                                 `json:"row_count,omitempty"`
+	RowsTotal        Optional[int64]                        `json:"rows_total,omitempty"`
+	RowsTotalAtLeast Optional[int64]                        `json:"rows_total_at_least,omitempty"`
+	Truncated        *bool                                  `json:"truncated,omitempty"`
+	AsOf             Optional[string]                       `json:"as_of,omitempty"`
+	Stats            Optional[LiveCallStats]                `json:"stats,omitempty"`
+	OperationDigest  Optional[string]                       `json:"operation_digest,omitempty"`
+	Rewrite          Optional[map[string]json.RawMessage]   `json:"rewrite,omitempty"`
+}
+
+// LiveCallSource is a model used by Loom operations.
+type LiveCallSource struct {
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Engine         string  `json:"engine"`
+	CredentialMode string  `json:"credential_mode"`
+	Mode           *string `json:"mode,omitempty"`
+}
+
+// LiveCallStats is a model used by Loom operations.
+type LiveCallStats struct {
+	ElapsedMs     int64           `json:"elapsed_ms"`
+	UpstreamCalls int64           `json:"upstream_calls"`
+	RowsRead      Optional[int64] `json:"rows_read,omitempty"`
+	BytesRead     Optional[int64] `json:"bytes_read,omitempty"`
+}
+
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem struct {
 	Item      int64   `json:"item"`
@@ -12665,6 +12710,31 @@ type LiveParamIn struct {
 	Pair        Optional[string]  `json:"pair,omitempty"`
 	Narrows     *bool             `json:"narrows,omitempty"`
 	Description *string           `json:"description,omitempty"`
+}
+
+// LiveQueryInput is the request to live.query.
+type LiveQueryInput struct {
+	ReplyChars Optional[int64]   `json:"reply_chars,omitempty"`
+	Org        string            `json:"org"`
+	Calls      []LiveCallIn      `json:"calls"`
+	DeadlineMs Optional[int64]   `json:"deadline_ms,omitempty"`
+	MaxAgeS    Optional[float64] `json:"max_age_s,omitempty"`
+}
+
+// LiveQueryOutput is the response from live.query.
+type LiveQueryOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	RequestID             string             `json:"request_id"`
+	Calls                 []LiveCallResult   `json:"calls"`
 }
 
 // LiveSearchHit is a model used by Loom operations.

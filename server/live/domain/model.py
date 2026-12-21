@@ -361,6 +361,8 @@ class EngineAnswer:
     reason: str | None = None
     # Fixed words only: an error class and a declared identifier.
     detail: Mapping[str, str] = field(default_factory=dict)
+    # When the upstream read the answer's data.
+    as_of: datetime | None = None
 
     @classmethod
     def unavailable(cls, reason: str) -> EngineAnswer:
@@ -473,3 +475,5 @@ class LegResult:
     from_cache: bool = False
     # Fixed words; never in the audit row.
     detail: Mapping[str, str] = field(default_factory=dict)
+    # When the upstream read the result's data; a cached result keeps its read's time.
+    as_of: datetime | None = None

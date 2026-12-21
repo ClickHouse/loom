@@ -1,0 +1,544 @@
+"""`live.query`: calls to approved operations of a namespace's live sources, resolved
+without a read upstream, run through the broker in parallel, and answered in request order.
+
+Each call names `<namespace>/<live source>/<operation>`. An address in a namespace the
+caller cannot read answers exactly as one that names nothing (`not_found`), and the close
+matches a `not_found` call lists come only from namespaces the caller reads. A refused
+call says why in `reason` and how to fix it in `rewrite`, in fixed words that never hold
+upstream text. The address `<namespace>/composite/<name>` goes to the router registered
+for it, beside the legs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import heapq
+import re
+import time
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final, Protocol, cast
+
+from server.auth.context import current_auth
+from server.code.domain import units
+from server.core import read_envelope
+from server.core.background import bounded_gather, gather_or_cancel
+from server.core.datetimes import utc_now
+from server.core.errors import ValidationError
+from server.core.logging_config import request_id_var
+from server.core.naming import validate_namespace_name
+from server.core.read_envelope import Applied, LegCoverage
+from server.live.api.models import (
+    LiveCallIn,
+    LiveCallResult,
+    LiveCallSource,
+    LiveCallStats,
+    LiveQueryInput,
+    LiveQueryOutput,
+)
+from server.live.api.models_sources import RESERVED_NAMES
+from server.live.app import broker, engines, registrations
+from server.live.app.reach import LiveReach
+from server.live.domain import outcomes
+from server.live.domain.model import NAME_PATTERN, Leg, LegResult, Operation, Registration
+from server.live.domain.spec import ParamRefusal, bind
+from server.live.store import sources
+from server.live.store import specs as spec_store
+from server.operations.base import Role
+from server.settings import settings
+
+# The end of a request's wait kept for assembling and sending its answer.
+# not a setting: a share of the caller's deadline
+PUBLICATION_RESERVE_S: Final = 0.25
+# not a setting: the close matches one not_found call lists at most
+SUGGESTIONS_MAX: Final = 5
+# not a setting: how alike an address or title must be to a requested one to be listed
+_SUGGEST_CUTOFF: Final = 0.4
+# not a setting: the namespaces, and the registrations in them, close matches come from
+_NAMESPACES_MAX: Final = 10_000
+_HEADS_MAX: Final = 1_000  # not a setting: as above
+# not a setting: the reach reads of the suggestions' namespaces at once
+_REACH_READS: Final = 32
+# The requested address a sentence repeats, at most.
+_OP_CHARS: Final = 256
+_OPERATION: Final = re.compile(r"[a-z][a-z0-9_]{1,63}")
+_NAME: Final = re.compile(NAME_PATTERN)
+# A coverage leg's name, at most (`LegCoverage.leg`).
+_LEG_CHARS: Final = 80
+
+
+class CompositeRouter(Protocol):
+    """Answers a call addressed to a reserved registration name; judges the caller's reach
+    itself and answers `not_found(...)` for a name it cannot serve or a caller it does not
+    admit."""
+
+    async def __call__(
+        self,
+        org: str,
+        namespace: str,
+        name: str,
+        call: LiveCallIn,
+        reach: LiveReach,
+        deadline: float,
+    ) -> LiveCallResult: ...
+
+
+_ROUTERS: dict[str, CompositeRouter] = {}
+
+
+def register_router(name: str, router: CompositeRouter) -> None:
+    """Route the calls whose registration segment is the reserved `name` to `router`. A
+    name that is not reserved, or one already routed, raises ValueError."""
+    if name not in RESERVED_NAMES:
+        raise ValueError(f"{name} is not a reserved live source name")
+    if name in _ROUTERS:
+        raise ValueError(f"the live source name {name} is routed already")
+    _ROUTERS[name] = router
+
+
+@dataclass(frozen=True, slots=True)
+class _Routed:
+    router: CompositeRouter
+    namespace: str
+    # The name the call addresses under the reserved registration segment.
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Planned:
+    """A call that runs: its leg, the source the caller reads and the address it sent."""
+
+    leg: Leg
+    source: LiveCallSource
+    op: str
+
+
+_Plan = _Planned | _Routed | LiveCallResult
+
+
+def not_found(call_id: str, op: str) -> LiveCallResult:
+    """The one answer for an address that names nothing the caller can read, whether
+    missing or in a namespace the caller does not read; `rewrite` is filled once for every
+    such call of the request."""
+    return LiveCallResult(
+        id=call_id,
+        op=op,
+        status="not_found",
+        reason="unknown_operation",
+        rewrite={"operations": []},
+    )
+
+
+def parse_address(op: str) -> tuple[str, str, str] | None:
+    """(namespace, live source, operation) of `<namespace>/<live source>/<operation>`;
+    None when a part is empty or not a valid name of its kind."""
+    parts = op.rsplit("/", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    namespace, name, operation = parts
+    if not _NAME.fullmatch(name):
+        return None
+    if name not in RESERVED_NAMES and not _OPERATION.fullmatch(operation):
+        return None
+    if name in RESERVED_NAMES and not _NAME.fullmatch(operation):
+        return None
+    try:
+        validate_namespace_name(namespace)
+    except ValueError:
+        return None
+    return namespace, name, operation
+
+
+def _source(reg: Registration) -> LiveCallSource:
+    return LiveCallSource(
+        namespace=reg.namespace,
+        name=reg.source_name,
+        engine=reg.engine,
+        credential_mode=reg.credential_mode,
+    )
+
+
+def _refused(
+    call_id: str, op: str, source: LiveCallSource, reason: str, rewrite: dict[str, Any]
+) -> LiveCallResult:
+    return LiveCallResult(
+        id=call_id, op=op, source=source, status="refused", reason=reason, rewrite=rewrite
+    )
+
+
+def _param_refusal(
+    call_id: str, call: LiveCallIn, source: LiveCallSource, op: Operation, r: ParamRefusal
+) -> LiveCallResult:
+    if r.reason == "required_filter_missing":
+        text = outcomes.range_text(r.param)
+    else:
+        text = outcomes.param_invalid_text(r.param, r.schema, r.value, [p.name for p in op.params])
+    rewrite = {"param": r.param, "schema": r.schema, "value": r.value, "text": text}
+    return _refused(call_id, call.op, source, r.reason, rewrite)
+
+
+async def resolve(
+    org: str, call: LiveCallIn, call_id: str, reach: LiveReach, max_age_s: float | None
+) -> _Plan:
+    """The call's leg, its router, or its answer without a run; nothing is sent upstream."""
+    address = parse_address(call.op)
+    if address is None:
+        return not_found(call_id, call.op)
+    namespace, name, operation = address
+    if name in RESERVED_NAMES:
+        router = _ROUTERS.get(name)
+        if router is None:
+            return not_found(call_id, call.op)
+        return _Routed(router, namespace, operation)
+    if reach.org != org and not reach.unreadable:
+        return not_found(call_id, call.op)
+    admitted = await reach.admits(namespace, Role.VIEWER)
+    if admitted is None:
+        return LiveCallResult(
+            id=call_id,
+            op=call.op,
+            status="unavailable",
+            reason="reach_unverified",
+            rewrite={"text": outcomes.REACH_UNVERIFIED},
+        )
+    if not admitted:
+        return not_found(call_id, call.op)
+    head = await registrations.head(org, namespace, name)
+    if head is None:
+        return not_found(call_id, call.op)
+    source = _source(head)
+    adapter = engines.adapter(head.engine)
+    if adapter is None or adapter.runner is None:
+        return LiveCallResult(
+            id=call_id,
+            op=call.op,
+            source=source,
+            status="unavailable",
+            reason="registration_refused",
+            rewrite={"text": outcomes.REGISTRATION_REFUSED.format(name=head.source_name)},
+        )
+    spec = await registrations.active_spec(head)
+    op = spec.operations.get(operation) if spec is not None else None
+    if op is None or await reach.audience_admits(namespace, op.audience) is not True:
+        return not_found(call_id, call.op)
+    fields = tuple(dict.fromkeys(call.fields)) if call.fields else None
+    columns = [c for c, _ in op.columns]
+    if fields is not None and (unknown := next((f for f in fields if f not in columns), None)):
+        rewrite = {
+            "param": "fields",
+            "schema": {"columns": columns},
+            "value": unknown,
+            "text": outcomes.field_invalid_text(unknown, columns),
+        }
+        return _refused(call_id, call.op, source, "param_invalid", rewrite)
+    bound = bind(op, call.params, utc_now(), limits=head.limits)
+    if isinstance(bound, ParamRefusal):
+        return _param_refusal(call_id, call, source, op, bound)
+    leg = Leg(
+        id=call_id,
+        registration=head,
+        kind="op",
+        runner=adapter.runner,
+        operation=op,
+        params=bound.values,
+        fields=fields,
+        named=True,
+        max_age_s=max_age_s,
+    )
+    return _Planned(leg, source, call.op)
+
+
+async def _route(
+    org: str, p: _Routed, call: LiveCallIn, reach: LiveReach, deadline: float, share: int | None
+) -> LiveCallResult:
+    with read_envelope.budget_share(share):
+        return await p.router(org, p.namespace, p.name, call, reach, deadline)
+
+
+def _deadline_s(deadline_ms: int | None, applied: list[Applied]) -> float:
+    """The request's wait: `deadline_ms`, at most `live_query_deadline_max_s` (a lowered
+    one named in `applied`), or `live_query_deadline_s` when unset."""
+    if deadline_ms is None:
+        return settings.live_query_deadline_s
+    ceiling = settings.live_query_deadline_max_s
+    if deadline_ms / 1000 > ceiling:
+        applied.append(
+            Applied(
+                field="deadline_ms",
+                requested=deadline_ms,
+                served=int(ceiling * 1000),
+                setting="live_query_deadline_max_s",
+            )
+        )
+        return ceiling
+    return deadline_ms / 1000
+
+
+def _envelope_chars(
+    request_id: str, ids: Sequence[str], calls: Sequence[LiveCallIn], applied: list[Applied]
+) -> int:
+    """The reply with every call as its `not_found` answer and no rows, measured as the
+    reply budget measures it: what routed calls share is what this leaves."""
+    empty = [not_found(ids[i], c.op) for i, c in enumerate(calls)]
+    out = LiveQueryOutput(
+        request_id=request_id,
+        calls=empty,
+        applied=applied,
+        coverage=_coverage(empty),
+        truncated=True,
+    )
+    return units.reply_chars(out.model_dump(mode="json"))
+
+
+async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
+    cap = settings.live_query_max_calls
+    if len(input.calls) > cap:
+        raise ValidationError(
+            f"a live.query request holds at most {cap} calls",
+            reason="limit_exceeded",
+            setting="live_query_max_calls",
+            limit=cap,
+        )
+    request_id = request_id_var.get() or uuid.uuid4().hex
+    applied: list[Applied] = []
+    deadline = time.monotonic() + _deadline_s(input.deadline_ms, applied) - PUBLICATION_RESERVE_S
+    reach = broker.request_reach(current_auth())
+    ids = [c.id or f"c{i}" for i, c in enumerate(input.calls)]
+    chars = read_envelope.current_budget().chars
+    # The rows every call reads are held under this request's lease until it answers.
+    with broker.result_lease():
+        plans = await asyncio.gather(
+            *(
+                resolve(input.org, c, ids[i], reach, input.max_age_s)
+                for i, c in enumerate(input.calls)
+            )
+        )
+        legs = [p.leg for p in plans if isinstance(p, _Planned)]
+        routed = [(i, p) for i, p in enumerate(plans) if isinstance(p, _Routed)]
+        share = (
+            None
+            if chars is None or not routed
+            else max(0, chars - _envelope_chars(request_id, ids, input.calls, applied))
+            // len(input.calls)
+        )
+        # The first error cancels the legs and the other routers, and escapes once they
+        # stopped, inside the lease.
+        got = await gather_or_cancel(
+            broker.run(legs, deadline, reach),
+            *(_route(input.org, p, input.calls[i], reach, deadline, share) for i, p in routed),
+        )
+        leg_results = cast(list[LegResult], got[0])
+        routed_results = dict(
+            zip((i for i, _ in routed), cast(list[LiveCallResult], got[1:]), strict=True)
+        )
+        calls = _assemble(plans, ids, iter(leg_results), routed_results)
+        calls = await _render_not_found(input.org, calls, reach)
+    return LiveQueryOutput(
+        request_id=request_id,
+        calls=calls,
+        applied=applied,
+        coverage=_coverage(calls),
+        truncated=any(c.truncated for c in calls),
+    )
+
+
+# ---- answers
+
+
+def _assemble(
+    plans: Sequence[_Plan],
+    ids: Sequence[str],
+    leg_results: Iterator[LegResult],
+    routed: Mapping[int, LiveCallResult],
+) -> list[LiveCallResult]:
+    """Every call's answer in request order: a routed call's under the call's own id."""
+    out: list[LiveCallResult] = []
+    for i, plan in enumerate(plans):
+        if isinstance(plan, LiveCallResult):
+            out.append(plan)
+        elif isinstance(plan, _Routed):
+            out.append(routed[i].model_copy(update={"id": ids[i]}))
+        else:
+            out.append(_answer(plan, next(leg_results)))
+    return out
+
+
+def _stats(r: LegResult) -> LiveCallStats | None:
+    if r.stats is None:
+        return None
+    return LiveCallStats(
+        elapsed_ms=r.stats.elapsed_ms,
+        upstream_calls=r.stats.upstream_calls,
+        rows_read=r.stats.rows_read,
+        bytes_read=r.stats.bytes_read,
+    )
+
+
+def _answer(plan: _Planned, r: LegResult) -> LiveCallResult:
+    """A leg's result as its call's answer."""
+    leg = plan.leg
+    if r.state == "not_found":
+        return not_found(leg.id, plan.op)
+    if r.state == "unavailable" and r.reason == "reach_unverified":
+        return LiveCallResult(
+            id=leg.id,
+            op=plan.op,
+            status="unavailable",
+            reason=r.reason,
+            rewrite={"text": outcomes.REACH_UNVERIFIED},
+        )
+    answer = LiveCallResult(
+        id=leg.id,
+        op=plan.op,
+        source=plan.source,
+        status="ok" if r.state == "searched" else r.state,
+        reason=r.reason,
+        retry_after_s=r.retry_after_s,
+        stats=_stats(r),
+        rewrite=_rewrite(leg.registration.source_name, r) if r.state == "unavailable" else None,
+    )
+    table = r.table
+    if table is None:
+        return answer
+    names = [c for c, _ in table.columns]
+    rows = [dict(zip(names, row, strict=True)) for row in table.rows]
+    exact = table.total_exact
+    return answer.model_copy(
+        update={
+            "columns": [(c, t) for c, t in table.columns],
+            "rows": rows,
+            "row_count": len(rows),
+            "rows_total": table.total if exact else None,
+            "rows_total_at_least": None if exact else table.total,
+            "truncated": not exact,
+            "as_of": r.as_of,
+            "operation_digest": r.digest,
+        }
+    )
+
+
+def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
+    if r.reason == "upstream_error":
+        cls = r.detail.get("class") or "other"
+        identifier = r.detail.get("identifier") or None
+        return {
+            "class": cls,
+            "identifier": identifier,
+            "text": outcomes.upstream_error_text(name, cls, identifier),
+        }
+    if r.reason == "breaker_open":
+        wait = r.retry_after_s or 0.0
+        return {"text": outcomes.BREAKER_OPEN.format(name=name, retry_after_s=wait)}
+    if r.reason == "registration_refused":
+        return {"text": outcomes.REGISTRATION_REFUSED.format(name=name)}
+    return None
+
+
+def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
+    """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
+    by the address sent when it read none; a name that repeats is told apart by `#<n>`."""
+    seen: dict[str, int] = {}
+    legs: list[LegCoverage] = []
+    for c in calls:
+        base = f"live:{c.source.namespace}/{c.source.name}" if c.source else f"live:{c.op}"
+        n = seen[base] = seen.get(base, 0) + 1
+        tag = f"#{n}" if n > 1 else ""
+        legs.append(
+            LegCoverage(
+                leg=base[: _LEG_CHARS - len(tag)] + tag,
+                state="searched" if c.status == "ok" else c.status,
+                reason=c.reason,
+                hits=c.row_count,
+                ms=c.stats.elapsed_ms if c.stats is not None else None,
+                retry_after_s=c.retry_after_s,
+            )
+        )
+    return read_envelope.present_coverage(
+        legs, empty=not any(c.row_count for c in calls), view="summary"
+    )
+
+
+# ---- close matches of a not_found call
+
+
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    address: str
+    title: str
+    entry: dict[str, Any]
+
+
+async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Candidate], int]:
+    """The operations the caller may call, from the first registrations by namespace and
+    name in the namespaces it reads, and how many registrations it reads past those."""
+    if reach.unreadable or reach.org != org:
+        return [], 0
+    namespaces = await sources.ready_namespaces(org, limit=_NAMESPACES_MAX)
+    verdicts = await bounded_gather(_REACH_READS, (reach.admits(ns) for ns in namespaces))
+    admitted = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok is True]
+    heads, total = await sources.ready_heads(org, admitted, limit=_HEADS_MAX)
+    keys = [(str(h["namespace"]), str(h["source_name"]), str(h["active_spec"])) for h in heads]
+    active = await spec_store.active_operations(org, keys)
+    out: list[_Candidate] = []
+    for ns, name, _ in keys:
+        for a in active.get((ns, name), ()):
+            op = a.operation
+            if await reach.audience_admits(ns, op.audience) is not True:
+                continue
+            address = f"{ns}/{name}/{op.id}"
+            entry = {
+                "op": address,
+                "title": op.title,
+                "params": [
+                    {"name": p.name, "type": p.type, "required": p.required} for p in op.params
+                ],
+                "example": {"op": address, "params": dict(op.golden_params)},
+            }
+            out.append(_Candidate(address, op.title, entry))
+    return out, max(0, total - len(heads))
+
+
+def _ranked(requested: str, candidates: Sequence[_Candidate]) -> list[_Candidate]:
+    """The candidates most like `requested` by address or title, best first, at most
+    `SUGGESTIONS_MAX` and each at least `_SUGGEST_CUTOFF` alike."""
+    matcher = difflib.SequenceMatcher()
+    matcher.set_seq2(requested)
+    scored: list[tuple[float, int, _Candidate]] = []
+    for at, c in enumerate(candidates):
+        best = 0.0
+        for text in (c.address, c.title):
+            matcher.set_seq1(text)
+            if (
+                matcher.real_quick_ratio() >= _SUGGEST_CUTOFF
+                and matcher.quick_ratio() >= _SUGGEST_CUTOFF
+            ):
+                best = max(best, matcher.ratio())
+        if best >= _SUGGEST_CUTOFF:
+            scored.append((best, -at, c))
+    return [c for _, _, c in heapq.nlargest(SUGGESTIONS_MAX, scored)]
+
+
+async def _render_not_found(
+    org: str, calls: list[LiveCallResult], reach: LiveReach
+) -> list[LiveCallResult]:
+    """Fill the `rewrite` of every `not_found` call: its sentence and close matches."""
+    if not any(c.status == "not_found" for c in calls):
+        return calls
+    candidates, unsearched = await _candidates(org, reach)
+    out: list[LiveCallResult] = []
+    for c in calls:
+        if c.status != "not_found":
+            out.append(c)
+            continue
+        requested = c.op[:_OP_CHARS]
+        matches = _ranked(requested, candidates)
+        text = outcomes.UNKNOWN_OPERATION.format(op=requested)
+        if matches:
+            text += outcomes.CLOSE_MATCHES.format(ops=", ".join(m.address for m in matches))
+        if unsearched:
+            text += outcomes.NOT_SEARCHED.format(n=unsearched)
+        rewrite = {"operations": [m.entry for m in matches], "text": text}
+        out.append(c.model_copy(update={"rewrite": rewrite, "source": None}))
+    return out

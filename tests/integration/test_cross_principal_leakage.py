@@ -254,6 +254,9 @@ _UNPROBED_READS: dict[str, str] = {
     # Connects to the host, port and credentials named in the body; a probe
     # would be an outbound connection attempt, not a read of tenant rows.
     "tracker.source.inspect": "dials a caller-named external host",
+    # Reads a registered ClickHouse the walk's deployment holds none of; its probe as
+    # another namespace's reader is test_live_query_out_of_reach_answers_as_missing.
+    "live.query": "reads a registered ClickHouse, probed in tests/integration/test_live_query.py",
 }
 # Read ops that answer a token carrying a role per namespace 400 IDENTITY_INCOMPLETE at
 # the gate, which has no namespace to check for them and no `row_scoped` or

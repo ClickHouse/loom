@@ -49,6 +49,9 @@ monotonic deadline and the caller's reach:
 `broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
 namespace is admitted, the context's principal is `service`, the rows are
 `live.service_run`, and the results stay out of the request's record.
+`broker.run_service(org, namespace, source, operation, params, deadline)` runs one approved
+operation by name through it, always from the source; parameters its declaration refuses
+read `refused` and send nothing.
 
 ## Deadlines
 
@@ -147,6 +150,20 @@ A cached answer, and one [shared](#shared-calls) with an identical leg, leaves t
 `live_op` and `live_item` [read receipts](read-receipts.md#live-legs) as the leg whose call
 read the upstream, though what they stand for may be up to the leg's serve bound old: the
 receipts name the call an answer served, not when the upstream answered it.
+
+## Result bytes
+
+Each process holds at most a 32nd of its memory share of live rows across its requests
+(`result_bytes_per_process`), at least 8 MiB and at most 128 MiB of row JSON (about eight
+times that in Python objects); with no limit to read, 128 MiB. A run holds its rows' bytes
+under a lease, reserved 1 MiB at a time as an engine reads them, and gives them all back
+when it returns: `run`, `run_service_legs` and `run_service` open one when none is open,
+and a `live.query` request opens one around all its calls, so its rows count until it
+answers. A [shared call](#shared-calls) reserves under a lease of its own, given back when
+it ends, and each leg that answers with its rows then counts their bytes under its own
+lease, past the bound, since the rows exist. A call that finds the bound held reads
+`skipped: budget` when it kept no row, and `cut_off: bytes` with the rows it kept
+otherwise.
 
 ## Shared calls
 

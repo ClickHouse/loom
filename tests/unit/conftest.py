@@ -119,14 +119,15 @@ def _no_search_scope_state() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
-    legs in flight, a result cache, whose weight bound follows the process's memory
-    share, and the upstream calls identical legs share per process, and writes audit
-    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    legs in flight, a result cache and a bound on the result bytes it holds, both of
+    which follow the process's memory share, and the upstream calls identical legs share
+    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each test starts with none, and the rows go nowhere unless the test captures
     `broker._emit` itself. A shared call runs on after the legs that waited for it end,
     and the tests share one event loop: one left running is cancelled, so a later test
     neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
+    from server.live.app.engines import clickhouse
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -137,6 +138,9 @@ def _no_live_broker_state() -> Iterator[None]:
         broker._CACHE.clear()
         broker._CACHE.maxweight = 0
         broker.memory_share.cache_clear()
+        broker.result_bytes_per_process.cache_clear()
+        broker._RESULTS = broker._ResultBytes()
+        clickhouse._CLIENTS = clickhouse._Clients()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()

@@ -2713,6 +2713,12 @@ class LiveOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def query(
+        self, body: _ops.LiveQueryBody | None = None, /, **options: Any
+    ) -> _ops.LiveQueryOutput:
+        """`live.query`."""
+        return cast("_ops.LiveQueryOutput", await self._agent.call("live.query", body, **options))
+
     async def source_add(
         self, body: _ops.LiveSourceAddBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceRow:

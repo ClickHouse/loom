@@ -199,6 +199,7 @@ CACHE_NAMES = frozenset(
         "live.registration_pins",
         "live.registration_rows",
         "live.results",
+        "live.spec_reads",
         "llm.gateway_held",
         "llm.identity",
         "llm.posture_logged",

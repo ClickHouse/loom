@@ -18,6 +18,8 @@ Loom gives agents memory, source material, and records of prior work in a namesp
   Search across memory, profile data, documents, and past conversations.
 - [Search and cite documents](knowledge.md)
   Ingest files and document sources, then retrieve cited passages.
+- [Live queries](live-queries.md)
+  Read current rows from another ClickHouse through operations a namespace admin approved.
 - [Living documents](living-documents.md)
   See which document sections may be stale after the code they describe changed, and where to fix them.
 - [Index repositories](code-index/overview.md)

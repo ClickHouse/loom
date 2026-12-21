@@ -333,6 +333,7 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.query",
     "live.source.add",
     "live.source.approve",
     "live.source.check",
@@ -904,6 +905,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.query",
     "live.source.add",
     "live.source.approve",
     "live.source.check",
@@ -4602,6 +4604,19 @@ OPS: dict[str, OpSpec] = {
         150,
         True,
         False,
+    ),
+    "live.query": OpSpec(
+        "live.query",
+        "LiveQueryInput",
+        "LiveQueryBody",
+        "LiveQueryOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+        client_timeout_s=130,
     ),
     "live.source.add": OpSpec(
         "live.source.add",
@@ -24933,6 +24948,96 @@ class LearningsReviewOutput(TypedDict, total=False):
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
     report_id: NotRequired[str]
+
+
+class LiveQueryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    calls: Required[list["LiveCallIn"]]
+    deadline_ms: NotRequired[Optional[int]]
+    max_age_s: NotRequired[Optional[float]]
+
+
+class LiveCallIn(TypedDict, total=False):
+    "One call of an approved operation."
+
+    id: NotRequired[Optional[str]]
+    op: Required[str]
+    params: NotRequired[
+        dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
+    ]
+    fields: NotRequired[Optional[list[str]]]
+
+
+class LiveQueryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    calls: Required[list["LiveCallIn"]]
+    deadline_ms: NotRequired[Optional[int]]
+    max_age_s: NotRequired[Optional[float]]
+
+
+class LiveQueryOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    request_id: Required[str]
+    calls: Required[list["LiveCallResult"]]
+
+
+class LiveCallResult(TypedDict, total=False):
+    "One call's answer, in the request's order."
+
+    id: Required[str]
+    op: Required[str]
+    source: NotRequired[Optional["LiveCallSource"]]
+    status: Required[
+        Literal[
+            "ok",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "refused",
+            "unavailable",
+            "not_found",
+            "skipped",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    retry_after_s: NotRequired[Optional[float]]
+    columns: NotRequired[Optional[list[tuple[str, str]]]]
+    rows: NotRequired[Optional[list[dict[str, Any]]]]
+    row_count: NotRequired[int]
+    rows_total: NotRequired[Optional[int]]
+    rows_total_at_least: NotRequired[Optional[int]]
+    truncated: NotRequired[bool]
+    as_of: NotRequired[Optional[str]]
+    stats: NotRequired[Optional["LiveCallStats"]]
+    operation_digest: NotRequired[Optional[str]]
+    rewrite: NotRequired[Optional[dict[str, Any]]]
+
+
+class LiveCallSource(TypedDict, total=False):
+    "The live source a call read."
+
+    namespace: Required[str]
+    name: Required[str]
+    engine: Required[str]
+    credential_mode: Required[str]
+    mode: NotRequired[Literal["live"]]
+
+
+class LiveCallStats(TypedDict, total=False):
+    "What a call cost."
+
+    elapsed_ms: Required[int]
+    upstream_calls: Required[int]
+    rows_read: NotRequired[Optional[int]]
+    bytes_read: NotRequired[Optional[int]]
 
 
 class LiveSourceAddInput(TypedDict, total=False):

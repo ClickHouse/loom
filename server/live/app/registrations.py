@@ -39,9 +39,10 @@ from server.live.domain.model import (
     Registration,
     ServingState,
     SourceRow,
+    Spec,
     instant,
 )
-from server.live.store import sources
+from server.live.store import sources, specs
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
 
@@ -66,6 +67,10 @@ _ROWS: TtlCache[tuple[str, tuple[str, ...]], tuple[SourceRow, ...]] = TtlCache(
 )
 _PINS: TtlCache[tuple[str, int, str], Pinned] = TtlCache(
     _HEAD_TTL_S, name="live.registration_pins", maxsize=10_000
+)
+# Approved specs by registration and digest, kept as long as a head.
+_SPECS: TtlCache[tuple[str, str, str, str], Spec | None] = TtlCache(
+    _HEAD_TTL_S, name="live.spec_reads", maxsize=1_000
 )
 # A worker's or `loom secrets reseal`'s write wait for the namespace's claim, which a write
 # holds only for its head read and its insert.
@@ -123,6 +128,20 @@ async def ready_rows(*, after: tuple[str, str, str] | None, limit: int) -> list[
     """Every org's ready registrations with an approved spec, by key, after the cursor
     `after`: a worker's read."""
     return [SourceRow.of(r) for r in await sources.ready_after(after, limit)]
+
+
+async def active_spec(reg: Registration) -> Spec | None:
+    """The approved spec of `reg`, kept 5 s by its digest; None with none approved or
+    none whole under its digest. A store error raises."""
+    if not reg.active_spec:
+        return None
+    key = (reg.org, reg.namespace, reg.source_name, reg.active_spec)
+    if (hit := _SPECS.get(key, MISS)) is not MISS:
+        return hit
+    started = time.monotonic()
+    found = await specs.read(*key)
+    _SPECS.put(key, found, started=started)
+    return found
 
 
 def serving_state(
