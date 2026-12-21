@@ -202,7 +202,7 @@ async def rerank(
     builtin:local, which that caller lets bound itself, then keeps the order with no
     provider failure, as the caller's own cut of any other reranker does. `left_s` is what
     a caller that cuts the call itself leaves it (code.search's stage); only builtin:local
-    reads it, as its slot deadline when that is sooner.
+    reads it, as its deadline, for the slot wait and the inference, when that is sooner.
 
     `org` is the org the search addresses: builtin:local takes its turn at the process's
     one inference as that org's (`_Turns`).
