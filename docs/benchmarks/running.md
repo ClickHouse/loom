@@ -261,14 +261,16 @@ delta of reached share with its clustered bootstrap interval, every gate with it
 receipts, and one record per question, arm and repeat. Request errors are counted apart
 from misses. The paid arm is `--agent --max-usd <cap>`: a pinned reader answers from the
 `off` and `on` texts and a pinned judge grades the answers through the shared gate. A
-judge reply that is neither CORRECT nor WRONG is a judge error, which run health counts.
-The report adds the gate's record (verdict, delta, interval and run health), each arm's
-answer correctness, judge errors and reader tokens. The reader has no tools, so the arm
-measures what the delivered text changes in an answer, not tool calls. The paid arm
-refuses to start when its worst case exceeds what `--max-usd` leaves, and starts only
-after the free report is written and every free gate passed. Its verdict sets the exit
-code: 1 on `fail`, 3 when `withheld` or `unresolved`. `--agent --dry-run` prints its
-calls and worst-case spend. Run the paid arm only on the owner's request.
+judge reply that `normalize_label` cannot read as CORRECT or WRONG is a judge error: the
+report counts each one, the item's other repeats outvote it, and an item judged only ERROR
+is a broken run under `--gate-failure-limit`. The report adds the gate's record (verdict,
+delta, interval and run health), each arm's answer correctness, judge errors and reader
+tokens. The reader has no tools, so the arm measures what the delivered text changes in an
+answer, not tool calls. The paid arm refuses to start when its worst case exceeds what
+`--max-usd` leaves, and starts only after the free report is written and every free gate
+passed. Its verdict sets the exit code: 1 on `fail`, 3 when `withheld` or `unresolved`.
+`--agent --dry-run` prints its calls and worst-case spend. Run the paid arm only on the
+owner's request.
 
 ## 1. Prepare a server with real providers
 

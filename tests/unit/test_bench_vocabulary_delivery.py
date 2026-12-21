@@ -1010,8 +1010,9 @@ def _paid(
     fail_at: int = 0,
     failed: Callable[[Event], bool] = lambda _e: False,
     garbled: Callable[[str], bool] = lambda _user: False,
+    repeats: int = 1,
 ) -> tuple[dict[str, Any], list[str]]:
-    """The paid arm over one dry repeat; `failed` picks the events whose free-tier
+    """The paid arm over `repeats` dry repeats; `failed` picks the events whose free-tier
     request failed."""
     FakeComplete.calls = 0
     monkeypatch.setattr(
@@ -1021,7 +1022,7 @@ def _paid(
     )
     out = tmp_path / "paid.json"
     args = cli.parser().parse_args(["--agent", "--max-usd", str(max_usd), "--out", str(out)])
-    served, *_ = arms.dry(FIXTURE, 1)
+    served, *_ = arms.dry(FIXTURE, repeats)
     events = [replace(e, error="context.pack: 503") if failed(e) else e for e in served.events]
     raw = {arms.entry_id(e): e for e in FIXTURE.entries}
     return agent.run(args, events, FIXTURE.by_question, raw, out)
@@ -1050,23 +1051,30 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
     assert summary["judge_errors"] == {"off": 0, "on": 0}
 
 
+@pytest.mark.parametrize("repeats", [1, 3])
 def test_a_judge_reply_that_does_not_parse_is_a_judge_error_not_a_wrong_answer(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repeats: int
 ) -> None:
     q = next(q for q in FIXTURE.questions if q.gold and q.stratum != "governed")
-    summary, lines = _paid(
-        monkeypatch,
-        tmp_path,
-        max_usd=5,
-        # The verdict on the question's `on` answer, the one that was told its term.
-        garbled=lambda user: user.startswith(f"Question: {q.prompt}\n") and "Answer: told" in user,
-    )
+    first = iter([True])
+
+    def garbled(user: str) -> bool:
+        # The first verdict on the question's `on` answer, the one that was told its term;
+        # every repeat sends the judge the same prompt.
+        told = user.startswith(f"Question: {q.prompt}\n") and "Answer: told" in user
+        return told and next(first, False)
+
+    summary, lines = _paid(monkeypatch, tmp_path, max_usd=5, garbled=garbled, repeats=repeats)
     assert summary["judge_errors"] == {"off": 0, "on": 1}
-    # Left out of the share, not counted WRONG; the item judged only ERROR is a broken run.
+    # Left out of the share, not counted WRONG.
     assert summary["correct"] == {"off": 0.0, "on": 1.0}
+    # The item's other repeats outvote the error and keep it paired; judged only ERROR,
+    # it is a broken run.
+    broken = int(repeats == 1)
     health = next(line for line in lines if line.startswith("  B: "))
-    assert "broken=1 " in health and "'all_repeats_errored': 1" in health
-    assert summary["gate"]["excluded"] == 1
+    assert f"broken={broken} " in health
+    assert ("'all_repeats_errored': 1" in health) == bool(broken)
+    assert summary["gate"]["excluded"] == broken
 
 
 @pytest.mark.parametrize(("max_usd", "fail_at", "why"), [(0.005, 0, "spent "), (5, 7, "refused")])

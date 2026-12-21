@@ -37,9 +37,9 @@ Gates (exit 1, each printed with its receipts): no arm with more failed requests
 prompt and file budgets, reached on the ambiguous questions, no request under the
 manifest caps, the hooks' parse and match cost at the caps, and, with `--drift`, the
 drift lane's precision and recall. Exit 2 is a usage error. `--agent` starts only when
-every gate passed: a run that failed one has not shown that `on` delivered its terms.
-The exit code then follows the paid arm's paired verdict: 1 on fail, 3 when withheld or
-unresolved.
+every gate passed: a run that exits 1 is not one to publish, so its paid comparison
+would buy nothing. The exit code then follows the paid arm's paired verdict: 1 on fail,
+3 when withheld or unresolved.
 
 Tiers. `--dry` needs no server and no node: synthetic results run through the scoring
 and the gates. The live run is free: it needs a loopback server you started for it with
