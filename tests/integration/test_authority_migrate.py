@@ -2,10 +2,11 @@
 documents, datasets and refusals written through the ClickHouse-authority write path are
 copied into an empty Postgres; `memory.get`, the document heads and what they serve, the
 dataset catalog and the refusal check over the copy, under the Postgres authority, answer
-what they answered over ClickHouse, and the copied revisions equal ClickHouse's history
-field by field. A second pass copies only what changed, a lightweight UPDATE counts as a
-change, an erased document head is left out, an erasure, a redaction, a privacy purge and an
-org's deletion reach the copy, and verification catches each wrong copy.
+what they answered over ClickHouse, and each namespace's heads are numbered below a journal
+floor at their count and the newest version's time, with no version copied. A second pass
+copies only what changed, a lightweight UPDATE counts as a change, an erased document head
+is left out, an erasure, a redaction, a privacy purge and an org's deletion reach the copy,
+and verification catches each wrong copy.
 
 The test owns its ClickHouse database pair and its Postgres database: a pass reads the whole
 deployment and binds the Postgres it fills to it."""
@@ -165,7 +166,7 @@ async def _write(org: str) -> dict[str, Any]:
         await handle_memory_delete(
             MemoryDeleteInput(org=org, namespace=ns, agent=AGENT, memory_key="k2")
         )
-    # A user's profile version, whose payload a migrated revision keeps.
+    # A user's profile, a head no agent wrote.
     await handle_memory_set(
         MemorySetInput(
             org=org,
@@ -189,8 +190,7 @@ def _plain(out: Any) -> dict[str, Any]:
 
 async def _reads(org: str) -> dict[tuple[str, str], Any]:
     """Every key's `memory.get` answer. `memory.history` reads ClickHouse's history under
-    either authority, so the revisions are compared field by field instead
-    (`_revisions_match`)."""
+    either authority, and the copy holds no version (`_numbered_below_the_floor`)."""
     out: dict[tuple[str, str], Any] = {}
     for ns in NAMESPACES:
         for i in range(6):
@@ -210,23 +210,11 @@ async def _over_the_copy(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[Any,
 
 async def _copy_rows(org: str) -> dict[str, int]:
     out = {}
-    for table in ("memory_current", "memory_revisions"):
+    for table in ("memory_current", "memory_journal_floor"):
         out[table] = int(
             await pg.fetchval(f"SELECT count(*) FROM loom.{table} WHERE org = $1", org)
         )
     return out
-
-
-_REVISION_FIELDS = (
-    "namespace, memory_id, version, content_sha256, status, redacted_at, actor, "
-    "source_class, agent, user_id, session_id, memory_key"
-)
-
-
-def _hash_text(value: Any) -> str:
-    """A `FixedString(64)` hash as the driver answers it, as text."""
-    text = value.decode() if isinstance(value, bytes) else str(value)
-    return text.rstrip("\x00")
 
 
 def _instant(value: Any) -> Any:
@@ -240,71 +228,50 @@ def _instant(value: Any) -> Any:
     return value
 
 
-async def _revisions_match(ch: Any, org: str) -> list[tuple[Any, ...]]:
-    """The org's revisions in the copy, which must equal ClickHouse's `memory_versions
-    FINAL` field by field; returns them."""
-    clickhouse = sorted(
-        (
-            r["namespace"],
-            str(r["memory_id"]),
-            int(r["version"]),
-            _hash_text(r["content_sha256"]),
-            str(r["status"]),
-            _instant(r["redacted_at"]),
-            *(r[c] for c in ("actor", "source_class", "agent", "user_id", "session_id")),
-            r["memory_key"],
-        )
-        for r in await ch.query_all(
-            f"SELECT {_REVISION_FIELDS} FROM loom.memory_versions FINAL WHERE org = {{org:String}}",
-            params={"org": org},
-        )
+async def _floor(ch: Any, org: str, ns: str) -> tuple[Any, ...] | None:
+    """The namespace's journal floor, and the one its copy should hold: the copied heads'
+    count and the newest version's commit time ClickHouse holds."""
+    newest = await ch.query_one(
+        "SELECT count() AS n, max(version) AS v FROM loom.memory_versions FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": ns},
     )
-    copy = sorted(
-        (
-            r["namespace"],
-            str(r["memory_id"]),
-            int(r["version"]),
-            r["content_sha256"],
-            r["status"],
-            _instant(r["redacted_at"]),
-            *(r[c] for c in ("actor", "source_class", "agent", "user_id", "session_id")),
-            r["memory_key"],
-        )
-        for r in await pg.fetch(
-            f"SELECT {_REVISION_FIELDS} FROM loom.memory_revisions WHERE org = $1", org
-        )
+    heads = await pg.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
     )
-    assert copy == clickhouse
-    return copy
+    floor = await pg.fetchrow(
+        "SELECT through_seq, through_committed_at FROM loom.memory_journal_floor "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    want = (heads, mover.committed_at(newest["v"])) if newest and newest["n"] else None
+    assert (tuple(floor) if floor else None) == want, (ns, floor, want)
+    return want
 
 
-async def _seq_order(org: str) -> None:
-    """Each namespace's revisions take seq 1..n in the documented order."""
-    order = ("version", "memory_id", "agent", "user_id", "session_id", "memory_key")
+async def _numbered_below_the_floor(ch: Any, org: str) -> dict[str, list[tuple[Any, ...]]]:
+    """Each namespace's heads take seq 1..n in `SEQ_ORDER`, its journal floor holds n and
+    the newest version's time, and the copy holds no version and no journal row of the
+    org; returns each namespace's heads in seq order."""
+    order = mover.SEQ_ORDER.split(", ")
+    out = {}
     for ns in NAMESPACES:
         rows = await pg.fetch(
-            f"SELECT seq, {', '.join(order)} FROM loom.memory_revisions "
+            f"SELECT seq, {mover.SEQ_ORDER} FROM loom.memory_current "
             "WHERE org = $1 AND namespace = $2 ORDER BY seq",
             org,
             ns,
         )
-        assert [r["seq"] for r in rows] == list(range(1, len(rows) + 1))
+        assert [r["seq"] for r in rows] == list(range(1, len(rows) + 1)), ns
         keys = [tuple(str(r[c]) if c == "memory_id" else r[c] for c in order) for r in rows]
         assert keys == sorted(keys), ns
-
-
-async def _payloads_kept_for_profiles_only(org: str) -> None:
-    """A migrated revision keeps its payload only for a user's profile version: no other
-    payload, and the profile's kept."""
-    others = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND row IS NOT NULL "
-        "AND NOT (row->>'agent' = '-' AND row->>'memory_type' = 'profile')",
-        org,
-    )
-    kept = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND row IS NOT NULL", org
-    )
-    assert others == 0 and kept >= 1, (others, kept)
+        assert await _floor(ch, org, ns), ns
+        out[ns] = keys
+    for table in ("memory_revisions", "memory_journal"):
+        held = await pg.fetchval(f"SELECT count(*) FROM loom.{table} WHERE org = $1", org)
+        assert held == 0, table
+    return out
 
 
 async def _heads(org: str) -> list[tuple[Any, ...]]:
@@ -618,18 +585,18 @@ async def test_a_deleted_document_head_an_erasure_reached_is_left_out(stores: An
 async def test_a_precopy_serves_what_clickhouse_served(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a copied head or revision differs from ClickHouse's in any field a read
-    answers, when a scope with no documents copies a document head or catalog row, or when a
-    pass copies a scope nothing changed in."""
+    """Fails when a copied head differs from ClickHouse's in any field a read answers, when
+    a namespace's heads are numbered other than 1..n below a floor at n and the newest
+    version's time, when the copy holds a version or a journal row, when a scope with no
+    documents copies a document head or catalog row, or when a pass copies a scope nothing
+    changed in."""
     org = unique_org("mover")
     await _write(org)
     over_clickhouse = await _reads(org)
 
     await _pass(stores)
     assert await _over_the_copy(monkeypatch, org) == over_clickhouse
-    await _revisions_match(stores, org)
-    await _seq_order(org)
-    await _payloads_kept_for_profiles_only(org)
+    numbered = await _numbered_below_the_floor(stores, org)
     # A memory-only org: no document head or catalog row out of an empty read.
     for table in ("knowledge_heads", "knowledge_datasets"):
         assert await pg.fetchval(f"SELECT count(*) FROM loom.{table} WHERE org = $1", org) == 0
@@ -646,7 +613,9 @@ async def test_a_precopy_serves_what_clickhouse_served(
     changed = await _pass(stores)
     assert changed.scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
-    await _revisions_match(stores, org)
+    renumbered = await _numbered_below_the_floor(stores, org)
+    assert renumbered[NAMESPACES[1]] == numbered[NAMESPACES[1]]
+    assert renumbered[NAMESPACES[0]] != numbered[NAMESPACES[0]]
 
 
 @pytest.mark.asyncio
@@ -784,11 +753,12 @@ async def test_a_partition_the_scope_left_leaves_no_mover_row(stores: Any) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_live_head_read_without_its_revision_refuses_and_keeps_the_copy(
+async def test_a_live_head_read_without_its_version_refuses_and_keeps_the_copy(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a copy that read a live head and not its revision commits: the head
-    is dropped, and its count with it, so verification cannot see the loss."""
+    """Fails when a copy that read a live head and not its own version commits: the head
+    is dropped, and its count with it, so verification cannot see the loss. The key's
+    older version stays, which a match on the key alone would take for the head's."""
     monkeypatch.setattr(mover, "TORN_WAIT_S", 0.0)
     org = unique_org("mover-torn")
     await _write(org)
@@ -801,20 +771,21 @@ async def test_a_live_head_read_without_its_revision_refuses_and_keeps_the_copy(
         params={"org": org, "v": int(head.version)},
     )
     try:
-        with pytest.raises(mover.Refused, match="heads read without their revision"):
+        with pytest.raises(mover.Refused, match="heads read without their version"):
             await _pass(stores)
         assert await _heads(org) == before
     finally:
-        # A later write gives the head its revision again: the other cases' passes read
+        # A later write gives the head its own version again: the other cases' passes read
         # this database too.
         await handle_memory_set(_set(org, NAMESPACES[0], "k5", "fact five again"))
 
 
 @pytest.mark.asyncio
 async def test_verification_names_each_way_a_copy_can_be_wrong(stores: Any) -> None:
-    """Fails when `verify_scope` passes a copy whose revisions, heads, document heads or
-    catalog rows hash differently or are missing, whose revisions are misnumbered, whose
-    head points at no revision, or that owes a memory or a document delivery."""
+    """Fails when `verify_scope` passes a copy whose heads, document heads or catalog rows
+    hash differently or are missing, whose journal floor is missing or differs from the one
+    the copy wrote, whose head is numbered above the floor, or that owes a memory or a
+    document delivery."""
     org = unique_org("mover-verify")
     await _write(org)
     await _write_knowledge(org, (NAMESPACES[0],))
@@ -823,17 +794,22 @@ async def test_verification_names_each_way_a_copy_can_be_wrong(stores: Any) -> N
     pin = mover.ServerPin()
     tampers = [
         (
-            "revisions read back",
-            "UPDATE loom.memory_revisions SET status = 'superseded' "
-            "WHERE org = $1 AND namespace = $2 AND seq = 1",
+            "the floor holds",
+            "UPDATE loom.memory_journal_floor SET through_seq = through_seq + 1 "
+            "WHERE org = $1 AND namespace = $2",
         ),
         (
-            "numbered out of seq order",
-            "UPDATE loom.memory_revisions SET seq = seq + 1000 "
-            "WHERE org = $1 AND namespace = $2 AND seq = 1",
+            "the floor holds",
+            "UPDATE loom.memory_journal_floor "
+            "SET through_committed_at = through_committed_at - interval '1 second' "
+            "WHERE org = $1 AND namespace = $2",
         ),
         (
-            "point at no revision",
+            "the floor holds none",
+            "DELETE FROM loom.memory_journal_floor WHERE org = $1 AND namespace = $2",
+        ),
+        (
+            "heads are numbered above the floor",
             "UPDATE loom.memory_current SET seq = 999999 "
             "WHERE org = $1 AND namespace = $2 AND memory_key = 'k3'",
         ),
@@ -920,7 +896,8 @@ async def test_a_redaction_reaches_the_copy_and_the_next_pass_copies_it_again(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a redaction under the ClickHouse authority leaves the redacted text in
-    the copy, or when the next pass does not copy the namespace again."""
+    the copy, or the namespace's journal floor, or when the next pass does not copy the
+    namespace's heads and floor again."""
     org = unique_org("mover-redact")
     first = await _write(org)
     await _pass(stores)
@@ -958,15 +935,13 @@ async def test_a_redaction_reaches_the_copy_and_the_next_pass_copies_it_again(
     )
     assert held == 0, "the redaction left the namespace's heads in the copy"
     assert rows["memory_current"] > 0, "the redaction removed another namespace"
+    assert rows["memory_journal_floor"] == 1, "the redaction left the namespace's floor"
 
     report = await _pass(stores)
     assert report.scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
-    revisions = await _revisions_match(stores, org)
-    scrubbed = [
-        r for r in revisions if r[1] == str(redacted.memory_id) and r[2] == int(redacted.version)
-    ]
-    assert len(scrubbed) == 1 and scrubbed[0][5] is not None, "the copy lost the redaction"
+    numbered = await _numbered_below_the_floor(stores, org)
+    assert numbered[ns], "the next pass did not copy the namespace's heads again"
 
 
 @pytest.mark.asyncio
@@ -1026,15 +1001,18 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
     # Before the step the census finds the user in the copy, and reopens the step.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
     before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
-    assert before["copy:loom.memory_current"] == 1 and before["copy:loom.memory_revisions"] == 1
+    assert before["copy:loom.memory_current"] == 1
+    assert "copy:loom.memory_revisions" not in before
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
-    # The step counts the user's head and revision, not the other writer's in that
-    # namespace, which go only to be copied again.
-    assert await saga_steps.forget_copy_by_user(org, user) == 2
+    # The step counts the user's head, not the other writer's in that namespace, which go
+    # only to be copied again, nor the namespace's journal floor, which goes with them.
+    assert await saga_steps.forget_copy_by_user(org, user) == 1
     left = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND user_id = $2", org, user
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = $2", org, user
     )
     assert left == 0
+    floors = await pg.fetch("SELECT namespace FROM loom.memory_journal_floor WHERE org = $1", org)
+    assert [r["namespace"] for r in floors] == [NAMESPACES[0]]
     kept = await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
         org,
@@ -1171,7 +1149,7 @@ async def test_a_users_erasure_takes_a_head_naming_them_in_base64_out_of_the_cop
 async def test_an_erased_head_is_left_out_of_the_copy(stores: Any) -> None:
     """Fails when a pass refuses, or copies, a head a ClickHouse-authority erasure
     tombstoned in place and whose own version it deleted while an older one stays (a
-    summary quoting the user keeps those)."""
+    summary quoting the user keeps those), or when the floor counts the head left out."""
     from server.erasure.store import steps_memory
 
     org = unique_org("mover-erased")
@@ -1190,23 +1168,21 @@ async def test_an_erased_head_is_left_out_of_the_copy(stores: Any) -> None:
         "SELECT memory_key FROM loom.memory_current WHERE org = $1 ORDER BY memory_key", org
     )
     assert [r["memory_key"] for r in heads] == ["kept"]
-    older = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND user_id = $2", org, user
-    )
-    assert older == 1
+    floor = await _floor(stores, org, ns)
+    assert floor is not None and floor[0] == 1, floor
 
 
 @pytest.mark.asyncio
-async def test_a_copy_holding_only_revisions_that_no_marker_names_is_refused(
+async def test_a_copy_holding_only_floors_that_no_marker_names_is_refused(
     stores: Any,
 ) -> None:
-    """Fails when a pass reuses an abandoned copy whose memory is revisions alone (heads
-    left out as erased): erasures run while no marker named it did not reach them."""
+    """Fails when a pass reuses an abandoned copy whose memory is journal floors alone
+    (heads left out as erased): erasures run while no marker named it did not reach them."""
     org = unique_org("mover-headless")
     await handle_memory_set(_set(org, NAMESPACES[0], "k", "a fact"))
     await _pass(stores)
     await pg.execute("DELETE FROM loom.memory_current")
-    assert await pg.fetchval("SELECT count(*) FROM loom.memory_revisions") > 0
+    assert await pg.fetchval("SELECT count(*) FROM loom.memory_journal_floor") > 0
     await stores.execute("TRUNCATE TABLE loom.authority_copy")
     with pytest.raises(mover.Refused, match="holds the pre-copy .* with copied rows, .* marks no"):
         await _pass(stores)
@@ -1218,15 +1194,19 @@ async def test_a_removal_with_clickhouse_unchanged_is_copied_again(
 ) -> None:
     """Fails when a removal from the copy leaves the namespace's mover rows verified: an
     erasure step run again, or a redaction repeated, changes no part set, and the next
-    pass would skip the namespace it emptied."""
+    pass would skip the namespace it emptied; or when that pass numbers the heads, or
+    writes the floor, other than the first copy did."""
     org = unique_org("mover-forgot")
     await _write(org)
     await _pass(stores)
+    first = (await _heads(org), await _copy_rows(org))
     copy = await authority_copy.marker(stores)
     assert copy is not None
     assert await authority_copy.forget(copy, org, [NAMESPACES[0]]) > 0
     assert (await _pass(stores)).scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
+    assert (await _heads(org), await _copy_rows(org)) == first
+    await _numbered_below_the_floor(stores, org)
 
 
 @pytest.mark.asyncio
@@ -1309,6 +1289,8 @@ async def test_an_org_deleted_between_passes_leaves_the_copy_and_the_next_pass_v
 
     org = unique_org("mover-org-deleted")
     await _write(org)
+    # A third namespace's memory: three journal floors.
+    await handle_memory_set(_set(org, "mover-c", "k", "a fact"))
     await _write_knowledge(org, (NAMESPACES[0],))
     refusal = {
         "org": org,
@@ -1337,7 +1319,12 @@ async def test_an_org_deleted_between_passes_leaves_the_copy_and_the_next_pass_v
         ]
     )
     await _pass(stores)
-    tables = (*authority_copy.SCOPE_TABLES, *authority_copy.ORG_TABLES, "authority_mover_scopes")
+    tables = (
+        *authority_copy.SCOPE_TABLES,
+        *authority_copy.SUMMARY_TABLES,
+        *authority_copy.ORG_TABLES,
+        "authority_mover_scopes",
+    )
 
     async def held() -> dict[str, int]:
         return {
@@ -1427,9 +1414,11 @@ async def test_an_erasure_saga_reaches_the_copy_and_completes(stores: Any, scope
     assert out.status == "completed", out
     assert not {k: n for k, n in out.residue.items() if k.startswith("copy:")}, out.residue
     left = await pg.fetch(
-        "SELECT namespace, memory_key FROM loom.memory_revisions WHERE org = $1", org
+        "SELECT namespace, memory_key FROM loom.memory_current WHERE org = $1", org
     )
     assert [(r["namespace"], r["memory_key"]) for r in left] == [(NAMESPACES[0], "kept")]
+    floors = await pg.fetch("SELECT namespace FROM loom.memory_journal_floor WHERE org = $1", org)
+    assert [r["namespace"] for r in floors] == [NAMESPACES[0]]
     # The erased namespace's document heads and catalog rows went from the copy too.
     assert [tuple(r) for r in await pg.fetch(knowledge, org)] == [(NAMESPACES[0], "-")] * 2
 
@@ -1755,13 +1744,17 @@ async def test_the_command_copies_and_reports_against_real_stores(
 
 
 async def _held() -> int:
-    """The bytes Postgres holds in the tables the copy fills (`SCOPE_TABLES` and
-    `ORG_TABLES`)."""
+    """The bytes Postgres holds in the tables the copy fills (`SCOPE_TABLES`,
+    `SUMMARY_TABLES` and `ORG_TABLES`)."""
     return int(
         await pg.fetchval(
             "SELECT sum(pg_total_relation_size(('loom.' || t)::regclass)) "
             "FROM unnest($1::text[]) t",
-            [*authority_copy.SCOPE_TABLES, *authority_copy.ORG_TABLES],
+            [
+                *authority_copy.SCOPE_TABLES,
+                *authority_copy.SUMMARY_TABLES,
+                *authority_copy.ORG_TABLES,
+            ],
         )
     )
 
@@ -1812,7 +1805,8 @@ def _words(rnd: random.Random, n: int) -> str:
 async def test_postgres_grows_by_at_most_the_estimates_factor(stores: Any) -> None:
     """Fails when the copy's Postgres bytes exceed what `check_capacity` estimates from the
     ClickHouse bytes, each source table's grown by its own `GROWTH` factor; the measured
-    Postgres bytes per ClickHouse byte are printed for the comment on `GROWTH`. The tables
+    Postgres bytes per ClickHouse byte of the tables it counts (factor above 0) are printed
+    for the comment on `GROWTH`. The tables
     are memory, documents (from a sentence to several kilobytes), catalog rows and refusals.
     Each is measured over a batch of its own after a first batch of all four, each batch in
     a namespace of its own so no scope is copied twice, so the tables' fixed page and index
@@ -1894,9 +1888,9 @@ async def test_postgres_grows_by_at_most_the_estimates_factor(stores: Any) -> No
         await _pass(stores)
         held_after = await _held()
         grown = await _merged(stores, org, f"size-{kind}")
-        ratios[kind] = (held_after - held) / sum(grown.values())
+        ratios[kind] = (held_after - held) / sum(b for t, b in grown.items() if mover.GROWTH[t])
         # Postgres's growth per byte `check_capacity` estimates: memory's batch weighs
-        # `loom.memory` and `loom.memory_versions` each by its own factor.
+        # `loom.memory` alone, as the copy keeps no version.
         estimates[kind] = (held_after - held) / sum(b * mover.GROWTH[t] for t, b in grown.items())
     print(f"Postgres bytes per ClickHouse byte: {ratios}")
     assert all(r > 0 for r in ratios.values()), ratios
@@ -1904,10 +1898,10 @@ async def test_postgres_grows_by_at_most_the_estimates_factor(stores: Any) -> No
 
 
 @pytest.mark.asyncio
-async def test_the_staged_text_sorts_as_the_revisions_do(stores: Any) -> None:
-    """Fails when a staging table's text column takes the database's default collation
-    instead of the one `loom.memory_revisions` sorts by: a recopy could number a version's
-    revisions in another order than the revisions table holds them."""
+async def test_the_staged_text_sorts_in_byte_order(stores: Any) -> None:
+    """Fails when the staged heads' text columns take the database's default collation: a
+    recopy on a database whose default is not "C" could number the heads in another
+    order."""
     collation = (
         "SELECT a.attname, coalesce(c.collname, 'default') AS coll FROM pg_attribute a "
         "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
@@ -1917,12 +1911,8 @@ async def test_the_staged_text_sorts_as_the_revisions_do(stores: Any) -> None:
 
     await pg_migrate.migrate()
     async with pg.dedicated() as conn, conn.transaction():
-        revisions = dict(await conn.fetch(collation, "loom.memory_revisions"))
-        for create, _insert in (mover._STAGE_HEADS, mover._STAGE_REVISIONS):
-            await conn.execute(create)
-            name = create.split()[3]
-            staged = dict(await conn.fetch(collation, name))
-            assert staged and set(staged.values()) == {"C"}, (name, staged)
-    for column in mover.SEQ_ORDER.split(", "):
-        if column in revisions:
-            assert revisions[column] == "C", column
+        create, _insert = mover._STAGE_HEADS
+        await conn.execute(create)
+        name = create.split()[3]
+        staged = dict(await conn.fetch(collation, name))
+        assert staged and set(staged.values()) == {"C"}, (name, staged)

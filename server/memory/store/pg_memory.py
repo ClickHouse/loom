@@ -2827,7 +2827,7 @@ async def oldest_owed_audit_ts() -> datetime | None:
     None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that is
     leased, or parked while its last send may still land (the insert bound). One
     statement, so a row `defer_audits` moves from a delivery to the outbox is read in one
-    place or the other. A migrated revision's audit has no `ts` and is no row."""
+    place or the other."""
     value = await pg.fetchval(
         "SELECT min((audit->>'ts')::timestamptz) FROM ("
         "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "

@@ -975,10 +975,10 @@ names them as its owner. The count dates a memory revision by its oldest row in
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
 counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
-counted rows before you restore. A revision `loom authority migrate` copied from ClickHouse
-has no `ts` (its `audit` in `loom.memory_revisions` is `{"migrated": true}`) and is never
-such a copy: its `committed_at` is its version's time, when it was written. The journal is
-the only dated record of a memory write, and its partitions drop past the
+counted rows before you restore. A version `loom authority migrate` copied has no Postgres
+row: its namespace's journal floor holds the newest one's time, so the reconcile treats the
+copied writes as ones the journal dropped (below). The journal is the only dated record of
+a memory write, and its partitions drop past the
 [horizon](#the-postgres-journal-and-a-clickhouse-restore). Once it dropped a row of an
 erasure's scope dated after the erasure, of any namespace of the org for a user's erasure,
 those writes cannot be counted: the refusal names the erasure with

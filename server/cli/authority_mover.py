@@ -2,14 +2,15 @@
 copy of a deployment's memory from ClickHouse into Postgres
 (docs/architecture/authority-migration.md).
 
-A scope, one `(org, namespace)`, is the copy unit of the memory heads and revisions, the
-document heads and the dataset catalog. Copying it deletes its Postgres rows and inserts
-them again from ClickHouse, in one Postgres transaction. An org is the unit of the refusals,
-which are keyed by org and only ever added: only the org's deletion removes one, and it
-removes the org from the copy too (`authority_copy.forget_org`). A pass copies only the
-units whose ClickHouse fingerprint changed since their last copy. The fingerprint recorded
-for a unit is the one computed before its copy read, so a write landing between them shows
-on the next pass."""
+A scope, one `(org, namespace)`, is the copy unit of the memory heads and their journal
+floor, the document heads and the dataset catalog: Postgres keeps no migrated version, which
+ClickHouse's history serves under either authority. Copying it deletes its Postgres rows
+and inserts them again from ClickHouse, in one Postgres transaction. An org is the unit of
+the refusals, which are keyed by org and only ever added: only the org's deletion removes
+one, and it removes the org from the copy too (`authority_copy.forget_org`). A pass copies
+only the units whose ClickHouse fingerprint changed since their last copy. The fingerprint
+recorded for a unit is the one computed before its copy read, so a write landing between
+them shows on the next pass."""
 
 from __future__ import annotations
 
@@ -118,13 +119,10 @@ PAGE_BYTES = 64 * 2**20
 # run.
 VERIFY_TRIES = 3
 # Between tries of a torn read or a short refusal read: a replica's fetch of a part (a
-# revision's, or a refusal's).
+# version's, or a refusal's).
 # not a setting: a pause of one command-line run, not of serving
 TORN_WAIT_S = 30.0
 HEADROOM = 1.3  # the sizing estimate's margin over the bytes ClickHouse reports
-
-# A migrated revision's commit record: it was not committed through Postgres.
-MIGRATED_AUDIT = {"migrated": True}
 
 
 class Refused(Exception):
@@ -352,19 +350,21 @@ async def check_ingestions_drained(ch: Any) -> None:
 
 
 # What a source table's uncompressed ClickHouse byte, once merged, grows to in Postgres,
-# with its indexes and TOAST. Measured on random words at 1.47 to 1.60 for memory
-# (`memory_current` keeps a fifth of each page free), 1.26 to 1.31 for documents from a
-# sentence to several kilobytes, 4.0 for catalog rows (a jsonb row repeats each of its 30
-# column names, which ClickHouse stores once per part) and 5.8 to 7.8 for refusals (a
-# seven-column primary key, two more indexes over its columns, and the 'unmarked' hint
-# beside each long literal a build before the mark wrote alone), the higher figures with
-# other orgs' rows already in both stores, by
+# with its indexes and TOAST. Measured on random words at 2.05 to 2.08 for memory, heads
+# alone per byte of `loom.memory` (`memory_current` keeps a fifth of each page free; the
+# copy keeps no version, so `loom.memory_versions` counts 0), 1.26 to 1.31 for documents
+# from a sentence to several kilobytes, 4.0 for catalog rows (a jsonb row repeats each of
+# its 30 column names, which ClickHouse stores once per part) and 5.8 to 7.8 for refusals
+# (a seven-column primary key, two more indexes over its columns, and the 'unmarked' hint
+# beside each long literal a build before the mark wrote alone), each range taken alone
+# and with other orgs' rows already in both stores, by
 # `test_postgres_grows_by_at_most_the_estimates_factor`. Each factor is a fifth or more
-# above its highest measure, room for text Postgres cannot store, which a memory or document
-# row keeps in base64, a third larger than the text alone.
+# above its highest measure, room for text Postgres cannot store, which a memory or
+# document row keeps in base64, a third larger than the text alone.
 GROWTH = {
-    "memory": 2.0,
-    "memory_versions": 2.0,
+    "memory": 2.5,
+    # The copy keeps no version in Postgres: ClickHouse's history serves them.
+    "memory_versions": 0.0,
     "documents": 1.75,
     "datasets": 5.5,
     "memory_refusals": 9.5,
@@ -393,12 +393,12 @@ async def check_capacity(ch: Any, capacity_gb: float) -> int:
 _HELD = "SELECT authority, deployment_id FROM loom.authority"
 
 
-# The tables a pass fills: a copy can hold revisions whose head it left out, and documents
-# or refusals with no memory at all.
+# The tables a pass fills: a copy can hold only the floor of a scope whose every head it
+# left out, and documents or refusals with no memory at all.
 _COPIED = tuple(
     t
     for t, c in authority_copy.TABLE_CLASSES.items()
-    if c in ("copied, scope unit", "copied, org unit")
+    if c in ("copied, scope unit", "copied, scope summary", "copied, org unit")
 )
 
 
@@ -538,7 +538,7 @@ _KEY_TYPES = {
 }
 # Each copied table's sort key within a scope.
 HEAD_ORDER = ("agent", "user_id", "session_id", "memory_key")
-REVISION_ORDER = (*HEAD_ORDER, "version")
+VERSION_ORDER = (*HEAD_ORDER, "version")
 # A pass's reads: its thread cap; on a replicated table, the inserts written with a
 # quorum (on SharedMergeTree, every committed insert); and FINAL folding a key's rows
 # across partitions, as a delete and a later write of the key put its heads in two
@@ -856,41 +856,14 @@ def digest(record: Mapping[str, Any]) -> int:
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
-def committed_at(stored: Mapping[str, Any]) -> datetime:
-    """A migrated revision's commit time: its version, nanoseconds since the epoch."""
-    return _EPOCH + timedelta(microseconds=int(stored["version"]) // 1000)
-
-
-def revision(stored: Mapping[str, Any]) -> dict[str, Any]:
-    """The `loom.memory_revisions` row a migrated version becomes. The payload is kept
-    only for a user's profile version, which a redaction of the memory it was folded from
-    matches on; ClickHouse's history holds every other one. The typed
-    metadata columns are what the table's trigger derives from the payload, so a
-    cleared revision has them too. Its `seq` is assigned in Postgres, in the scope's
-    `SEQ_ORDER`."""
-    profile = stored["agent"] == "-" and stored.get("memory_type") == "profile"
-    return {
-        "user_id": stored["user_id"],
-        "memory_id": str(stored["memory_id"]),
-        "version": int(stored["version"]),
-        "content_sha256": stored["content_sha256"],
-        "actor": stored["actor"],
-        "source_class": stored["source_class"],
-        "committed_at": committed_at(stored),
-        "row": dict(stored) if profile else None,
-        "audit": MIGRATED_AUDIT,
-        "agent": stored["agent"],
-        "session_id": stored["session_id"],
-        "memory_key": stored["memory_key"],
-        "status": stored.get("status") or "active",
-        "redacted_at": stored.get("redacted_at"),
-        "redaction_reason": stored.get("redaction_reason") or "",
-    }
+def committed_at(version: Any) -> datetime:
+    """A migrated write's commit time: its version, nanoseconds since the epoch."""
+    return _EPOCH + timedelta(microseconds=int(version) // 1000)
 
 
 def head(stored: Mapping[str, Any]) -> dict[str, Any]:
     """The `loom.memory_current` row a merged head becomes, without its `seq`, which the
-    insert takes from the head's revision."""
+    insert numbers among the scope's copied heads."""
     return {
         **{c: stored[c] for c in ("agent", "user_id", "session_id", "memory_key")},
         "memory_id": str(stored["memory_id"]),
@@ -900,23 +873,6 @@ def head(stored: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-REVISION_COLUMNS = (
-    "user_id",
-    "memory_id",
-    "version",
-    "content_sha256",
-    "actor",
-    "source_class",
-    "committed_at",
-    "row",
-    "audit",
-    "agent",
-    "session_id",
-    "memory_key",
-    "status",
-    "redacted_at",
-    "redaction_reason",
-)
 HEAD_COLUMNS = (
     "agent",
     "user_id",
@@ -927,20 +883,14 @@ HEAD_COLUMNS = (
     "content_sha256",
     "row",
 )
-_TYPES = {
-    "memory_id": "uuid",
-    "version": "bigint",
-    "committed_at": "timestamptz",
-    "row": "jsonb",
-    "audit": "jsonb",
-}
+_TYPES = {"memory_id": "uuid", "version": "bigint", "row": "jsonb"}
 
 
 def _staging(name: str, columns: tuple[str, ...]) -> tuple[str, str]:
     """A temporary table for a copy's rows read from ClickHouse, each with its `digest`,
-    dropped at the copy's commit, and the insert of a page into it. Its text sorts as
-    `loom.memory_revisions` does (`COLLATE "C"`), so `SEQ_ORDER` numbers a recopy the same
-    whatever the database's default collation."""
+    dropped at the copy's commit, and the insert of a page into it. Its text sorts by byte
+    (`COLLATE "C"`), so `SEQ_ORDER` numbers a recopy the same whatever the database's
+    default collation."""
     types = [_TYPES.get(c, "text") for c in columns]
     collated = [f'{t} COLLATE "C"' if t == "text" else t for t in types]
     create = (
@@ -956,40 +906,39 @@ def _staging(name: str, columns: tuple[str, ...]) -> tuple[str, str]:
     return create, insert
 
 
-_STAGE_REVISIONS = _staging("mover_revisions", REVISION_COLUMNS)
 _STAGE_HEADS = _staging("mover_heads", HEAD_COLUMNS)
-# A scope's revisions, numbered 1..n in `SEQ_ORDER`: by version, then by the columns
-# that tell two revisions of one version apart, so a recopy numbers them the same.
+# A scope's copied heads, numbered 1..n in `SEQ_ORDER`: by version, then by the columns that
+# tell two heads of one version apart, so a recopy numbers them the same. No reader
+# resolves a migrated seq: it need only be unique in its namespace and at or below the
+# namespace's floor, so a reader serves the key's versions from ClickHouse.
 SEQ_ORDER = "version, memory_id, agent, user_id, session_id, memory_key"
-_INSERT_REVISIONS = (
-    f"INSERT INTO loom.memory_revisions (org, namespace, seq, {', '.join(REVISION_COLUMNS)}) "
-    "SELECT $1, $2, row_number() OVER (ORDER BY " + SEQ_ORDER + "), "
-    f"{', '.join(REVISION_COLUMNS)} FROM mover_revisions"
-)
-# A head's revision: the one of its memory, version and identity.
-_HEAD_REVISION = (
-    "r.org = $1 AND r.memory_id = h.memory_id AND r.namespace = $2 "
-    "AND r.version = h.version AND r.agent = h.agent AND r.user_id = h.user_id "
-    "AND r.session_id = h.session_id AND r.memory_key = h.memory_key"
-)
-# An erased memory: the erasure tombstoned its head in place and deleted the head's
-# version (a summary quoting the user may keep older ones). A Postgres-authority erasure
-# deletes such a head, so the copy leaves it out; a live head without its revision is a
-# torn read.
-_ERASED = "h.row ? 'tombstoned_at'"
-_TORN_HEADS = (
-    "SELECT h.memory_key FROM mover_heads h WHERE NOT EXISTS "
-    f"(SELECT 1 FROM loom.memory_revisions r WHERE {_HEAD_REVISION}) AND NOT ({_ERASED}) "
-    "ORDER BY h.memory_key LIMIT 3"
-)
 _INSERT_HEADS = (
-    "WITH copied AS (INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
-    "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
-    "SELECT $1, $2, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_id, h.version, "
-    f"r.seq, h.content_sha256, h.row FROM mover_heads h JOIN loom.memory_revisions r "
-    f"ON {_HEAD_REVISION} RETURNING agent, user_id, session_id, memory_key) "
-    "SELECT count(*) AS n, coalesce(sum(h.digest), 0) AS digest FROM mover_heads h "
-    "JOIN copied c USING (agent, user_id, session_id, memory_key)"
+    "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, version, seq, content_sha256, row) "
+    "SELECT $1, $2, agent, user_id, session_id, memory_key, memory_id, version, "
+    f"row_number() OVER (ORDER BY {SEQ_ORDER}), content_sha256, row FROM mover_heads"
+)
+# The own version of each head of a page, by the head's identity and version, with its
+# memory id: a primary-key read of the heads' granules, not of the scope's versions.
+_HEAD_VERSIONS = (
+    f"SELECT {', '.join(VERSION_ORDER)}, memory_id, {_MOVER_ROW} "
+    "FROM loom.memory_versions FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    f"AND ({', '.join(VERSION_ORDER)}) IN "
+    "{keys:Array(Tuple(String, String, String, String, UInt64))}"
+)
+# The scope's versions, counted for the pass's progress, and the newest, whose time the
+# floor carries: read after the heads, so it is at least every copied head's.
+_SCOPE_VERSIONS = (
+    f"SELECT count() AS n, max(version) AS newest, {_MOVER_ROW} "
+    "FROM loom.memory_versions FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+)
+# The scope's floor: the highest seq of its copied heads, and the newest version's time. The
+# journal holds no migrated version, and the floor says so: a reader serves a version at or
+# below a key's head from ClickHouse's history, and `loom reconcile` dates the scope's
+# migrated writes by the floor (`steps_pg.pg_written_after`).
+_WRITE_FLOOR = (
+    "INSERT INTO loom.memory_journal_floor (org, namespace, through_seq, through_committed_at) "
+    "VALUES ($1, $2, $3, $4)"
 )
 
 
@@ -1074,7 +1023,7 @@ async def wait_for_mutations(ch: Any, pin: ServerPin) -> None:
 
 
 class Torn(Exception):
-    """A scope's copy read a head whose revision it did not read: copied again."""
+    """A scope's copy read a live head whose own version it did not read: copied again."""
 
 
 class Deferred(Exception):
@@ -1097,16 +1046,18 @@ class Deferred(Exception):
 class Copied:
     """What a unit's copy stored from its ClickHouse read: each table's row count and the
     sum of their `digest`s (`refusals` counts every key read and sent, `added` those
-    Postgres did not hold yet); the rows it read and did not store: per ClickHouse table,
-    those holding text Postgres cannot store or a deleted head's key it may not index
-    (`skipped`), and the deleted document heads an erasure reached (`left_out`); and the
-    refusals it read with text Postgres cannot store in a column no match reads, which it
-    stored with that column as '-' where Postgres did not hold the key yet (`replaced`)."""
+    Postgres did not hold yet); the scope's versions it counted and the newest one's commit
+    time, which its floor holds (`versions`, `newest`); the rows it read and did not store:
+    per ClickHouse table, those holding text Postgres cannot store or a deleted head's key
+    it may not index (`skipped`), and the deleted document heads an erasure reached
+    (`left_out`); and the refusals it read with text Postgres cannot store in a column no
+    match reads, which it stored with that column as '-' where Postgres did not hold the
+    key yet (`replaced`)."""
 
     heads: int = 0
-    revisions: int = 0
     head_digest: int = 0
-    revision_digest: int = 0
+    versions: int = 0
+    newest: datetime | None = None
     documents: int = 0
     document_digest: int = 0
     datasets: int = 0
@@ -1120,9 +1071,11 @@ class Copied:
 
     @property
     def rows(self) -> int:
-        """The rows sent to Postgres, which a pass's copy time is spent on: an org's
-        refusals are all sent again, those Postgres holds included."""
-        return self.heads + self.revisions + self.documents + self.datasets + self.refusals
+        """The rows a pass's copy time is spent on, counted as `--status` counts a scope's
+        rows to predict it: those sent to Postgres and the scope's versions, among which
+        the copy reads its heads' own. An org's refusals are all sent again, those Postgres
+        holds included."""
+        return self.heads + self.versions + self.documents + self.datasets + self.refusals
 
 
 def _convert(scope: Scope, raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -1206,7 +1159,7 @@ def knowledge_head(row: Mapping[str, Any]) -> dict[str, Any]:
         "deleted": row["superseded_at"] is not None,
         "user_id": str(row["user_id"] or "-"),
         "row": pg_documents.encode_row(row),
-        "committed_at": committed_at(row),
+        "committed_at": committed_at(row["version"]),
         "chunks_revision": None,
         "chunks_version": None,
     }
@@ -1648,6 +1601,63 @@ async def _record_pending(conn: Any, scope: Scope, recorded: Mapping[tuple[str, 
     )
 
 
+def _erased(stored_head: Mapping[str, Any]) -> bool:
+    """An erased memory: the erasure tombstoned its head in place and deleted the head's
+    version (a summary quoting the user may keep older ones). A Postgres-authority erasure
+    deletes such a head, so the copy leaves it out; a live head without its version is a
+    torn read."""
+    return stored_head["row"].get("tombstoned_at") is not None
+
+
+async def _own_versions(
+    ch: Any, scope: Scope, heads: list[dict[str, Any]], threads: int, pin: ServerPin
+) -> dict[tuple[Any, ...], str]:
+    """The memory id of each of `heads`' own version that ClickHouse holds, by the head's
+    identity and version, read in lists that fit a parameter's field."""
+    found: dict[tuple[Any, ...], str] = {}
+    keys = [tuple(h[c] for c in VERSION_ORDER) for h in heads]
+    for part in ch_params.chunks(keys):
+        params = {"org": scope[0], "ns": scope[1], "keys": part, "threads": threads}
+        for r in await _read(ch, pin, _HEAD_VERSIONS, ", ".join(VERSION_ORDER), params):
+            key = (*(r[c] for c in HEAD_ORDER), int(r["version"]))
+            found[key] = str(r["memory_id"])
+    return found
+
+
+async def _copy_memory(
+    ch: Any, conn: Any, scope: Scope, threads: int, pin: ServerPin, out: Copied
+) -> None:
+    """The scope's memory heads, from `loom.memory FINAL`, and its journal floor, into the
+    transaction. Each page of heads is read before their own versions: on the server that
+    took a write, its version lands with its head (`loom.memory_versions_mv`), so a live
+    head whose own version, of its memory id, is not read is a torn read (`Torn`)."""
+    org, namespace = scope
+    await conn.execute(_STAGE_HEADS[0])
+    totals = await _scope_totals(ch, scope, threads)
+    async for page in _pages(ch, "memory", scope, HEAD_ORDER, threads, pin):
+        heads = [head(_convert(scope, raw)) for raw in _counted(page, totals)]
+        own = await _own_versions(ch, scope, heads, threads, pin)
+        batch, torn = [], []
+        for h in heads:
+            if own.get(tuple(h[c] for c in VERSION_ORDER)) == h["memory_id"]:
+                batch.append(h)
+            elif not _erased(h):
+                torn.append(h["memory_key"])
+        if torn:
+            raise Torn(f"heads read without their version, keys {sorted(torn)[:3]}")
+        if batch:
+            out.head_digest += await _stage(conn, _STAGE_HEADS[1], batch, HEAD_COLUMNS)
+            out.heads += len(batch)
+    await conn.execute(_INSERT_HEADS, org, namespace)
+    (versions,) = await _read(
+        ch, pin, _SCOPE_VERSIONS, "n", {"org": org, "ns": namespace, "threads": threads}
+    )
+    out.versions = int(versions["n"])
+    if out.versions:
+        out.newest = committed_at(versions["newest"])
+        await conn.execute(_WRITE_FLOOR, org, namespace, out.heads, out.newest)
+
+
 async def copy_scope(
     ch: Any,
     scope: Scope,
@@ -1655,12 +1665,12 @@ async def copy_scope(
     threads: int,
     pin: ServerPin,
 ) -> Copied:
-    """Replace the scope's memory heads and revisions, document heads and catalog rows in
-    Postgres with ClickHouse's, in one transaction, with its mover rows pending:
+    """Replace the scope's memory heads and journal floor, document heads and catalog rows
+    in Postgres with ClickHouse's, in one transaction, with its mover rows pending:
     `fingerprints_read` maps each recomputed (table, partition) to this scope's fingerprint
-    there, read before this copy (empty where the scope has no rows there now). Heads are
-    read before revisions; raises `Torn`, having written nothing, when a head's revision was
-    not among those read, and `Deferred` when the server could hold rows an erasure, a
+    there, read before this copy (empty where the scope has no rows there now). Raises
+    `Torn`, having written nothing, when a live head's own version was not read
+    (`_copy_memory`), and `Deferred` when the server could hold rows an erasure, a
     redaction, a privacy purge or an org's deletion removed (`_held_back`)."""
     org, namespace = scope
     out = Copied()
@@ -1679,27 +1689,15 @@ async def copy_scope(
         if why := _held_back(await pending_mutations(ch, pin)):
             raise Deferred(why)
         ch = _Touching(ch, conn)
+        # The delete scan does not follow a loop over a tuple built at import: a test holds
+        # the path's tables to the ones deleted here.
         with governance_journal.not_journalled("authority.move"):
             for table in authority_copy.SCOPE_TABLES:
                 await conn.execute(
                     f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
                 )
-        for create, _insert_stage in (_STAGE_HEADS, _STAGE_REVISIONS):
-            await conn.execute(create)
-        totals = await _scope_totals(ch, scope, threads)
-        async for page in _pages(ch, "memory", scope, HEAD_ORDER, threads, pin):
-            batch = [head(_convert(scope, raw)) for raw in _counted(page, totals)]
-            await _stage(conn, _STAGE_HEADS[1], batch, HEAD_COLUMNS)
-        async for page in _pages(ch, "memory_versions", scope, REVISION_ORDER, threads, pin):
-            batch = [revision(_convert(scope, raw)) for raw in page]
-            out.revision_digest += await _stage(conn, _STAGE_REVISIONS[1], batch, REVISION_COLUMNS)
-            out.revisions += len(batch)
-        await conn.execute(_INSERT_REVISIONS, org, namespace)
-        torn = [r["memory_key"] for r in await conn.fetch(_TORN_HEADS, org, namespace)]
-        if torn:
-            raise Torn(f"heads read without their revision, keys {torn}")
-        copied = await conn.fetchrow(_INSERT_HEADS, org, namespace)
-        out.heads, out.head_digest = int(copied["n"]), int(copied["digest"])
+        await authority_copy.forget_summaries(conn, org, [namespace])
+        await _copy_memory(ch, conn, scope, threads, pin, out)
         await _copy_documents(ch, conn, scope, threads, pin, out)
         await _copy_datasets(ch, conn, scope, threads, pin, out)
         await _record_pending(conn, scope, fingerprints_read)
@@ -1783,17 +1781,22 @@ async def _read_back_digest(conn: Any, sql: str, scope: Sequence[str]) -> tuple[
     return n, total
 
 
+def _floor_text(floor: tuple[int, datetime] | None) -> str:
+    return "none" if floor is None else f"seq {floor[0]} at {floor[1].isoformat()}"
+
+
 async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
     """What the Postgres copy of `scope` gets wrong, read back after its commit a page at a
-    time: the rows hash as the ones the copy stored, the revisions are numbered in
-    `SEQ_ORDER`, each head's seq is a revision of its memory and version, and no delivery is
-    owed."""
+    time: the rows hash as the ones the copy stored, the floor is the one it wrote, no head
+    is numbered above the floor, and no delivery is owed."""
     org, namespace = scope
     problems: list[str] = []
     where = "WHERE org = $1 AND namespace = $2"
     async with pg.dedicated() as conn, conn.transaction():
-        revisions = await _read_back_digest(
-            conn, f"SELECT {', '.join(REVISION_COLUMNS)} FROM loom.memory_revisions {where}", scope
+        floor = await conn.fetchrow(
+            f"SELECT through_seq, through_committed_at FROM loom.memory_journal_floor {where}",
+            org,
+            namespace,
         )
         heads = await _read_back_digest(
             conn, f"SELECT {', '.join(HEAD_COLUMNS)} FROM loom.memory_current {where}", scope
@@ -1808,19 +1811,11 @@ async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
             f"SELECT {', '.join(KNOWLEDGE_DATASET_COLUMNS)} FROM loom.knowledge_datasets {where}",
             scope,
         )
-        misnumbered = await conn.fetchval(
-            f"SELECT count(*) FROM (SELECT seq, row_number() OVER (ORDER BY {SEQ_ORDER}) "
-            f"AS n FROM loom.memory_revisions {where}) s WHERE seq <> n",
+        above = await conn.fetchval(
+            f"SELECT count(*) FROM loom.memory_current {where} AND seq > $3",
             org,
             namespace,
-        )
-        orphans = await conn.fetchval(
-            "SELECT count(*) FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
-            "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = c.org "
-            "AND r.namespace = c.namespace AND r.seq = c.seq AND r.memory_id = c.memory_id "
-            "AND r.version = c.version)",
-            org,
-            namespace,
+            floor["through_seq"] if floor else 0,
         )
         owed = await conn.fetchval(
             f"SELECT 1 FROM loom.memory_deliveries {where} UNION ALL "
@@ -1829,17 +1824,18 @@ async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
             namespace,
         )
     for name, got, want in (
-        ("revisions", revisions, (copied.revisions, copied.revision_digest)),
         ("heads", heads, (copied.heads, copied.head_digest)),
         ("document heads", documents, (copied.documents, copied.document_digest)),
         ("catalog rows", catalog, (copied.datasets, copied.dataset_digest)),
     ):
         if got != want:
             problems.append(f"{got[0]} {name} read back, {want[0]} copied, or their hashes differ")
-    if misnumbered:
-        problems.append(f"{misnumbered} revisions are numbered out of seq order")
-    if orphans:
-        problems.append(f"{orphans} heads point at no revision of their memory and version")
+    held = (int(floor["through_seq"]), floor["through_committed_at"]) if floor else None
+    wrote = (copied.heads, copied.newest) if copied.newest else None
+    if held != wrote:
+        problems.append(f"the floor holds {_floor_text(held)}, the copy wrote {_floor_text(wrote)}")
+    if above:
+        problems.append(f"{above} heads are numbered above the floor")
     if owed:
         problems.append("a delivery is owed")
     return problems
@@ -2037,7 +2033,7 @@ async def _copy_verified(
     """Copy and verify the scope, again after a failure; `VERIFY_TRIES` failures in a row
     stop the run, the scope's mover rows pending, or as they were when no copy committed. A
     torn read waits `TORN_WAIT_S` before the next try: on a replica that did not take the
-    insert, a head's part can arrive before its revision's. A failed read-back after a
+    insert, a head's part can arrive before its version's. A failed read-back after a
     removal from the copy marked a mover row the copy recorded (`authority_copy.FORGOTTEN`)
     raises `Deferred`: that removal, not the copy, emptied the scope, and the mark has the
     next pass copy it again."""
