@@ -164,6 +164,11 @@ class NamespaceRegisterInput(BaseModel):
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
+    # "restricted" makes this registered namespace restricted: a read or write then needs a
+    # token that names it and a live direct grant of the caller's own. Only a person who
+    # would pass those checks at admin may send it. Narrowing only: no value returns a
+    # namespace to standard.
+    classification: Literal["restricted"] | None = None
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
@@ -355,6 +360,8 @@ class NamespaceRegisterOutput(BaseModel):
     updated_at: datetime
     # The visibility stored by this write (`private` for a restricted namespace).
     visibility: VisibilityStr = "private"
+    # The classification this write stored.
+    classification: Literal["standard", "restricted"] = "standard"
     # When a change of `retention_days` reaches the rows written before it, as an
     # estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering
     # deletes them after their restamp and the TTL merge it schedules. Null when the
@@ -780,7 +787,7 @@ class NamespaceListMineOutput(BaseModel):
     completes_registration: list[_CompletableEntry] = Field(default_factory=list)
 
 
-class NamespaceListAccessibleInput(BaseModel):
+class NamespaceListAccessibleInput(ReplyChars):
     org: str
 
 

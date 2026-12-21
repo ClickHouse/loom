@@ -189,8 +189,8 @@ class AuthorizationClaims:
     capture_origin: str = ""
     # `traffic_class` claim: the operator's override of the
     # class every request under this token runs as, or the class of the
-    # answer an assistant answer token serves — production |
-    # interactive | bench. '' = the namespace row (then the request's hint,
+    # answer an assistant answer token serves — production | interactive |
+    # bench | background. '' = the namespace row (then the request's hint,
     # then interactive) decides.
     traffic_class: str = ""
     # Delegation chain (server/auth/delegation.py). `parents`: the token ids

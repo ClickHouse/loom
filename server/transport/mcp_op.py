@@ -430,6 +430,9 @@ _INSTEAD: dict[str, str] = {
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
+    "knowledge.source.list_org": operator_read(
+        "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
@@ -515,6 +518,10 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.paths_ingest": "an indexer instance ships the index; nothing to call",
+    "code.paths_status": (
+        "an indexer instance ships the index and polls its batch; nothing to call"
+    ),
     "code.repo_group.set": _REPO_GROUP_EDIT,
     "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.
@@ -584,6 +591,16 @@ _PERSON_FIELD_INSTEAD = {
         "`loom knowledge source update --namespace <ns> --name <source>` with the change's "
         "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
+    ),
+    "audience_attested": (
+        "A person states that a namespace's readers are its private channels' intended "
+        "audience, in the dashboard (Add a source, Private channels) or with `loom knowledge "
+        "source add --namespace <ns> --name <source> --private-channels namespace "
+        f"--audience-attested`. {_NO_WORKAROUND}"
+    ),
+    "classification": (
+        "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
+        f"classification=restricted --apply`. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "

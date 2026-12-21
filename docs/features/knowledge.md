@@ -340,7 +340,11 @@ operation.
   dashboard: no person renews a turn's share ([turns](#turns)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
-  Not served over MCP: its input carries a credential.
+  Not served over MCP: its input carries a credential. A Slack source's private channels
+  are chosen in the dashboard's **Private channels** section, shown where the deployment
+  allows them and the namespace is restricted, or with
+  `loom knowledge source add --private-channels members|namespace [--audience-attested]`
+  ([private channels](../guides/slack-channels.md#private-channels)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
@@ -387,6 +391,10 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)).
+- `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
+  in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
+  MCP: an agent reads one namespace's sources with `knowledge.source.list`
+  ([every source's health](#every-sources-health)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -3327,6 +3335,59 @@ same count: where the sync interval is longer than that setting, a pass that cou
 failure waits the whole interval, so the worker tries a failing source that is not part
 of an outage again at its next pass on the interval.
 
+### Every source's health
+
+An org or platform admin reads the state of every source of the org in one place:
+`knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
+of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
+the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
+mirror, and no namespace that is retired or being erased. A token of org `*` or of another
+org, a token with per-namespace roles and a delegated token are refused with
+`AUTH_INSUFFICIENT`, as is a namespace admin, who reads their own namespaces' sources with
+`knowledge.source.list`.
+
+A document source's row holds:
+
+- `kind`, `mcp` for a source worker's registration.
+- `state`: `current`, `behind`, `not_syncing`, `paused` or `unknown`, judged by the rule a
+  read's coverage and the source's card use, with `last_synced_at`, when its last sync turn
+  ended, and `lag_bound_s`, the age its copies may reach before the source reads as behind.
+  A row that shows its `rate` also reads `paused` while that budget is paused, which only
+  this list shows as a state: coverage never reads the budget, and the card shows the
+  pause only in its `rate`.
+- `detail`: its last turn's error as the namespace's readers are shown it, empty for a
+  source whose details they are not shown.
+- `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
+  describes it, shown only where the caller administers the namespace: elsewhere it is
+  null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
+  source's budget belongs to its owner's account, so its `rate` is null too.
+- `can_retry`: whether the caller administers the row's namespace.
+
+A live row holds the registration's `engine`, its breaker (`closed`, `open` or
+`half_open`) and `opened_at`, its legs of the last 24 hours by outcome (`<state>` or
+`<state>:<reason>`) and `org_cap`, the live legs the org may run at once across the
+deployment (`live_legs_in_flight_per_org`), of which each process takes a share. A
+registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
+last 7 days; `live.source.list` lists every registration of a namespace. A registration
+removed and added again under its name is one row, with the outcomes of both and the worse
+breaker. No row counts the legs in flight, since each process holds its own count.
+
+A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
+Its cursor reads back only for the same org and `rows`: another org's or the other table's
+answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets
+cannot be read, every `rate` is null, and `degraded` names `rate_unread` when a row of the
+page would have shown one; when the live rows cannot be read, the page holds none and
+`degraded` names `live_unread`. A failed read of the sync states fails the call.
+
+In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
+page at a time, and reads the page shown again every 30 seconds. Each row shows its last
+error under its state, the first 120 characters with the rest behind **Show all**, and an
+open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
+reads the namespaces they administer five at a time with `knowledge.source.list` and
+`live.source.list`, and refreshes the first five. Those lists carry each source's kind,
+last sync, last error and rate and the engine of each live source, up to 1,000 a
+namespace, but no state, bound, breaker or outcomes, so those cells read "—".
+
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
@@ -3539,13 +3600,20 @@ The token is checked on every probe and every turn. It must hold `channels:histo
 `channels:read`, and may hold `users:read`, `users:read.email` and `reactions:read`; any
 other scope, an app installed for a whole Enterprise org, a rotating token and a user
 token are refused (`CREDENTIAL_REFUSED`, with the reason and the scope in `detail`), so
-a stored token can never read a private channel or a direct message, or write. Without
-`users:read` or `users:read.email` the answer says so (`participants: "unavailable"`,
-`missing_scope`). A check answers each channel's name and status (`channels`): `ok`,
-`archived`, `not_in_channel`, `channel_private`, `channel_external` (shared with another
-organisation) or `channel_not_found`. `add`, and an update that adds channels, refuse
-every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
-`detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
+a public source's stored token can never read a private channel or a direct message, or
+write. Without `users:read` or `users:read.email` the answer says so
+(`participants: "unavailable"`, `missing_scope`). A check answers each channel's name and
+status (`channels`): `ok`, `archived`, `not_in_channel`, `channel_private`,
+`channel_external` (shared with another organisation) or `channel_not_found`. `add`, and
+an update that adds channels, refuse every channel that is not `ok` with
+`SOURCE_UNREACHABLE`, naming each in `detail.channels` with the app's `bot_name`, so the
+caller knows whom to invite. A source that reads private channels
+(`kind_options.private_channels`, on a restricted namespace where
+`LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private scope set,
+answers `channel_public` for a channel that is public and `not_a_channel` for a group
+message, and keeps member access copies in the namespace's mirror, each readable by the
+channel's current members only
+([private channels](../guides/slack-channels.md#private-channels)).
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
 that names channels to add or widens `backfill_days`, need `members_notified: true`: the

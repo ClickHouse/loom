@@ -4,6 +4,7 @@ from loom_source_worker._syntax import (
     https_origin,
     loads_once,
     loopback_http_origin,
+    utf8_size,
     visible_ascii,
 )
 
@@ -14,6 +15,12 @@ def test_visible_ascii_bounds_length_and_characters() -> None:
     assert not visible_ascii("a" * 9, 8)
     assert not visible_ascii("a b", 8)
     assert not visible_ascii("a\x7f", 8)
+
+
+def test_utf8_size_counts_bytes_and_refuses_half_of_a_surrogate_pair() -> None:
+    assert (utf8_size(""), utf8_size("a\u00e9\U0001f600")) == (0, 7)
+    assert utf8_size("half \ud800 of a pair") is None
+    assert utf8_size("\udfff") is None
 
 
 @pytest.mark.parametrize(

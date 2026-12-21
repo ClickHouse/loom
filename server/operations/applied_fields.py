@@ -61,11 +61,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
+    # A server that does not restrict names `classification` and stores nothing of it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "classification": "classification",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -191,13 +193,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out. One a release behind answers past `reply_chars`.
+    # behind leaves no tag out. One that predates the reply budget answers past
+    # `reply_chars` and runs the search again for a `page`, serving its first hits; one a
+    # release behind answers every `page` with `page_expired`.
     "knowledge.search": {
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "page": "",
         "reply_chars": "",
     },
     # A server a release behind assigns a source every reader of the namespace reads, and
@@ -250,6 +255,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
+    # A server a release behind lists the first ops again for a continuation's `cursor`,
+    # and names it in `ignored_args`.
+    "ops.capabilities": {"cursor": ""},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.

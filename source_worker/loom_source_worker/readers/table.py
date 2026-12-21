@@ -50,7 +50,7 @@ from pydantic import Field, StringConstraints, model_validator
 from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import visible_ascii
+from .._syntax import utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
@@ -467,11 +467,7 @@ def _key(row: dict[str, Any]) -> str | None:
     """The id a listing answered; None for one a checkpoint cannot hold: no string,
     an empty one, or text that is no UTF-8 (half of a surrogate pair)."""
     key = _text(row, "id")
-    try:
-        key.encode()
-    except UnicodeEncodeError:
-        return None
-    return key or None
+    return key if key and utf8_size(key) is not None else None
 
 
 def _link(link: str) -> str:
@@ -611,7 +607,11 @@ class TableReader:
                 if self._hidden(row):
                     gone.append(listed_id)
                 else:
+                    # A revision that is no UTF-8 names nothing: the row is listed
+                    # without one, so the engine fetches it and the fetch refuses it.
                     revision = _revision(row, listed_at)
+                    if utf8_size(revision) is None:
+                        revision = ""
                     items.append(Listed(listed_id, revision, _time(listed_at), "", ""))
             if len(found) < self._config.page_rows:
                 closed = _encode(max(newest, at), "", more=False, whole=False)
@@ -643,20 +643,22 @@ class TableReader:
         # The statement bounds the body, or a profile's kept columns together as JSON,
         # by MAX_TEXT_BYTES, and `render` bounds a rendering, each by the bytes the table
         # holds. Half of a surrogate pair, which an answer carries as those bytes, is no
-        # text: this row's defect, as a NULL body is.
-        try:
-            body.encode()
-        except UnicodeEncodeError:
-            raise ReaderError("protocol") from None
+        # text: in the body or any other value the document keeps it is this row's
+        # defect, as a NULL body is.
+        title = _text(content, "title") or document_id
+        link = _link(_text(content, "link"))
+        revision = _revision(row, updated)
         tags, left_out = kept_tags(content.get("tags"))
+        if any(utf8_size(value) is None for value in (body, title, link, revision, *tags)):
+            raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
         return SyncDocument(
             id=document_id,
-            title=_text(content, "title") or document_id,
+            title=title,
             text=body,
-            link=_link(_text(content, "link")),
-            revision=_revision(row, updated),
+            link=link,
+            revision=revision,
             modified_at=_time(_milliseconds(row.get("date"))),
             tags=tags,
             mime_type=mime_type,

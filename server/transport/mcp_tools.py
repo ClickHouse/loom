@@ -278,10 +278,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "use it; if empty, answer from this conversation. Coverage says what "
                 f"was searched. {EMPTY_RESULT_RULE} Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
-                "**Paging.** When `memory.next_page` is set AND the answer is "
-                "not in hand (a list, a count), call again with "
-                "it as `page`; stop when it is empty or the "
-                "answer is complete.\n\n"
+                "**Paging.** When `cut.next` or `memory.cut.next` is set AND the "
+                "answer is not in hand (a list, a count), make that call; stop when "
+                "none is set or the answer is complete.\n\n"
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
@@ -337,7 +336,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "string",
                         "default": "",
                         # The tool's description says what a page is.
-                        "description": "`memory.next_page` of a previous response.",
+                        "description": "The `page` of a previous response's `next`.",
                     },
                     "explain": {
                         "type": "boolean",
@@ -1175,8 +1174,8 @@ def _memory_section_lines(
             )
         total = int(memory.get("candidates_total") or 0)
         head = "\nMemory hits"
-        if memory.get("next_page"):
-            head += f" ({len(mem_hits)} of {total}; next_page serves the rest)"
+        if memory.get("cut"):
+            head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
         out.append(head + ":")
         out.append(block)
         if explain:

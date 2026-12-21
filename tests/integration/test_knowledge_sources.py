@@ -249,6 +249,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "comments_unread": 0,
         "secrets_masked": 0,
         "secrets_held": 0,
+        "held_now": 0,
         "documents_refused": 0,
         "skipped": 0,
         "error": "",

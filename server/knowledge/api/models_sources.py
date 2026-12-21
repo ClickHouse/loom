@@ -611,12 +611,14 @@ class KnowledgeSourceSetRulesOutput(BaseModel):
 class KnowledgeSourceChannel(BaseModel):
     """One channel of a slack source."""
 
-    # The channel's id (C…).
+    # The channel's id (C…; C… or G… on a source that reads private channels).
     id: str
     # Its name without '#', as the last probe or sync pass read it; '' before the first.
     name: str = ""
     # ok, channel_private, channel_external, archived, not_in_channel or
-    # channel_not_found.
+    # channel_not_found; on a source that reads private channels, channel_public (the
+    # channel turned public) or not_a_channel (a group direct message) in place of
+    # channel_private.
     status: str = "ok"
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.
@@ -1214,6 +1216,17 @@ class KnowledgeSourceRateBudget(ClosedModel):
         return classes
 
 
+class KnowledgeSourcePrivateAccess(ClosedModel):
+    """Who reads the copies of an upstream's private containers."""
+
+    access: Literal["members", "namespace"] = Field(
+        ...,
+        description="members: each copy is readable by the container's current members only "
+        "(the namespace's mirror); namespace: every reader of the namespace, which needs a "
+        "person's attestation.",
+    )
+
+
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
@@ -1232,6 +1245,18 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "each comment's author name, time and text with its replies, at most 500 comments; "
         "a file takes a change at its next write. Default false; null keeps the stored "
         "value on update.",
+    )
+    private_channels: KnowledgeSourcePrivateAccess | None = Field(
+        default=None,
+        description="slack, add only, restricted namespace, deployment switch on: read the "
+        "private channels the app is in, for their members or for the namespace; null reads "
+        "public channels only.",
+    )
+    audience_attested: bool | None = Field(
+        default=None,
+        description="slack, add only: a person states that the namespace's readers are the "
+        "private channels' intended audience; required for private_channels access "
+        "namespace; refused over MCP (a person gives it).",
     )
 
 
@@ -1279,7 +1304,9 @@ class KnowledgeSourceEntry(BaseModel):
     # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
-    # databases, projects); [] for a recording source.
+    # databases, projects); [] for a recording source. A slack source of private channels
+    # shows them in full to a platform admin, each channel by its id to a namespace admin,
+    # and none to anyone else.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
@@ -1472,6 +1499,10 @@ class KnowledgeSourceListOutput(BaseModel):
     # Whether knowledge.source.add and rotate answer on this deployment
     # (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false.
     self_service: bool = True
+    # Whether this deployment lets a slack source read private channels
+    # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
+    # False otherwise. Whether the namespace is restricted is namespace.get's classification.
+    slack_private_channels: bool = False
 
 
 _ITEMS_DESCRIPTION = (
@@ -2153,7 +2184,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # to an administrator of the namespace; '' to anyone else, with sign-in off, and
     # for every other source.
     owner_subject: str = ""
-    # The things the source reads; [] for a recording source.
+    # The things the source reads; [] for a recording source. A slack source of private
+    # channels shows them as `KnowledgeSourceEntry.items` does.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)

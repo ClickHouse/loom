@@ -1017,6 +1017,23 @@ async def test_two_passes_at_once_leave_each_partition_once(conn: Any) -> None:
     assert not set(empty) & set(found)
 
 
+async def test_migration_138_drops_the_revisions_with_their_trigger_function_and_indexes(
+    conn: Any,
+) -> None:
+    """No build reads or writes `loom.memory_revisions`: migration 138 drops it with its
+    indexes and its metadata trigger (migration 003), then the trigger's function. Its
+    payload index (migration 010) went with migration 081."""
+    left = await conn.fetch(
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'loom' AND c.relname LIKE 'memory\\_revisions%'"
+    )
+    assert left == []
+    assert not await conn.fetchval(
+        "SELECT count(*) FROM pg_trigger WHERE tgname = 'memory_revisions_metadata'"
+    )
+    assert await conn.fetchval("SELECT to_regprocedure('loom.revision_metadata()')") is None
+
+
 async def _older_build_rows(c: Any) -> dict[int, dict[str, Any]]:
     """The rows an older build wrote that migration 137 reads: revisions, heads and
     deliveries, one of them parked. Returns each head's row as a read decodes it, by seq."""
@@ -1117,7 +1134,8 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
     the metadata the revision lacks taken from the head. One cleared and superseded points
     at no row: its audit row goes to the outbox, it parks at its claim when it owes more,
     and is settled when it owes nothing else, a parked one included. The floor takes the
-    revisions' highest seq and commit time, and the revisions are emptied."""
+    revisions' highest seq and commit time, and the revisions are emptied, then dropped by
+    migration 138."""
     import asyncpg
 
     from server.core.schema import pg_migrate
@@ -1207,6 +1225,9 @@ async def test_migration_137_points_the_older_builds_deliveries_then_empties_the
             )
             assert (floor["through_seq"], floor["through_committed_at"]) == (6, newest)
 
+        assert "138_drop_memory_revisions.sql" in await pg_migrate.migrate(connect=_connect)
+        async with _connect() as c:
+            assert await c.fetchval("SELECT to_regclass('loom.memory_revisions')") is None
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "cell", "")

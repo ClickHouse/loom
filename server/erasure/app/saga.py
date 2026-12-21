@@ -47,6 +47,7 @@ from server.erasure.app.backends import ErasureBackendError, ExternalEraseBacken
 from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
     JOB_DELETE_STEPS,
+    KEY_DELETING_STEPS,
     MEDIA_JOBS_CUT,
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
@@ -226,7 +227,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 318  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 321  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -496,7 +497,8 @@ async def _reopen_checkpointed_steps(
     resume that skipped it would complete without one. A step that owns a table the last
     census found rows in runs again, and under Postgres its mark in the ledger row is
     dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
-    `pg_memory.delete` does."""
+    `pg_memory.delete` does, and `content_keys.rewrite` whenever a step that deletes keys
+    does, its mark dropped too."""
     completed = set(previously_completed) - {"verify.residue"}
     reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
     if reopened:
@@ -514,6 +516,11 @@ async def _reopen_checkpointed_steps(
         # Its rerun waits out the deliveries it removes again, and only the capture after it
         # finds what lands during that wait.
         completed.discard("memory.refusals.delivered")
+    if KEY_DELETING_STEPS - completed and "content_keys.rewrite" in completed:
+        # A rerun may delete keys, and only a rewrite that starts after it leaves them out.
+        completed.discard("content_keys.rewrite")
+        if pg.enabled():
+            await erasure_pg_ledger.unmark_steps(org, erasure_id, ["content_keys.rewrite"])
     return completed
 
 
