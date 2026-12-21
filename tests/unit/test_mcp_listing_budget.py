@@ -843,14 +843,16 @@ def test_listing_budget_chars_over_four():
     # each hit.
     # `loom_context_pack`'s `only_sections` names `vocabulary` (3 tokens): an agent that
     # asks for some sections can ask for the team vocabulary among them.
-    assert _tok({"tools": _listing("core", True)}) <= 8_652
+    # `catalog` among `loom_search`'s `sections` (3 tokens, 2 on the next listing and the
+    # atomic one): an agent asks for the catalogue cards alone, or leaves them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_655
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
     # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
-    assert _tok({"tools": _listing("core", False)}) <= 5_185
+    assert _tok({"tools": _listing("core", False)}) <= 5_187
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -872,7 +874,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_578
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_580
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

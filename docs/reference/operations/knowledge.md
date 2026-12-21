@@ -550,7 +550,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 ## `knowledge.get`
 
-Fetch a single document by source_uri.
+Fetch a single document by source_uri, or a `catalog://` catalogue card.
 
 `POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · stable
 
@@ -562,7 +562,7 @@ Fetch a single document by source_uri.
 | `reply_set` | `str \| None` | `None` | The digest of what the first page read, 32 hex characters: a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | required | The document to fetch. |
+| `source_uri` | `str` | required | The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card as Markdown. |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |

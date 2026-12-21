@@ -3868,6 +3868,11 @@ class McpSettings(BaseModel):
     # out when the request sets no `min_similarity`. A literal match (under `literal:
     # "auto"`, a words or key match too) is kept at any similarity.
     mcp_loom_search_knowledge_min_similarity: float = 0.30
+    # Whether search.query's first page carries the `catalog` section, the catalogue cards
+    # the query names or means. Off: a search that names no `sections` answers without
+    # it, and one that names `catalog` gets it skipped as not configured. The governance
+    # pass keeps the index current either way.
+    mcp_loom_search_catalog_enabled: Annotated[bool, LIVE] = True
     # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card whose
     # name the query names exactly is served whatever its similarity.
     mcp_loom_search_catalog_min_similarity: Annotated[float, LIVE] = Field(

@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_catalog_index
 (
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
-    -- source | item | repository_set | registration | operation | composite
+    -- source | item | registration | operation
     `card_type` LowCardinality(String),
     -- '<card>', or '<card>/<item key>' for an item's line: <card> names the card a hit fetches
     `card_key` String,

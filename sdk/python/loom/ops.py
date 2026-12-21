@@ -20018,7 +20018,7 @@ class KnowledgeGap(TypedDict, total=False):
 
 
 class KnowledgeGetInput(TypedDict, total=False):
-    "Fetch a single document by source_uri."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20055,7 +20055,7 @@ class CharRange(TypedDict, total=False):
 
 
 class KnowledgeGetBody(TypedDict, total=False):
-    "Fetch a single document by source_uri."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -37517,7 +37517,9 @@ class SearchQueryInput(TypedDict, total=False):
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
-        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+        Optional[
+            list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
+        ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -37560,7 +37562,9 @@ class SearchQueryBody(TypedDict, total=False):
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
-        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+        Optional[
+            list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
+        ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -37615,9 +37619,7 @@ class CatalogSearchSection(TypedDict, total=False):
 class CatalogSearchHit(TypedDict, total=False):
     "A catalogue card the query names or means: where to read, never an answer."
 
-    type: Required[
-        Literal["source", "item", "repository_set", "registration", "operation", "composite"]
-    ]
+    type: Required[Literal["source", "item", "registration", "operation"]]
     name: Required[str]
     namespace: Required[str]
     kind: Required[str]

@@ -1117,7 +1117,7 @@ class CharRange(ClosedModel):
 
 
 class KnowledgeGetInput(ReplyResume, PerItemInput):
-    """Fetch a single document by source_uri.
+    """Fetch a single document by source_uri, or a `catalog://` catalogue card.
 
     Returns the latest non-superseded version by default; set
     `include_superseded=True` to read an old (soft-deleted) row.
@@ -1125,7 +1125,8 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
 
     org: str
     namespace: str
-    # The document to fetch.
+    # The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card
+    # as Markdown.
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False

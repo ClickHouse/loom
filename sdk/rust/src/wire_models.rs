@@ -107922,14 +107922,10 @@ pub enum CatalogSearchHitType {
     Source,
     #[serde(rename = "item")]
     Item,
-    #[serde(rename = "repository_set")]
-    RepositorySet,
     #[serde(rename = "registration")]
     Registration,
     #[serde(rename = "operation")]
     Operation,
-    #[serde(rename = "composite")]
-    Composite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108093,6 +108089,8 @@ pub enum SearchInputSectionsItem {
     Conversations,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(rename = "catalog")]
+    Catalog,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

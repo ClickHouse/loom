@@ -21431,7 +21431,7 @@ export interface SearchQueryInput {
   include_scoped?: boolean;
   page?: string;
   include_turns?: boolean;
-  sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker"> | null;
+  sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   include_per_item?: boolean | "own" | null;
@@ -21486,7 +21486,7 @@ export interface CatalogSearchSection {
 }
 
 export interface CatalogSearchHit {
-  type: "source" | "item" | "repository_set" | "registration" | "operation" | "composite";
+  type: "source" | "item" | "registration" | "operation";
   name: string;
   namespace: string;
   kind: string;

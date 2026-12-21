@@ -621,12 +621,10 @@ def rung_text(rung: RungLike) -> str:
 
 INDEX_LINE_MAX = 300  # not a setting: the characters of one catalogue index line
 CARD_URI_SCHEME = "catalog://"
-# The cards the catalogue index holds a line of: a source, an item of one, and the cards
-# a registered provider adds. Fixed from the first build that serves them: a client's
-# enum has no value for one added later.
-IndexCardType = Literal[
-    "source", "item", "repository_set", "registration", "operation", "composite"
-]
+# The cards the catalogue index holds a line of: a source, an item of one, and the
+# registrations and operations a registered provider adds. A provider of another card
+# type adds its value with it.
+IndexCardType = Literal["source", "item", "registration", "operation"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")

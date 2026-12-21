@@ -18,10 +18,10 @@ on. Nothing is written until every live replica runs the index table's migration
 every build that erases a namespace deletes its lines.
 
 The section admits a line whose card the query names exactly (its name or key is the
-query or one of its words) or whose cosine similarity to the query reaches
-`mcp_loom_search_catalog_min_similarity`; the words a line shares with the query only
-order it. Exact names come first, then the reciprocal rank fusion of similarity and
-shared words. A line is served only through the card its reader is shown
+whole query, or a source card's is one of its words) or whose cosine similarity to the
+query reaches `mcp_loom_search_catalog_min_similarity`; the words a line shares with the
+query only order it. Exact names come first, then the reciprocal rank fusion of
+similarity and shared words. A line is served only through the card its reader is shown
 (`catalog.cards_for`, or a provider's card): a card or item the reader may not see is left
 out and counted nowhere. A query that cannot be embedded gets the cards it names exactly,
 and the leg is partial.
@@ -53,7 +53,9 @@ from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.embedding.embedder import emitted_embedding_dim
 from server.knowledge.api.models_catalog import CatalogCard
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import catalog
+from server.knowledge.app.knowledge_search import resolve_search
 from server.knowledge.app.search import RRF_K
 from server.knowledge.domain.catalog_card import (
     INDEX_CARD_TYPES,
@@ -79,8 +81,11 @@ ROUTE = "catalog.index.refresh"
 SECTION = "catalog"
 FETCH_OP = "knowledge.get"
 CANDIDATE_MAX = 200  # not a setting: index rows one section read ranks
+# not a setting: namespaces of the knowledge fan-out one section read compares, the
+# addressed one first; the rest are named in the leg
+SCOPE_MAX = 32
 CARDS_PER_HIT = 3  # not a setting: ranked rows read as cards per hit asked, for those not shown
-NAMES_MAX = 32  # not a setting: the query's words matched as names, and as shared words
+NAMES_MAX = 32  # not a setting: the query's words matched as source names, and as shared words
 TERM_MIN = 3  # not a setting: a shorter word orders no line
 INDEX_EMBED_BATCH = 64  # not a setting: lines one embed call takes
 # not a setting: lines of one namespace, its cards' own first; past it the rest is not
@@ -118,18 +123,19 @@ class RankedCard:
 
     @property
     def key(self) -> str:
-        """The card's key in `rank`'s scores and its `prior`:
-        `<namespace>:<card_type>:<card_key>`. The namespace is part of it, since a search
-        over several namespaces can rank a card of the same type and key in each."""
+        """The card's key in `rank`'s scores: `<namespace>:<card_type>:<card_key>`. The
+        namespace is part of it, since a search over several namespaces can rank a card of
+        the same type and key in each."""
         return f"{self.namespace}:{self.card_type}:{self.card_key}"
 
 
-def exact_names(query: str) -> list[str]:
-    """The names a query matches exactly: the lowered query and each of its words, the
-    punctuation around a word left out, at most NAMES_MAX."""
+def exact_names(query: str) -> tuple[str, list[str]]:
+    """The names a query matches exactly: the lowered query, which names any card, and
+    each of its words, the punctuation around a word left out, at most NAMES_MAX, which
+    name a source's card alone."""
     whole = " ".join(query.lower().split())
     words = (w.strip(_EDGE) for w in whole.split())
-    return list(dict.fromkeys(n for n in (whole, *words) if n))[:NAMES_MAX]
+    return whole, list(dict.fromkeys(w for w in words if w))[:NAMES_MAX]
 
 
 def terms(query: str) -> list[str]:
@@ -162,22 +168,16 @@ def _place(c: RankedCard) -> tuple[str, str, str]:
     return c.namespace, c.card_type, c.card_key
 
 
-def rank(
-    cards: Sequence[RankedCard],
-    *,
-    min_similarity: float,
-    prior: Mapping[str, float] | None = None,
-) -> list[RankedCard]:
+def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCard]:
     """The admitted `cards`, best first. A card is admitted when it is named exactly or
     its similarity reaches `min_similarity`: shared words alone admit none, or a common
     word would bring every card. Its score is the reciprocal rank fusion of its rank by
-    similarity and, when it shares a word with the query, by shared words (RRF_K), plus
-    its `prior` by `key`. Exact names first, then by score, then by namespace, type and
-    key."""
+    similarity and, when it shares a word with the query, by shared words (RRF_K). Exact
+    names first, then by score, then by namespace, type and key."""
     kept = [
         c for c in cards if c.exact or (c.similarity is not None and c.similarity >= min_similarity)
     ]
-    score = {c.key: (prior or {}).get(c.key, 0.0) for c in kept}
+    score = dict.fromkeys((c.key for c in kept), 0.0)
     similar = sorted(
         (c for c in kept if c.similarity is not None),
         key=lambda c: (-(c.similarity or 0.0), _place(c)),
@@ -191,13 +191,16 @@ def rank(
 
 
 class CatalogSection:
-    """The catalogue cards the query names or means, over the fan-out's namespaces. It
-    needs words, and a request that filters by literal text, tags, dates or review is
-    left out: a card holds none of them."""
+    """The catalogue cards the query names or means, over the namespaces of the knowledge
+    section's scope (`scope`). It needs words, and a request that filters by literal
+    text, tags, dates or review is left out: a card holds none of them. It runs beside the
+    other sections (`run_sections`), and `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
+        if not settings.mcp_loom_search_catalog_enabled:
+            return LegCoverage(leg=self.name, state="skipped", reason="not_configured")
         if not plan.query.strip():
             return LegCoverage(leg=self.name, state="skipped", reason="no_query")
         asked = plan.input
@@ -206,11 +209,30 @@ class CatalogSection:
         return filter_skip(self.name, plan)
 
     async def run(self, plan: SearchPlan) -> SectionResult:
-        hits, failed = await search(plan.org, plan.namespaces, plan.query, top_k=plan.top_k)
-        leg = fanout_leg(self.name, plan.namespaces_skipped)
-        if failed:  # the exact names alone; the namespaces the fan-out left unread stay named
+        namespaces, skipped = await scope(plan)
+        hits, failed = await search(plan.org, namespaces, plan.query, top_k=plan.top_k)
+        leg = fanout_leg(self.name, skipped)
+        if failed:  # the exact names alone; the namespaces the scope left unread stay named
             leg.state, leg.reason = "partial", failed
         return SectionResult(self.name, {"results": hits}, leg)
+
+
+async def scope(plan: SearchPlan) -> tuple[list[str], list[str]]:
+    """The namespaces the section reads and those it leaves unread: the knowledge
+    section's scope (`knowledge_search.resolve_search`: the fan-out of
+    `knowledge_search_fanout_kinds`, which reaches the collections a source may be kept
+    in, or a collection and the collections inside it under `this`), at most SCOPE_MAX
+    of it in its order."""
+    request = await resolve_search(
+        KnowledgeSearchInput(
+            org=plan.org,
+            namespace=plan.namespace,
+            query=plan.query,
+            namespace_scope=plan.namespace_scope,
+        )
+    )
+    read = list(request.namespaces)
+    return read[:SCOPE_MAX], [*read[SCOPE_MAX:], *request.skipped]
 
 
 async def search(
@@ -218,7 +240,7 @@ async def search(
 ) -> tuple[list[CatalogSearchHit], str | None]:
     """At most `top_k` hits of `query` over `namespaces`, as the request's principal is
     shown them, and the error code of an embed that failed (None when it did not)."""
-    names, words = exact_names(query), terms(query)
+    (whole, names), shared = exact_names(query), terms(query)
     floor = float(settings.mcp_loom_search_catalog_min_similarity)
     embedder = get_embedder()
     failed: str | None = None
@@ -227,15 +249,16 @@ async def search(
     except Exception as e:  # noqa: BLE001 — a query with no vector still finds the cards it names
         failed = error_code(e)
         rows = await catalog_store.search_exact(
-            org, namespaces, names=names, terms=words, cap=CANDIDATE_MAX
+            org, namespaces, whole=whole, words=names, terms=shared, cap=CANDIDATE_MAX
         )
     else:
         rows = await catalog_store.search_index(
             org,
             namespaces,
             vector,
-            names=names,
-            terms=words,
+            whole=whole,
+            words=names,
+            terms=shared,
             model=embedder.model_name,
             floor=floor,
             cap=CANDIDATE_MAX,

@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import random
 import string
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -26,7 +27,16 @@ from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search.sections import SearchPlan
 from tests.unit._search_plan import plan_of
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.test_catalog_cards import M_LIST, NS, ORG, PRIVATE, SHARED, _World
+from tests.unit.test_catalog_cards import (
+    FOLDERS,
+    M_LIST,
+    NS,
+    ORG,
+    PRIVATE,
+    SHARED,
+    _row,
+    _World,
+)
 from tests.unit.test_catalog_cards import world as world  # the fixture
 
 
@@ -74,14 +84,11 @@ def test_a_card_scores_by_its_rank_of_similarity_and_of_shared_words() -> None:
     assert ranked[2].score == pytest.approx(1 / (k + 1))
 
 
-def test_a_prior_raises_a_card_but_never_above_an_exact_name() -> None:
-    cards = [_card("named", sim=0.0, exact=True), _card("a", sim=0.9), _card("b", sim=0.5)]
-    prior = {_card("b", sim=0.5).key: 1.0}
-    assert _keys(rank(cards, min_similarity=0.3, prior=prior)) == ["named", "b", "a"]
-
-
 def test_a_query_names_itself_and_each_of_its_words() -> None:
-    assert exact_names("The  zq-Ledger-7f3a?") == ["the zq-ledger-7f3a?", "the", "zq-ledger-7f3a"]
+    assert exact_names("The  zq-Ledger-7f3a?") == (
+        "the zq-ledger-7f3a?",
+        ["the", "zq-ledger-7f3a"],
+    )
     assert terms("Where is the zq-ledger-7f3a, or v2.1?") == [
         "where",
         "the",
@@ -191,28 +198,28 @@ def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
     loses its line to one that is not, or an item's line comes before a card's own: the
     namespace's bound (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
 
-    class _Sets:
+    class _Registrations:
         async def cards(self, org: str, namespaces: Any) -> list[Any]:
             return []
 
         async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
             return [
-                catalog.IndexLine("item", "api/path:docs", "docs", "api/docs · repository item"),
-                catalog.IndexLine("repository_set", "api", "api", "api · repository"),
+                catalog.IndexLine("item", "api/op:list", "list", "api/list · registration item"),
+                catalog.IndexLine("registration", "api", "api", "api · registration"),
             ]
 
     monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Sets())
+    catalog.register_provider(_Registrations())
     monkeypatch.setattr(catalog, "INDEX_ITEMS_PER_SOURCE", 2)
     world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
     lines = asyncio.run(catalog.index_lines(ORG, NS))
     assert [(line.card_type, line.card_key) for line in lines] == [
         ("source", "chat"),
         ("source", "private"),
-        ("repository_set", "api"),
+        ("registration", "api"),
         ("item", "chat/channel:c"),  # described first
         ("item", "chat/channel:a"),  # then by name: alpha before beta
-        ("item", "api/path:docs"),
+        ("item", "api/op:list"),
     ]
 
 
@@ -243,7 +250,46 @@ async def test_an_embed_timeout_serves_exact_names_alone_with_no_vector_read(
     statements = index.statements("knowledge_catalog_index")
     assert len(statements) == 1
     assert all("cosineDistance" not in s.sql and "q" not in s.params for s in statements)
-    assert statements[0].params["names"] == ["chat"]
+    assert (statements[0].params["whole"], statements[0].params["words"]) == ("chat", ["chat"])
+
+
+async def test_a_word_of_a_longer_query_names_a_source_but_no_item(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a word of a longer query matches an item's name exactly: a channel named
+    `general` would come before the source the question means. The index lines answer as
+    the statement's exact match does, from its bound names: an item by the whole query, a
+    source's card by the whole query or one of its words."""
+
+    async def embedded(*_args: Any) -> list[float]:
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    world.stats.append(
+        _row(SHARED, "item", NS, item_key="channel:g", item_name="general", content_state="current")
+    )
+    world.cards[("chat", SHARED.source_id)] = {"description": "Refund policy questions."}
+    lines = _rows(
+        {"card_type": "item", "card_key": "chat/channel:g", "name": "general", "similarity": 0.35}
+        | {"item_key": "channel:g"},
+        {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.55},
+    )
+
+    def named(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        whole, words = params["whole"], params["words"]
+        return [
+            r | {"exact": r["name"] == whole or (r["card_type"] == "source" and r["name"] in words)}
+            for r in lines
+        ]
+
+    index.on("similarity", named)
+    assert "card_type = 'source'" in catalog_section.catalog_store._EXACT
+    hits, _ = await catalog_section.search(ORG, [NS], "what is the general refund policy", top_k=5)
+    assert [h.name for h in hits] == ["chat", "general"]
+    hits, _ = await catalog_section.search(ORG, [NS], "General", top_k=5)
+    assert [h.name for h in hits] == ["general", "chat"]  # the whole query names the item
+    hits, _ = await catalog_section.search(ORG, [NS], "the chat refunds", top_k=5)
+    assert [h.name for h in hits] == ["chat", "general"]
 
 
 async def test_a_failed_embed_keeps_the_namespaces_the_fanout_left_unread(
@@ -257,12 +303,63 @@ async def test_a_failed_embed_keeps_the_namespaces_the_fanout_left_unread(
 
     monkeypatch.setattr(catalog_section, "bounded_embed", timeout)
     index.on("lexical FROM", [])
-    plan = replace(_plan(query="chat"), namespaces_skipped=("archive", "legal"))
+    _knowledge_fanout(monkeypatch, [], ["archive", "legal"])
+    plan = replace(_plan(query="chat"), namespace_scope="all_mine")
     result = await catalog_section.CatalogSection().run(plan)
     assert (result.leg.state, result.leg.reason) == ("partial", "EMBED_TIMEOUT")
     assert result.leg.namespaces == ["archive", "legal"]
-    searched = await catalog_section.CatalogSection().run(replace(plan, namespaces_skipped=()))
+    _knowledge_fanout(monkeypatch, [])
+    searched = await catalog_section.CatalogSection().run(plan)
     assert (searched.leg.state, searched.leg.namespaces) == ("partial", None)
+
+
+def _knowledge_fanout(
+    monkeypatch: pytest.MonkeyPatch, read: list[str], skipped: Sequence[str] = ()
+) -> None:
+    """The fan-out of `knowledge_search_fanout_kinds` under `all_mine` reads the addressed
+    namespace and `read`, leaving `skipped`; any other reads the addressed one alone."""
+    from server.knowledge.app import knowledge_search
+    from server.settings import settings
+
+    async def fanout(
+        org: str, namespace: str, namespace_scope: str | None, *, cap: Any = None, kinds: Any = None
+    ) -> tuple[list[str], list[str]]:
+        if namespace_scope != "all_mine" or kinds != settings.knowledge_search_fanout_kinds:
+            return [namespace], []
+        return [namespace, *read], list(skipped)
+
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", fanout)
+
+
+async def test_the_section_reads_the_collections_the_knowledge_fanout_reaches(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the section reads the memory fan-out: a source kept in a collection,
+    which the knowledge section reads from a memory namespace, would never be a hit. Past
+    SCOPE_MAX namespaces the rest are named in the leg, with those the fan-out left
+    unread."""
+
+    async def embedded(*_args: Any) -> list[float]:
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    kept = "col-handbooks"
+    world.sources[kept] = [replace(FOLDERS, namespace=kept)]
+    world.readable.add(kept)
+    line = {"card_type": "source", "card_key": "handbook", "name": "handbook"}
+    index.on("similarity", _rows(line | {"namespace": kept, "similarity": 0.6, "exact": False}))
+    _knowledge_fanout(monkeypatch, [kept])
+    plan = replace(_plan(query="travel policy"), namespace_scope="all_mine")
+    result = await catalog_section.CatalogSection().run(plan)
+    assert index.statements("knowledge_catalog_index")[-1].params["ns"] == sorted([NS, kept])
+    assert [(h.namespace, h.name) for h in result.value["results"]] == [(kept, "handbook")]
+    assert (result.leg.state, result.leg.namespaces) == ("searched", None)
+    many = [f"col-{n:02}" for n in range(catalog_section.SCOPE_MAX)]
+    _knowledge_fanout(monkeypatch, many, ["far"])
+    result = await catalog_section.CatalogSection().run(plan)
+    read = index.statements("knowledge_catalog_index")[-1].params["ns"]
+    assert read == sorted([NS, *many[:-1]])
+    assert result.leg.namespaces == [many[-1], "far"]
 
 
 async def test_the_similarity_floor_is_the_live_setting(

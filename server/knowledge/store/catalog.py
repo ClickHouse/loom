@@ -1039,7 +1039,7 @@ async def mirror_costs_of(
 
 
 TABLE_INDEX = "loom.knowledge_catalog_index"
-INDEX_MIGRATION = 321  # the migration that creates the catalogue index
+INDEX_MIGRATION = 324  # the migration that creates the catalogue index
 INDEX_READ_MAX = 100_000  # not a setting: index rows of one namespace one read returns
 
 
@@ -1149,14 +1149,16 @@ async def read_index(
     }
 
 
-async def indexed_namespaces(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """(org, namespace) of every namespace the index holds a row of, tombstones included,
-    at most INDEX_READ_MAX: those a refresh still has to purge once their sources went."""
+async def indexed_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], datetime]:
+    """{(org, namespace): when its newest row was written} of every namespace the index
+    holds a row of, tombstones included, at most INDEX_READ_MAX: those a refresh still has
+    to purge once their sources went, and how long ago a refresh last wrote each."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT org, namespace FROM {TABLE_INDEX} LIMIT {{n:UInt32}}",
+        f"SELECT org, namespace, max(written_at) AS written_at FROM {TABLE_INDEX}"
+        " GROUP BY org, namespace LIMIT {n:UInt32}",
         params={"n": INDEX_READ_MAX},
     )
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+    return {(str(r["org"]), str(r["namespace"])): as_aware_utc(r["written_at"]) for r in rows}
 
 
 async def write_index(rows: Sequence[IndexRow], *, ch: _CHClient | None = None) -> None:
@@ -1199,8 +1201,13 @@ async def vectors_by_line(
 # The columns the section ranks, of every candidate row.
 _CANDIDATE = "namespace, card_type, card_key, name, source_id, item_key"
 # A row named exactly: its display name or its key is one of the query's names.
+# A line named exactly: the whole query is its name or key, or one of the query's words is
+# a source card's. An item's name, such as a channel's, is often a plain word ("general"),
+# so a word of a longer query names no item.
 _EXACT = (
-    "(lowerUTF8(name) IN {names:Array(String)} OR lowerUTF8(card_key) IN {names:Array(String)})"
+    "(lowerUTF8(name) = {whole:String} OR lowerUTF8(card_key) = {whole:String}"
+    " OR (card_type = 'source' AND (lowerUTF8(name) IN {words:Array(String)}"
+    " OR lowerUTF8(card_key) IN {words:Array(String)})))"
 )
 _LEXICAL = "arrayCount(t -> positionCaseInsensitiveUTF8(line, t) > 0, {terms:Array(String)})"
 
@@ -1210,7 +1217,8 @@ async def search_index(
     namespaces: Sequence[str],
     query_vector: Sequence[float],
     *,
-    names: Sequence[str],
+    whole: str,
+    words: Sequence[str],
     terms: Sequence[str],
     model: str,
     floor: float,
@@ -1218,10 +1226,11 @@ async def search_index(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The candidates of a query whose vector is known, at most `cap`: each live line
-    named exactly (`names`, whatever model embedded it), or that `model` embedded with a
-    cosine similarity of at least `floor` to `query_vector`. Each with `similarity` (0
-    for a line of another model or width), `lexical` (how many of `terms` it holds) and
-    `exact`. FINAL and `NOT removed` together, so a tombstone hides its card."""
+    named exactly (by the `whole` query, or a source's card by one of its `words`,
+    whatever model embedded it), or that `model` embedded with a cosine similarity of at
+    least `floor` to `query_vector`. Each with `similarity` (0 for a line of another model
+    or width), `lexical` (how many of `terms` it holds) and `exact`. FINAL and
+    `NOT removed` together, so a tombstone hides its card."""
     dim = len(query_vector)
     return await (ch or _default_client()).query_all(
         f"SELECT {_CANDIDATE},"
@@ -1239,7 +1248,8 @@ async def search_index(
             "q": query_vector,
             "dim": dim,
             "model": model,
-            "names": list(names),
+            "whole": whole,
+            "words": list(words),
             "terms": list(terms),
             "floor": floor,
             "cap": cap,
@@ -1251,13 +1261,14 @@ async def search_exact(
     org: str,
     namespaces: Sequence[str],
     *,
-    names: Sequence[str],
+    whole: str,
+    words: Sequence[str],
     terms: Sequence[str],
     cap: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live lines named exactly, at most `cap`, for a query whose vector could not
-    be had: no vector is bound and none is compared."""
+    """The live lines named exactly (as `search_index` names them), at most `cap`, for a
+    query whose vector could not be had: no vector is bound and none is compared."""
     return await (ch or _default_client()).query_all(
         f"SELECT {_CANDIDATE}, {_LEXICAL} AS lexical FROM {TABLE_INDEX} FINAL"
         " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
@@ -1266,7 +1277,8 @@ async def search_exact(
         params={
             "org": org,
             "ns": sorted(set(namespaces)),
-            "names": list(names),
+            "whole": whole,
+            "words": list(words),
             "terms": list(terms),
             "cap": cap,
         },

@@ -70,10 +70,13 @@ async def build_plan(input: SearchInput, *, parked: ParkedPage | None = None) ->
     repo_namespace = await repo_namespace_in_scope(input.org)
     narrowed = request_scope().narrowed
     sections = set(input.sections or SECTION_NAMES)
-    if input.sections is None and not input.page.strip():
-        # The catalogue cards come with a first page of every search that names no
-        # sections; a later page continues the hits of the others.
-        sections.add("catalog")
+    if input.page.strip() or (
+        input.sections is None and not settings.mcp_loom_search_catalog_enabled
+    ):
+        # The catalogue cards come with a first page alone: a later page continues the
+        # hits of the others. Turned off, a search that names no sections leaves them out,
+        # and one that names them hears it (`CatalogSection.applies`).
+        sections.discard("catalog")
     filters = plan_filters(input)
     # Under a literal filter the tracker section is skipped (`filter_skip`): no discovery.
     prepared = "tracker" in sections and not (input.reviewed_only or narrowed or filters)

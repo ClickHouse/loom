@@ -125,31 +125,9 @@ async def test_the_card_of_an_address_is_served_as_markdown(cards: list[Any]) ->
     assert cards == [(ORG, NS, "handbook")]
 
 
-async def test_a_card_the_reader_is_not_shown_answers_as_a_missing_document(
-    cards: list[Any],
-) -> None:
-    uri = card_uri(NS, "absent")  # a card the reader is not shown, or none at all
-    out = await document_reads.handle_knowledge_get(_get(uri))
-    assert (
-        out.model_dump()
-        == catalog_fetch.KnowledgeGetOutput(found=False, source_uri=uri).model_dump()
-    )
-    assert cards == [(ORG, NS, "absent")]
-
-
-@pytest.mark.parametrize(
-    "uri",
-    [
-        card_uri("finance", "handbook"),  # a card of another namespace than the request's
-        "catalog://support/team/notes",  # not Loom's spelling of a card's address
-        "catalog://support",
-    ],
-)
-async def test_an_address_that_names_no_card_of_the_namespace_reads_its_document(
-    cards: list[Any], monkeypatch: pytest.MonkeyPatch, uri: str
-) -> None:
-    """Fails when a document an earlier build stored at a `catalog://` address that names
-    no card of its namespace cannot be read in full, or when such a read asks for a card."""
+def _stored(monkeypatch: pytest.MonkeyPatch, uri: str) -> documents.DocumentRow:
+    """The document an earlier build stored at `uri` in the request's namespace, the one
+    document the store holds."""
     row = documents.DocumentRow(
         org=ORG,
         namespace=NS,
@@ -170,6 +148,41 @@ async def test_an_address_that_names_no_card_of_the_namespace_reads_its_document
         source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
     )
     monkeypatch.setattr(documents, "get_one", AsyncMock(side_effect=own))
+    return row
+
+
+async def test_a_card_address_whose_card_the_reader_is_not_shown_reads_its_document(
+    cards: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document an earlier build stored at a card's own address
+    (`catalog://<namespace>/<name>`) cannot be read because no card of that name is shown
+    to the reader (none exists, or the reader may not see it): the read goes on to the
+    document, and with none there answers as a missing document."""
+    uri = card_uri(NS, "absent")
+    row = _stored(monkeypatch, uri)
+    out = await document_reads.handle_knowledge_get(_get(uri))
+    assert out.found and out.complete and out.title == "Team notes"
+    assert out.content == row.content
+    assert cards == [(ORG, NS, "absent")]
+    other = card_uri(NS, "missing")
+    out = await document_reads.handle_knowledge_get(_get(other))
+    assert not out.found and out.source_uri == other
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        card_uri("finance", "handbook"),  # a card of another namespace than the request's
+        "catalog://support/team/notes",  # not Loom's spelling of a card's address
+        "catalog://support",
+    ],
+)
+async def test_an_address_that_names_no_card_of_the_namespace_reads_its_document(
+    cards: list[Any], monkeypatch: pytest.MonkeyPatch, uri: str
+) -> None:
+    """Fails when a document an earlier build stored at a `catalog://` address that names
+    no card of its namespace cannot be read in full, or when such a read asks for a card."""
+    row = _stored(monkeypatch, uri)
     out = await document_reads.handle_knowledge_get(_get(uri))
     assert out.found and out.complete and out.title == "Team notes"
     assert out.content == row.content
@@ -192,10 +205,12 @@ async def test_an_address_that_names_no_card_of_the_namespace_reads_its_document
 async def test_a_field_of_a_documents_past_drafts_turns_or_hidden_text_is_refused(
     cards: list[Any], over: dict[str, Any]
 ) -> None:
+    """Fails when a read of a card the reader is shown takes a field of a document's
+    past, drafts, turns or hidden text, which a card has none of."""
     with pytest.raises(ValidationError) as refused:
         await document_reads.handle_knowledge_get(_get(card_uri(NS, "handbook"), **over))
     assert refused.value.message == catalog_fetch.CARD_FIELDS_REFUSED
-    assert cards == []  # refused before any read
+    assert cards == [(ORG, NS, "handbook")]
 
 
 async def test_a_long_card_pages_by_chars(cards: list[Any]) -> None:

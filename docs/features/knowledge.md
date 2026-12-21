@@ -2356,15 +2356,16 @@ of a Slack source that reads private channels, which `knowledge.source.list` and
 source's card lists the items its reader is shown. A line holds no count, so a sync
 leaves it as it is.
 
-- A card is a hit when the question names it exactly (the question, or one of its words,
-  is the card's name or key, `<source>/<item key>` for an item) or when its line's cosine
+- A card is a hit when the question names it exactly or when its line's cosine
   similarity to the question reaches `mcp_loom_search_catalog_min_similarity` (0.30 by
-  default, changeable at runtime). The words a line shares with the question only order
-  the hits: exact names first, then the reciprocal rank fusion of the similarity and the
-  shared words.
+  default, changeable at runtime). The whole question names a card whose name or key it
+  is (`<source>/<item key>` for an item); one word of a longer question names a source's
+  card alone, since an item's name, such as a channel's `general`, is often a plain word.
+  The words a line shares with the question only order the hits: exact names first, then
+  the reciprocal rank fusion of the similarity and the shared words.
 - A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
-  `evidence` and `next`. `type` is `source` or `item`; `repository_set`, `registration`,
-  `operation` and `composite` are kept for the cards of other types. `description` is the
+  `evidence` and `next`. `type` is `source` or `item`; `registration` and `operation`
+  are kept for the cards a registered provider adds. `description` is the
   first sentence of the card's or the item's; an item a namespace admin sees by name alone
   carries no description and no mode. A card or an item the reader is not shown is no
   hit, and is counted nowhere. `evidence` is `discovery`: a hit says where to look, not
@@ -2374,23 +2375,37 @@ leaves it as it is.
   percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
   back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
   facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
-  that reader, and a long card pages by `chars` as a document does. The address of a card
-  the reader is not shown, or of none, answers `found: false`. `include_superseded`,
-  `known_as_of`, `revision`, `draft`, `draft_id`, `include_turns`, `turns_cursor` and
-  `include_hidden` are refused with 422 `VALIDATION_FAILED`. A `catalog://` address names
-  a card alone: `knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` refuse a
-  `source_uri` that starts with it (422 `VALIDATION_FAILED`). A document an earlier
-  release stored at such an address is still listed and searched, and `knowledge.get`
-  reads it as a document unless its address names a card of `namespace` as `next` spells
-  it, which reads the card: `knowledge.list` with `uri_prefix` `catalog://` finds such
-  documents, and once one is written again at another address, `knowledge.delete` removes
-  the old one.
-- The section runs on the first page of a search that names no `sections`, and not at
-  another time (`known_as_of`, `as_of`). A question with no words, `reviewed_only`, a
-  literal filter (`contains`, `match: "all"`, `uri_prefix`), `tags`, `exclude_tags`,
-  `since` and `until` skip it (`no_query`, `filtered_out`). When the question cannot be
-  embedded, the section serves the cards it names exactly and its leg is `partial`, with
-  the error's code and the namespaces the fan-out left unread.
+  that reader, and a long card pages by `chars` as a document does. On the address of a
+  card the reader is shown, `include_superseded`, `known_as_of`, `revision`, `draft`,
+  `draft_id`, `include_turns`, `turns_cursor` and `include_hidden` are refused with 422
+  `VALIDATION_FAILED`. An address that names no card the reader is shown (none of that
+  name, or one the reader may not see) is read as a document's, and answers
+  `found: false` when no document is stored there. `knowledge.add`, `.upsert`,
+  `.bulk_add` and `.ingest` refuse a `source_uri` that starts with `catalog://` (422
+  `VALIDATION_FAILED`). A document an earlier release stored at such an address is still
+  listed and searched, and `knowledge.get` reads it as a document unless its address
+  names a card of `namespace` that the reader is shown, as `next` spells it, which reads
+  the card: `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and
+  once one is written again at another address, `knowledge.delete` removes the old one.
+- The section reads the namespaces the knowledge section reads: under `namespace_scope`
+  `all_mine`, the addressed namespace and the caller's namespaces of
+  `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
+  default), so a source kept in a collection is a hit of a search addressed to a memory
+  namespace; under `this`, the addressed namespace, and for a collection the collections
+  inside it the caller reads. It compares the lines of 32 of them at most, the addressed
+  one first, and its leg names the rest (`fanout_limit`) with those the fan-out left
+  unread.
+- The section runs on the first page of a search that names no `sections`, or names
+  `catalog` among them, and not on a later page or at another time (`known_as_of`,
+  `as_of`). It runs beside the other sections, so it adds time to an answer only when it
+  is the last to finish. A question with no words, `reviewed_only`, a literal filter
+  (`contains`, `match: "all"`, `uri_prefix`), `tags`, `exclude_tags`, `since` and
+  `until` skip it (`no_query`, `filtered_out`). `mcp_loom_search_catalog_enabled` (on by
+  default, changeable at runtime) turns it off for the deployment: a search that names no
+  `sections` then answers no `catalog` section, and one that names `catalog` gets it
+  skipped (`not_configured`). When the question cannot be embedded, the section serves
+  the cards it names exactly and its leg is `partial`, with the error's code and the
+  namespaces its scope left unread.
 - The lines and their vectors are refreshed when a card's text changes, when a source is
   added or removed, and once per namespace in each pass of the governance worker (its
   [index lane](../architecture/source-governance.md#card-tags)). A line is embedded again

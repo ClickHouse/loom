@@ -29,7 +29,7 @@ from server.core.read_envelope import (
     fanout_coverage,
     finish_coverage,
 )
-from server.knowledge.app import catalog_section
+from server.knowledge.app import catalog_section, knowledge_search
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
@@ -377,6 +377,13 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
         return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
 
+    async def knowledge_namespaces(
+        org: str, namespace: str, scope: str, **_kinds: Any
+    ) -> tuple[list[str], list[str]]:
+        """The knowledge fan-out the catalogue section reads: what the knowledge search
+        left unread."""
+        return [namespace], list(got.knowledge_skipped) if scope == "all_mine" else []
+
     async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
         got.asked.append("memory")
         if got.memory is not None:
@@ -416,6 +423,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         return [], None
 
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", knowledge_namespaces)
     monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
@@ -690,8 +698,8 @@ async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
 
 async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> None:
     """Fails when a namespace the fan-out's limit left unread is not named on the legs
-    that read the fan-out, or the knowledge and conversations legs name other names than
-    their own searches left unread."""
+    that read the fan-out, or the knowledge, catalogue and conversations legs name other
+    names than their own scopes left unread."""
     reads.knowledge_skipped = ["docs-z"]
     reads.conversations_skipped = ["team-y"]
     plan = await search_plan(org=ORG, namespace=HOME, query="deploy day")
@@ -703,7 +711,7 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
         "knowledge": ("partial", "fanout_limit", ["docs-z"]),
         "profile": fanned,
         "conversations": ("partial", "fanout_limit", ["team-y"]),
-        "catalog": fanned,
+        "catalog": ("partial", "fanout_limit", ["docs-z"]),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
 

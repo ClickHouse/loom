@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import json
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -172,7 +171,8 @@ class _Leg:
         self.tags: list[str] = []
         self.running = 0
         self.most = 0  # owners retagging at once, at most
-        self.indexed: list[tuple[str, str]] = []  # namespaces holding index rows
+        # namespaces holding index rows: when the newest row of each was written
+        self.indexed: dict[tuple[str, str], datetime] = {}
         self.index_refreshed: list[tuple[str, str]] = []
         self.index_retired: list[tuple[str, str]] = []  # refreshed as an inactive namespace
 
@@ -205,8 +205,8 @@ class _Leg:
             self.card_reads.append([o.card_key for o in owners])
             return [_with_repo(wanted.get(o.card_key, W), o) for o in owners]
 
-        async def indexed_namespaces() -> list[tuple[str, str]]:
-            return list(self.indexed)
+        async def indexed_namespaces() -> dict[tuple[str, str], datetime]:
+            return dict(self.indexed)
 
         async def refresh_index(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
             (self.index_retired if retired else self.index_refreshed).append((org, namespace))
@@ -419,7 +419,7 @@ def test_the_index_lane_refreshes_each_namespace_of_a_source_or_of_index_rows(
         _source("away", namespace="archive"),
         _source("other", org="globex"),
     ]
-    leg.indexed = [(ORG, NS), (ORG, "emptied"), ("globex", NS)]
+    leg.indexed = dict.fromkeys([(ORG, NS), (ORG, "emptied"), ("globex", NS)], NOW)
     leg.inactive.add((ORG, "archive"))
     leg.refused = ["globex"]
     leg.run()
@@ -432,54 +432,48 @@ def test_an_inactive_namespace_holding_index_rows_is_refreshed_as_retired(leg: _
     build without the index erased) are never tombstoned and purged, or when the lane
     refreshes them as a namespace that still has cards."""
     leg.sources = [_source("decks")]
-    leg.indexed = [(ORG, NS), (ORG, "erased"), ("globex", "erased")]
+    leg.indexed = dict.fromkeys([(ORG, NS), (ORG, "erased"), ("globex", "erased")], NOW)
     leg.inactive |= {(ORG, "erased"), ("globex", "erased")}
     leg.refused = ["globex"]
     leg.run()
     assert (leg.index_refreshed, leg.index_retired) == ([(ORG, NS)], [(ORG, "erased")])
 
 
-def test_the_index_lane_starts_where_the_last_pass_ran_out_of_time(
+def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     leg: _Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass that runs out of time leaves the same namespaces behind on every
-    pass: the next one starts at the first namespace it did not reach, in name order, and
-    goes round. A pass that reached every namespace leaves the cursor as it was, and one
-    whose namespace is gone starts at the next after it."""
-    clock = [0.0]
+    pass: the lane takes a namespace with no index row first, then the one whose newest
+    row is the oldest, by name among equals, and a refresh's write moves its namespace
+    behind the others."""
+    clock, writes = [0.0], [0]
     monkeypatch.setattr(catalog_leg, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     stub = catalog_section.refresh_index
 
     async def a_second_each(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
         clock[0] += 1
+        writes[0] += 1
+        leg.indexed[(org, namespace)] = NOW + timedelta(seconds=writes[0])
         return await stub(org, namespace, stop_at=stop_at, retired=retired)
 
     monkeypatch.setattr(catalog_section, "refresh_index", a_second_each)
     leg.sources = [_source(f"s-{ns}", namespace=ns) for ns in ("e", "c", "a", "d", "b")]
+    hour = timedelta(hours=1)
+    leg.indexed = {(ORG, "a"): NOW, (ORG, "c"): NOW - hour, (ORG, "b"): NOW - hour}
+    leg.indexed[(ORG, "gone")] = NOW - 2 * hour  # index rows, no source
 
-    def lane(cursor: str, seconds: float) -> tuple[str, str]:
-        """The namespaces one pass's lane refreshed, resuming from `cursor` with time for
-        `seconds` refreshes, and the cursor the supervisor keeps after it."""
+    def lane(seconds: float) -> list[str]:
+        """The namespaces one pass's lane refreshed with time for `seconds` refreshes."""
         leg.index_refreshed.clear()
         clock[0] = 0.0
-        ctx = pass_context.begin(catalog_leg.WORKER, resume_cursor=cursor)
-        try:
-            asyncio.run(
-                catalog_leg.index_lane(PassReads(), [], stop_at=seconds, tally=catalog_leg.Tally())
-            )
-        finally:
-            pass_context.clear()
-        return "".join(ns for _, ns in leg.index_refreshed), ctx.cursor or cursor
+        tally = catalog_leg.Tally()
+        asyncio.run(catalog_leg.index_lane(PassReads(), [], stop_at=seconds, tally=tally))
+        assert tally.behind == (seconds < 6)
+        return [ns for _, ns in leg.index_refreshed]
 
-    first, cursor = lane("", 2.5)
-    assert first == "abc" and json.loads(cursor) == {catalog_leg.INDEX_CURSOR: [ORG, "d"]}
-    second, cursor = lane(cursor, 2.5)
-    assert second == "dea" and json.loads(cursor) == {catalog_leg.INDEX_CURSOR: [ORG, "b"]}
-    whole, kept = lane(cursor, 10)
-    assert whole == "bcdea" and kept == cursor
-    gone = json.dumps({catalog_leg.INDEX_CURSOR: [ORG, "bb"]})
-    assert lane(gone, 10)[0] == "cdeab"
-    assert lane("not a cursor", 10)[0] == "abcde"
+    assert lane(2.5) == ["d", "e", "gone"]
+    assert lane(2.5) == ["b", "c", "a"]
+    assert lane(10) == ["d", "e", "gone", "b", "c", "a"]
 
 
 def test_a_busy_source_or_a_failed_one_leaves_the_rest_and_marks_the_pass_behind(

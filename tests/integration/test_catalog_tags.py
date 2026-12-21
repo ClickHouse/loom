@@ -156,8 +156,8 @@ class _Leg:
 
         every_indexed = catalog_leg.catalog_store.indexed_namespaces
 
-        async def ours_indexed() -> list[tuple[str, str]]:
-            return [p for p in await every_indexed() if p[0] == ORG]
+        async def ours_indexed() -> dict[tuple[str, str], Any]:
+            return {p: at for p, at in (await every_indexed()).items() if p[0] == ORG}
 
         monkeypatch.setattr(catalog_leg, "owners", ours)
         monkeypatch.setattr(catalog_leg, "probe_sources", ours_probed)
