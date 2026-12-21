@@ -354,12 +354,13 @@ for. Nothing of a refused record leaves.
 A profile applies wherever a record leaves the worker:
 
 - A read mapping's `fields` (`readers/mcp_mapped.py`) reads every fetched record. Every
-  path the fetch reads lies inside `keep`, and neither the id path nor the revision path
-  is redacted, or the mapping is refused at load. Without a `text_path` the document's
-  text is the record's rendering, one `path: value` line per kept value
-  (`field_profile.render`). The listing gives the document only its id, revision and
-  modified time: a listed title, link, author or creation time did not pass the profile
-  and fills nothing. A refused record counts `profile_refused`, and the turn goes on.
+  path the fetch reads lies inside `keep`, and no redaction changes the value at the id,
+  revision, date or access paths, or the mapping is refused at load. Without a
+  `text_path` the document's text is the record's rendering, one `path: value` line per
+  kept value (`field_profile.render`). The listing gives the document only its id,
+  revision and modified time: a listed title, link, author or creation time did not pass
+  the profile and fills nothing. A refused record counts `profile_refused`, and the turn
+  goes on.
 - A resource profile's `read.fields` (`mcp_client.py`) reads the document object a live
   read returns, under the same rules. An empty `text_path` reads the object's rendering,
   and a refused object answers `unsupported`. A search row is not read through it, so
@@ -367,14 +368,17 @@ A profile applies wherever a record leaves the worker:
 - A table profile's `fields` (`readers/table.py`) makes a row the record of the columns
   its keep paths name, and the row's statement selects no other content column. The
   copy's title, link, tags and text are the record's columns of those names, the text
-  its rendering when the body column is not kept as text. The row's id, times and
-  revision are read whatever the profile keeps.
+  its rendering when the body column is not kept as text. A row whose kept columns hold
+  more than the text bound, as ClickHouse's `byteSize` counts them, is read with none of
+  them and counts `too_large`, so no answer passes the statement's result bound. The
+  row's id, times and revision are read whatever the profile keeps.
 
 A rendering that passes the reader's text bound is refused as soon as its lines so far
-pass it, `too_large` for a mapping or a table row and `limit` for a live read, and so is
-a record nested deeper than 64 objects and arrays. A rendering that would write NaN or
-an infinity, which JSON has no number for, is refused `protocol` for a mapping or a
-table row and `schema` for a live read.
+pass it, and so is a record nested deeper than 64 objects and arrays: a mapping or a
+table row counts that document `too_large`, and a live read answers `unsupported`. A
+rendering that would write NaN or an infinity, which JSON has no number for, is refused
+too: a mapping or a table row counts that document `failed`, and a live read answers
+`unsupported`.
 
 A document read through a profile is put at a revision that folds in the profile's
 digest (`<revision>~f<16 hex of the digest>`), so a changed profile sends each document
@@ -388,17 +392,20 @@ built through another profile. Each commit of a turn carries what the profile di
 
 A field profile is part of the digest of the mapping, resource profile or table profile
 that holds it, so a profile that gains or changes one is approved again, and one without
-it keeps its digest. When an assignment changes a source's profile digest, Loom marks
-the source's sync state `profile_changed`, and `sync.profile_changed` says that some
-copies may hold what the earlier field profile let leave. A digest that changed with the
-field profile as it was sends nothing again, since a revision folds in the field profile
-alone. Each commit of a full turn claimed after the change notes on the mark a document
-it sent no put for that may hold a copy (`profile_refused`, `failed`, `too_large`,
-`over_budget`, `access_missing` or `withheld_n1`), so a listing that spans turns is
-judged whole (`server/knowledge/domain/source_worker_schedule.py`, `profile_noted`). The
-full listing that completes clears the mark when none of its turns noted one, and
-otherwise clears the note for the next listing. The mark is written before the
-assignment's row, so a row write that fails leaves it shown.
+it keeps its digest. Each commit of a turn whose reader is bound names the digest of its
+field profile (`fields_digest`, '' for none), and Loom keeps the last one in the source's
+sync state. A commit that names another marks the state `profile_changed` at the turn's
+claim, and `sync.profile_changed` says that some copies may hold what the earlier field
+profile let leave (`server/knowledge/domain/source_worker_schedule.py`, `fields_read`).
+A profile digest that changed with the field profile as it was sets no mark and sends
+nothing again, since a revision folds in the field profile alone. Each commit of a full
+turn claimed after the mark notes on it a document it sent no put for that may hold a
+copy (`profile_refused`, `failed`, `too_large`, `over_budget`, `access_missing` or
+`withheld_n1`), so a listing that spans turns is judged whole (`profile_noted`). The
+full listing that completes clears the mark when none of its turns noted one and its
+absence check retired every copy it found absent; one whose check the turn's time cut,
+or whose retirement the share guard holds, keeps it, and either way the note is cleared
+for the next listing.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule

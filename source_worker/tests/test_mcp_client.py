@@ -1127,7 +1127,9 @@ async def test_a_resource_reply_of_the_wrong_shape_is_a_schema_error(
         (None, {"content": [{"type": "text", "text": 5}]}, "structured"),
         (None, {"content": []}, "structured"),
         (None, {"content": []}, "json_text"),
+        # The parser refuses the token NaN.
         (None, {"content": [{"type": "text", "text": '{"id": NaN}'}]}, "json_text"),
+        # 1e999 parses as an infinity, which the reply's JSON check refuses (`_validate`).
         (None, {"content": [{"type": "text", "text": '{"id": 1e999}'}]}, "json_text"),
     ],
 )

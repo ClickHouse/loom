@@ -56652,6 +56652,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub fields_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub reader_options: Option<
         Option<
             std::collections::HashMap<
@@ -56700,6 +56706,7 @@ impl KnowledgeSourceWorkerCommitInput {
             error: None,
             observations: None,
             absence_cut: None,
+            fields_digest: None,
             reader_options: None,
             reader_stats: None,
             qualification: None,
@@ -56741,6 +56748,14 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn absence_cut(mut self, absence_cut: bool) -> Self {
         self.absence_cut = Some(absence_cut);
+        self
+    }
+    pub fn fields_digest(mut self, fields_digest: impl Into<String>) -> Self {
+        self.fields_digest = Some(Some(fields_digest.into()));
+        self
+    }
+    pub fn fields_digest_null(mut self) -> Self {
+        self.fields_digest = Some(None);
         self
     }
     pub fn reader_options(

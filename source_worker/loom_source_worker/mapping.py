@@ -538,11 +538,28 @@ def _steps(path: PathSpec) -> tuple[Step, ...]:
     )
 
 
+# The fetch paths whose value is read as the upstream holds it, so no redaction may change
+# it or a value inside it.
+_UNREDACTED: Final = (
+    "id_path",
+    "revision_path",
+    "modified_path",
+    "created_path",
+    "access_emails_path",
+    "access_groups_path",
+    "access_domains_path",
+    "access_anyone_path",
+)
+
+
 def _profiled(fetch: Fetch, fields: FieldsSpec) -> None:
     """Refuse a field profile the fetch reads around: a text result, which holds no
-    fields, a path the fetch reads outside `keep`, a redacted id, which would never
-    equal the document's, and a redacted revision, which would read the same after
-    every upstream edit, so no edit would be sent."""
+    fields, a path the fetch reads outside `keep`, and a redaction of a value read as
+    the upstream holds it. A redacted id would never equal the document's; a redacted
+    revision would read the same after every upstream edit, so no edit would be sent; a
+    masked date fails every document, and a dropped one is not the document's; and a
+    redacted access list would name `masked` or a bare domain as a reader of a mirrored
+    copy, or fail every document as a list that is missing."""
     if fetch.result == "text":
         raise ValueError("fields: a field profile reads a JSON result")
     profile = fields.profile
@@ -550,8 +567,8 @@ def _profiled(fetch: Fetch, fields: FieldsSpec) -> None:
     for key, path in read.items():
         if not profile.keeps(_steps(path)):
             raise ValueError(f"fields: fetch.{key} reads outside keep")
-    for key in ("id_path", "revision_path"):
-        if key in read and profile.redacts(_steps(read[key])):
+    for key in _UNREDACTED:
+        if key in read and profile.redacts_within(_steps(read[key])):
             raise ValueError(f"fields: fetch.{key} is redacted")
 
 

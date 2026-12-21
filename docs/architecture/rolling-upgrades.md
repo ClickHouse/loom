@@ -12795,32 +12795,42 @@ in ClickHouse as before.
 
 588. **A worker field profile** (`fields` in a read mapping, a resource profile's `read`
      and a table profile; the counts `fields_dropped`, `redactions_domain`,
-     `redactions_mask`, `redactions_drop` and `profile_refused` on
-     `knowledge.source.worker.commit`; the sync-state key `profile_changed`; the routes
-     file's `fields` statement and `fields` on `knowledge.source.worker_profiles`
-     entries; no migration). A worker of N-1 refuses a profile that holds `fields`, a
-     key its format does not name, so a profile gains one only once every worker
-     replica runs N; a profile without one keeps its digest on both builds. A worker of
-     N sends the five counts only from a reader with a profile, and N-1's commit drops
-     them, as its counts model ignores a key it does not declare: the commit lands and
-     the sync block shows no `fields` until N serves a commit. N's assignment writes
-     `profile_changed` when it changes a source's profile digest; every N-1 writer of
-     the sync state carries a key it does not know, and N-1's `schedule.ended` never
-     clears it, so the mark stays until N serves the last commit of a full listing,
-     which errs on the side of showing it. A commit N-1 serves notes no document it
-     left unsent, so a full listing one of whose turns N-1 served may clear the mark
-     while a copy that turn left as it was made remains: a gap open only to a listing
-     that runs while N-1 serves. A server of N-1 refuses a routes file with `fields` in
-     a profile entry and names its location, so the key is added once every server
-     replica runs N, and removed before a rollback.
+     `redactions_mask`, `redactions_drop` and `profile_refused` and the field
+     `fields_digest` on `knowledge.source.worker.commit`; the sync-state keys
+     `fields_digest` and `profile_changed`; the routes file's `fields` statement and
+     `fields` on `knowledge.source.worker_profiles` entries; no migration). A worker of
+     N-1 refuses a profile that holds `fields`, a key its format does not name, so a
+     profile gains one only once every worker replica runs N; a profile without one
+     keeps its digest on both builds. A worker of N sends the five counts only from a
+     reader with a profile, and N-1's commit drops them, as its counts model ignores a
+     key it does not declare: the commit lands and the sync block shows no `fields`
+     until N serves a commit. A worker of N names its reader's `fields_digest` on each
+     commit once the reader is bound, '' for one without a field profile; N-1 serves the
+     commit and names the field in `ignored_args`. A worker of N-1 names none, which N
+     reads as no news, and made its copies without a field profile. N's commit stores
+     the digest and writes `profile_changed` when it names another than the stored one,
+     reading a state that holds a turn but no digest as one of ''; every N-1 writer of
+     the sync state carries keys it does not know, and N-1's `schedule.ended` never
+     clears the mark, so it stays until N serves the last commit of a full listing.
+     A field profile that only N-1 served commits for is read by N as a change from ''
+     and marks a source whose copies were made under it, until that listing ends: both
+     err on the side of showing the mark. A commit N-1 serves notes no document it left
+     unsent, so a full listing one of whose turns N-1 served may clear the mark while a
+     copy that turn left as it was made remains: a gap open only to a listing that runs
+     while N-1 serves. A server of N-1 refuses a routes file with `fields` in a profile
+     entry and names its location, so the key is added once every server replica runs
+     N, and removed before a rollback.
      `tests/unit/test_source_worker_commit_mixed.py` checks that a count the server
-     does not declare is dropped and that one not sent reads 0,
-     `tests/unit/test_assigned_source.py` that a changed digest marks the state and
-     that a second change keeps the first digest,
-     `tests/unit/test_source_worker_ops.py` that each commit's counts are counted once
-     and that only a full listing none of whose turns refused a document clears the
-     mark, `source_worker/tests/test_profiled_reading.py` that a mapping without `fields`
-     keeps its digest, and `source_worker/tests/test_mcp_client.py` and
+     does not declare is dropped, that one not sent reads 0, and that `fields_digest`
+     is named ignored by N-1 and reads as none when not sent,
+     `tests/unit/test_source_worker_schedule.py` that only another field profile digest
+     marks the state, a state without one read as '', and that a second change keeps
+     the first digest, `tests/unit/test_source_worker_ops.py` that each commit's counts
+     are counted once, that a changed profile digest with the field profile as it was
+     leaves no mark, and that only a full listing none of whose turns refused a
+     document clears it, `source_worker/tests/test_profiled_reading.py` that a mapping
+     without `fields` keeps its digest and that each commit names the reader's field
+     profile, and `source_worker/tests/test_mcp_client.py` and
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
 

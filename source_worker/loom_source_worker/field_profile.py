@@ -233,6 +233,19 @@ class FieldProfile:
             node = node.element if step is ELEMENT else node.names.get(step)
         return node is not None and node.form is not None
 
+    def redacts_within(self, steps: tuple[Step, ...]) -> bool:
+        """Whether a redaction changes the value at `steps` or one inside it: its path
+        equals, lies above or lies below. A node of the redaction trie lies on the path
+        of a redaction, so one reached below `steps` has one under it."""
+        node: _Node | None = self._redactions
+        for step in steps:
+            if node is None or node.form is not None:
+                break
+            node = node.element if step is ELEMENT else node.names.get(step)
+        return node is not None and (
+            node.form is not None or bool(node.names) or node.element is not None
+        )
+
     def columns(self) -> tuple[str, ...]:
         """The top-level keys the keep paths name, each once, sorted: one profile reads
         one statement whatever the order its paths are written in."""

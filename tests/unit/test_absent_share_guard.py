@@ -411,6 +411,34 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
     assert _shown(monkeypatch).cut_reason == ""
 
 
+@pytest.mark.parametrize("left", ["held", "cut"])
+def test_a_listing_whose_absence_check_left_copies_keeps_the_profile_mark(
+    world: ops._World, library: ops._Library, left: str
+) -> None:
+    """Fails when the mark of a changed field profile goes with a complete full listing
+    whose absence check left copies made under the earlier profile: the share guard
+    holds their retirement, or the turn's time cut the check. The sentinel: the next
+    full listing, which names every copy again, clears it."""
+    _source(world, library, 40)
+    ops._done(ops._claim().claim, counts={"listed": 40}, fields_digest="")
+    world.tick(FULL_INTERVAL)
+    claim = ops._claim().claim
+    ops._commit(claim, 1, counts={"listed": 5}, fields_digest="cd" * 32)
+    assert world.detail()["profile_changed"]["from"] == ""
+    if left == "held":
+        (held,) = _report(claim, _ids(30), declared=30, seq=2)
+        assert held.absent_held == 30
+        ops._done(claim, 3, counts={"listed": 10, "absent": 30})
+    else:
+        ops._done(claim, 2, counts={"listed": 10}, absence_cut=True)
+    assert world.detail()["profile_changed"]["from"] == ""
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._done(turn.claim, counts={"listed": 40, "uploaded": 40})
+    assert "profile_changed" not in world.detail()
+
+
 def test_absence_cut_is_refused_where_no_absence_check_was_cut(
     world: ops._World, library: ops._Library
 ) -> None:

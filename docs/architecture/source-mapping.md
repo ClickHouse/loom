@@ -221,9 +221,12 @@ run, and the error names the file.
 A mapping with `fields` reads each fetched record through its field profile before any
 path of the fetch reads it, and a record the profile cannot be applied to refuses with
 `profile_refused`, which costs that document and not the turn. `load` refuses a profile
-around which the fetch reads: a `text` result, a path of the fetch outside `keep`, a
-redacted `id_path`, and a redacted `revision_path`, whose revision would read the same
-after every edit, so no edit would be sent. Under a profile `text_path` is optional:
+around which the fetch reads: a `text` result, a path of the fetch outside `keep`, and a
+redaction at, above or inside a path whose value is read as the upstream holds it: the
+`id_path`, the `revision_path`, whose revision would read the same after every edit, so
+no edit would be sent, the `modified_path` and `created_path`, and the access paths,
+whose list would name `masked` or a bare domain as a reader. The refusal names the
+fetch key, as `fetch.modified_path is redacted`. Under a profile `text_path` is optional:
 without one the document's text is the profiled record's rendering, one `path: value`
 line per kept value, and its media type `text/plain`. A rendering that would write NaN
 or an infinity, which a `json_text` result may hold as the token `NaN` or as an

@@ -114,6 +114,24 @@ class Row:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def _byte_size(value: Any) -> int:
+    """What ClickHouse's `byteSize` counts for a value of a kept column: a string's bytes
+    and 9, 8 for a number or a NULL's place, an array's elements and 8, and a map or
+    object as its JSON."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return 8
+    if isinstance(value, str):
+        return len(value.encode("utf-8", "surrogatepass")) + 9
+    if isinstance(value, list):
+        return sum(_byte_size(item) for item in value) + 8
+    return len(json.dumps(value).encode())
+
+
+def _default(value: Any) -> Any:
+    """`defaultValueOfArgumentType` of a value: its type's empty value, NULL for a NULL."""
+    return None if value is None else type(value)()
+
+
 def _unescaped(value: str) -> str:
     out, at = [], 0
     while at < len(value):
@@ -230,23 +248,27 @@ class Table(httpx.AsyncBaseTransport):
         row = self._one(values)
         if row is None:
             return []
-        # `length` counts the bytes the table holds, half of a surrogate pair's three too.
-        held = None if row.body is None else row.body.encode("utf-8", "surrogatepass")
-        too_large = held is not None and len(held) > int(values["text_bytes"])
-        too_large = too_large and "0 AS too_large" not in statement
+        bound = int(values["text_bytes"])
         date = row.date if ".`updated_at`" in statement else row.at
-        body = "" if too_large else row.body
         answer = {
-            "too_large": int(too_large),
             "at": str(row.at),
             "date": None if date is None else str(date),
             **self._marks_of(statement, row),
         }
         if " AS kept_" in statement:
-            named = {COLUMNS["id"]: row.id, "title": row.title, "body": body, "link": row.link}
+            named = {COLUMNS["id"]: row.id, "title": row.title, "body": row.body, "link": row.link}
             named = {**named, "tags": row.tags, **row.extra}
-            answer.update({kept: named[name] for name, kept in _KEPT.findall(statement)})
+            kept = [(name, named[name], alias) for name, alias in _KEPT.findall(statement)]
+            assert "byteSize(" in statement, statement
+            too_large = sum(_byte_size(value) for _, value, _ in kept) > bound
+            answer["too_large"] = int(too_large)
+            answer.update({alias: _default(v) if too_large else v for _, v, alias in kept})
             return [answer]
+        # `length` counts the bytes the table holds, half of a surrogate pair's three too.
+        held = None if row.body is None else row.body.encode("utf-8", "surrogatepass")
+        too_large = held is not None and len(held) > bound
+        body = "" if too_large else row.body
+        answer["too_large"] = int(too_large)
         answer.update(title=row.title, body=body, link=row.link)
         if " AS tags" in statement:
             answer["tags"] = row.tags

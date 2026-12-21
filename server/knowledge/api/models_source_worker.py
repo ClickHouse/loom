@@ -502,6 +502,14 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "that reported none: the turn's time cut its absence check, so a held retirement "
         "stays held; any other commit is refused.",
     )
+    fields_digest: str | None = Field(
+        None,
+        pattern=r"^([0-9a-f]{64})?$",
+        description="The digest of the field profile the turn's reader reads through, '' "
+        "for a reader without one; a digest other than the one the source's last commit "
+        "named marks it `profile_changed`. None, from a turn that bound no reader, changes "
+        "nothing.",
+    )
     reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,
         description="With `done`: the reader profile's options as the worker reads them, "

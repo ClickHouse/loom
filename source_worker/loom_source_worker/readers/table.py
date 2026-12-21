@@ -23,9 +23,10 @@ is reported gone and never read.
 A profile with `fields` reads a row as a record of the columns its keep paths name, and
 no other, through the field profile (`field_profile`): the copy's title, link, tags and
 text are the record's columns of those names after the profile, the text its rendering
-when the body column is not kept. A row the profile cannot be applied to refuses with
-`profile_refused`. The row's id, times and revision are the listing's, read whatever the
-profile keeps.
+when the body column is not kept. A row whose kept columns hold more than
+MAX_TEXT_BYTES together, as ClickHouse's `byteSize` counts them, refuses with
+`too_large`, and one the profile cannot be applied to with `profile_refused`. The row's
+id, times and revision are the listing's, read whatever the profile keeps.
 """
 
 from __future__ import annotations
@@ -190,29 +191,30 @@ class _Statements:
             f"AND length({key}) BETWEEN 1 AND {{id_bytes:UInt32}} "
             f"ORDER BY {at}, {key} LIMIT {{page_rows:UInt32}} FORMAT JSON"
         )
-        cut = f"if(length({body}) > {{text_bytes:UInt64}}, '', {body})"
         if config.fields is None:
             self.kept: tuple[str, ...] = ()
+            over = f"length({body}) > {{text_bytes:UInt64}}"
             content = [
                 f"{column(columns.title)} AS title",
-                f"{cut} AS body",
+                f"if({over}, '', {body}) AS body",
                 f"{column(columns.link)} AS link",
                 *([f"{column(columns.tags)} AS tags"] if columns.tags else []),
             ]
         else:
             # A profile's record: each column it keeps, the n-th as `kept_<n>`; no other
-            # content column is read.
+            # content column is read. A row whose kept columns pass the text bound
+            # together is read with each at its type's default, so no answer passes
+            # MAX_RESULT_BYTES whatever a kept column holds; the body is one of them when
+            # kept, and one not kept is no copy's text, whatever its length.
             self.kept = config.fields.profile.columns()
+            kept = [column(name) for name in self.kept]
+            over = f"byteSize({', '.join(kept)}) > {{text_bytes:UInt64}}"
             content = [
-                f"{cut if name == columns.body else column(name)} AS kept_{n}"
-                for n, name in enumerate(self.kept)
+                f"if({over}, defaultValueOfArgumentType({value}), {value}) AS kept_{n}"
+                for n, value in enumerate(kept)
             ]
-        # A body the row is not read with is no copy's text, whatever its length.
-        reads_body = config.fields is None or columns.body in self.kept
         read = [
-            f"length({body}) > {{text_bytes:UInt64}} AS too_large"
-            if reads_body
-            else "0 AS too_large",
+            f"{over} AS too_large",
             f"{milliseconds(columns.updated_at)} AS at",
             f"{milliseconds(columns.date or columns.updated_at)} AS date",
             *revision,
@@ -635,9 +637,10 @@ class TableReader:
             # the one document, and the rows listed after it are still read. A NULL
             # title, link, date or revision reads as none.
             raise ReaderError("protocol")
-        # The statement cut the body to MAX_TEXT_BYTES and `render` bounds a rendering,
-        # each by the bytes the table holds. Half of a surrogate pair, which an answer
-        # carries as those bytes, is no text: this row's defect, as a NULL body is.
+        # The statement bounds the body, or a profile's kept columns together, by
+        # MAX_TEXT_BYTES, and `render` bounds a rendering, each by the bytes the table
+        # holds. Half of a surrogate pair, which an answer carries as those bytes, is no
+        # text: this row's defect, as a NULL body is.
         try:
             body.encode()
         except UnicodeEncodeError:

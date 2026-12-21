@@ -826,7 +826,8 @@ async def _commit(
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
         counts = input.counts.model_dump()
-        after = schedule.profile_noted(detail, counts, full=full, claimed_at=turn.claimed_at)
+        after = schedule.fields_read(detail, input.fields_digest, claimed_at=turn.claimed_at)
+        after = schedule.profile_noted(after, counts, full=full, claimed_at=turn.claimed_at)
         if input.done:
             after = schedule.ended(
                 after,
@@ -838,6 +839,7 @@ async def _commit(
                 claimed_at=turn.claimed_at,
                 now=now,
                 absence_cut=input.absence_cut,
+                absent_held=absent.held > 0,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(

@@ -1511,6 +1511,39 @@ def test_a_turn_counts_what_its_field_profile_did_once(
     assert recorded[-1]["dropped"] == 8
 
 
+def test_only_a_changed_field_profile_marks_the_source(world: _World) -> None:
+    """Fails when a source whose reader has no field profile is marked `profile_changed`
+    once its profile digest changes, as a tool definition pinned again changes it, though
+    no pass sends a document again; when a source's first commit, or a commit that names
+    no digest, marks it; or when a changed field profile does not mark it from the digest
+    its copies were made under, kept through a second change, until a full listing that
+    reads through the latest completes."""
+    world.assign()
+    _done(_claim().claim, counts={"listed": 2, "uploaded": 2}, fields_digest="")
+    assert world.detail()["fields_digest"] == ""
+    repinned = "cd" * 32
+    world.assign(profile_digest=repinned)
+    claim = _claim(profile_digests=[repinned]).claim
+    _commit(claim, 1, counts={"listed": 1})
+    _commit(claim, 2, counts={"listed": 1}, fields_digest="")
+    _done(claim, 3, counts={"listed": 2, "unchanged": 2}, fields_digest="")
+    assert "profile_changed" not in world.detail()
+
+    profiled, narrower = "ef" * 32, "12" * 32
+    for at, fields in enumerate((profiled, narrower)):
+        digest = f"{at:02d}" * 32
+        world.assign(profile_digest=digest)
+        world.tick(60)
+        claim = _claim(profile_digests=[digest]).claim
+        _commit(claim, 1, counts={"listed": 1}, fields_digest=fields)
+        assert world.detail()["profile_changed"]["from"] == ""
+        if fields == profiled:
+            _done(claim, 2, counts={"listed": 1, "uploaded": 1}, listing="partial")
+    _done(claim, 2, counts={"listed": 2, "uploaded": 2}, fields_digest=narrower)
+    assert "profile_changed" not in world.detail()
+    assert world.detail()["fields_digest"] == narrower
+
+
 def _options_of(size: int) -> dict[str, Any]:
     """Reader options of `size` bytes as JSON, near 4,096: three maps of eight texts."""
     options = {group: {f"k{n}": "x" * 160 for n in range(8)} for group in ("a", "b", "c")}

@@ -578,6 +578,18 @@
           "maxLength": 32,
           "type": "string"
         },
+        "fields_digest": {
+          "anyOf": [
+            {
+              "pattern": "^([0-9a-f]{64})?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "listing": {
           "default": "partial",
           "enum": [

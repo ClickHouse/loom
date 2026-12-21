@@ -480,6 +480,9 @@ class _Turn:
         # documents of the turn that did not pass it.
         self._profiled: Profiled | None = None
         self._profile_refused = 0
+        # The digest of the field profile the bound reader reads through, '' for none;
+        # None until a reader is bound, so a turn that bound none names no profile.
+        self._fields_digest: str | None = None
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
@@ -552,6 +555,7 @@ class _Turn:
             self._reports = reader if isinstance(reader, ReportsOptions) else None
             if isinstance(reader, Profiled) and reader.fields_digest:
                 self._profiled = reader
+            self._fields_digest = self._profiled.fields_digest if self._profiled else ""
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
             if self._qualify:
@@ -681,8 +685,9 @@ class _Turn:
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
         reader's options and counts, from a reader that reports them, and `absence_cut`
-        when the deadline cut the absence check: a server that does not read them names
-        them ignored and records the rest."""
+        when the deadline cut the absence check. Each commit once the reader is bound
+        names the digest of its field profile, '' for none (`fields_digest`). A server
+        that does not read these names them ignored and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -706,6 +711,8 @@ class _Turn:
             arguments["absence_cut"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if self._fields_digest is not None:
+            arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":

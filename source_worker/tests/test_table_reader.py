@@ -826,6 +826,31 @@ async def test_a_kept_body_is_the_text_and_a_row_the_profile_refuses_is_not_sent
     assert "Pat@" not in json.dumps(put)
 
 
+@pytest.mark.parametrize("left", ["notes", "body"])
+async def test_a_row_whose_kept_columns_pass_the_text_bound_is_too_large_alone(
+    password: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """Fails when a row whose kept columns hold more than the text bound together is read
+    whole, which a column past MAX_RESULT_BYTES turns into `upstream_unavailable` at that
+    row on every turn, instead of counting that one row `too_large` with the turn going
+    on: a kept column other than the body past the bound alone, or the body and another
+    kept column each under it alone."""
+    monkeypatch.setattr(table_reader, "MAX_TEXT_BYTES", 100)
+    rows = _rows(2, extra={"notes": "A note."})
+    rows[0].extra = {"notes": "n" * (101 if left == "notes" else 50)}
+    if left == "body":
+        rows[0].body = "b" * 50
+    table, loom = Table(rows), _Held()
+    held = profile(password, fields={"keep": ["item_id", "body", "notes"]})
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["too_large"], report.counts["uploaded"]) == (1, 1)
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+    statement = next(text for kind, text, _ in table.sent if kind == "body")
+    assert statement.count("defaultValueOfArgumentType(") == 3
+    assert {values["text_bytes"] for values in table.of("body")} == {"100"}
+
+
 @pytest.mark.parametrize(
     "fields",
     [None, {"keep": ["item_id", "body"]}, {"keep": ["item_id", "notes"]}],

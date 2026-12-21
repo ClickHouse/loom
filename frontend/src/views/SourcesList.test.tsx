@@ -954,9 +954,9 @@ describe("SourcesList", () => {
     expect(within(row("wiki")).getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
-  // Fails when a source whose profile changed reads as one whose copies all passed the
-  // profile it is assigned on now, or another source shows the badge.
-  it("every reader sees that an assigned source's profile changed", async () => {
+  // Fails when a source whose field profile changed reads as one whose copies all passed
+  // the field profile it reads through now, or another source shows the badge.
+  it("every reader sees that an assigned source's field profile changed", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -969,9 +969,9 @@ describe("SourcesList", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
     const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
     await screen.findByRole("button", { name: "notes" });
-    expect(within(row("notes")).getByText("Profile changed: rewriting at next full pass")).toBeInTheDocument();
-    expect(row("handbook")).not.toHaveTextContent("Profile changed");
-    expect(row("design-docs")).not.toHaveTextContent("Profile changed");
+    expect(within(row("notes")).getByText("Field profile changed: rewriting at next full pass")).toBeInTheDocument();
+    expect(row("handbook")).not.toHaveTextContent("profile changed");
+    expect(row("design-docs")).not.toHaveTextContent("profile changed");
   });
 
   it("a worker source shows its mode and interval", async () => {

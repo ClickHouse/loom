@@ -1500,6 +1500,7 @@ class MCPSourceClient:
             except TooLarge:
                 raise MCPSourceError("limit") from None
             except NonFinite:
+                # `_tool_value` refuses a non-finite number first; this keeps render's contract.
                 raise MCPSourceError("schema") from None
         if not isinstance(text, str):
             raise MCPSourceError("schema")

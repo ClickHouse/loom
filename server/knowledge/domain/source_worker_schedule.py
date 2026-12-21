@@ -50,7 +50,10 @@ ERROR_CODES = tuple(sorted(_ERRORS))
 MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
 MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
 SILENT_SECONDS = 86_400  # not a setting: a day, past which a healthy source counts as silent
-# What a changed profile digest leaves in the sync state, `{"from": <digest>, "at": <time>}`,
+# The digest of the field profile the source's reader last read through, as a commit
+# names it: '' for a reader without one.
+FIELDS_DIGEST = "fields_digest"
+# What a changed field profile leaves in the sync state, `{"from": <digest>, "at": <time>}`,
 # until a full listing claimed after it completes with every document it listed sent
 # again or held current. `"unsent": true` on it says a turn of the listing under way,
 # which may span turns, sent no put for a document that may hold a copy (`_UNSENT`).
@@ -338,14 +341,40 @@ def claimed_full(
 
 
 def profile_changed(detail: dict[str, Any], *, from_digest: str, now: datetime) -> dict[str, str]:
-    """The mark a change of the source's profile digest from `from_digest` at `now`
-    leaves in its sync state `detail`. An earlier change still marked keeps its digest,
-    the one the oldest copies may have been made under; the listing the mark waits for
-    starts with no document unsent."""
+    """The mark a change of the source's field profile from the digest `from_digest`
+    at `now` leaves in its sync state `detail`. An earlier change still marked keeps its
+    digest, the one the oldest copies may have been made under; the listing the mark
+    waits for starts with no document unsent."""
     held = detail.get(PROFILE_CHANGED)
     if isinstance(held, dict) and isinstance(held.get("from"), str):
         from_digest = held["from"]
     return {"from": from_digest, "at": now.isoformat()}
+
+
+def fields_read(
+    detail: dict[str, Any], fields_digest: str | None, *, claimed_at: datetime
+) -> dict[str, Any]:
+    """The sync state `detail` once a commit of the turn claimed at `claimed_at` named
+    the field profile its reader reads through: `fields_digest`, '' for a reader
+    without one, or None from a turn that bound no reader or a worker that names none,
+    which changes nothing. Another digest than the stored one marks the state
+    (`profile_changed`) at the claim, so the turn's own listing is the one the mark
+    waits for; a digest that stays the same, '' included, never marks it. A state
+    that stores no digest reads as '' once a commit landed, since a worker without
+    field profiles made its copies, and a source's first commit marks nothing."""
+    if fields_digest is None:
+        return detail
+    after = {**detail, FIELDS_DIGEST: fields_digest}
+    held = detail.get(FIELDS_DIGEST)
+    if isinstance(held, str):
+        was = held
+    elif _text(detail.get("turn")):
+        was = ""
+    else:
+        return after
+    if was != fields_digest:
+        after[PROFILE_CHANGED] = profile_changed(detail, from_digest=was, now=claimed_at)
+    return after
 
 
 def _mark_read_under(detail: dict[str, Any], claimed_at: datetime) -> dict[str, Any] | None:
@@ -383,14 +412,17 @@ def ended(
     claimed_at: datetime,
     now: datetime,
     absence_cut: bool = False,
+    absent_held: bool = False,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
-    turn was claimed at `claimed_at` on row version `version`, and `absence_cut` says
-    its time cut the absence check of its complete listing. A full listing that
+    turn was claimed at `claimed_at` on row version `version`, `absence_cut` says its
+    time cut the absence check of its complete listing, and `absent_held` that the share
+    guard holds the retirement of the copies it found absent. A full listing that
     completes sweeps the record of the puts a required suite holds, and revoked access
-    clears it (`source_worker_held`). One read under a changed profile clears the mark
-    when none of its turns noted a document unsent (`profile_noted`), and otherwise
-    clears the note, so the next listing is judged on its own."""
+    clears it (`source_worker_held`). One read under a changed field profile clears the
+    mark when none of its turns noted a document unsent (`profile_noted`) and its
+    absence check retired every copy it found absent, and otherwise clears the note, so
+    the next listing is judged on its own."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -443,8 +475,10 @@ def ended(
             after = holds.swept(after)
             mark = _mark_read_under(after, claimed_at)
             if mark is not None:
-                # A listing that left a copy as it was made keeps the mark for the next.
-                if mark.get("unsent") is True:
+                # A listing that left a copy as it was made keeps the mark for the next:
+                # a document it sent no put for, or a copy its absence check did not
+                # retire, cut short or held.
+                if mark.get("unsent") is True or absence_cut or absent_held:
                     after[PROFILE_CHANGED] = {k: v for k, v in mark.items() if k != "unsent"}
                 else:
                     after.pop(PROFILE_CHANGED)
@@ -560,6 +594,7 @@ __all__ = [
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
+    "FIELDS_DIGEST",
     "HEALTHY",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
@@ -579,6 +614,7 @@ __all__ = [
     "due_at",
     "ended",
     "expired_within",
+    "fields_read",
     "full",
     "gap_seconds",
     "interval_seconds",

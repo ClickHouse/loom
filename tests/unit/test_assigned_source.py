@@ -543,50 +543,6 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], created_at=_CREATED)
 
 
-def test_a_changed_profile_digest_marks_the_sync_state(
-    registry: _Registry, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an assignment that changes the profile digest leaves the sync state
-    unmarked, a change of anything else marks it, or a second change forgets the digest
-    the oldest copies were made under; or when a row write that fails leaves the state
-    unmarked, which its retry, finding the row changed, would not mark."""
-    state: dict[str, str] = {}
-    written: list[dict[str, Any]] = []
-
-    async def read_states(org: str, namespace: str, names: dict[str, str], **_: Any) -> Any:
-        return {"notes": dict(state)} if state else {}
-
-    async def write_state(org: str, namespace: str, name: str, **row: Any) -> None:
-        assert name == "notes"
-        written.append(row["detail"])
-        state.update(state_value=row["state_value"], detail=json.dumps(row["detail"]))
-
-    monkeypatch.setattr(registry, "read_states", read_states)
-    monkeypatch.setattr(registry, "write_state", write_state)
-    _assign()
-    assert written == [{}]  # a new source starts with an empty state
-    _assign(generation=2)
-    assert written == [{}]
-    _assign(generation=2, profile_digest="cd" * 32)
-    marked = written[-1]
-    assert set(marked) == {"profile_changed"}
-    assert marked["profile_changed"]["from"] == DIGEST
-    _assign(generation=2, profile_digest="ef" * 32)
-    assert written[-1]["profile_changed"]["from"] == DIGEST
-    _assign(generation=3, profile_digest="ef" * 32)
-    assert len(written) == 3
-
-    state.clear()
-
-    async def refused(src: Any) -> None:
-        raise RuntimeError("row write failed")
-
-    monkeypatch.setattr(registry, "insert_assigned_source", refused)
-    with pytest.raises(RuntimeError):
-        _assign(generation=3, profile_digest="ab" * 32)
-    assert written[-1]["profile_changed"]["from"] == "ef" * 32
-
-
 @pytest.mark.parametrize(
     "change", [{"ref": "notes-2"}, {"reader": "boards"}], ids=["ref", "reader"]
 )

@@ -94,6 +94,34 @@ def test_a_redacted_revision_is_refused() -> None:
         _load(raw)
 
 
+@pytest.mark.parametrize(
+    ("key", "path", "redact"),
+    [
+        ("modified_path", "$.touched", {"touched": "mask"}),
+        ("created_path", "$.born", {"born": "drop"}),
+        ("access_emails_path", "$.inbox", {"inbox[]": "domain"}),
+        ("access_groups_path", "$.teams[*].name", {"teams[].name": "mask"}),
+        ("access_domains_path", "$.orgs", {"orgs": "drop"}),
+        ("access_anyone_path", "$.open", {"open": "mask"}),
+    ],
+)
+def test_a_redacted_date_or_access_path_is_refused(
+    key: str, path: str, redact: dict[str, str]
+) -> None:
+    """Fails when a fetch loads whose date or access path a redaction changes, at the
+    path, above it or inside it: a masked date fails every document as no date, and a
+    redacted access list names `masked` or a bare domain as a reader of a mirrored copy.
+    Fails too when the refusal names the path rather than the fetch key."""
+    top = path.removeprefix("$.").split("[")[0]
+    raw = _profiled({"keep": ["id", "status", top], "redact": {}})
+    raw["fetch"][key] = path
+    _load(raw)
+    raw["fields"]["redact"] = redact
+    with pytest.raises(ValueError, match=f"fields: fetch.{key} is redacted") as refused:
+        _load(raw)
+    assert top not in str(refused.value)
+
+
 def test_a_json_result_without_a_text_path_needs_a_profile() -> None:
     raw = _profiled()
     del raw["fields"]
@@ -334,6 +362,27 @@ async def test_a_changed_profile_sends_every_document_again() -> None:
         "id: d1\nstatus: open\ncontact.email: masked",
         "id: d2\nstatus: open\ncontact.email: masked",
     }
+
+
+async def test_each_commit_names_the_field_profile_its_reader_reads_through() -> None:
+    """Fails when a commit of a turn whose reader reads through a field profile does not
+    name that profile's digest, or one of a reader without a profile names other than
+    '', so the server would mark a source whose field profile did not change; or when a
+    turn that bound no reader names one, which would read as a profile removed."""
+    server = _Server()
+    _, reader = _engine()
+    await _turn(server, _Backend(reader))
+    assert {commit["fields_digest"] for commit in server.commits} == {reader.fields_digest}
+
+    server = _Server()
+    await _turn(server, _Backend(_reader(_upstream(), _raw())))
+    assert {commit["fields_digest"] for commit in server.commits} == {""}
+
+    server, backend = _Server(), _Backend(reader)
+    backend.refusal = "reconnect_required"
+    report = await _turn(server, backend)
+    assert report.error == "reconnect_required"
+    assert server.commits and all("fields_digest" not in commit for commit in server.commits)
 
 
 class _Elsewhere(MappedReader):

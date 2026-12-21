@@ -1599,15 +1599,18 @@ the values redacted by form, and `refused`, the documents not sent, which also c
 `sync.unconverted_reasons` as `profile_refused`. `sync.fields` is null for a turn
 without a profile, and for a mirrored source, whose counts are shown to none.
 
-A changed profile changes the profile digest the source is assigned on, and from that
-assignment `sync.profile_changed` is true: some copies may still hold what the earlier
-field profile let leave. A full listing sends a document again only when its field
-profile changed, since the revision a copy is stored at folds in the field profile
-alone; a digest that changed for another reason sends nothing again. The mark clears
-once a full listing claimed after the change completes with every document it listed
-sent again or already current, over every turn the listing spans: a document refused,
-failed, too large or not stored in any of them keeps the mark until the next full
-listing.
+A changed field profile changes the profile digest the source is assigned on. Each
+commit names the digest of the field profile its reader reads through, and from the
+first commit that names another one `sync.profile_changed` is true: some copies may
+still hold what the earlier field profile let leave. A full listing sends a document
+again only when its field profile changed, since the revision a copy is stored at folds
+in the field profile alone, so a profile digest that changed for another reason, such
+as a tool definition pinned again, sends nothing again and sets no mark. The mark clears
+once a full listing that reads through the new field profile completes with every
+document it listed sent again or already current, over every turn the listing spans,
+and with every copy it found absent retired. A document refused, failed, too large or
+not stored in any of those turns, an absence check the turn's time cut, or a retirement
+the share guard holds keeps the mark until the next full listing.
 `knowledge.source.worker_profiles` lists the field profile the operator states for each
 profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
 who approves it; the worker applies its own configuration whatever the statement says.

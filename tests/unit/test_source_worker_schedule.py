@@ -542,8 +542,9 @@ def test_a_changed_profile_is_marked_until_a_full_listing_after_it_completes() -
     """Fails when a changed profile is not marked, a second change before the rewrite
     replaces the digest the oldest copies were made under or keeps the earlier listing's
     note, or the mark goes with a turn that could not have rewritten every copy: one
-    claimed before the change, one that lists only what changed, one cut short or one
-    that failed."""
+    claimed before the change, one that lists only what changed, one cut short, one
+    that failed, or one whose absence check left a copy as it was made because the
+    turn's time cut the check or the share guard holds the retirement."""
     first = schedule.profile_changed({}, from_digest="a" * 64, now=NOW - timedelta(hours=2))
     assert first == {"from": "a" * 64, "at": _iso(NOW - timedelta(hours=2))}
     noted = {"profile_changed": {**first, "unsent": True}}
@@ -559,11 +560,45 @@ def test_a_changed_profile_is_marked_until_a_full_listing_after_it_completes() -
         _ended(marked, claimed_at=before),
         _ended(marked, listing="partial"),
         _ended(marked, error="timeout"),
+        _ended(marked, absence_cut=True),
+        _ended(marked, absent_held=True),
         _ended({**marked, "last_full_at": _iso(NOW - timedelta(hours=1)), "turn_version": VERSION}),
     ):
         assert kept["profile_changed"] == mark
     unreadable = {"profile_changed": {"from": "a" * 64, "at": "not a time"}}
     assert _ended(unreadable)["profile_changed"] == unreadable["profile_changed"]
+
+
+def test_only_another_field_profile_digest_marks_the_state() -> None:
+    """Fails when a commit whose reader reads through the field profile the state holds,
+    none included, marks it, so a profile digest that changed for any other reason would
+    show copies to rewrite that no pass sends again; when a commit that names no digest
+    changes the state; when a source's first commit marks it; or when another digest
+    does not mark it at the turn's claim, from the stored digest, or from '' for a state
+    a commit wrote without one."""
+    claimed = NOW - timedelta(seconds=30)
+    profiled = "c" * 64
+
+    def read(detail: dict[str, Any], digest: str | None) -> dict[str, Any]:
+        return schedule.fields_read(detail, digest, claimed_at=claimed)
+
+    assert read({}, profiled) == {"fields_digest": profiled}
+    assert read({}, "") == {"fields_digest": ""}
+    plain = {"turn": "7.w1", "fields_digest": ""}
+    assert read(plain, "") == plain
+    assert read(plain, None) is plain
+    assert read({"turn": "7.w1"}, "") == plain
+    held = {"turn": "7.w1", "fields_digest": profiled}
+    assert read(held, profiled) == held
+    marked = {"fields_digest": profiled, "profile_changed": {"from": "", "at": claimed.isoformat()}}
+    for before in ({"turn": "7.w1"}, plain):
+        assert read(before, profiled) == {**before, **marked}
+    removed = read(held, "")
+    assert removed["profile_changed"] == {"from": profiled, "at": claimed.isoformat()}
+    # A second change before the rewrite keeps the digest the oldest copies were made under.
+    again = read(removed, "d" * 64)
+    assert again["profile_changed"]["from"] == profiled
+    assert again["fields_digest"] == "d" * 64
 
 
 def test_a_full_listing_that_left_a_copy_unsent_keeps_the_mark() -> None:

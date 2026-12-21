@@ -1,9 +1,10 @@
-"""A worker and a server one build apart on the last commit's new fields. A worker sends
-the reader's options and counts on a turn's last commit, and `absence_cut` when the
-turn's time cut its absence check, without asking the server first: a server one build
-behind has no field for any of them, so both transports serve the commit and name the
-keys in `ignored_args`, and the turn lands. A worker one build behind sends none, and
-the server stores its commit as before. A count inside `counts` that a server does not
+"""A worker and a server one build apart on a commit's new fields. A worker sends the
+reader's options and counts on a turn's last commit, `absence_cut` when the turn's time
+cut its absence check, and on each commit once its reader is bound the digest of its
+field profile, without asking the server first: a server one build behind has no field
+for any of them, so both transports serve the commit and name the keys in
+`ignored_args`, and the turn lands. A worker one build behind sends none, and the server
+stores its commit as before. A count inside `counts` that a server does not
 declare is dropped, so a worker sends a new count before every server reads it, and one
 a worker does not send reads 0."""
 
@@ -21,7 +22,7 @@ from server.knowledge.api.models_source_worker import (
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check
 
-_NEW = ("absence_cut", "reader_options", "reader_stats")
+_NEW = ("absence_cut", "fields_digest", "reader_options", "reader_stats")
 _COMMIT = OPERATIONS_BY_NAME["knowledge.source.worker.commit"]
 
 
@@ -58,7 +59,7 @@ def _last_commit(**new: Any) -> dict[str, Any]:
 
 
 def test_a_server_one_build_behind_serves_the_new_fields_and_names_them_ignored() -> None:
-    """Fails when a server without the three fields refuses the commit before its
+    """Fails when a server without the four fields refuses the commit before its
     handler (a close match for a field it has, which a write refuses) or answers it
     without naming each key in `ignored_args`, so a worker could not tell what was
     dropped."""
@@ -71,6 +72,7 @@ def test_a_server_one_build_behind_serves_the_new_fields_and_names_them_ignored(
             "markdown_alternate": {"mode": "suffix"},
         },
         reader_stats={"redirects_followed": 1},
+        fields_digest="ab" * 32,
     )
     assert arg_check.named_argument_error(behind, args) is None
     stored = behind.input_model.model_validate(args)
@@ -85,12 +87,15 @@ def test_a_server_one_build_behind_serves_the_new_fields_and_names_them_ignored(
 
 def test_a_worker_one_build_behind_commits_as_before() -> None:
     """Fails when a commit without the new fields is refused, reads as one that reports
-    options or counts, which would replace what an earlier turn stored, or as one whose
-    absence check was cut, which would keep a held retirement its listing cleared."""
+    options or counts, which would replace what an earlier turn stored, as one whose
+    absence check was cut, which would keep a held retirement its listing cleared, or as
+    one that names a field profile, which would mark a source whose profile did not
+    change."""
     args = _last_commit()
     assert arg_check.named_argument_error(_COMMIT, args) is None
     commit = KnowledgeSourceWorkerCommitInput.model_validate(args)
     assert (commit.reader_options, commit.reader_stats, commit.absence_cut) == (None, None, False)
+    assert commit.fields_digest is None
     answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id="source-1")
     assert "ignored_args" not in arg_check.response_body(_COMMIT, args, answer)
 

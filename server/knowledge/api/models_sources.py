@@ -871,11 +871,11 @@ class KnowledgeSourceSync(BaseModel):
     )
     profile_changed: bool = Field(
         default=False,
-        description="Only for a source assigned to a worker subject: its profile digest "
-        "changed after copies were made, so some may hold what the earlier field profile let "
-        "leave. A full listing sends a document again only when its field profile changed. "
-        "False once a full listing claimed after the change completes with every document "
-        "it listed sent again or already current, and for every other source.",
+        description="Only for a source assigned to a worker subject: the field profile its "
+        "worker's reader reads through changed after copies were made, so some may hold what "
+        "the earlier one let leave. False once a full listing that reads through the new one "
+        "completes with every document it listed sent again or already current and every "
+        "copy it found absent retired, and for every other source.",
     )
     fields: KnowledgeSourceSyncFields | None = Field(
         default=None,

@@ -11859,6 +11859,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	Error            *string                                      `json:"error,omitempty"`
 	Observations     *[]KnowledgeSourceWorkerObservation          `json:"observations,omitempty"`
 	AbsenceCut       *bool                                        `json:"absence_cut,omitempty"`
+	FieldsDigest     Optional[string]                             `json:"fields_digest,omitempty"`
 	ReaderOptions    Optional[map[string]json.RawMessage]         `json:"reader_options,omitempty"`
 	ReaderStats      Optional[map[string]int64]                   `json:"reader_stats,omitempty"`
 	Qualification    Optional[KnowledgeSourceWorkerQualification] `json:"qualification,omitempty"`

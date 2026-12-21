@@ -89,8 +89,8 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: what its reader counted in the last turn that reported it,
    *  by name. Absent from an older server. */
   reader_stats?: Record<string, number>;
-  /** Only on an assigned source: true when its profile changed after copies were made, so
-   *  some may hold what the earlier field profile let leave, until a full listing sends
+  /** Only on an assigned source: true when its worker's field profile changed after copies
+   *  were made, so some may hold what the earlier one let leave, until a full listing sends
    *  every document again or finds it current. Absent from an older server. */
   profile_changed?: boolean;
   /** Slack only: every change Slack's history shows made before this time is reflected in
@@ -1888,9 +1888,9 @@ function documentsWord(n: number): string {
  *  turn may retire, and the label of that state in the source's details. */
 export const RETIREMENT_HELD = "Retirement held";
 
-/** The badge of an assigned source whose profile changed after its copies were made
+/** The badge of an assigned source whose field profile changed after its copies were made
  *  (`sync.profile_changed`). */
-export const PROFILE_CHANGED = "Profile changed: rewriting at next full pass";
+export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
 /** What an assigned source's row says while a retirement is held: how many copies its
  *  last full listing no longer named, of how many, that they stay searchable, and what
