@@ -13464,9 +13464,11 @@ def _mapped_token(
     *,
     namespaces: list[str] | None = None,
     roles: list[str] | None = None,
+    bot_flags: dict[str, Any] | None = None,
 ) -> str:
     """A service account's token that carries a role per namespace (`mint_test_token`
-    takes no map); its claim names the map's namespaces unless `namespaces` is given."""
+    takes no map); its claim names the map's namespaces unless `namespaces` is given.
+    `bot_flags`: the flags a bot's row would give it."""
     from server.auth.jwt import mint_token
 
     return mint_token(
@@ -13476,7 +13478,54 @@ def _mapped_token(
         roles=roles or [],
         ns_roles=ns_roles,
         ttl_seconds=600,
+        bot_flags=bot_flags,
     )
+
+
+def test_a_narrowed_bot_reads_nothing_of_namespace_a(control_plane_url: str, seed) -> None:
+    """A strict bot whose roles name namespace A, acting for a person with no grant there; a
+    strict bot of another org acting for A's writer; and a grants-only bot holding admin on
+    A: none reads A's canaries, and each refusal reads as for a namespace that does not
+    exist. `gateway` is the caller CI's integration jobs trust (LOOM_TRUSTED_CALLERS)."""
+    person = f"p-{uuid.uuid4().hex[:6]}@example.com"
+    strict = {"acting_for": "strict"}
+    ceiling = {seed.ns_a: "viewer", seed.ns_b: "viewer"}
+    probe = _mapped_token(seed.org, "gateway", ceiling, bot_flags=strict)
+    headers = {"Authorization": f"Bearer {probe}", "X-Loom-On-Behalf-Of": person}
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.get("/v1/whoami", headers=headers).json().get("effective_subject") != person:
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    other_org = _mapped_token(
+        f"{seed.org}-other", "gateway", {seed.ns_a: "viewer"}, bot_flags=strict
+    )
+    grants_only = _mapped_token(
+        seed.org,
+        f"sa:granter-{uuid.uuid4().hex[:6]}",
+        {seed.ns_a: "admin"},
+        bot_flags={"grants_only": True},
+    )
+    missing = f"nope-{uuid.uuid4().hex[:6]}"
+    for name, token, acting_for in (
+        ("strict", probe, person),
+        ("strict, another org", other_org, "alice"),
+        ("grants-only", grants_only, ""),
+    ):
+        sent = {"Authorization": f"Bearer {token}"}
+        if acting_for:
+            sent["X-Loom-On-Behalf-Of"] = acting_for
+
+        def read(ns: str, op: str, sent: dict[str, str] = sent) -> httpx.Response:
+            body = {"org": seed.org, "namespace": ns, "query": seed.value_text, "top_k": 10}
+            with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+                return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=body, headers=sent))
+
+        for op in ("memory.search", "search.query"):
+            r = read(seed.ns_a, op)
+            assert r.status_code == 403, f"{name} {op}: {r.status_code} {r.text[:200]}"
+            assert not seed.leaked(r.text), f"{name} {op}: {seed.leaked(r.text)}"
+            gone = read(missing, op)
+            assert r.status_code == gone.status_code, f"{name} {op}: {gone.text[:200]}"
+            assert r.json()["detail"]["code"] == gone.json()["detail"]["code"], name
 
 
 def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(

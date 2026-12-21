@@ -2,7 +2,9 @@
 the API with a generated key, the SDK with only LOOM_CLIENT_ID and the key
 file reads and writes as `sa:<name>` on hour-long tokens, and disabling it
 ends both its current token and any new one. A bot allowed day-long tokens
-gets one when its request asks, and revoking its subject ends it at once."""
+gets one when its request asks, and revoking its subject ends it at once. A read-only
+bot reads at viewer wherever it is registered, and a replace that would drop its flag is
+refused unless it clears it."""
 
 from __future__ import annotations
 
@@ -201,3 +203,48 @@ def test_a_platform_admin_bot_exchanges_its_key_without_namespace_grants(
         headers=headers,
     )
     assert successor.status_code == 403, successor.text
+
+
+def test_a_read_only_bot_reads_and_a_replace_keeps_its_flag_unless_cleared(
+    base: str, ch_client: Any, tmp_path: Path
+) -> None:
+    org, ns, name = unique_org("bots"), f"bot-{uuid.uuid4().hex[:6]}", f"r{uuid.uuid4().hex[:6]}"
+    _namespace(ch_client, org, ns)
+    body = {
+        "name": name,
+        "org": org,
+        "namespace_roles": [f"{ns}=writer"],
+        "generate_key": True,
+        "read_only": True,
+    }
+    r = _admin(base, "/v1/admin/bots.create", body, roles=["platform_admin"])
+    assert r.status_code == 200, r.text
+    assert r.json()["flags"]["read_only"] is True and r.json()["label"] == "read-only"
+    key = tmp_path / "bot.pem"
+    key.write_text(r.json()["private_key_pem"])
+    headers = {"Authorization": f"Bearer {MachineLogin(base, name, key_file=str(key)).token()}"}
+    whoami = httpx.get(f"{base}/v1/whoami", headers=headers).json()
+    assert whoami["bot_flags"] == "enforced" and whoami["flags"]["read_only"] is True
+    assert whoami["ceiling"] == [{"namespace": ns, "role": "viewer"}]
+    at = {"org": org, "namespace": ns, "agent": "itest"}
+    written = httpx.post(
+        f"{base}/v1/memory.set",
+        json={**at, "memory_key": "bot/fact/1", "value": "a read-only write"},
+        headers=headers,
+        timeout=30.0,
+    )
+    assert written.status_code == 403, written.text
+    read = httpx.post(
+        f"{base}/v1/memory.search", json={**at, "query": "fact"}, headers=headers, timeout=30.0
+    )
+    assert read.status_code == 200, read.text
+
+    again = {k: v for k, v in body.items() if k != "read_only"} | {"replace": True}
+    dropped = _admin(base, "/v1/admin/bots.create", again, roles=["platform_admin"])
+    assert dropped.status_code == 422, dropped.text
+    assert "--read-only" in dropped.text and "clear_flags" in dropped.text
+    cleared = _admin(
+        base, "/v1/admin/bots.create", {**again, "clear_flags": True}, roles=["platform_admin"]
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["label"] == "" and cleared.json()["flags"]["read_only"] is False

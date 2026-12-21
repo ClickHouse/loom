@@ -174,6 +174,10 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
     fleet's state, or lists a bot token's flags in another shape than `bots.list`."""
     from server.auth import bot_flags
 
+    async def pending() -> str:
+        return "pending"
+
+    monkeypatch.setattr(bot_flags, "state", pending)
     monkeypatch.setattr(rev, "_loaded", True)
     person = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
     body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
@@ -190,11 +194,11 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
         assert "delegation" not in body["flags"]
     assert body["flags"]["grants_only"] is True
     assert body["flags"]["grants_only_max_role"] == "writer"
-    assert set(body) == _WHOAMI_KEYS | {"flags"}
+    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling"}
 
 
 @pytest.mark.parametrize(
-    "claim", [{"read_only": True}, {"acting_for": "strict"}, {"require_audience": True}]
+    "claim", [{"require_audience": True}, {"read_only": True, "reads_as": ["support"]}]
 )
 def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
     monkeypatch: pytest.MonkeyPatch, claim: dict[str, object]
@@ -237,7 +241,36 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
     body = _whoami_as("gateway", "x")
     assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
-    assert set(body) == _WHOAMI_KEYS
+    assert body["acting_for_mode"] == "attribution"
+    assert set(body) == _WHOAMI_KEYS | {"acting_for_mode"}
+
+
+def test_whoami_describes_a_strict_bots_call_for_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami describes the bearer alone rather than the identity a strict
+    bot's call for a person runs as, which the op endpoint serves."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "sa:chat")
+    token = mint_token(
+        subject="sa:chat",
+        org="o",
+        namespaces=["a", "r"],
+        roles=[],
+        ns_roles={"a": "viewer", "r": "writer"},
+        bot_flags={"acting_for": "strict"},
+    )
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice@example.com"}
+    body = _client().get("/v1/whoami", headers=headers).json()
+    assert (body["effective_subject"], body["impersonated_by"]) == ("alice@example.com", "sa:chat")
+    assert body["acting_for_mode"] == "strict"
+    assert body["ceiling"] == [
+        {"namespace": "a", "role": "viewer"},
+        {"namespace": "r", "role": "writer"},
+    ]
+    # Without the header the bot reads as itself: its roles bound it, and it acts for nobody.
+    alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert "acting_for_mode" not in alone and alone["ceiling"] == body["ceiling"]
 
 
 def test_whoami_from_an_untrusted_bearer_ignores_the_header(
@@ -272,7 +305,7 @@ def test_whoami_never_checks_the_acted_for_subject(
     monkeypatch.setattr(authz, "check_acted_for", _refuses)
     body = _whoami_as("gateway", acted_for)
     assert body["effective_subject"] == acted_for
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS | {"acting_for_mode"}
 
 
 def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(

@@ -64055,7 +64055,11 @@
             "max_agents",
             "agent_claim",
             "platform_admin",
-            "replace"
+            "read_only",
+            "grants_only",
+            "acting_for",
+            "replace",
+            "clear_flags"
            ]
           }
          ],
@@ -64297,6 +64301,57 @@
           },
           {
            "option_strings": [
+            "--read-only"
+           ],
+           "dest": "read_only",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Every role capped at viewer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--grants-only"
+           ],
+           "dest": "grants_only",
+           "action": "_StoreAction",
+           "default": null,
+           "const": "viewer",
+           "choices": [
+            "viewer",
+            "writer"
+           ],
+           "nargs": "?",
+           "type": null,
+           "required": false,
+           "help": "Manages grants for persons up to MAX_ROLE (default viewer) and reads nothing",
+           "metavar": "MAX_ROLE"
+          },
+          {
+           "option_strings": [
+            "--acting-for"
+           ],
+           "dest": "acting_for",
+           "action": "_StoreAction",
+           "default": "attribution",
+           "const": null,
+           "choices": [
+            "attribution",
+            "strict"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "strict: acting for a person reads only what that person may read, within the bot's roles",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--replace"
            ],
            "dest": "replace",
@@ -64307,7 +64362,22 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Replace a bot of the same name",
+           "help": "Replace a bot of the same name; its earlier tokens end",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--clear-flags"
+           ],
+           "dest": "clear_flags",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "With --replace: drop the flags and attributes the bot carries that this command leaves out",
            "metavar": null
           }
          ]

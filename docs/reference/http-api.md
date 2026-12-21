@@ -48,6 +48,10 @@ carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only
 `require_audience` and `unknown`, the names this server cannot read. A bot token with a flag
 this server does not enforce is answered 503 `AUTH_UNAVAILABLE` with
 `reason: bot_flags_pending` and `Retry-After: 30`, here and on every route.
+`acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads
+only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
+a bot's token or one acting strictly, lists the roles that bound every call
+(`[{"namespace", "role"}]`).
 
 ### Health and keys
 

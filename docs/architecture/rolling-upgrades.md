@@ -12884,7 +12884,24 @@ in ClickHouse as before.
      account's own grant through the directory tie, so the gate, a revoke and erasure
      agree on it whichever build serves. `tests/unit/test_bot_flags.py` and
      `tests/integration/test_bot_flags.py` check the refusals; the mixed-version gate
-     checks that the base's bot rows read unflagged.
+     checks that the base's bot rows read unflagged. Rule 591 sets the flags.
+
+591. **A read-only, grants-only or strict bot is registered once every replica enforces
+     it** (`319_bot_flags_gate.sql`, no statement; `bot_flags.BOT_FLAGS_MIGRATION`). N
+     enforces `read_only`, `grants_only` and `acting_for: strict` (rule 590 refuses the
+     rest). A replica without the migration serves such a bot's token wider than its
+     flags, or refuses it 503, so N sets a narrowing flag only once `machines.fleet_at`
+     says every live replica runs the migration: until then `bots.create` answers 422
+     naming the migration, `loom bot create` exits 2, and `ops.capabilities.bot_flags`
+     and `/v1/whoami` answer `pending`; then `enforced`, each read kept 30 s. A replace
+     changes a bot's flags only when it names every flag and row attribute the bot keeps,
+     or sends `clear_flags`, and it ends the bot's earlier tokens. N mints the
+     `ceiling_bound` claim only for a strict bot's call, whose token N-1 refuses for its
+     `acting_for: strict` claim. A rollback past N first disables every flagged bot, as
+     `docs/operations/upgrades.md` lists them. `tests/unit/test_bot_flags.py` and
+     `tests/unit/test_account_admin_replace.py` check the gate and the replace; the
+     mixed-version gate checks the refusal, the registration once the base stops, and the
+     base's answers to the flagged tokens.
 
 ## What checks them
 
@@ -12965,6 +12982,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   whose source is then removed, and one that has no such operation answers 404, which
   is printed and not judged (`access_lists_wait_for_the_fleet`, rule 564; skipped where
   the base build has the gate);
+- while a base build without the bot flag gate serves, this build refuses to register a
+  read-only, grants-only or strict bot with a 422 naming the migration, and registers
+  each once the base build stops, reporting `bot_flags: enforced`; the base build,
+  started again, refuses the read-only and strict bots' tokens 503 `bot_flags_pending`
+  with a 30-second retry and the grants-only bot's code read and grant 403, a part that
+  is printed and not judged beside a base build that reads no bot flags
+  (`flagged_bots_wait_for_the_fleet`, rule 591; skipped where the base build has the
+  gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

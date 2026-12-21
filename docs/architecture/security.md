@@ -1286,15 +1286,36 @@ claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 `redirect_uris`, `reads_as`, `audience_groups`) never enter a token: a build that does not
 know a claim key refuses the token, so a claim names only what every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
-than its flags. This one enforces `grants_only`: before anything is read or provisioned
-for the call, a grants-only bot's content read is refused in the words of a namespace that
-does not exist, with no reason, join hint or next step that would tell the two apart, and
-any other op, and any route outside the op endpoint, 403 `grants_only`. It refuses every
-other flag, and a claim key or value it cannot read, when the token is authenticated: 503
-`AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on every surface, which
-a replica that enforces the flag serves. No input sets a flag yet, so `ops.capabilities`
-and `/v1/whoami` report `bot_flags: pending`, and a replace of a bot whose row carries one
-is refused rather than writing it unflagged.
+than its flags. This one enforces three:
+
+- `read_only`: every role of the bot's token is viewer, its agent's own namespace's too,
+  so a write is refused as for any viewer.
+- `grants_only`: before anything is read or provisioned for the call, the bot's content
+  read is refused in the words of a namespace that does not exist, with no reason, join
+  hint or next step that would tell the two apart; `grants.list`, `grants.create` and
+  `grants.revoke` are served, and every other op, the person erasure's preview, request
+  and export included, and any route outside the op endpoint, 403 `grants_only`. The bot
+  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
+  never above `grants_only_max_role`, and never takes or writes over a grant wider than
+  that: the live row is checked again under the grant's claim.
+- `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
+  and writes as a token that person delegated, bounded by the bot's own roles: each call
+  needs the bot's role and the person's live grant there, so a revoked grant ends it at
+  the next grant read. The token is `ceiling_bound`: a repository, the org-readable ones
+  included, is reached only inside the bot's roles and is refused with no join hint, so
+  one outside them answers as a missing one; mirrors read as nobody, since the call acts
+  for another subject. A strict caller's own delegated token cannot act for anyone.
+
+It refuses `require_audience`, and a claim key or value it cannot read, when the token is
+authenticated: 503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on
+every surface, which a replica that enforces the flag serves. A narrowing flag is set only
+once every replica in `loom.instances` runs the bot flag gate migration (`ops.capabilities`
+and `/v1/whoami` report `bot_flags: enforced`): before, `bots.create` and
+`loom bot create` refuse it, since an earlier replica would serve the bot's token wider
+than its flags. A replace is the one way to change a bot's flags; it ends the bot's
+earlier tokens, delegation tokens included, and is refused when it would drop a flag or
+row attribute the bot carries unless it names it again or clears the flags
+(`clear_flags`).
 
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and

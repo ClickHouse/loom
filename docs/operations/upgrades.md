@@ -2094,6 +2094,21 @@ or the entry itself when the issuer's tokens for other applications must stay re
 previous build refuses to start with the key. Set the conditions again once the newer build
 serves alone.
 
+Before rolling back to a build older than the release that added bot flags, list the
+flagged bots. Under ClickHouse:
+
+```sql
+SELECT org, name FROM loom.machine_identities FINAL
+WHERE active AND (read_only OR grants_only OR acting_for != '' OR require_audience)
+```
+
+Under the Postgres memory authority, the same query without `FINAL`. If it returns a row,
+do not roll back yet: that build serves such a bot without its flags. Disable each one
+(`loom bot disable`) or replace it with `--clear-flags`, wait for the revocation cutoff,
+then roll back. A rollback to the release that added the flags, or a later one, needs no
+check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself
+([rolling upgrades](../architecture/rolling-upgrades.md), rules 590 and 591).
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 
