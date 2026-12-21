@@ -39,17 +39,20 @@ class LiveCallIn(ClosedModel):
     op: Annotated[str, Field(min_length=5, max_length=256)]
     # The operation's typed parameters, checked against its declaration: a JSON number for
     # an int, a time as now, now-1h or ISO 8601 with Z or an offset.
-    params: dict[_ParamName, _ParamValue | Annotated[list[_ParamValue], Field(max_length=1000)]] = (
-        Field(default_factory=dict, max_length=64, fail_fast=True)
-    )
+    params: dict[
+        _ParamName,
+        _ParamValue | Annotated[list[_ParamValue], Field(max_length=1000, fail_fast=True)],
+    ] = Field(default_factory=dict, max_length=64, fail_fast=True)
     # The columns to return, in this order; every declared column when unset.
-    fields: list[Annotated[str, Field(max_length=256)]] | None = Field(default=None, max_length=256)
+    fields: list[Annotated[str, Field(max_length=256)]] | None = Field(
+        default=None, max_length=256, fail_fast=True
+    )
 
 
 class LiveQueryInput(ReplyChars):
     org: str
     # The calls, run in parallel; at most live_query_max_calls.
-    calls: list[LiveCallIn] = Field(min_length=1, max_length=CALLS_WIRE_MAX)
+    calls: list[LiveCallIn] = Field(min_length=1, max_length=CALLS_WIRE_MAX, fail_fast=True)
     # Most milliseconds the request waits for its calls; live_query_deadline_s when unset,
     # and at most live_query_deadline_max_s.
     deadline_ms: int | None = Field(

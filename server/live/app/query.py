@@ -29,7 +29,7 @@ from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
-from server.core.read_envelope import Applied, LegCoverage
+from server.core.read_envelope import LEG_CHARS, Applied, LegCoverage
 from server.live.api.models import (
     LiveCallIn,
     LiveCallResult,
@@ -42,7 +42,14 @@ from server.live.api.models_sources import RESERVED_NAMES
 from server.live.app import broker, engines, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import outcomes
-from server.live.domain.model import NAME_PATTERN, Leg, LegResult, Operation, Registration
+from server.live.domain.model import (
+    NAME_PATTERN,
+    OPERATION_PATTERN,
+    Leg,
+    LegResult,
+    Operation,
+    Registration,
+)
 from server.live.domain.spec import ParamRefusal, bind
 from server.live.store import sources
 from server.live.store import specs as spec_store
@@ -63,10 +70,8 @@ _HEADS_MAX: Final = 1_000  # not a setting: as above
 _REACH_READS: Final = 32
 # The requested address a sentence repeats, at most.
 _OP_CHARS: Final = 256
-_OPERATION: Final = re.compile(r"[a-z][a-z0-9_]{1,63}")
+_OPERATION: Final = re.compile(OPERATION_PATTERN)
 _NAME: Final = re.compile(NAME_PATTERN)
-# A coverage leg's name, at most (`LegCoverage.leg`).
-_LEG_CHARS: Final = 80
 
 
 class CompositeRouter(Protocol):
@@ -447,7 +452,7 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
         tag = f"#{n}" if n > 1 else ""
         legs.append(
             LegCoverage(
-                leg=base[: _LEG_CHARS - len(tag)] + tag,
+                leg=base[: LEG_CHARS - len(tag)] + tag,
                 state="searched" if c.status == "ok" else c.status,
                 reason=c.reason,
                 hits=c.row_count,
@@ -462,12 +467,8 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
 
 # ---- close matches of a not_found call
 
-
-@dataclass(frozen=True, slots=True)
-class _Candidate:
-    address: str
-    title: str
-    entry: dict[str, Any]
+# An operation the caller may call, by its address.
+_Candidate = tuple[str, Operation]
 
 
 async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Candidate], int]:
@@ -481,22 +482,19 @@ async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Candidate], int
     heads, total = await sources.ready_heads(org, admitted, limit=_HEADS_MAX)
     keys = [(str(h["namespace"]), str(h["source_name"]), str(h["active_spec"])) for h in heads]
     active = await spec_store.active_operations(org, keys)
+    # One verdict per namespace and audience: most operations share an empty one.
+    audiences: dict[tuple[str, tuple[str, ...]], bool] = {}
     out: list[_Candidate] = []
     for ns, name, _ in keys:
         for a in active.get((ns, name), ()):
             op = a.operation
-            if await reach.audience_admits(ns, op.audience) is not True:
-                continue
-            address = f"{ns}/{name}/{op.id}"
-            entry = {
-                "op": address,
-                "title": op.title,
-                "params": [
-                    {"name": p.name, "type": p.type, "required": p.required} for p in op.params
-                ],
-                "example": {"op": address, "params": dict(op.golden_params)},
-            }
-            out.append(_Candidate(address, op.title, entry))
+            seen = audiences.get((ns, op.audience))
+            if seen is None:
+                seen = audiences[(ns, op.audience)] = (
+                    await reach.audience_admits(ns, op.audience) is True
+                )
+            if seen:
+                out.append((f"{ns}/{name}/{op.id}", op))
     return out, max(0, total - len(heads))
 
 
@@ -505,10 +503,11 @@ def _ranked(requested: str, candidates: Sequence[_Candidate]) -> list[_Candidate
     `SUGGESTIONS_MAX` and each at least `_SUGGEST_CUTOFF` alike."""
     matcher = difflib.SequenceMatcher()
     matcher.set_seq2(requested)
-    scored: list[tuple[float, int, _Candidate]] = []
-    for at, c in enumerate(candidates):
+    # (likeness, -position): the earlier of two alike candidates ranks first.
+    scored: list[tuple[float, int]] = []
+    for at, (address, op) in enumerate(candidates):
         best = 0.0
-        for text in (c.address, c.title):
+        for text in (address, op.title):
             matcher.set_seq1(text)
             if (
                 matcher.real_quick_ratio() >= _SUGGEST_CUTOFF
@@ -516,29 +515,44 @@ def _ranked(requested: str, candidates: Sequence[_Candidate]) -> list[_Candidate
             ):
                 best = max(best, matcher.ratio())
         if best >= _SUGGEST_CUTOFF:
-            scored.append((best, -at, c))
-    return [c for _, _, c in heapq.nlargest(SUGGESTIONS_MAX, scored)]
+            scored.append((best, -at))
+    return [candidates[-back] for _, back in heapq.nlargest(SUGGESTIONS_MAX, scored)]
+
+
+def _suggestion(address: str, op: Operation) -> dict[str, Any]:
+    """A close match as a `not_found` call lists it: its parameters and an example call
+    with the operation's golden parameters."""
+    return {
+        "op": address,
+        "title": op.title,
+        "params": [{"name": p.name, "type": p.type, "required": p.required} for p in op.params],
+        "example": {"op": address, "params": dict(op.golden_params)},
+    }
 
 
 async def _render_not_found(
     org: str, calls: list[LiveCallResult], reach: LiveReach
 ) -> list[LiveCallResult]:
-    """Fill the `rewrite` of every `not_found` call: its sentence and close matches."""
+    """Fill the `rewrite` of every `not_found` call: its sentence and close matches,
+    ranked once for each address the request repeats."""
     if not any(c.status == "not_found" for c in calls):
         return calls
     candidates, unsearched = await _candidates(org, reach)
+    ranked: dict[str, list[_Candidate]] = {}
     out: list[LiveCallResult] = []
     for c in calls:
         if c.status != "not_found":
             out.append(c)
             continue
         requested = c.op[:_OP_CHARS]
-        matches = _ranked(requested, candidates)
+        matches = ranked.get(requested)
+        if matches is None:
+            matches = ranked[requested] = _ranked(requested, candidates)
         text = outcomes.UNKNOWN_OPERATION.format(op=requested)
         if matches:
-            text += outcomes.CLOSE_MATCHES.format(ops=", ".join(m.address for m in matches))
+            text += outcomes.CLOSE_MATCHES.format(ops=", ".join(a for a, _ in matches))
         if unsearched:
             text += outcomes.NOT_SEARCHED.format(n=unsearched)
-        rewrite = {"operations": [m.entry for m in matches], "text": text}
+        rewrite = {"operations": [_suggestion(a, op) for a, op in matches], "text": text}
         out.append(c.model_copy(update={"rewrite": rewrite, "source": None}))
     return out

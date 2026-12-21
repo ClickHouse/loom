@@ -15,12 +15,14 @@ from typing import Any
 import pytest
 
 from server.clients import upstream_draw
-from server.core import read_envelope
+from server.code.domain import units
+from server.core import ratelimit, read_envelope
 from server.core.errors import ValidationError
+from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput
 from server.live.app import broker, query, registrations
-from server.live.domain import jsonrows
+from server.live.domain import jsonrows, outcomes
 from server.live.domain.model import (
     EngineAnswer,
     Leg,
@@ -35,12 +37,14 @@ from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
 from server.settings import settings
+from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration
 from tests.fixtures.live.registrations import ScriptedReach, reach
 
 OP = ch_operation(
     params=(Param("service", "string", required=True), Param("limit", "int", min=1, max=100))
 )
+RECENT = ch_operation("recent", params=(Param("since", "datetime", required=True),))
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -53,10 +57,15 @@ class TableEngine:
         self.failures: dict[str, LegFailure] = {}
         self.calls: list[Leg] = []
         self.reserved_during: int = 0
+        # When each leg's call started, and the reply budget each call ran under.
+        self.started: dict[str, float] = {}
+        self.budgets: list[int | None] = []
 
     async def __call__(self, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
         await upstream_draw.draw()
         self.calls.append(leg)
+        self.started[leg.id] = time.monotonic()
+        self.budgets.append(read_envelope.current_budget().chars)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
         if (failure := self.failures.get(leg.id)) is not None:
@@ -111,7 +120,7 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
         return held.held.get((namespace, name))
 
     async def active_spec(reg: Registration) -> Spec:
-        return Spec(reg.active_spec, reg.namespace, reg.source_name, {OP.id: OP})
+        return Spec(reg.active_spec, reg.namespace, reg.source_name, {OP.id: OP, "recent": RECENT})
 
     async def no_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
         return []
@@ -126,6 +135,46 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
         lambda e: SimpleNamespace(runner=engine) if e == "clickhouse" else None,
     )
     return held
+
+
+@dataclass
+class Catalogue:
+    """The ready registrations close matches come from, each with `OP` approved, the
+    namespaces whose registrations were read, and how many more there are past them."""
+
+    heads: list[tuple[str, str]]
+    unsearched: int = 0
+    asked: list[list[str]] = field(default_factory=list)
+
+
+@pytest.fixture
+def catalogue(monkeypatch: pytest.MonkeyPatch, store: Store) -> Catalogue:
+    held = Catalogue([("hidden", "events"), ("ops", "jobs"), ("team", "events")])
+
+    async def ready_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
+        return sorted({ns for ns, _ in held.heads})
+
+    async def ready_heads(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
+        held.asked.append(list(namespaces))
+        rows = [
+            {"namespace": ns, "source_name": name, "active_spec": "spec-1"}
+            for ns, name in held.heads
+            if ns in namespaces
+        ]
+        return rows, len(rows) + held.unsearched
+
+    async def active_operations(org: str, keys: Any, *, ch: Any = None) -> Any:
+        return {(ns, name): (ActiveOp(OP, "ok"),) for ns, name, _ in keys}
+
+    monkeypatch.setattr(sources, "ready_namespaces", ready_namespaces)
+    monkeypatch.setattr(sources, "ready_heads", ready_heads)
+    monkeypatch.setattr(spec_store, "active_operations", active_operations)
+    return held
+
+
+async def _drain() -> None:
+    while pending := [t for t in broker._TASKS if not t.done()]:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _input(*calls: dict[str, Any], **kw: Any) -> LiveQueryInput:
@@ -209,6 +258,50 @@ async def test_calls_run_in_parallel_and_answer_in_request_order(
     assert engine.reserved_during > 0 and broker._RESULTS.reserved == 0
 
 
+@pytest.mark.parametrize("divisor", [None, 24])
+async def test_five_calls_on_three_sources_answer_their_own_statuses(
+    caller: ScriptedReach,
+    store: Store,
+    engine: TableEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    divisor: int | None,
+) -> None:
+    """With 24 processes the org's share is its floor, 4: the fifth call waits for a
+    slot, and still answers its own status."""
+    if divisor is not None:
+        monkeypatch.setattr(ratelimit, "effective_divisor", lambda *, shared: divisor)
+        assert broker.org_cap() == 4
+    engine.delay_s = 0.2
+    engine.failures["c2"] = LegFailure("rate_limited", None, retry_after_s=5.0, breaker=False)
+    engine.failures["c3"] = LegFailure(
+        "unavailable", "upstream_error", detail={"class": "limit", "identifier": ""}
+    )
+    addresses = [
+        "team/events/daily",
+        "team/orders/daily",
+        "ops/jobs/daily",
+        "team/events/daily",
+        "team/orders/daily",
+    ]
+    out = await query.handle_live_query(
+        _input(*(_call(a, params={"service": f"s{i}"}) for i, a in enumerate(addresses)))
+    )
+    assert [(c.id, c.status, c.reason) for c in out.calls] == [
+        ("c0", "ok", None),
+        ("c1", "ok", None),
+        ("c2", "rate_limited", None),
+        ("c3", "unavailable", "upstream_error"),
+        ("c4", "ok", None),
+    ]
+    assert out.calls[2].retry_after_s == 5.0
+    first = min(engine.started.values())
+    if divisor is None:
+        assert max(engine.started.values()) - first < 0.05
+    else:
+        assert max(engine.started[f"c{i}"] for i in range(4)) - first < 0.05
+        assert engine.started["c4"] - first >= 0.15
+
+
 async def test_an_unreadable_namespace_answers_as_a_missing_one(
     caller: ScriptedReach, store: Store
 ) -> None:
@@ -230,32 +323,13 @@ async def test_an_unreadable_namespace_answers_as_a_missing_one(
 
 
 async def test_close_matches_come_only_from_readable_namespaces(
-    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
+    caller: ScriptedReach, store: Store, catalogue: Catalogue
 ) -> None:
-    asked: list[list[str]] = []
-
-    async def ready_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
-        return ["hidden", "ops", "team"]
-
-    async def ready_heads(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
-        asked.append(list(namespaces))
-        rows = [
-            {"namespace": ns, "source_name": name, "active_spec": "spec-1"}
-            for ns, name in (("ops", "jobs"), ("team", "events"))
-            if ns in namespaces
-        ]
-        return rows, len(rows) + 3
-
-    async def active_operations(org: str, keys: Any, *, ch: Any = None) -> Any:
-        return {(ns, name): (ActiveOp(OP, "ok"),) for ns, name, _ in keys}
-
-    monkeypatch.setattr(sources, "ready_namespaces", ready_namespaces)
-    monkeypatch.setattr(sources, "ready_heads", ready_heads)
-    monkeypatch.setattr(spec_store, "active_operations", active_operations)
+    catalogue.unsearched = 3
     out = await query.handle_live_query(_input(_call("team/events/dialy")))
     [call] = out.calls
     assert call.status == "not_found" and call.source is None
-    assert asked == [["ops", "team"]]
+    assert catalogue.asked == [["ops", "team"]]
     assert call.rewrite is not None
     matches = [m["op"] for m in call.rewrite["operations"]]
     assert matches[0] == "team/events/daily" and all(not m.startswith("hidden/") for m in matches)
@@ -265,6 +339,25 @@ async def test_close_matches_come_only_from_readable_namespaces(
     assert call.rewrite["text"].startswith("No operation team/events/dialy that you can read.")
     assert "Close matches: team/events/daily" in call.rewrite["text"]
     assert "3 more live sources you can read were not searched" in call.rewrite["text"]
+
+
+async def test_one_address_sent_twice_is_ranked_once(
+    caller: ScriptedReach, store: Store, catalogue: Catalogue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ranked: list[str] = []
+    real = query._ranked
+
+    def counted(requested: str, candidates: Any) -> Any:
+        ranked.append(requested)
+        return real(requested, candidates)
+
+    monkeypatch.setattr(query, "_ranked", counted)
+    out = await query.handle_live_query(
+        _input(_call("team/evnts/daily"), _call("team/evnts/daily"), _call("ops/jbs/daily"))
+    )
+    assert [c.status for c in out.calls] == ["not_found"] * 3
+    assert out.calls[0].rewrite == out.calls[1].rewrite
+    assert ranked == ["team/evnts/daily", "ops/jbs/daily"]
 
 
 async def test_a_wrongly_typed_parameter_is_refused_naming_it_and_nothing_runs(
@@ -335,6 +428,24 @@ async def test_a_deadline_past_its_ceiling_is_lowered_and_named(
     )
 
 
+async def test_a_request_with_no_deadline_waits_the_default(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "live_query_deadline_s", 30.0)
+    waits: list[float] = []
+    real = broker.run
+
+    async def run(legs: Any, deadline: float, reach: Any) -> Any:
+        waits.append(deadline - time.monotonic())
+        return await real(legs, deadline, reach)
+
+    monkeypatch.setattr(broker, "run", run)
+    out = await query.handle_live_query(_input(_call()))
+    [wait] = waits
+    assert 29.5 < wait <= 30 - query.PUBLICATION_RESERVE_S
+    assert out.applied == []
+
+
 async def test_an_unverifiable_reach_names_nothing_of_the_source(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -383,6 +494,86 @@ async def test_an_engine_this_build_does_not_run_is_registration_refused(
     assert call.rewrite is not None and "Live source events is not serving" in call.rewrite["text"]
 
 
+async def test_an_open_breaker_names_the_source_and_its_wait(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    breaker = broker._breaker(store.held[("team", "events")])
+    for _ in range(settings.live_breaker_failures):
+        breaker.record(False)
+    out = await query.handle_live_query(_input(_call()))
+    [call] = out.calls
+    assert (call.status, call.reason) == ("unavailable", "breaker_open")
+    assert call.retry_after_s is not None and call.retry_after_s > 0
+    assert call.rewrite == {
+        "text": (
+            "Live source events is paused after repeated upstream failures; "
+            f"retry after {call.retry_after_s:.0f} s."
+        )
+    }
+    assert engine.calls == []
+
+
+async def test_a_source_whose_checks_are_pending_is_not_serving(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    store.held[("team", "events")] = replace(store.held[("team", "events")], state="pending")
+    out = await query.handle_live_query(_input(_call()))
+    [call] = out.calls
+    assert (call.status, call.reason) == ("unavailable", "registration_refused")
+    assert call.rewrite == {"text": outcomes.REGISTRATION_REFUSED.format(name="events")}
+    assert engine.calls == []
+
+
+@pytest.mark.parametrize(
+    ("op", "params", "text"),
+    [
+        (
+            "team/events/recent",
+            {"since": "-1h"},
+            "Parameter since takes a time; the value sent does not fit. " + outcomes.TIME_FORMATS,
+        ),
+        (
+            "team/events/recent",
+            {},
+            "Parameter since is required; it takes a time. " + outcomes.TIME_FORMATS,
+        ),
+        (
+            "team/events/daily",
+            {"service": "api", "limit": "10"},
+            "Parameter limit takes an integer from 1 to 100; the value sent does not fit. "
+            "Send it as a JSON number or boolean, not as a string.",
+        ),
+        (
+            "team/events/daily",
+            {"limit": 10},
+            "Parameter service is required; it takes a string.",
+        ),
+    ],
+)
+async def test_a_refused_parameter_reads_its_fixed_sentence(
+    caller: ScriptedReach, store: Store, op: str, params: dict[str, Any], text: str
+) -> None:
+    out = await query.handle_live_query(_input({"op": op, "params": params}))
+    [call] = out.calls
+    assert (call.status, call.reason) == ("refused", "param_invalid")
+    assert call.rewrite is not None and call.rewrite["text"] == text
+
+
+@pytest.mark.parametrize("namespace", ["team", "hidden"])
+async def test_a_mistyped_address_names_close_matches_the_caller_reads(
+    caller: ScriptedReach, store: Store, catalogue: Catalogue, namespace: str
+) -> None:
+    """The same sentence for a readable namespace and one the caller cannot read, with
+    no match from the latter."""
+    out = await query.handle_live_query(_input(_call(f"{namespace}/evnts/daily")))
+    [call] = out.calls
+    assert call.rewrite is not None
+    assert call.rewrite["text"] == (
+        f"No operation {namespace}/evnts/daily that you can read. "
+        "Close matches: team/events/daily, ops/jobs/daily."
+    )
+
+
 async def test_an_operation_outside_the_callers_audience_answers_as_missing(
     caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -415,27 +606,173 @@ async def test_coverage_names_one_leg_per_call(caller: ScriptedReach, store: Sto
 # ---- routed calls
 
 
-async def test_a_reserved_name_goes_to_its_router_under_the_calls_share(
-    caller: ScriptedReach, store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+async def test_router_receives_org_and_its_call_id(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: list[tuple[str, str, str, int | None]] = []
+    seen: list[tuple[str, str, str, str]] = []
 
     async def router(
         org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
     ) -> LiveCallResult:
-        seen.append((org, namespace, name, read_envelope.current_budget().chars))
-        return LiveCallResult(id="router-own", op=call.op, status="ok", row_count=2)
+        seen.append((org, namespace, name, call.op))
+        return LiveCallResult(id="", op=call.op, status="ok", row_count=2)
+
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    out = await query.handle_live_query(
+        _input(_call(), _call(), _call("ops/composite/wk"), _call("ops/composite/mo", id="mine"))
+    )
+    assert seen == [
+        ("acme", "ops", "wk", "ops/composite/wk"),
+        ("acme", "ops", "mo", "ops/composite/mo"),
+    ]
+    assert [(c.id, c.status) for c in out.calls] == [
+        ("c0", "ok"),
+        ("c1", "ok"),
+        ("c2", "ok"),
+        ("mine", "ok"),
+    ]
+
+
+async def test_each_router_runs_under_its_share_of_the_reply_budget(
+    caller: ScriptedReach, store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The calls split what the reply's own fields leave, and the legs' budget is the
+    request's."""
+    shares: list[int | None] = []
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        shares.append(read_envelope.current_budget().chars)
+        return LiveCallResult(id="", op=call.op, status="ok")
+
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    request = _input(_call(), _call("team/composite/aa"), _call(id="x"), _call("team/composite/bb"))
+    token = request_id_var.set("req-share")
+    try:
+        with read_envelope.bind_budget(ReplyBudget(chars=10_000)):
+            await query.handle_live_query(request)
+        await query.handle_live_query(request)
+    finally:
+        request_id_var.reset(token)
+    envelope = query._envelope_chars("req-share", ["c0", "c1", "x", "c3"], request.calls, [])
+    share = (10_000 - envelope) // 4
+    assert 0 < share < 10_000 // 4
+    assert shares == [share, share, None, None]
+    assert engine.budgets == [10_000, 10_000, None, None]
+
+
+@pytest.mark.parametrize("routed", [1, 4])
+async def test_routed_only_reply_fits_the_budget(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch, routed: int
+) -> None:
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        share = read_envelope.current_budget().chars
+        assert share is not None
+        entry = LiveCallResult(id="", op=call.op, status="ok", rewrite={"text": ""})
+        pad = share - units.reply_chars(entry.model_dump(mode="json"))
+        entry = entry.model_copy(update={"rewrite": {"text": "x" * pad}})
+        assert units.reply_chars(entry.model_dump(mode="json")) == share
+        return entry
 
     monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
     with read_envelope.bind_budget(ReplyBudget(chars=20_000)):
         out = await query.handle_live_query(
-            _input(_call("team/composite/weekly", id="w"), _call(id="e"))
+            _input(*(_call(f"team/composite/r{i}") for i in range(routed)))
         )
-    assert [(c.id, c.status) for c in out.calls] == [("w", "ok"), ("e", "ok")]
-    [(org, namespace, name, share)] = seen
-    assert (org, namespace, name) == ("acme", "team", "weekly")
-    assert share is not None and 0 < share < 10_000
-    assert len(engine.calls) == 1
+    assert [c.status for c in out.calls] == ["ok"] * routed
+    assert units.reply_chars(out.model_dump(mode="json")) <= 20_000
+
+
+async def test_routed_not_found_is_rendered_with_suggestions(
+    caller: ScriptedReach, store: Store, catalogue: Catalogue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A router's not_found is the one a missing registration answers, close matches
+    from the caller's readable operations included."""
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        return query.not_found(call.id or "", call.op)
+
+    request = _input(_call(), _call("team/composite/dialy"))
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    routed = (await query.handle_live_query(request)).calls[1]
+    monkeypatch.setattr(query, "_ROUTERS", {})
+    missing = (await query.handle_live_query(request)).calls[1]
+    assert routed.model_dump(exclude={"id"}) == missing.model_dump(exclude={"id"})
+    assert routed.status == "not_found" and routed.rewrite is not None
+    matches = [m["op"] for m in routed.rewrite["operations"]]
+    assert matches == ["team/events/daily", "ops/jobs/daily"]
+
+
+class StoreDown(Exception):
+    """A router's store that did not answer, which fails the whole request."""
+
+
+async def test_raising_router_cancels_legs_and_returns_every_reserved_byte(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = audit_rows(monkeypatch)
+    reserved = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def blocking(leg: Leg, ctx: LegContext, /) -> EngineAnswer:
+        await upstream_draw.draw()
+        assert broker.reserve_result_bytes(2 * jsonrows.RESERVE_CHUNK)
+        reserved.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(leg.id)
+            raise
+        raise AssertionError
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        await reserved.wait()
+        raise StoreDown
+
+    monkeypatch.setattr(query.engines, "adapter", lambda e: SimpleNamespace(runner=blocking))
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    with pytest.raises(StoreDown):
+        await query.handle_live_query(_input(_call(), _call("team/composite/weekly")))
+    assert cancelled == ["c0"]
+    assert broker._RESULTS.reserved == 0
+    await _drain()
+    [leg] = [r["subject"] for r in rows if r["event"] == "live.leg"]
+    assert (leg["state"], leg["reason"]) == ("cut_off", "deadline")
+
+
+async def test_a_raising_run_cancels_a_blocked_router(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        waiting.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(call.op)
+            raise
+        raise AssertionError
+
+    async def run(legs: Any, deadline: float, reach: Any) -> Any:
+        await waiting.wait()
+        raise StoreDown
+
+    monkeypatch.setattr(broker, "run", run)
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    with pytest.raises(StoreDown):
+        await query.handle_live_query(_input(_call(), _call("team/composite/weekly")))
+    assert cancelled == ["team/composite/weekly"]
 
 
 async def test_a_reserved_name_with_no_router_answers_as_missing(

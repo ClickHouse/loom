@@ -148,16 +148,26 @@ class TableBuilder:
         if self.bytes + size > self._max_bytes:
             self.stopped = "bytes"
             return False
-        while self._reserved < self.bytes + size:
-            if not self._reserve(RESERVE_CHUNK):
-                self.stopped = "budget"
-                return False
-            self._reserved += RESERVE_CHUNK
+        if not self.room(size):
+            return False
         self._sha.update(text.encode())
         self._sha.update(b"\n")
         self._rows.append(row)
         self._sizes.append(size)
         self.bytes += size
+        return True
+
+    def room(self, n: int) -> bool:
+        """Whether `n` bytes past the rows kept fit what the process granted this table,
+        asking it for more `RESERVE_CHUNK`s as they are needed; False, refusing every
+        later row as `budget`, when it refuses. A reader asks it for a row it is still
+        reading, whose reservation the row then uses."""
+        need = self.bytes + n
+        while self._reserved < need:
+            if not self._reserve(RESERVE_CHUNK):
+                self.stopped = "budget"
+                return False
+            self._reserved += RESERVE_CHUNK
         return True
 
     def stop(self, reason: Stopped) -> None:

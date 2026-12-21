@@ -171,12 +171,20 @@ class _Clients:
         self._max = max_clients
 
     async def get(self, row: SourceRow, pinned: Pinned) -> _Held:
+        """The key's client with one more user, counted in the step that finds it live:
+        one retired while its build was awaited is built again, so `release` never
+        meets a client that closed under its user."""
         key = (row.org, row.source_id, row.generation, pinned.host, pinned.address)
-        held = self._held.get(key)
-        if held is not None and held.loop is asyncio.get_running_loop():
-            self._held.move_to_end(key)
-            return held
-        return await self._building.run(key, functools.partial(self._build, key, row, pinned))
+        while True:
+            held = self._held.get(key)
+            if held is not None and held.loop is asyncio.get_running_loop():
+                self._held.move_to_end(key)
+            else:
+                build = functools.partial(self._build, key, row, pinned)
+                held = await self._building.run(key, build)
+            if not held.retired:
+                held.users += 1
+                return held
 
     async def _build(self, key: _Key, row: SourceRow, pinned: Pinned) -> _Held:
         password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
@@ -245,7 +253,6 @@ async def client_for(row: SourceRow, host: str) -> AsyncIterator[Any]:
     if pinned.refusal:
         raise LegFailure("unavailable", "registration_refused", breaker=False)
     held = await _CLIENTS.get(row, pinned)
-    held.users += 1
     try:
         yield held.client
     finally:
@@ -255,12 +262,18 @@ async def client_for(row: SourceRow, host: str) -> AsyncIterator[Any]:
 # ---- the run statement's answer
 
 
+def _unbounded(n: int) -> bool:
+    """The room of a stream with no table behind it yet: its header lines."""
+    return True
+
+
 class RowStream:
     """One statement's answer as it is read: `header` holds the (name, type) pairs of its
     first two lines, and iterating yields each later line as a row, its numbers with a
     fraction as Decimal. The first line that is no JSON array of the header's arity is
     the target's error trailer: the leg fails with the class of the code it names. A
-    line longer than `max_line` ends the rows and sets `overlong`."""
+    line longer than `max_line` ends the rows and sets `overlong`, and one whose bytes
+    `room` refuses (the process holds no more rows) ends them too."""
 
     def __init__(self, chunks: AsyncIterator[bytes], *, max_line: int) -> None:
         self._chunks = chunks
@@ -268,9 +281,14 @@ class RowStream:
         self._buf = bytearray()
         # The first unread byte of `_buf`; the read part is dropped once per chunk.
         self._at = 0
+        # The first byte of `_buf` not yet searched for a newline.
+        self._scan = 0
         self._ended = False
         self.header: tuple[tuple[str, str], ...] = ()
         self.overlong = False
+        # Asked for the bytes of a line still being read, so a wide row's buffer counts
+        # against what the process holds before it is parsed (`TableBuilder.room`).
+        self.room: Callable[[int], bool] = _unbounded
 
     async def _more(self) -> bool:
         """Append the body's next chunk, yielding to the loop after it; False at its end."""
@@ -281,27 +299,32 @@ class RowStream:
             self._ended = True
             return False
         del self._buf[: self._at]
+        self._scan -= self._at
         self._at = 0
         self._buf += chunk
         await asyncio.sleep(0)
         return True
 
     async def _line(self) -> bytes | None:
-        """The next whole line without its newline; None at the end of the body or of an
-        overlong line."""
+        """The next whole line without its newline; None at the end of the body, of an
+        overlong line or of one the process has no room for."""
         while True:
-            end = self._buf.find(b"\n", self._at)
+            end = self._buf.find(b"\n", self._scan)
             if end >= 0:
                 line = bytes(self._buf[self._at : end])
-                self._at = end + 1
+                self._at = self._scan = end + 1
                 return line
-            if len(self._buf) - self._at > self._max_line:
+            self._scan = len(self._buf)
+            pending = self._scan - self._at
+            if pending > self._max_line:
                 self.overlong = True
+                return None
+            if not self.room(pending):
                 return None
             if not await self._more():
                 if self._at < len(self._buf):
                     line = bytes(self._buf[self._at :])
-                    self._at = len(self._buf)
+                    self._at = self._scan = len(self._buf)
                     return line
                 return None
 
@@ -583,8 +606,9 @@ async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
     started = time.monotonic()
     sent = statement_settings(row, ctx, ctx.deadline, "run", op=op.id)
     as_of = utc_now()
+    window = asyncio.timeout_at(ctx.deadline)
     try:
-        async with asyncio.timeout_at(ctx.deadline), client_for(row, row.host) as client:
+        async with window, client_for(row, row.host) as client:
             async with stream_rows(
                 client,
                 statement_of(op),
@@ -606,13 +630,19 @@ async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
                     reserve=broker.reserve_result_bytes,
                     decode=decode_row([t for _, t in stream.header]),
                 )
+                stream.room = builder.room
                 async for r in stream:
                     if not builder.add(r):
                         break
                 if stream.overlong:
                     builder.stop("bytes")
     except TimeoutError:
-        raise LegFailure("cut_off", "deadline") from None
+        if window.expired():
+            raise LegFailure("cut_off", "deadline") from None
+        # A bound of the client's own, its start-up or a read that stalled: the target's.
+        raise LegFailure(
+            "unavailable", "upstream_error", detail={"class": "timeout", "identifier": ""}
+        ) from None
     except LegFailure:
         raise
     except Exception as e:  # noqa: BLE001 — every driver failure becomes a fixed class, never its text

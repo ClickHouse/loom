@@ -66,9 +66,10 @@ in every answer.
 | `unavailable` | `breaker_open` | | Retry after `retry_after_s`: the source failed repeatedly. |
 | `unavailable` | `registration_refused` | | A namespace admin fixes the source's checks or approves its spec. |
 | `unavailable` | `reach_unverified` | | Retry: Loom could not check your access. |
+| `unavailable` | | | Retry: the store that counts the source's calls did not answer, so nothing was sent. |
 | `rate_limited` | | | Retry after `retry_after_s`. |
 | `cut_off` | `deadline` or `bytes` | | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. |
-| `skipped` | `budget` | | Retry: the server holds as many live rows as it may. |
+| `skipped` | `budget` | | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)). |
 
 An address in a namespace you cannot read answers exactly as one that names nothing:
 `not_found`, with close matches drawn only from the namespaces you read.
@@ -96,9 +97,15 @@ Every statement Loom sends to a source carries, in the source's `system.query_lo
 | `live_result_max_bytes` | 64 MiB | Row JSON one call reads; reading stops there with `cut_off: bytes`. |
 
 The Python and TypeScript SDKs wait 130 s for this op; a deadline above 125 s needs a
-longer client timeout. Each server process holds at most a 32nd of its memory share of
-live rows across its requests (at least 8 MiB, at most 128 MiB); a call that finds it full
-reads `skipped: budget`.
+longer client timeout.
+
+Each server process runs a share of `live_legs_in_flight_per_org` calls of one org at
+once, and at most a live source's `limits.max_in_flight` calls on it. A call over either
+waits for a slot until its deadline, then reads `skipped: budget`. Each process also holds
+at most a 32nd of its memory share of live rows across its requests (at least 8 MiB, at
+most 128 MiB), a row still being read included. A call that finds it full before its first
+row reads `skipped: budget`, and one that finds it full later reads `cut_off: bytes` with
+the rows it kept.
 
 ## Where to use it
 
