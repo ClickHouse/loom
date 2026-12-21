@@ -797,21 +797,29 @@ admins: the read is then a plain process on the server, as the entry's own clone
 fetches are there, on the repository the operator configured. The row is a registry
 entry with a local remote, and its clone and fetches follow the rule for such an entry
 ([repository-job sandbox](../operations/code-index-operations.md#repository-job-sandbox)):
-inside the sandbox where the host runs it, as plain processes with no build-based tier
-where it does not, and not at all there under `LOOM_CODE_SANDBOX_REQUIRED`.
+inside the sandbox where the host runs it, and not at all on a host without it under
+`LOOM_CODE_SANDBOX_REQUIRED`. On any other host without the sandbox they run as plain
+processes: the branch keeps the fast tier and the Go, Python and TypeScript compiler
+tiers, whose dependency installs and module downloads then pass no egress proxy, and
+gets no C/C++ or JVM tier, which run the repository's build.
 
 The path is shown where the URL of a network remote is. The admin who added the branch
 reads it as the answer's `remote`. Every viewer of the branch's namespace reads it as
-the `repo_remote` state that `code.index_status` returns, and in the detail of the
-`cloning` stage that `code.index_status` and `code.repos` return. Viewers of the
-operator entry's namespace read the same path for the entry, so a branch shows it in no
-other place, to the viewers of one more namespace. A refusal names the repository and
-not the path: git's words for a read that failed, which name the path, go to the server
-log. A branch's row and its answer copy the entry's remote as written, so an operator
-entry whose URL holds user info that can be a credential takes no branch: a user name
-under `https`, a password under `https` or `ssh`, and any user info in a `file` URL,
-whose authority git does not read. The call answers `REMOTE_REFUSED` before any job, in
-a sentence that names the entry and shows nothing of the URL.
+the `repo_remote` state that `code.index_status` returns, in the detail of the `cloning`
+stage that `code.index_status` and `code.repos` return, and, after a clone that failed,
+in the error of the `fetch` tier's health record that the same two ops return, where
+only credentials are masked. Viewers of the operator entry's namespace read the same
+path for the entry in those places, so a branch shows it to the viewers of one more
+namespace. The refusal of a read that git ended with an error names the repository and
+not the path: git's words, which name the path, go to the server log.
+
+A branch's row and its answer copy the entry's remote as written, so an operator entry
+whose remote the registry cannot hold takes no branch: the call answers `REMOTE_REFUSED`
+before any job, in a sentence that names the entry and shows nothing of the remote. User
+info that can be a credential has a sentence of its own: a user name under `https`, a
+password under `https` or `ssh`, an `@` in the authority of a `file` URL. git reads the
+path of a `file` URL and nothing of its authority, so the registry holds a `file` URL
+only with an empty authority or `localhost`.
 
 The tracker source writes name no namespace either (`tracker.source.add`,
 `tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask

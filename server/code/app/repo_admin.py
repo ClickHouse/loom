@@ -56,7 +56,12 @@ from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
-from server.code.domain.index.remote import copies_credential, repo_key
+from server.code.domain.index.remote import (
+    CredentialInUrl,
+    parse_remote,
+    repo_key,
+    require_local_file_url,
+)
 from server.code.domain.index.repos import registry_repos
 from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
@@ -156,18 +161,35 @@ def _require_reachable(git_remote: str) -> None:
         raise ValidationError(refusal, code="REMOTE_REFUSED")
 
 
-def _require_no_credential(namespace: str, git_remote: str) -> None:
-    """Before any remote job: a branch's row and its answer would copy the remote of the
-    entry it is added from, the user info of an operator entry's URL included. The
-    refusal names the entry, whose admin named no URL, and does not show the URL."""
-    if copies_credential(git_remote):
+def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
+    """The last check before the remote job: a branch's row and its answer would copy
+    the remote of the entry it is added from as written, so it is one the registry can
+    hold. A path is. A `file` URL is with no host but `localhost`, and any other remote
+    as `parse_remote` takes it. The refusal names the entry, whose admin named no URL,
+    says whom to ask and shows nothing of the URL or of the parse's words; user info
+    that can be a credential has its own sentence."""
+    from server.code.app.index.gitrepo import is_local_remote
+
+    try:
+        if git_remote.startswith("file://"):
+            require_local_file_url(git_remote)
+        elif not is_local_remote(git_remote):
+            parse_remote(git_remote)
+    except CredentialInUrl:
         raise ValidationError(
             f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
             "holds user info that can be a credential, which a branch would store and show; "
             "ask the operator to take it out of the URL (the entry's github_token holds an "
             "HTTPS token)",
             code="REMOTE_REFUSED",
-        )
+        ) from None
+    except ValueError:
+        raise ValidationError(
+            f"{quoted_name(namespace)} takes no branch: the registry cannot hold the remote "
+            "of the operator's entry, which a branch would copy; ask the operator to write "
+            "it as a path on the server or as an HTTPS or SSH URL",
+            code="REMOTE_REFUSED",
+        ) from None
 
 
 def _require_same_org(org: str) -> None:
@@ -1135,7 +1157,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
     _require_reachable(src.git_remote or reg.remote_for(src.repo))
-    _require_no_credential(input.namespace, src.git_remote)
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -1179,6 +1200,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
+    _require_remote_a_row_holds(input.namespace, src.git_remote or reg.remote_for(src.repo))
     try:
         head = await reg.remote_has_branch(
             src.repo,

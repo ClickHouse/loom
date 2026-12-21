@@ -561,6 +561,14 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     assert _logged() == [
         f"git ls-remote of acme/widgets at {path} exited 1: fatal: unable to read tree"
     ]
+    # the log keeps the end of what git printed, where its `fatal:` line is
+    printed = "warning: " + "x" * 700 + "\nfatal: unable to read tree\n"
+    _jobs(monkeypatch, sandbox.JobResult(1, b"", printed.encode()))
+    with pytest.raises(ValueError):
+        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
+    kept = printed.strip()[-600:]
+    assert len(kept) == 600 and kept.endswith("\nfatal: unable to read tree")
+    assert _logged() == [f"git ls-remote of acme/widgets at {path} exited 1: {kept}"]
     # a read that ran out of time reads as a remote's
     _jobs(monkeypatch, TimeoutError())
     with pytest.raises(ValueError) as slow:

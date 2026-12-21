@@ -318,12 +318,18 @@ class _CH:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        if "loom.namespaces" in sql:  # the restricted directory rows
+        if "loom.namespaces" in sql:  # the restricted or closed directory rows, as selected
             return [
-                r
+                {
+                    "org": ORG,
+                    "namespace": r["namespace"],
+                    "restricted": r["classification"] == "restricted",
+                    "closed": r.get("join_policy") == "closed",
+                }
                 for t, rows in self.inserted
                 for r in rows
-                if t == "loom.namespaces" and r["classification"] == "restricted"
+                if t == "loom.namespaces"
+                and (r["classification"] == "restricted" or r.get("join_policy") == "closed")
             ]
         if "count() AS n" in sql:  # each org's active repositories
             return [{"org": org, "n": self.count} for org in (params or {})["orgs"]]
@@ -439,6 +445,27 @@ def plane(monkeypatch: pytest.MonkeyPatch):
     )
     set_current_auth(None)
     reg.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_fake_answers_the_directory_read_with_the_columns_it_selects(plane) -> None:
+    """The handlers read an org's restricted and closed namespaces through the real
+    `restricted_set`, whose statement selects `restricted` and `closed` for the rows that
+    are either. The fake answers those columns for the directory rows it holds."""
+    import server.identity.app.namespace_classification as nc
+
+    rows = [
+        {"namespace": "code-secret", "classification": "restricted", "join_policy": "approval"},
+        {"namespace": "code-closed", "classification": "standard", "join_policy": "closed"},
+        {"namespace": "code-open", "classification": "standard", "join_policy": "open"},
+    ]
+    plane.ch.inserted.append(("loom.namespaces", rows))
+    nc.reset()
+    try:
+        assert await nc.restricted_set(ORG) == frozenset({"code-secret"})
+        assert [nc.may_be_closed(ORG, r["namespace"]) for r in rows] == [False, True, False]
+    finally:
+        nc.reset()
 
 
 @pytest.mark.asyncio
@@ -2301,7 +2328,9 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("written", ["relative", "two-relative-parts", "file-url"])
+@pytest.mark.parametrize(
+    "written", ["relative", "two-relative-parts", "two-parts-and-a-slash", "file-url"]
+)
 async def test_a_branch_holds_the_path_as_the_operator_entry_writes_it(
     plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written: str
 ) -> None:
@@ -2309,8 +2338,8 @@ async def test_a_branch_holds_the_path_as_the_operator_entry_writes_it(
     branch and the entry name one repository to every reader of the registry. The read
     names it as the clone does: a relative path made absolute from the server's working
     directory, a `file` URL as written. A path of two relative parts reads as a GitHub
-    name wherever a remote is parsed, so the provider is `github` whatever the entry's
-    `repo` is."""
+    name wherever a remote is parsed, with a trailing `/` too, which the parse drops: the
+    provider is then `github` whatever the entry's `repo` is."""
     from server.code.app.index import gitrepo
 
     monkeypatch.chdir(tmp_path)
@@ -2318,6 +2347,7 @@ async def test_a_branch_holds_the_path_as_the_operator_entry_writes_it(
     remote, named, provider = {
         "relative": ("./mirrors/widgets.git", mirror, "git"),
         "two-relative-parts": ("mirrors/widgets.git", mirror, "github"),
+        "two-parts-and-a-slash": ("mirrors/widgets.git/", mirror, "github"),
         "file-url": (f"file://{mirror}", f"file://{mirror}", "git"),
     }[written]
     repo = "git.example.com/team/widgets"
@@ -2477,12 +2507,22 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
         "release/1.2",
         "ops@x",
     )
-    # what the workers then run of it on this host
+    # What the workers then run of it on this host, with the setting on or off: its git
+    # jobs and the tiers that run none of its build (Go, Python, TypeScript), and no tier
+    # that runs it (C/C++, JVM).
     cfg = repos.repo_for_namespace(ORG, out.namespace)
     assert cfg is not None and cfg.source == "registry"
-    assert compiler_tier.unsandboxed_skip(cfg, "mirror", git_only=True) == ""
-    assert compiler_tier.unsandboxed_skip(cfg, "scip", runs_repo_code=True) == (
-        compiler_tier.UNSANDBOXED_SKIP
+    for waived in (True, False):
+        monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", waived)
+        assert compiler_tier.unsandboxed_skip(cfg, "code_ingest", git_only=True) == ""
+        assert compiler_tier.unsandboxed_skip(cfg, "code_scip_go_delta") == ""
+        assert compiler_tier.unsandboxed_skip(cfg, "code_scip_delta", runs_repo_code=True) == (
+            compiler_tier.UNSANDBOXED_SKIP
+        )
+    # with LOOM_CODE_SANDBOX_REQUIRED nothing of it runs there
+    monkeypatch.setattr(settings, "code_sandbox_required", True)
+    assert compiler_tier.unsandboxed_skip(cfg, "code_ingest", git_only=True) == (
+        compiler_tier.SANDBOX_REQUIRED_SKIP
     )
 
 
@@ -2491,17 +2531,55 @@ _TAKES_NO_BRANCH = (
     "can be a credential, which a branch would store and show; ask the operator to take it "
     "out of the URL (the entry's github_token holds an HTTPS token)"
 )
+_CANNOT_HOLD = (
+    "'code-widgets' takes no branch: the registry cannot hold the remote of the operator's "
+    "entry, which a branch would copy; ask the operator to write it as a path on the server "
+    "or as an HTTPS or SSH URL"
+)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("authority", ["user:ghp_operator@host", "user:ghp_operator@[x"])
-async def test_under_the_git_waiver_a_file_url_with_user_info_takes_no_branch(
+@pytest.mark.parametrize("authority", ["", "localhost"])
+async def test_under_the_git_waiver_a_file_url_with_no_host_is_read_by_a_plain_process(
     plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: str
 ) -> None:
-    """git does not read the authority of a `file` URL: as a plain process it reads the
-    repository at the URL's path whatever stands before it, in an authority that cannot
-    be split too, and the branch's row would then hold that text. The branch is refused
-    before any process starts."""
+    """A `file` URL names a path on the server with no authority or `localhost`: git
+    reads the repository at its path, and the branch's row holds the URL as written."""
+    from server.settings import settings
+
+    source, head = _repository(tmp_path)
+    remote = f"file://{authority}{source}"
+    plain = _host_without_the_sandbox(monkeypatch, plane, remote)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", True)
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+    ((argv, _job),) = plain
+    assert argv[-3:] == ["--heads", remote, "refs/heads/release/1.2"]
+    assert (out.remote, out.remote_head) == (remote, head)
+    (row,) = _registered(plane)
+    assert (row["git_remote"], row["git_branch"]) == (remote, "release/1.2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("authority", "sentence"),
+    [
+        ("user:ghp_operator@host", _TAKES_NO_BRANCH),
+        ("user:ghp_operator@[x", _TAKES_NO_BRANCH),
+        ("user%3Aghp_operator%40host", _CANNOT_HOLD),
+        ("somehost", _CANNOT_HOLD),
+        ("localhost:8080", _CANNOT_HOLD),
+    ],
+)
+async def test_under_the_git_waiver_a_file_url_with_any_other_authority_takes_no_branch(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: str, sentence: str
+) -> None:
+    """git reads nothing of the authority of a `file` URL: as a plain process it reads
+    the repository at the URL's path whatever stands before it (user info, in an
+    authority that cannot be split or percent-escaped too, a host, a port), and the
+    branch's row would then hold that text. The branch is refused before any process
+    starts, as a credential where the authority holds an `@`."""
     from server.settings import settings
 
     source, _ = _repository(tmp_path)
@@ -2512,7 +2590,7 @@ async def test_under_the_git_waiver_a_file_url_with_user_info_takes_no_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
         )
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
-    assert ei.value.to_detail()["message"] == _TAKES_NO_BRANCH
+    assert ei.value.to_detail()["message"] == sentence
     assert plain == [] and _registered(plane) == []
 
 
@@ -2543,41 +2621,34 @@ async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_ref
     assert started == [] and _registered(plane) == []
 
 
-# An operator entry's URL the registry refuses for another reason than a credential, and
-# the sentence an add gives a caller who names that URL ('' where the words are not
-# Loom's own).
-_URLS_NO_ROW_HOLDS = {
-    "query": (
-        "https://github.com/acme/widgets.git?access_token=ghp_operator",
-        "repository URL must not contain credentials, a query, or a fragment",
-    ),
+# An operator entry's remote the registry cannot hold for another reason than a
+# credential.
+_REMOTES_NO_ROW_HOLDS = {
+    "query": "https://github.com/acme/widgets.git?access_token=ghp_operator",
     # git reads the scheme as ssh, where the user name is a login: the entry clones
-    "git-ssh-login": (
-        "git+ssh://git@git.example.com/acme/widgets.git",
-        "repository must use HTTPS or SSH; local and file remotes are not allowed",
-    ),
-    "cannot-be-split": ("https://user:ghp_operator@[x/acme/widgets.git", ""),
+    "git-ssh-login": "git+ssh://git@git.example.com/acme/widgets.git",
+    "http": "http://git.example.com/acme/widgets.git",
+    "cannot-be-split": "https://user:ghp_operator@[x/acme/widgets.git",
+    "file-url-host": "file://somehost/srv/mirrors/widgets.git",
+    "file-url-escaped-user-info": "file://user%3Aghp_operator%40host/srv/mirrors/widgets.git",
 }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("remote", "sentence"), _URLS_NO_ROW_HOLDS.values(), ids=_URLS_NO_ROW_HOLDS
-)
-async def test_a_branch_of_an_operator_entry_whose_url_the_registry_cannot_hold_is_refused(
-    plane, monkeypatch: pytest.MonkeyPatch, remote: str, sentence: str
+@pytest.mark.parametrize("remote", _REMOTES_NO_ROW_HOLDS.values(), ids=_REMOTES_NO_ROW_HOLDS)
+async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_hold_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch, remote: str
 ) -> None:
-    """What else an add refuses in a URL it stores is refused for a branch too, before
-    any job, in the add's own sentence and with nothing of the URL shown: a login name
-    under a scheme the registry does not take is not called a credential."""
+    """What else the registry refuses in a remote it stores is refused for a branch too,
+    before any job, in one sentence for the admin of the entry, who named no URL: it
+    names the entry, says whom to ask, and shows nothing of the URL or of the words the
+    parse has for it. A login name under a scheme the registry does not take is not
+    called a credential."""
     started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
         )
-    detail = ei.value.to_detail()
-    assert detail["code"] == "REMOTE_REFUSED" and "ghp_operator" not in detail["message"]
-    assert detail["message"] != _TAKES_NO_BRANCH
-    if sentence:
-        assert detail["message"] == sentence
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    assert ei.value.to_detail()["message"] == _CANNOT_HOLD
     assert started == [] and _registered(plane) == []

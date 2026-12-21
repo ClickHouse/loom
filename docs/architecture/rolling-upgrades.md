@@ -12574,10 +12574,11 @@ in ClickHouse as before.
      `git ls-remote`, the remote named as the clone and the fetch name it, and
      registers the branch: a `loom.code_repos` row whose `git_remote` is the entry's
      path as the entry writes it. N-1 parses every remote as a URL first, and reads a
-     relative path as a GitHub `owner/name` where it is two parts around one `/`, each
-     of letters, digits, `_`, `.` and `-`, with no `..` in the path and neither part
-     `.` or `.git` (`mirrors/widgets`, `mirrors/widgets.git`). For such a path it
-     starts the read on the path as written, where N names it absolute and with the
+     relative path as a GitHub `owner/name` where, after surrounding white space and
+     trailing `/` are dropped, it is two parts around one `/`, each of letters, digits,
+     `_`, `.` and `-`, with no `..` in the path and neither part `.` or `.git`
+     (`mirrors/widgets`, `mirrors/widgets.git`, `mirrors/widgets/`). For such a path
+     it starts the read on the path as written, where N names it absolute and with the
      clone's `--upload-pack`, and registers the same row when that read succeeds. For
      every other path it answers `REMOTE_REFUSED` before any job: an absolute path, a
      `file` URL, and a relative path that is no such pair (`widgets.git`,
@@ -12587,14 +12588,18 @@ in ClickHouse as before.
      of N serves it. The row is one N-1 reads as N does: a registry entry with a local
      remote, which both builds clone and fetch under one rule
      (`compiler_tier.unsandboxed_skip`), so a worker of either build indexes the
-     branch. An entry whose URL holds a credential in its user info takes no branch on
-     either build, `REMOTE_REFUSED` before any job: a user name under `https`, a
-     password under `https` or `ssh`, any user info in a `file` URL. N's sentence names
-     the entry, N-1's is the one an add gives for a URL its caller named. Every other
-     remote is read alike on both builds. No fleet gate and no migration. After a
-     rollback the rows stay valid and indexed, and N-1 answers the next branch of such
-     an entry as it did before. `tests/unit/test_code_remote_spec.py` checks which
-     URLs hold a credential, `tests/unit/test_code_repo_remote_branches.py` and
+     branch. An entry whose remote the registry cannot hold takes no branch on either
+     build, `REMOTE_REFUSED` before any job: a URL with a credential in its user info
+     (a user name under `https`, a password under `https` or `ssh`), under a scheme
+     other than `https`, `ssh` and `file`, with a query or a fragment, or that cannot
+     be parsed, and a `file` URL whose authority is neither empty nor `localhost`. N's
+     sentences name the entry and say to ask the operator, N-1's are the ones an add
+     gives for a URL its caller named. Every other remote is read alike on both
+     builds. No fleet gate and no migration. After a rollback the rows stay valid and
+     indexed, and N-1 answers the next branch of such an entry as it did before.
+     `tests/unit/test_code_remote_spec.py` checks which URLs hold a credential and
+     which `file` URLs the registry holds,
+     `tests/unit/test_code_repo_remote_branches.py` and
      `tests/unit/test_code_repo_self_service.py` check N's side, and
      `tests/unit/test_repo_job_sandbox_hostile.py` the read inside the sandbox; the
      mixed-version gate does not check this rule.

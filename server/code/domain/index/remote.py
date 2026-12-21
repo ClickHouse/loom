@@ -51,8 +51,8 @@ class RemoteSpec:
 
 class CredentialInUrl(ValueError):
     """`parse_remote`'s refusal of a URL for the credential in its user info: a user name
-    under https, a password under https or ssh. A caller that did not name the URL words
-    the refusal for the one who did."""
+    under https, a password under https or ssh. A caller whose requester did not name the
+    URL catches it and words its own refusal."""
 
 
 def _clean_path(path: str) -> str:
@@ -117,22 +117,18 @@ def parse_remote(value: str) -> RemoteSpec:
     return RemoteSpec(repo, url, provider, host)
 
 
-def copies_credential(remote: str) -> bool:
-    """Whether a row that copies `remote` as written would hold user info that can be a
-    credential: a branch's row and its answer copy the remote of the entry it is added
-    from. A URL the registry can hold has one rule, `parse_remote`'s (`CredentialInUrl`).
-    A `file` URL is never parsed: it names a path on this host and git does not read its
-    authority, so any user info there counts, in a URL that cannot be split too. False
-    for every other value, which `parse_remote` takes or refuses in its own words."""
-    if remote.startswith("file://"):
-        return "@" in remote.removeprefix("file://").split("/", 1)[0]
-    try:
-        parse_remote(remote)
-    except CredentialInUrl:
-        return True
-    except ValueError:
-        return False
-    return False
+def require_local_file_url(remote: str) -> None:
+    """ValueError unless the `file` URL `remote` is one a registry row can hold. git
+    reads the path of a `file` URL on this host and nothing of its authority, the text
+    between `file://` and the next `/`: a host, a port, user info or a percent-escape
+    there changes nothing of what it reads. So the authority is empty or `localhost`,
+    read as text, and any other is refused: as `CredentialInUrl` where it holds an `@`,
+    since what stands before one can be a credential."""
+    authority = remote.removeprefix("file://").split("/", 1)[0]
+    if "@" in authority:
+        raise CredentialInUrl("a file URL must not contain user info")
+    if authority not in ("", "localhost"):
+        raise ValueError("a file URL names a path on this host: no host but localhost")
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take
