@@ -421,7 +421,8 @@ async def _rerank_with_builtin_local(
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
-    called = asyncio.get_running_loop().time()
+    loop = asyncio.get_running_loop()
+    called = loop.time()
     if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
         if _LOCAL_UNSERVED_LOGGED.first(alias):
             log.warning("%s; searches naming it keep their input order", unserved)
@@ -433,7 +434,7 @@ async def _rerank_with_builtin_local(
     head, tail = candidates[:LOCAL_RERANK_TOP], candidates[LOCAL_RERANK_TOP:]
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
-    left = budget - (asyncio.get_running_loop().time() - called)
+    left = budget - (loop.time() - called)
     if left <= 0:
         # no provider was waited on: a kept order, not a failed call
         _degradations.partial("rerank:local", "input_order_kept", "timeout spent before inference")
