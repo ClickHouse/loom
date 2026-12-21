@@ -24,9 +24,9 @@ again in process.
 
 `sources` chooses where drafts come from: "memories", every draft above, and "code",
 entity types with code refs from the domain types in the namespace's indexed repositories
-(`server.identity.app.namespace_tune_code`, no model). With "code" alone the audit and
-every read of the namespace's memory rows are skipped, so the code drafts name no writer
-as affected.
+(`server.identity.app.namespace_tune_code`, no model). With "code" alone the audit, every
+read of the namespace's memory rows and the wait for its memory writes to be published
+are skipped, so the code drafts name no writer as affected.
 
 Each section is guarded: one that cannot be read lands in `skipped` and drafts nothing.
 
@@ -41,6 +41,7 @@ import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -771,10 +772,15 @@ async def guide_and_category_drafts(
 
 async def handle_namespace_tune(input: NamespaceTuneInput) -> NamespaceTuneOutput:
     run = TuneRun(input)
-    published = pg_validation.published_reads(
-        input.org,
-        [input.namespace],
-        lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
+    # Code alone reads no memory row, so it waits for no memory write to be published.
+    published = (
+        pg_validation.published_reads(
+            input.org,
+            [input.namespace],
+            lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
+        )
+        if "memories" in input.sources
+        else nullcontext()
     )
     async with published:
         return await _tune(input, run)

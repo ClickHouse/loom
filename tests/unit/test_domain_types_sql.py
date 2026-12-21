@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.code.app import domain_types
+from server.code.store.index import CodeRepo
 from server.code.store.index.edges import USE_COUNT_IDS_MAX
 from server.code.store.index.symbols import TYPE_ROW_KEYS_MAX
 from tests.unit.ch_fake import RecordingCH
@@ -125,6 +126,19 @@ async def test_use_counts_read_the_to_symbol_id_prefix_in_batches_of_800(
     assert "NOT match(path, {excluded:String})" in sql
     assert reads[0].params["kinds"] == ["calls", "uses_type", "inherits", "reads", "writes"]
     assert reads[0].params["excluded"] == r"(^|/)tests?/"
+
+
+@pytest.mark.asyncio
+async def test_one_use_count_read_binds_the_first_800_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The candidates batch the ids; the store binds one batch.
+    ch = RecordingCH().install(monkeypatch)
+    ch.on("FROM loom.code_edges", [])
+    ids = ["", *(f"s{i}" for i in range(USE_COUNT_IDS_MAX + 1))]
+    assert await CodeRepo().use_counts("o", "code-ns", ids, excluded_paths="x") == {}
+    (read,) = ch.statements("FROM loom.code_edges")
+    assert read.params["ids"] == ids[1 : USE_COUNT_IDS_MAX + 1]
+    assert await CodeRepo().use_counts("o", "code-ns", [""], excluded_paths="x") == {}
+    assert len(ch.calls) == 1
 
 
 @pytest.mark.asyncio

@@ -154,6 +154,12 @@ export function TuneBody({
   const undecided = tune.proposals.filter((p) => p.reject && !decided[p.id]);
   const chosen = ontologyReason ? [] : undecided.filter((p) => ticked.has(p.id) && !deciding.has(p.id));
   const codeSkipped = tune.code_skipped ?? [];
+  // Each code_skipped entry has its own `code: ` line in skipped, worded for the CLI and agents,
+  // which the card's words replace. A `code: ` line past those (a note on what was read, or the
+  // code section's failed read) cannot be told apart from them, so then every line is listed.
+  const codeLines = tune.skipped.filter((s) => s.startsWith("code: "));
+  const listed =
+    codeLines.length === codeSkipped.length ? tune.skipped.filter((s) => !s.startsWith("code: ")) : tune.skipped;
   const codeIgnored = (tune.ignored_args ?? []).includes("sources");
 
   const tick = (id: string, on: boolean) =>
@@ -440,7 +446,7 @@ export function TuneBody({
           </p>
         </div>
       )}
-      <ReviewChanges tune={tune} actions={actions} />
+      <ReviewChanges tune={tune} actions={actions} skipped={listed} />
       {/* The disabled tick boxes are described by the same reason their buttons show. */}
       {ontologyReason && undecided.length > 0 && (
         <span id={`${ids}-why`} className="sr-only">

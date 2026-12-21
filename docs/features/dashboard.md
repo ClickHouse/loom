@@ -2592,8 +2592,9 @@ outside tests that use them, and when agents are told it once accepted, or for a
 word such as `order` that only a prompt writing it as code names it, with the alias that
 lets plain prose name it. When the code drafts nothing, the card says why (no repository,
 with a link to the Repositories page, one not indexed yet, every name registered, no
-domain type qualifying), and a server that does not draft from code yet says so. A card
-started from code alone, as **Draft from code** in Settings → Structure starts it, says
+domain type qualifying), and a server that does not draft from code yet says so. Those
+words take the place of the `code:` lines under **Skipped**, unless another `code:` line, a
+note on what was read or a failed read, is among them. A card started from code alone, as **Draft from code** in Settings → Structure starts it, says
 "Drafts from code only." and offers **Also draft from memories**. The card reads without entity type drafts, which take a model call:
 **Draft entity types**, a toggle drawn pressed while on, reads the card again with them
 (`draft_entity_types`); turning it on is unavailable, with the reason, to a role below

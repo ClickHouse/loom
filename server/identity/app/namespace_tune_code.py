@@ -107,7 +107,7 @@ async def _drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
         return []
     groups = domain.group(cands, taken=taken)
     if not groups:
-        if domain.group(cands, taken=frozenset()):
+        if any(domain.qualifies(c) for c in cands):
             _skip(run, out, "all_taken", "every candidate name is registered")
         else:
             _skip(run, out, "none_qualify", _none_qualify(read))

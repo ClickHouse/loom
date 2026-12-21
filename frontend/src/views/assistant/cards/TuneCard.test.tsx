@@ -1188,6 +1188,48 @@ describe("the tune card's drafts from code", () => {
     expect(useStore.getState().view).toBe("code");
   });
 
+  it("lists a code skip once, in the card's words", async () => {
+    const noRepository = "code: no repository is indexed for this namespace; add one with code.repo.add";
+    serve[TUNE_READ] = () => ({
+      ...TUNE,
+      proposals: [],
+      skipped: [noRepository, "code.acme/api: RuntimeError"],
+      code_skipped: [{ reason: "no_repository", repo: "" }],
+    });
+    const card = await openTune();
+    expect(within(card).getByTestId("tune-code-skipped")).toHaveTextContent("No repository is indexed");
+    expect(within(card).getByTestId("tune-skipped")).toHaveTextContent("code.acme/api: RuntimeError");
+    expect(within(card).getByTestId("tune-skipped")).not.toHaveTextContent(noRepository);
+  });
+
+  it("says no drafts, with nothing listed below, when the card worded every skip", async () => {
+    serve[TUNE_READ] = () => ({
+      ...TUNE,
+      proposals: [],
+      skipped: ["code: every candidate name is registered"],
+      code_skipped: [{ reason: "all_taken", repo: "" }],
+    });
+    const card = await openTune();
+    expect(within(within(card).getByTestId("assistant-review")).getByRole("status")).toHaveTextContent(/^No drafts\.$/);
+    expect(within(card).queryByTestId("tune-skipped")).toBeNull();
+  });
+
+  it("lists every code line when one beside the worded skips cannot be told apart", async () => {
+    const lines = [
+      "code: the namespace reads 9 repositories; drafted from the first 8, name others with code_repos",
+      "code: acme/api is not indexed yet; it drafts after its first index",
+    ];
+    serve[TUNE_READ] = () => ({
+      ...TUNE,
+      proposals: [],
+      skipped: lines,
+      code_skipped: [{ reason: "not_indexed", repo: "acme/api" }],
+    });
+    const card = await openTune();
+    const listed = within(card).getByTestId("tune-skipped");
+    expect([...listed.querySelectorAll("li")].map((li) => li.textContent)).toEqual(lines);
+  });
+
   it("says a server that ignores sources does not draft from code", async () => {
     serve[TUNE_READ] = () => ({ ...TUNE, proposals: [BILLING], ignored_args: ["sources"] });
     const card = await openTune();

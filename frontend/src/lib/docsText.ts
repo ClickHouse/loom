@@ -590,6 +590,7 @@ export const DOCS_TEXT = {
   "ui.structure.draft_from_code": "Draft from code",
   "ui.structure.draft_from_code_tip":
     "Drafts entity types from the domain types in this namespace's indexed repositories; no model call.",
+  "ui.structure.draft_from_code_answering": "An answer is still coming in.",
   "ui.structure.edit": "Edit {name}",
   "ui.structure.accept": "Accept",
   "ui.structure.accept_named": "Accept {name}",

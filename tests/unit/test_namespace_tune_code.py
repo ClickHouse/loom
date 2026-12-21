@@ -16,6 +16,7 @@ import pytest
 
 from server.code.app import domain_types, memory_links
 from server.code.app.repo_scope import Repository
+from server.core import pg
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneInput,
     NamespaceTuneOutput,
@@ -26,6 +27,8 @@ from server.identity.app import namespace_tune as tune
 from server.identity.app import namespace_tune_code as ntc
 from server.identity.app.namespace_tune_ontology import ontology_draft
 from server.identity.domain.code_refs import split_stored, stored_ref
+from server.memory.app.search import pg_validation
+from server.memory.store import pg_memory
 
 SHOP = Repository("a1b2c3d4e5", "acme/shop", "code-shop")
 API = Repository("f6e5d4c3b2", "acme/api", "code-api")
@@ -255,6 +258,10 @@ async def test_code_alone_skips_the_audit_and_the_memory_reads(
         monkeypatch.setattr(tune, name, refused)
     for name in ("plain_tags", "writing_agents", "relation_verbs", "extraction_writers"):
         monkeypatch.setattr(tune.store, name, refused)
+    # Under Postgres, no wait for the namespace's memory writes either.
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", refused)
+    monkeypatch.setattr(pg_memory, "barrier", refused)
     out = await tune.handle_namespace_tune(
         NamespaceTuneInput(org="o", namespace="ns", sources=["code"])
     )

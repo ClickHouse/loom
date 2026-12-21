@@ -46,15 +46,22 @@ function deliveryNote(p: TuneProposal): string {
 
 /** The drafts namespace.tune returned. Each is a proposal only: each names the write and guard
  *  a person would make, and nothing here applies one; `actions` are the person's own controls
- *  for a draft (the tune card's: views/assistant/cards/TuneBody.tsx). */
-export function ReviewChanges({ tune, actions }: { tune: NamespaceTune; actions?: (p: TuneProposal) => ReactNode }) {
+ *  for a draft (the tune card's: views/assistant/cards/TuneBody.tsx). `skipped` is the lines of
+ *  `tune.skipped` listed: the tune card leaves out those it has already said in its own words. */
+export function ReviewChanges({
+  tune,
+  actions,
+  skipped = tune.skipped,
+}: {
+  tune: NamespaceTune;
+  actions?: (p: TuneProposal) => ReactNode;
+  skipped?: string[];
+}) {
   return (
     <div className="space-y-4" data-testid="assistant-review">
       {tune.proposals.length === 0 ? (
         <p className="text-sm text-text-muted" role="status">
-          {tune.skipped.length === 0
-            ? "The evidence supports no change."
-            : "No drafts. What was skipped, and why, is listed below."}
+          {noDrafts(tune.skipped, skipped)}
         </p>
       ) : (
         <ul className="space-y-4" aria-label="Pending proposals">
@@ -71,13 +78,13 @@ export function ReviewChanges({ tune, actions }: { tune: NamespaceTune; actions?
           Operator extraction policy not read: {tune.extraction_policy_unavailable}
         </p>
       )}
-      {tune.skipped.length > 0 && (
+      {skipped.length > 0 && (
         <div className="text-xs text-text-muted" data-testid="tune-skipped">
           {/* A failed read (`<section>: <error>`, which may leave a draft without its cited rows
               or counts) or evidence that ruled a draft out. */}
           <p>Skipped:</p>
           <ul className="list-disc pl-5">
-            {tune.skipped.map((s) => (
+            {skipped.map((s) => (
               <li key={s}>{s}</li>
             ))}
           </ul>
@@ -85,6 +92,13 @@ export function ReviewChanges({ tune, actions }: { tune: NamespaceTune; actions?
       )}
     </div>
   );
+}
+
+/** What an answer with no draft says: why, when something was skipped. With every skipped line
+ *  left out of `listed`, the card has already said each one. */
+function noDrafts(all: string[], listed: string[]): string {
+  if (listed.length > 0) return "No drafts. What was skipped, and why, is listed below.";
+  return all.length > 0 ? "No drafts." : "The evidence supports no change.";
 }
 
 /** What the counter count is for each target (server: TuneEvidence.counter_count). */

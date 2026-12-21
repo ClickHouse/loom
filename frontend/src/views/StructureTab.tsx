@@ -668,14 +668,6 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   restore_pending: "pending",
 };
 
-/**
- * The team vocabulary: every term of every kind, the accepted and pending ones by default
- * and the retired and rejected ones under their own filter, which the address keeps. Find
- * narrows the rows by name and alias. The rows are one tab stop, drawn a step at a time;
- * a row's name opens TermDialog, and its button and menu change its status at once, a
- * retire or a reject with an Undo. When a row leaves the list under the focus, the focus
- * goes to the row after it, else the one before, else the heading.
- */
 /** Draft from code: the Assistant opens on a tune card of entity types drafted from the
  *  domain types in the namespace's indexed repositories alone, read with no model call, its
  *  controls offering the memories' drafts too. The server drafts from code for any reader,
@@ -688,7 +680,8 @@ function DraftFromCode() {
   // While an answer comes in, no card joins the conversation.
   const answering = useDock((s) => s.working);
   const reason =
-    roleReason("admin", roleRead, whoami, namespace) ?? (answering ? "An answer is still coming in." : null);
+    roleReason("admin", roleRead, whoami, namespace) ??
+    (answering ? docsText("ui.structure.draft_from_code_answering") : null);
   const start = () =>
     void import("./assistant/cards/cardStore")
       .then((m) => {
@@ -705,6 +698,14 @@ function DraftFromCode() {
   );
 }
 
+/**
+ * The team vocabulary: every term of every kind, the accepted and pending ones by default
+ * and the retired and rejected ones under their own filter, which the address keeps. Find
+ * narrows the rows by name and alias. The rows are one tab stop, drawn a step at a time;
+ * a row's name opens TermDialog, and its button and menu change its status at once, a
+ * retire or a reject with an Undo. When a row leaves the list under the focus, the focus
+ * goes to the row after it, else the one before, else the heading.
+ */
 function Vocabulary({ registerReason }: { registerReason: Reason }) {
   const identity = useIdentity();
   const { data, error, refresh } = useSection<OntologyEntry[]>((signal) => listOntology(identity, { signal }));

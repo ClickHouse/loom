@@ -1,8 +1,8 @@
 """namespace.tune's drafts from code over a repository indexed in this process: a SQL
 table, a Prisma model, a proto message, an enum and a class used from five places each
-draft an entity type with code refs in id form, which register as drafted; a class used
-less, a test file's class and a name already registered draft nothing. The use-count and
-by-key reads prune by the sort key."""
+draft an entity type with code refs in id form, which register as drafted, accepted or
+rejected; a class used less, a test file's class and a name already registered draft
+nothing. The use-count and by-key reads prune by the sort key."""
 
 from __future__ import annotations
 
@@ -195,20 +195,38 @@ async def test_the_domain_types_draft_entity_types_with_refs_that_register(
     # `order` is a common word, held to code form until it has an alias of two words.
     assert [p.proposed for p in out.proposals if p.evidence.code_only] == ["order"]
 
-    # The drafted refs resolve, in id form, as the register stores them.
-    with _admin(ns, indexed.trunk):
-        registered = await handle_namespace_register_ontology(
-            NamespaceRegisterOntologyInput(**ledger.apply.args)
-        )
-        again = await _tune(ns, indexed.name)
-    assert registered.entry.code_refs_declared == args["code_refs"]
-    assert registered.entry.code_refs == [f"{indexed.name}:app/ledger.py#app.ledger::Ledger"]
-    assert [p.proposed for p in again.proposals] == [
-        "customer",
-        "invoice",
-        "order",
-        "shipment_status",
+    # Every lane's drafted refs resolve, in id form, as the register stores them, on an
+    # accept and on a reject: a SQL table, a Prisma model, a proto message and a class.
+    sent = [
+        drafts["ledger"].apply,
+        drafts["customer"].apply,
+        drafts["order"].apply,
+        drafts["invoice"].reject,
     ]
+    with _admin(ns, indexed.trunk):
+        registered = [
+            await handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**a.args))
+            for a in sent
+            if a is not None
+        ]
+        again = await _tune(ns, indexed.name)
+    assert [(r.entry.name, r.entry.status) for r in registered] == [
+        ("ledger", "accepted"),
+        ("customer", "accepted"),
+        ("order", "accepted"),
+        ("invoice", "tombstoned"),
+    ]
+    assert [r.entry.code_refs_declared for r in registered] == [
+        a.args["code_refs"] for a in sent if a is not None
+    ]
+    assert [r.entry.code_refs for r in registered] == [
+        [f"{indexed.name}:app/ledger.py#app.ledger::Ledger"],
+        [f"{indexed.name}:db/schema.sql#db.schema::customers"],
+        [f"{indexed.name}:prisma/schema.prisma#prisma.schema::Order"],
+        [f"{indexed.name}:proto/invoice.proto#proto.invoice::Invoice"],
+    ]
+    # A name registered at any status is not drafted again.
+    assert [p.proposed for p in again.proposals] == ["shipment_status"]
 
 
 class _Recorded:
