@@ -699,9 +699,11 @@ def mint(
     subject: str = "sa:mixed-version",
     person: bool = False,
     bot_flags: dict[str, Any] | None = None,
+    session_id: str | None = None,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
-    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token."""
+    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
+    `session_id`: the sign-in session it comes from, which a person's own ops require."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -716,6 +718,7 @@ def mint(
         secret=JWT_SECRET,
         is_service_account=not person,
         bot_flags=bot_flags,
+        session_id=session_id,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -2347,7 +2350,14 @@ class Scenario:
         themselves are a table both builds read."""
         ops = self.builds["N-1"].tree / "server" / "identity" / "api" / "ops_delegation.py"
         base_serves = ops.is_file() and '"delegation.list"' in ops.read_text()
-        token = mint(self.org, self.ident["namespace"], "viewer", "gate@example.com", person=True)
+        token = mint(
+            self.org,
+            self.ident["namespace"],
+            "viewer",
+            "gate@example.com",
+            person=True,
+            session_id="gate-session",
+        )
 
         def listed(build: str) -> tuple[int, Any]:
             r = httpx.post(

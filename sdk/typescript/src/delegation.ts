@@ -51,24 +51,47 @@ export class MemoryGrantStore implements GrantStore {
   }
 }
 
-/** An access token that reads as one person. `JSON.stringify` shows neither the token nor the renewal link. */
+/**
+ * An access token that reads as one person. The token and the renewal link are private
+ * fields behind getters, and neither `JSON.stringify` nor `console.log` shows them.
+ */
 export class DelegatedToken {
+  readonly #accessToken: string;
+  readonly #renewalLink: string;
+
   constructor(
-    readonly accessToken: string,
+    accessToken: string,
     /** Epoch milliseconds. */
     readonly expiresAt: number,
     /** When the consent ends, ISO 8601 as the server answered it. */
     readonly consentExpiresAt: string,
-    /**
-     * Within the renewal notice: a link that extends the consent. Show it to the person alone
-     * the next time they talk to the bot, at most once a day; every exchange in the notice
-     * answers a fresh one.
-     */
-    readonly renewalLink: string = "",
-  ) {}
+    renewalLink = "",
+  ) {
+    this.#accessToken = accessToken;
+    this.#renewalLink = renewalLink;
+  }
+
+  /** The bearer that reads as the person. */
+  get accessToken(): string {
+    return this.#accessToken;
+  }
+
+  /**
+   * Within the renewal notice: a link that extends the consent. Show it to the person alone
+   * the next time they talk to the bot, at most once a day; every exchange in the notice
+   * answers a fresh one.
+   */
+  get renewalLink(): string {
+    return this.#renewalLink;
+  }
 
   toJSON(): Record<string, unknown> {
     return { expiresAt: this.expiresAt, consentExpiresAt: this.consentExpiresAt };
+  }
+
+  /** What `console.log` and `util.inspect` show, whatever their options: `toJSON`'s fields. */
+  [Symbol.for("nodejs.util.inspect.custom")](): Record<string, unknown> {
+    return this.toJSON();
   }
 }
 

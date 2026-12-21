@@ -124,10 +124,19 @@ async def test_the_last_use_is_the_newest_token_of_each_consent_within_30_days(
     assert await consent.last_used("acme", []) == {}
 
 
-async def test_an_unreadable_last_use_answers_none(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_last_use_unread_within_its_bound_answers_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read runs unbounded: it parses every token row of the org in 30
+    days, so a large org's listing would run past its budget rather than answer
+    `last_use_unread`."""
+    sent: list[object] = []
+
     class Away:
         async def query_all(self, *a: object, **k: object) -> list[dict[str, object]]:
-            raise RuntimeError("ClickHouse away")
+            sent.append(k.get("settings"))
+            raise RuntimeError("TIMEOUT_EXCEEDED")
 
     monkeypatch.setattr(ch, "get_client", lambda: Away())
     assert await consent.last_used("acme", ["c1"]) is None
+    assert sent == [{"max_execution_time": consent.LAST_USE_READ_S}]

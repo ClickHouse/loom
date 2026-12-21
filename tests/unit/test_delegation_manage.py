@@ -197,6 +197,15 @@ async def test_only_a_persons_own_sign_in_lists_their_consents(
     assert world.listed == []
 
 
+async def test_a_third_party_clients_session_of_the_person_lists_their_consents(
+    world: World,
+) -> None:
+    """An MCP client the person signed in to lists them, as the ops' MCP surface needs; only
+    a token that reads as the person is refused."""
+    out = await _list(_person(first_party=False))
+    assert [r.consent_id for r in out.delegations] == [CID]
+
+
 async def test_the_own_scope_takes_no_filter_and_no_other_org(world: World) -> None:
     with pytest.raises(ValidationError):
         await _list(_person(), bot="helpdesk")
@@ -294,3 +303,12 @@ async def test_a_bot_never_revokes_the_consent_it_reads_under(world: World) -> N
 def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:
     c = replace(_consent(), bot="b", person="p")
     assert json.loads(base64.urlsafe_b64decode(h._cursor(c))) == ["b", "p", CID]
+
+
+def test_the_cursor_of_the_longest_bot_and_person_is_taken_back() -> None:
+    """Fails when a `next_cursor` the op answers is longer than its own input admits: a
+    bot name of 63 characters and a subject of 320 characters out of ASCII."""
+    c = replace(_consent(), bot="b" * 63, person="\U0001f600" * 320)
+    cursor = h._cursor(c)
+    assert DelegationListInput(org="acme", cursor=cursor).cursor == cursor
+    assert h._after(cursor) == (c.bot, c.person, CID)

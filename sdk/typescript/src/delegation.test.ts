@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
@@ -158,7 +159,7 @@ describe("Delegation.tokenFor", () => {
     expect(s.forms).toHaveLength(2);
   });
 
-  it("keeps a re-signed grant and hides the token and the renewal link from JSON", async () => {
+  it("keeps a re-signed grant and hides the token and the renewal link from JSON and inspect", async () => {
     const s = server([issued("at1", { refresh_token: "grant-2", renewal_link: `${BASE}/oauth/delegate?state=r` })]);
     const store = withGrant();
     const tok = await new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch }).tokenFor({
@@ -166,7 +167,10 @@ describe("Delegation.tokenFor", () => {
     });
     expect(store.get(`grant:${PERSON}`)).toBe("grant-2");
     expect(tok.renewalLink).toMatch(/state=r$/);
+    expect(tok.accessToken).toBe("at1");
     expect(JSON.stringify(tok)).not.toMatch(/at1|state=r/);
+    expect(inspect(tok)).not.toMatch(/at1|state=r/);
+    expect(inspect(tok, { showHidden: true, getters: true })).not.toMatch(/at1|state=r/);
     expect(tok).toBeInstanceOf(DelegatedToken);
   });
 

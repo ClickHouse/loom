@@ -481,12 +481,14 @@ async def answer(agent: Agent, person: str, question: str) -> str:
             tok = await agent.delegation.token_for(person, refused=tok.access_token)
             return await ask_as(tok.access_token, question)
     except DelegationRequired as e:
-        return f"Approve me first, in a private message: {e.consent_link}"
+        await send_privately(person, f"Approve me to answer as you: {e.consent_link}")
+        return "I sent you a private message to approve me first."
 ```
 
-`ask_as` sends the request with the token as its bearer. A second refusal, or a
-`DelegationRequired`, goes back to the person: show `consent_link` to that person alone,
-never in the channel, since it names them. Their approval sends the return URL a `code`,
+`ask_as` sends the request with the token as its bearer, and `send_privately` is the
+chat's direct message. A second refusal, or a `DelegationRequired`, goes back to the
+person: show `consent_link` to that person alone, never in the channel, since it names
+them. Their approval sends the return URL a `code`,
 which the bot redeems once: `await agent.delegation.redeem(code, person=person)`.
 
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the

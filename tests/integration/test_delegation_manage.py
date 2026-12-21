@@ -1,12 +1,15 @@
 """People list, revoke and renew their consents to bots, on the stores a server uses,
 through the real routes in this process: the person lists the bot they approved and
 revokes it, after which its token and its next exchange are refused; a stranger's revoke
-answers as for an unknown id; a bot's token manages nothing; and a renewal link from the
-exchange extends the same consent without stranding the bot's refresh grant."""
+answers as for an unknown id; a bot's token manages nothing; an org admin lists every
+person's consents cut to the admin's own view; a renewal link from the exchange extends
+the same consent past its old end without stranding the bot's refresh grant; and erasing
+an admin who revoked a consent deletes every version of it."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -132,6 +135,17 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     exchanged = await _exchange(w, bot, key, grant, **form)
     assert exchanged.status_code == 200, exchanged.text[:400]
     link = exchanged.json()["renewal_link"]
+    old_end = datetime.fromisoformat(exchanged.json()["consent_expires_at"])
+    real_now = consent._now
+
+    def past_the_old_end() -> datetime:
+        return old_end + timedelta(hours=1)
+
+    # The control: past its old end the consent no longer holds.
+    monkeypatch.setattr(consent, "_now", past_the_old_end)
+    lapsed = await _exchange(w, bot, key, grant)
+    assert (lapsed.status_code, lapsed.json()["reason"]) == (400, "delegation_required")
+    monkeypatch.setattr(consent, "_now", real_now)
     # The renewal ends the consent later than the grant was signed for.
     monkeypatch.setattr(settings, "auth_delegation_max_days", 6)
     page = await signed_in(w, _state(link), w.ada)
@@ -149,6 +163,11 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     fresh = after.json()["refresh_token"]
     assert pyjwt.decode(fresh, options={"verify_signature": False})["cid"] == cid
     assert (await _exchange(w, bot, key, fresh)).status_code == 200
+    # Past the old end, the renewed consent's row decides: the bot is never refused.
+    monkeypatch.setattr(consent, "_now", past_the_old_end)
+    across = await _exchange(w, bot, key, fresh)
+    assert across.status_code == 200, across.text[:400]
+    assert datetime.fromisoformat(across.json()["consent_expires_at"]) > past_the_old_end()
 
 
 async def test_a_refused_exchange_answers_a_consent_link_for_the_same_person(
@@ -168,3 +187,85 @@ async def test_a_refused_exchange_answers_a_consent_link_for_the_same_person(
     assert (r.status_code, r.json()["reason"]) == (400, "delegation_required"), r.text[:400]
     page = await signed_in(w, _state(r.json()["consent_link"]), w.ada)
     assert page.status_code == 200 and 'name="ticket"' in page.text
+
+
+async def test_an_org_admin_lists_every_persons_consent_cut_to_the_admins_view(
+    world: World,
+) -> None:
+    """ada's consent names the ordinary and the restricted namespace; an org admin holding
+    no grant on the restricted one lists it with the ordinary namespace alone and no last
+    use, and filters by ada under another case of her address."""
+    w = world
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    key = await _keyed_bot(w, bot)
+    await _grant_ada(w, w.ordinary)
+    await _grant_ada(w, w.restricted)
+    token, _ = await _tokens(w, bot, key)
+    claims = pyjwt.decode(token, options={"verify_signature": False})
+    assert set(claims["ns_roles"]) == {w.ordinary, w.restricted}
+    admin = w.mint(org=w.org, namespaces=["*"], roles=["org_admin"], subject="lead@example.com")
+
+    for body in ({"bot": bot}, {"bot": bot, "person": w.ada.upper()}):
+        listed = await _list(w, admin, scope="org", **body)
+        assert listed.status_code == 200, listed.text[:400]
+        [row] = listed.json()["delegations"]
+        assert (row["consent_id"], row["person"]) == (claims["delegation_id"], w.ada)
+        assert row["namespaces"] == [w.ordinary] and row["last_used_at"] is None
+    # ada's own listing, from a session that names the restricted namespace as her grant
+    # there needs, names both, with the token just issued as its last use.
+    session = w.mint(
+        org=w.org,
+        namespaces=[w.ordinary, w.restricted],
+        roles=["writer"],
+        subject=w.ada,
+        is_service_account=False,
+        session_id=f"s-{uuid.uuid4().hex[:8]}",
+        first_party=True,
+    )
+    [own] = [r for r in (await _list(w, session)).json()["delegations"] if r["bot"] == bot]
+    assert set(own["namespaces"]) == {w.ordinary, w.restricted} and own["last_used_at"]
+
+
+async def test_erasing_an_admin_who_revoked_a_consent_deletes_every_version_of_it(
+    world: World,
+) -> None:
+    """An org admin revokes ada's consent under a capitalised address; the user erasure of
+    that admin, under the address as the directory folds it, finds the tombstone that
+    names them as its census counts it and deletes it with the live version beneath."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store.predicates import CONSENT_PERSON
+
+    w = world
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    key = await _keyed_bot(w, bot)
+    await _grant_ada(w, w.ordinary)
+    token, _ = await _tokens(w, bot, key)
+    cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
+    lead = f"lead-{uuid.uuid4().hex[:6]}@example.com"
+    admin = w.mint(
+        org=w.org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject=lead.capitalize(),
+        is_service_account=False,
+    )
+    r = await _revoke(w, admin, cid)
+    assert (r.status_code, r.json()["revoked"]) == (200, True), r.text[:400]
+    assert [v["revoked"] for v in await _rows(w, bot)] == [0, 1]
+
+    params = {
+        "org": w.org,
+        "spellings": await saga_steps.census_spellings(w.org, "user_id", lead),
+    }
+
+    async def counted() -> int:
+        row = await w.ch.query_one(
+            "SELECT count() AS n FROM loom.delegation_consents"
+            f" WHERE org = {{org:String}} AND {CONSENT_PERSON}",
+            params=params,
+        )
+        return int(row["n"])
+
+    assert await counted() == 1  # the tombstone, as the census counts it
+    assert await saga_steps._step_delete_consents_by_user(w.org, lead) == 2
+    assert await _rows(w, bot) == [] and await counted() == 0

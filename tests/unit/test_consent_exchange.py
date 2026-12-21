@@ -554,6 +554,20 @@ def test_within_the_notice_the_exchange_answers_a_renewal_link_of_the_consent(be
     assert bed.outcomes == ["issued", "issued"]
 
 
+def test_a_renewal_link_too_long_for_a_sign_in_is_left_out_of_the_issued_token(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the exchange refuses after it minted and recorded the token: the bot
+    would never receive it, and every exchange in the notice would fail until the consent
+    lapsed. The answer leaves the link out, as whoami does, and still says when it ends."""
+    bed.consent = replace(bed.consent, expires_at=datetime.now(UTC) + timedelta(days=3))
+    monkeypatch.setattr(consent, "STATE_MAX", 64)
+    r = _exchange(bed, _grant(bed), **_with_link())
+    assert r.status_code == 200, r.text[:300]
+    assert "renewal_link" not in r.json() and r.json()["consent_expires_at"]
+    assert bed.outcomes == ["issued"]
+
+
 def test_a_grant_signed_before_a_renewal_is_re_signed_for_the_later_end(bed: Bed) -> None:
     grant = _grant(bed)
     bed.consent = replace(bed.consent, expires_at=bed.consent.expires_at + timedelta(days=60))
@@ -591,6 +605,19 @@ def test_link_fields_the_bot_cannot_use_are_an_invalid_request_and_mint_nothing(
     r = _exchange(bed, _grant(bed), **_with_link(**over))
     assert _refused(r, "invalid_request").startswith(field)
     assert not [e for e, _ in bed.audit if e == "auth.delegation_token"]
+
+
+@pytest.mark.parametrize(
+    ("state", "field"), [("s-9", "consent_client_state"), ("", "consent_return_url")]
+)
+def test_a_consent_link_too_long_for_a_sign_in_names_what_the_bot_sent(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch, state: str, field: str
+) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, revoked=True)
+    monkeypatch.setattr(consent, "STATE_MAX", 64)
+    r = _exchange(bed, grant, **_with_link(consent_client_state=state))
+    assert _refused(r, "invalid_request").startswith(field)
 
 
 def test_a_grant_past_its_own_expiry_needs_consent_again_and_a_forged_one_names_no_person(
