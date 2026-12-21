@@ -169,7 +169,13 @@ async def _stored(
     memory = MemoryHandles().install(monkeypatch)
     [ref] = await handles.store(
         "acme",
-        [HandleRows(rows_by_namespace={"team": rows}, columns=columns, origin=HandleOrigin(op_address="a"))],
+        [
+            HandleRows(
+                rows_by_namespace={"team": rows},
+                columns=columns,
+                origin=HandleOrigin(op_address="a"),
+            )
+        ],
         owner=handles.owner_of(_WHO),
         ttl_s=900,
     )
