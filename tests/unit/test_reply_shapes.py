@@ -52,6 +52,11 @@ PAGES_ITSELF = {
         "a read at a past time (`known_as_of`, `revision`) is not paged: past its budget the "
         "transport cuts its `content`, or its `passages` from the end, with no continuation"
     ),
+    "live.query": (
+        "each call's cut pages its stored rows by handle; a call cut only by its `max_rows`, "
+        "or whose rows were not stored, names no `next`, and an answer still past its budget "
+        "with no row inline loses calls from the end with no continuation"
+    ),
 }
 # The shapes declared on the ops a client reads most, as the transport cuts them.
 DECLARED = {
@@ -146,7 +151,8 @@ def test_a_span_field_is_one_a_cut_of_the_paged_text_leaves_out():
     itself and rendered from the text it pages, so a page the transport cuts in its text
     holds no span and reads as an answer its op did not page."""
     spans = {op.name: op for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.span}
-    assert set(spans) == set(PAGES_ITSELF)
+    # `live.query` pages each call's rows, not a text, so it names no span.
+    assert set(spans) == set(PAGES_ITSELF) - {"live.query"}
     for name, op in spans.items():
         shape = op.reply_shape
         assert shape is not None and shape.span is not None and shape.paths, name

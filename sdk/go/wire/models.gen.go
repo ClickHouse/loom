@@ -17532,7 +17532,8 @@ type NamespaceLeaveOutput struct {
 
 // NamespaceListAccessibleInput is the request to namespace.list_accessible.
 type NamespaceListAccessibleInput struct {
-	Org string `json:"org"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
 }
 
 // NamespaceListAccessibleOutput is the response from namespace.list_accessible.

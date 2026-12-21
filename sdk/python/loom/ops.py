@@ -32851,10 +32851,12 @@ class NamespaceEntry(TypedDict, total=False):
 
 
 class NamespaceListAccessibleInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
 
 
 class NamespaceListAccessibleBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
 
 

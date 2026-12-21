@@ -18106,6 +18106,7 @@ export interface NamespaceListOutput {
 }
 
 export interface NamespaceListAccessibleInput {
+  reply_chars?: number | null;
   org: string;
 }
 
