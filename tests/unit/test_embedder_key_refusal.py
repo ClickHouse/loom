@@ -21,7 +21,6 @@ from server.embedding import embedder
 from server.settings import settings
 from tests.unit.lifespan_calls import lifespan_calls
 
-# A save seals the configuration's envelope under LOOM_JWT_SECRET, which opens it again.
 # The real read of ClickHouse's authority record, before `_clickhouse_records_none` stubs it.
 _RECORDED_AUTHORITY = pg_profile.recorded_authority
 
@@ -39,6 +38,7 @@ def _clickhouse_records_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_profile, "recorded_authority", none)
 
 
+# A save seals the configuration's envelope under LOOM_JWT_SECRET, which opens it again.
 _SIGNING_SECRET = "test-signing-secret-at-least-32-chars"
 
 

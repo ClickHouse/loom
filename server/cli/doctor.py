@@ -1440,8 +1440,8 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
             await connect_declared(
                 client, org_free=reads("loom doctor reads the saved model configuration")
             )
-            # The record first in either mode: a ClickHouse that records another authority
-            # holds a copy of the rows no server reads.
+            # The record first in either mode: one naming another authority than this
+            # configuration's is refused, as the boot refuses it.
             recorded = await pg_profile.recorded_authority(client)
             if pg.enabled():
                 # No boot has recorded it (`loom migrate` ran, nothing booted): none saved.

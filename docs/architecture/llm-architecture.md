@@ -105,9 +105,10 @@ upgrade's one-time copy into Postgres has passed. Before that read the boot chec
 (`pg_profile.check_recorded_deployment`), so another deployment's configurations never
 decide the refusal; under the ClickHouse authority a ClickHouse that records another
 authority refuses first (`pg_profile.recorded_authority`), since its rows are then a copy
-no server reads, and the doctor reports them unread. Where a saved configuration is committed, the doctor opens its
-envelope with its own `LOOM_JWT_SECRET` and grades its embedder the same way, whatever the
-environment's embedder is; the rows record no key outside the envelope.
+no server reads, and the doctor reports them unread. Where a saved configuration is
+committed, the doctor opens its envelope with its own `LOOM_JWT_SECRET` and grades its
+embedder the same way, whatever the environment's embedder is; the rows record no key
+outside the envelope.
 `boot.require_embedder` is skipped while the gateway check refuses the saved configuration
 (`model_configuration_refused`): its keys are not installed and model work is held, so
 nothing embeds, and the process starts for the dashboard that saves a replacement. A reset
