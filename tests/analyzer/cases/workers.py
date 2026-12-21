@@ -903,6 +903,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await queue.page(("", ""), ch=ch)
     await queue.pending(item, ch=ch)
+    # The copy freshness read: the sources whose switch to mirrored still waits for the
+    # retirement it queued in their namespace, several namespaces in one statement.
+    await queue.switched_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
     # An assigned source's copies, by the key range its id names: one page of addresses,
@@ -915,6 +918,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # A mirrored source's copies whose access list is past each source's own cutoff, in
+    # the namespace's mirror: several sources in one statement.
+    cut = datetime(2026, 1, 1, tzinfo=UTC)
+    await sources.count_stale_lists(
+        ORG, item.home, {item.source_id: cut, "00000000-0000-0000-0000-000000000002": cut}, ch=ch
     )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',

@@ -7375,8 +7375,10 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
 ) -> None:
     """A source assigned to a worker subject is shown to every reader of its namespace
     and to nobody else: tenant B's viewer, writer and admin and a principal of another
-    org get the gate's refusal for `list`, `inspect` and the assignment itself, and none
-    of the answers carries the source's name, items, worker subject or manager."""
+    org get the gate's refusal for `list`, `inspect`, the assignment itself and the
+    preview of a switch of its access, and none of the answers carries the source's name,
+    items, worker subject or manager. Its access counts are its namespace admins' alone:
+    a reader of the namespace is answered none of them by `list` or `inspect`."""
     # The seed's org is no `unique_org`, so the session purge never deletes its rows.
     worker_source_org(seed.org)
     tail = uuid.uuid4().hex[:6]
@@ -7411,6 +7413,15 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     reader = mint_test_token(org=seed.org, namespaces=[home], roles=["viewer"], subject="rita")
     shown = _post(control_plane_url, reader, "knowledge.source.list", at)
     assert shown.status_code == 200 and nonce in shown.text, shown.text[:300]
+    counts = {"access_missing", "access_stale", "withheld_n1"}
+    (unshown,) = shown.json()["sources"]
+    assert not counts & set(unshown), unshown
+    (counted,) = _post(control_plane_url, host, "knowledge.source.list", at).json()["sources"]
+    assert {field: counted[field] for field in counts} == dict.fromkeys(counts, 0), counted
+    viewed = _post(control_plane_url, reader, "knowledge.source.inspect", named)
+    assert viewed.status_code == 200 and not counts & set(viewed.json()), viewed.text[:300]
+    inspected = _post(control_plane_url, host, "knowledge.source.inspect", named).json()
+    assert {field: inspected[field] for field in counts} == dict.fromkeys(counts, 0), inspected
 
     secrets = (nonce, assign["name"], worker, trust)
     for who in ("b_viewer", "b_writer", "b_admin", "other_org"):
@@ -7418,6 +7429,7 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
             ("knowledge.source.list", at),
             ("knowledge.source.inspect", named),
             ("knowledge.source.worker_assign", {**assign, "generation": 2}),
+            ("knowledge.source.worker_assign_preview", {**assign, "access": "mirrored"}),
         ):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"

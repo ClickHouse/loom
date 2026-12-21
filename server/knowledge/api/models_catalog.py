@@ -211,12 +211,14 @@ CATALOG_FIELDS: tuple[CatalogField, ...] = get_args(CatalogField)
 class WordView(BaseModel):
     # Whether the source's reader declares the capability word.
     declared: bool
-    # Whether a qualification report of the source's current spec proves it.
+    # Whether a live qualification report of the source's current spec proves it, or for
+    # a native kind its release.
     proven: bool
-    # When the proving report ran; null while unproven.
+    # When the proving report ran; null while unproven and for a native kind's word.
     proven_at: datetime | None = None
-    # Why it is unproven (no_report, other_digest, not_claimed, failed:<rule>), or partial
-    # when it holds with a limit; '' otherwise.
+    # Why it is unproven (no_report, unreadable, other_digest, not_claimed, live_pending,
+    # no_release_proof, failed:<rule>), or partial when it holds with a limit; '' otherwise,
+    # and always '' for a caller who is no admin of the namespace.
     reason: str = ""
 
 

@@ -1600,6 +1600,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
+| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. |
+| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and left out when the count could not be read. |
+| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. |
 
 ## `knowledge.source.list`
 
@@ -1984,6 +1987,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
+| `qualification` | `KnowledgeSourceWorkerQualification \| None` | `None` | With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's digest. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -1994,6 +1998,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
 | `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's copies one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `qualification` | `Literal['', 'stored', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `other_digest` when the report judged another spec than the assigned one, which is not stored; `not_last_commit` for a commit without `done`. '' for a commit without one. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
 ## `knowledge.source.worker.put`
@@ -2136,6 +2141,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
+| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2143,6 +2149,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
+| `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
 
 ## `knowledge.source.worker_assign_preview`
 
@@ -2168,6 +2175,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
+| `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2182,6 +2190,11 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `permission_lag_bound_min_s` | `int` | For a mirrored assignment, the deployment's limits of `permission_lag_bound_s` in seconds: its least (twice the sync interval), its most and the bound a copy's list gets when none is sent; 0 each for a namespace assignment. |
 | `permission_lag_bound_max_s` | `int` |  |
 | `permission_lag_bound_default_s` | `int` |  |
+| `switch` | `Literal['', 'narrow', 'widen']` | How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is sent again with its list), `widen` (mirrored to namespace: every reader of the… |
+| `copies` | `int` | With a switch: the source's live copies now, where they live now. |
+| `access_stale` | `int` | With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. |
+| `readers` | `int` | With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. |
+| `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
 
 ## `knowledge.source.worker_capabilities`
 

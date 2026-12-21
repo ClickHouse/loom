@@ -885,6 +885,58 @@ async def _count_withheld(
         sync.copies_withheld = counts.get(source_id, 0)
 
 
+async def _fill_access_counts(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
+    states: Mapping[str, Mapping[str, str]],
+    viewer: _WorkerViewer,
+    now: datetime,
+    *,
+    op: str,
+) -> None:
+    """Set the access counts of every assigned source in `found` on its answer entry, for
+    a namespace administrator only: the documents the last turn could not store for want
+    of an access list and those its worker kept back, from the turn's counts in its sync
+    state (`states`, by name), and for a mirrored source the copies whose list is past
+    its bound now. The stale copies are counted in the namespace's mirror, one statement
+    for the request, on a request that can be marked; None when they cannot be read. Any
+    other caller costs no statement and is answered none of the three."""
+    assigned = [(s, e) for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
+    if not assigned or not await viewer.admin(assigned[0][0]):
+        return
+    cutoffs: dict[str, datetime] = {}
+    mirrored = []
+    for s, entry in assigned:
+        counts = schedule.turn_state(_state_detail(states.get(s.name))).counts
+        entry.access_missing = int(counts.get("access_missing", 0))
+        entry.withheld_n1 = int(counts.get("withheld_n1", 0))
+        entry.access_stale = 0
+        if s.access != domain.MIRRORED_ACCESS:
+            continue
+        entry.access_stale = None
+        try:
+            bound = assigned_bound_s(decode_assigned_source(s)[0])
+        except AssignedSourceRefused:
+            continue
+        cutoffs[s.source_id] = now - timedelta(seconds=bound)
+        mirrored.append((s, entry))
+    if not cutoffs or not request_work.mark_mirrored():
+        return
+    from server.knowledge.app.mirrors import live_mirror  # it imports this module
+
+    try:
+        with private_work():
+            mirror = await live_mirror(org, namespace)
+            stale = await store.count_stale_lists(org, mirror, cutoffs) if mirror else {}
+    except Exception as e:  # noqa: BLE001 — the counts must not fail the source read
+        degradations.partial(op, "access_counts_unread", e)
+        return
+    for s, entry in mirrored:
+        entry.access_stale = stale.get(s.source_id, 0)
+
+
 def _copy_counts(
     found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry], now: datetime
 ) -> KnowledgeSourceCopyCounts:
@@ -1174,6 +1226,9 @@ async def handle_knowledge_source_list(
     for s, entry in zip(found, entries, strict=True):
         entry.rate = rates.get(s.source_id)
     await _count_withheld(input.org, input.namespace, found, entries)
+    await _fill_access_counts(
+        input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
+    )
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
@@ -1396,6 +1451,16 @@ async def handle_knowledge_source_inspect(
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
             )
+        await _fill_access_counts(
+            src.org,
+            src.namespace,
+            [src],
+            [output],
+            states,
+            viewer,
+            utc_now(),
+            op="knowledge.source.inspect",
+        )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(
                 plan, src.namespace, limit=200, source_id=src.source_id
@@ -3170,16 +3235,19 @@ async def _copies_for_good(
     src: KnowledgeSource, *, worker: bool
 ) -> tuple[KnowledgeSource | None, int]:
     """Where a removal of `src` with its documents finds its copies, as the source whose
-    `home` is that place (an assigned source's: its own key range of the namespace), and
-    how many live ones are there. None and 0 for a mirrored source whose namespace has no
-    mirror, a worker source that is neither assigned nor mirrored, or an `access` this
-    build does not know, whose copies this build does not reach. The caller holds the
+    `home` is that place, and how many live ones are there. An assigned source is itself,
+    its copies in its own key range at each of its homes (`mirrors.assigned_homes`), the
+    previous one of a switch included. None and 0 for a mirrored source whose namespace
+    has no mirror, a worker source that is neither assigned nor mirrored, or an `access`
+    this build does not know, whose copies this build does not reach. The caller holds the
     sources lease."""
-    from server.knowledge.app.mirrors import homed  # it imports this module
+    from server.knowledge.app.mirrors import assigned_homes, homed  # it imports this module
 
     with sequential_reads():
-        if domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
-            return src, await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+        if domain.is_assigned(src):
+            homes = await assigned_homes(src)
+            counts = [await store.count_assigned_copies(src.org, at, src.source_id) for at in homes]
+            return src, sum(counts)
         at = await homed(src)
         if not domain.has_home(at) or (worker and src.access != domain.MIRRORED_ACCESS):
             return None, 0
@@ -3764,15 +3832,15 @@ async def _write_removed(row: KnowledgeSource, queued: Retirement | None) -> Non
 
 async def _retirement_pending(src: KnowledgeSource) -> bool:
     """Whether an assigned source's copies are still queued for retirement, in the
-    namespace or in its mirror: an entry is filed under the home it retires
-    (`_retirement_entry`), which a mirrored source keeps in the mirror."""
+    namespace or in its mirror, whatever its access now: an entry is filed under the home
+    it retires (`_retirement_entry`), and a switch of the source's access leaves its
+    entry at the previous home. The mirror's name, then each home's entry, each read in
+    that home's own key range."""
     from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.store.source_retirements import Retirement, pending
 
     homes = [src.namespace]
-    if src.access == domain.MIRRORED_ACCESS and (
-        mirror := await live_mirror(src.org, src.namespace)
-    ):
+    if mirror := await live_mirror(src.org, src.namespace):
         homes.append(mirror)
     for home in homes:
         if await pending(

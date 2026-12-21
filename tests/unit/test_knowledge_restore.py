@@ -22,7 +22,14 @@ from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
 from server.knowledge.app import restore
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+)
 from server.knowledge.store import deletions
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -851,3 +858,142 @@ def test_a_document_postgres_cannot_key_is_refused_before_anything_comes_back(
     with pytest.raises(ValidationError):
         _restore(**({"source_uri": "doc://a\x00b"} if key == "source_uri" else {}))
     assert w.inserted == [] and w.unretired == []
+
+
+_COPY_SOURCE = "11111111-1111-4111-8111-111111111111"
+_COPY = assigned_uri(_COPY_SOURCE, "page-1")
+
+
+def _copy(**over: Any) -> DocumentRow:
+    """The copy the sync wrote at the namespace address of the source `_COPY_SOURCE`."""
+    return _doc(**{"source_uri": _COPY, "actor": SYNC_WORKER_ACTOR, **over})
+
+
+def _registered(
+    monkeypatch: pytest.MonkeyPatch,
+    access: str | None,
+    *,
+    active: bool = True,
+    namespace: str = "team",
+) -> list[str]:
+    """The registry as the copy's source left it: its latest row with `access`, active or
+    not, in `namespace`, or no row naming the id for None. Answers the ids asked about."""
+    src = KnowledgeSource(
+        org="acme",
+        namespace=namespace,
+        name="notes",
+        kind="mcp",
+        source_id=_COPY_SOURCE,
+        access=access or NAMESPACE_ACCESS,
+        active=active,
+    )
+    asked: list[str] = []
+
+    async def names_by_id(_org: str, ids: list[str], **_: Any) -> list[tuple[str, str, str]]:
+        asked.extend(ids)
+        return [] if access is None else [(src.source_id, src.namespace, src.name)]
+
+    async def latest_source(_org: str, at: str, name: str, **_: Any) -> KnowledgeSource:
+        assert (at, name) == ("team", "notes"), "read a registration of another namespace"
+        return src
+
+    monkeypatch.setattr(restore.sources_repo, "names_by_id", names_by_id)
+    monkeypatch.setattr(restore.sources_repo, "latest_source", latest_source)
+    return asked
+
+
+def _retired(mechanism: str) -> Removal:
+    """The restorable record a source retirement wrote of the copy, naming how it decided."""
+    return Removal(
+        removal_id="r1",
+        kind="restorable",
+        cause="source_retired",
+        state="removed",
+        source_name="notes",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p1",
+        source_uri=_COPY,
+        doc_id="d1",
+        mechanism=mechanism,
+    )
+
+
+@pytest.mark.parametrize(
+    ("access", "active", "restored"),
+    [
+        (MIRRORED_ACCESS, True, False),
+        (MIRRORED_ACCESS, False, False),
+        (NAMESPACE_ACCESS, True, True),
+        (NAMESPACE_ACCESS, False, True),
+    ],
+)
+def test_a_namespace_copy_of_a_mirrored_source_is_not_restored(
+    monkeypatch: pytest.MonkeyPatch, access: str, active: bool, restored: bool
+) -> None:
+    """Fails when a copy a switch to `mirrored` retired from the namespace is restored
+    there, where every reader of the namespace would read it again, while the source is
+    registered or once it was removed; or when a copy of a source that keeps its copies in
+    the namespace is refused."""
+    w = _World(monkeypatch, _copy())
+    asked = _registered(monkeypatch, access, active=active)
+    out = _restore(source_uri=_COPY)
+    assert asked == [_COPY_SOURCE]
+    assert (out.restored, out.reason) == (restored, "" if restored else "not_restorable")
+    if not restored:
+        assert (w.unretired, w.inserted, w.records) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "restored"), [("scope_change", False), ("source_removed", True)]
+)
+def test_a_copy_a_switch_retired_stays_retired_once_no_registration_names_its_source(
+    monkeypatch: pytest.MonkeyPatch, mechanism: str, restored: bool
+) -> None:
+    """Fails when a copy a switch to `mirrored` retired is restored once its source was
+    removed and its name taken by a newer source, so that no registration names the id
+    any more; or when a copy that source's removal retired is refused."""
+    w = _World(monkeypatch, _copy())
+    w.removal_reads = [[_retired(mechanism)]]
+    _registered(monkeypatch, None)
+    out = _restore(source_uri=_COPY)
+    assert (out.restored, out.reason) == (restored, "" if restored else "not_restorable")
+
+
+def test_a_member_s_document_at_a_copy_address_reads_no_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a document a member wrote at an address under `source-doc:` is refused
+    restore, or reads the registry, as if it were a copy of the mirrored source its
+    address names: only the sync writes a source's copies."""
+    _World(monkeypatch, _copy(actor="human:ada@example.com"))
+
+    async def names_by_id(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+        raise AssertionError("read for a document the sync did not write")
+
+    monkeypatch.setattr(restore.sources_repo, "names_by_id", names_by_id)
+    assert _restore(source_uri=_COPY).restored is True
+
+
+def test_a_source_id_another_namespace_registered_does_not_decide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the restore of a namespace copy reads, or is refused by, a mirrored
+    source of another namespace in the org that holds the copy's source id: only the
+    copy's own namespace registers its source."""
+    _World(monkeypatch, _copy())
+    _registered(monkeypatch, MIRRORED_ACCESS, namespace="elsewhere")
+    out = _restore(source_uri=_COPY)
+    assert (out.restored, out.reason) == (True, "")
+
+
+def test_another_address_reads_no_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the restore of a document at no copy address reads the registry."""
+    _World(monkeypatch, _doc())
+
+    async def names_by_id(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+        raise AssertionError("read for an address no source copies to")
+
+    monkeypatch.setattr(restore.sources_repo, "names_by_id", names_by_id)
+    assert _restore().restored is True

@@ -1222,15 +1222,17 @@ nothing was written." and exits 2.
   the setting and its value. Inspect answers the bound reads apply as
   `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
   above the cap: reads apply the cap until it is raised. At runtime a platform admin
-  changes the cap, and the governance journal records each change. A source keeps the
-  access it was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
-  `changed_since` on a mirrored source, which lists every document each turn. Until every
+  changes the cap, and the governance journal records each change. `changed_since` on a
+  mirrored source answers `BAD_CONFIG` (422): it lists every document each turn. Until every
   process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
   (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
   The source worker reads a list through its mapping's access paths and sends it only on
   a mirrored turn of a server that stores lists; a document that carries a list is not
   uploaded to any other server, and the turn counts it `withheld_n1`
   ([the engine's access lists](../architecture/source-mapping.md#access-lists)).
+- Another `access` switches a held source
+  ([switching who reads a source](#switching-who-reads-a-source)); an assignment that
+  leaves `access` out keeps the source's access and bound.
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -1244,6 +1246,67 @@ nothing was written." and exits 2.
 - During a rolling upgrade it answers `OVERLOADED` (503, `retry_after_s` 30) until
   every process runs the build that stores it
   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
+
+### Switching who reads a source
+
+The subject that assigned a source switches who reads its copies by sending the
+assignment again with the other `access`. The answer's `switch` says which way. The
+copies at the previous home are retired, and the source's next turn, which starts once
+they are gone, is a full one that sends every document to the new home. A second switch
+while the first one's copies are being retired answers `SOURCE_RETIRING` (409). Until
+every process runs the build that switches sources, a switch answers `OVERLOADED` (503,
+`rollout_incomplete`).
+
+- **To `mirrored` (narrowing)** applies at once: the namespace copies are no longer
+  shown to every reader, on the replica that took the call at once and on every other
+  within 30 seconds, even if the source is removed before they are retired. A copy
+  the switch retired is not restored (`not_restorable`).
+- **To `namespace` (widening)** lets every reader of the namespace read the copies, so
+  it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
+  source holds, of those the `access_stale` ones, the live grants made on the namespace
+  itself (`readers`) whose holders then read them, and a `preview_sha256`. The
+  assignment sent with that hash confirms it. Without it, the call answers
+  `PRECONDITION_FAILED` (409, `reason: preview_required`). If a grant on the namespace
+  or the source changed since the preview, the call answers `PRECONDITION_FAILED` (409,
+  `reason: preview_changed`): preview again. The counts are not part of the hash, so
+  ingestion between the preview and the confirm does not refuse it.
+
+```bash
+loom knowledge source assign --namespace docs --name notes --worker-subject sa:docs-sync \
+  --reader pages --ref notes-1 --generation 1 --profile-digest <64 hex digits> \
+  --selection selected --item page-1 --access namespace
+```
+
+```text
+This widens who reads the copies: every reader of docs reads them once you confirm.
+Copies now: 12.
+Live grants on the namespace: 3.
+Read by: every reader of the namespace.
+To confirm: loom knowledge source assign --namespace docs --name notes ... --preview-sha256 <hash>
+```
+
+Sent without `--preview-sha256`, the command prints the preview's JSON on stdout and these
+lines on stderr, writes nothing and exits 2. `--dry-run` prints the same lines and the
+hash. A hash the change no longer matches prints "what the change does has changed since
+its preview; run it again with --dry-run" and exits 2. In the dashboard, the source's
+Edit assignment offers the same choice under "Who reads". Its review states what the
+switch does, and a widening is saved with Confirm.
+
+### Access counts
+
+To a namespace admin, `knowledge.source.list` and `inspect` answer three counts for each
+assigned source. Every other caller gets none of the three keys:
+
+- `access_stale`: copies whose access list is past the source's bound now, so no reader is
+  shown them (0 for a namespace source, left out when they could not be counted).
+- `access_missing`: documents the last turn could not store because their upload had no
+  usable list.
+- `withheld_n1`: documents the worker kept back because the server stored no lists.
+
+The source's row in the dashboard shows the non-zero counts, linking to the
+[`LoomAccessListStale` runbook](../operations/alerts.md#loomaccessliststale) when copies
+are withheld. `loom knowledge source list` prints them on stderr as
+`notes: 4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list`.
 
 `knowledge.source.list` and `inspect` show an assigned source to every reader of the
 namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_by` (the
@@ -2047,6 +2110,8 @@ it is read and how current it is. An agent reads it to choose where to search.
   items. Nothing of a source's configuration or credential is in it. A namespace admin's
   card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
   as the Library row shows it, except a connected source's; anyone else's holds null.
+  A word's `reason`, why it is unproven, is shown to a namespace admin and is `''` for
+  any other reader.
 - Items come described first by name, then by documents, then by name. An item answers
   its key, name, follow state, confirmation, listing state, description and tags, its
   copies' count and date range, and `content_state` (`behind` past the content bound). A
@@ -5992,15 +6057,15 @@ are live again. `restored: true` comes with `chunks_restored`, the chunks search
 and `original`: `kept` (the stored original downloads again), `gone` (the sweep had
 removed it, so the restored document has none) or `none`. Otherwise `reason` says why:
 
-| `reason`            | Meaning                                                                                                                                               |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                    |
-| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                        |
-| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                         |
-| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.                                               |
-| `expired`           | The delete is more than 89 days old.                                                                                                                  |
-| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.                                            |
-| `moved`             | A move took it to another namespace, its one restore point: a restore here would leave it live in both. `moved_to` names it when the caller reads it. |
+| `reason`            | Meaning                                                                                                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                                                                                                                  |
+| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                                                                                                                      |
+| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                                                                                                                       |
+| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original or one still covers it, or it is a copy whose source now keeps its copies in the namespace's mirror ([switching who reads a source](#switching-who-reads-a-source)). |
+| `expired`           | The delete is more than 89 days old.                                                                                                                                                                                                                |
+| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.                                                                                                                                          |
+| `moved`             | A move took it to another namespace, its one restore point: a restore here would leave it live in both. `moved_to` names it when the caller reads it.                                                                                               |
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure

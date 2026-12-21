@@ -48,6 +48,7 @@ import {
   BLOCKED_LINE,
   absentHeldLine,
   absentHeldSourcesWords,
+  accessCountsLine,
   actorScope,
   copiesExpired,
   copiesWithheld,
@@ -120,6 +121,7 @@ import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
 import { SourcesTabs } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
+import { docsUrl } from "../lib/docsLinks";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
@@ -333,6 +335,9 @@ function SourceRow({
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
   const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // Answered to a namespace admin alone, for an assigned source: copies withheld for a
+  // stale access list, documents not stored without one, and those the worker kept back.
+  const access = assigned ? accessCountsLine(s) : "";
   return (
     <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
@@ -456,6 +461,19 @@ function SourceRow({
               </TipTarget>
             ) : (
               counts
+            )}
+          </div>
+        )}
+        {access && (
+          <div className="text-xs text-text-muted tabular-nums break-words" data-testid="access-counts">
+            {access}
+            {(s.access_stale ?? 0) > 0 && (
+              <>
+                {" · "}
+                <ExternalLink href={docsUrl("operations/alerts.md", "loomaccessliststale")} size="sm">
+                  What to do
+                </ExternalLink>
+              </>
             )}
           </div>
         )}

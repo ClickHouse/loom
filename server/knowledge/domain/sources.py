@@ -124,6 +124,11 @@ SLACK_FOLLOW_MIGRATION = 299
 # `MIRRORED_ACCESS`, the claim answer's `access_lists` and a `checked_at` in a stored
 # access list: each is written only once every live process runs it.
 ACCESS_LISTS_MIGRATION = 306
+# The migration whose build first reads a source assigned to a worker whose `access` was
+# switched: it withholds the copies a switch to MIRRORED_ACCESS left in the namespace,
+# retires the entries a switch queues and starts no turn while either home holds one. A
+# source is switched only once every live process runs it.
+ACCESS_SWITCH_MIGRATION = 311
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -1332,6 +1337,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ACCESS_LISTS_MIGRATION",
+    "ACCESS_SWITCH_MIGRATION",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",

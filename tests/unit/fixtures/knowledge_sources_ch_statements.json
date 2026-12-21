@@ -395,7 +395,7 @@
  "assigned_sources_page": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, access FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
+   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, JSONExtractUInt(JSONExtractString(config_json, {key:String}), 'permission_lag_bound_s') AS stated_bound_s, access FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
    "",
    {
     "key": "worker_assignment",

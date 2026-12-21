@@ -102,7 +102,7 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
     assert answer.source.access == MIRRORED_ACCESS
     assert answer.source.permission_lag_bound_s == 7200
     assert answer.source.full is True
-    assert answer.server_features == ["budget_reservations", "access_lists"]
+    assert answer.server_features == ["budget_reservations", "contract_v2", "access_lists"]
 
 
 def test_an_upload_without_a_usable_list_stores_nothing(
@@ -125,6 +125,28 @@ def test_an_upload_without_a_usable_list_stores_nothing(
     ahead = ops._put(claim, ops._upload(access=_list(age=-timedelta(minutes=10))))
     assert (ahead.status, ahead.reason) == ("access_missing", "checked_at")
     assert library.writes == writes and mirror.made == 0
+
+
+def test_a_whole_upload_with_a_list_past_the_bound_is_counted_and_a_refused_one_is_not(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload sent with a list already past the source's bound is stored
+    without being counted `acl_stale`, or when one its payload check refuses is counted."""
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        turns.metrics, "record_access_withheld", lambda reason, n: counted.append((reason, n))
+    )
+    _mirrored(world, bound=7200)
+    claim = ops._claim().claim
+    stale = ops._upload(access=_list(age=timedelta(hours=3)))
+    ops._refused(lambda: ops._put(claim, {**stale, "text_sha256": "0" * 64}), "VALIDATION_FAILED")
+    assert counted == []
+    assert ops._put(claim, stale).status == "stored"
+    assert counted == [("acl_stale", 1)]
 
 
 def test_a_list_sent_to_a_namespace_source_is_refused(
@@ -214,6 +236,7 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
     # The claim tells a worker the class is read: an older build refuses the key.
     assert ops._claim().server_features == [
         "budget_reservations",
+        "contract_v2",
         "access_lists",
         "discoverability",
     ]

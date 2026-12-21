@@ -47,7 +47,14 @@ from server.knowledge.api.models_catalog import (
     SourceCardSummary,
     WordView,
 )
-from server.knowledge.app import catalog_admin, catalog_probe, catalog_stats, mirrors, sync_health
+from server.knowledge.app import (
+    catalog_admin,
+    catalog_probe,
+    catalog_stats,
+    conformance,
+    mirrors,
+    sync_health,
+)
 from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, kinds, modes
@@ -61,13 +68,7 @@ from server.knowledge.domain.catalog_card import (
     visible_item,
 )
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.source_contract import (
-    NATIVE_WORDS,
-    PARTIAL_WORDS,
-    DataSet,
-    Terms,
-    capabilities_from,
-)
+from server.knowledge.domain.source_contract import DataSet, Terms
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -330,13 +331,15 @@ def _rung(rung: modes.Rung) -> RungView:
     return RungView(name=rung.name, days=rung.days, ttl_s=rung.ttl_s)
 
 
-def _mode(src: KnowledgeSource) -> tuple[modes.Mode, dict[str, WordView]]:
-    """The source's mode over the words its reader declares, none proven before a
-    qualification report exists: a native kind's words, none for a worker's source. The
-    terms are its kind's ceiling; no admin choice."""
-    worker = is_worker_source(src)
-    declared = frozenset() if worker else NATIVE_WORDS.get(src.kind, frozenset())
-    caps = capabilities_from(declared, None, "", partial=PARTIAL_WORDS.get(src.kind, ()))
+def _mode(
+    src: KnowledgeSource, detail: Mapping[str, Any], *, admin: bool
+) -> tuple[modes.Mode, dict[str, WordView]]:
+    """The source's mode over the words it is proven to keep (`conformance`): a native
+    kind's by its release, a worker source's by the qualification report its sync state
+    holds. The terms are its kind's ceiling; no admin choice. Only an admin reads why a
+    word is unproven."""
+    caps = conformance.capabilities_for(src, detail, admin=admin)
+    declared = frozenset(word for word, state in caps.words.items() if state.declared)
     spec = kinds.spec(src.kind)
     found = modes.mode(
         caps,
@@ -517,11 +520,13 @@ def _item_order(item: CatalogItem) -> tuple[int, int, str]:
 
 @dataclass(frozen=True, slots=True)
 class _Seen:
-    """What one card's reader may see of its source's rows."""
+    """What one card's reader may see of its source's rows; `admin`: whether the reader
+    administers the namespace, which shows why a capability word is unproven."""
 
     stats: _Stats | None
     admitted: frozenset[AccessSet]
     viewer: Viewer
+    admin: bool
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row: every row of a namespace-wide source,
@@ -583,7 +588,7 @@ def _card(
         tags_pending=summary.tags_pending,
     )
     if want.has("mode") or want.has("capabilities") or want.has("data_sets"):
-        found, words = _mode(src)
+        found, words = _mode(src, detail or {}, admin=seen.admin)
         shown_mode = _mode_view(found)
         if want.has("mode"):
             card.mode = shown_mode
@@ -683,7 +688,8 @@ async def _namespace_cards(
     now = utc_now()
     for src in srcs:
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows
-        seen = _Seen(own.get(src.source_id), mirrored.admitted, _item_viewer(auth, src, viewer))
+        item_viewer = _item_viewer(auth, src, viewer)
+        seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer, _admin(viewer))
         summary = summaries.get(src.name) or SourceCardSummary()
         card = _card(
             src, summary, held.get(src.name), seen, probes or {}, want=want, lint=lint, now=now

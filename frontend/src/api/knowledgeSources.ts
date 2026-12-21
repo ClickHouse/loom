@@ -447,11 +447,15 @@ export interface SourceAssignment {
   max_documents: number;
   paused: boolean;
   /** Who reads the copies: `namespace`, every reader of the namespace; `mirrored`, the
-   *  readers each upload's access list names. Left out, a held source keeps its own. */
+   *  readers each upload's access list names. Left out, a held source keeps its own;
+   *  another switches it, and a switch to `namespace` needs `preview_sha256`. */
   access?: "namespace" | "mirrored";
   /** With `mirrored`: seconds a copy's list is trusted after the worker read it; left
    *  out, the deployment's default. */
   permission_lag_bound_s?: number;
+  /** The `preview_sha256` of this assignment's preview: confirms a switch to
+   *  `namespace`, which widens who reads the copies. */
+  preview_sha256?: string;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
@@ -470,6 +474,16 @@ export interface AssignmentPreview {
   permission_lag_bound_min_s?: number;
   permission_lag_bound_max_s?: number;
   permission_lag_bound_default_s?: number;
+  /** A switch of a held source's access: `narrow` (namespace to mirrored) or `widen`
+   *  (mirrored to namespace), "" for none; then the copies the source holds now, of a
+   *  mirrored source's those whose list is past its bound, and for a widening the live
+   *  grants on the namespace and the `preview_sha256` that confirms it. Absent from an
+   *  older server. */
+  switch?: "" | "narrow" | "widen";
+  copies?: number;
+  access_stale?: number;
+  readers?: number;
+  preview_sha256?: string;
 }
 
 export interface AssignmentSaved {
@@ -477,6 +491,8 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** How the call switched who reads the copies; "" for no switch. */
+  switch?: "" | "narrow" | "widen";
 }
 
 /** Preview an assignment with the assignment's own checks; nothing is written. */
