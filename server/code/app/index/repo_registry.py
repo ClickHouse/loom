@@ -85,6 +85,15 @@ def namespace_for(repo: str, branch: str, stem: str = "") -> str:
     return ns[:_NS_MAX].rstrip("-")
 
 
+def inherited_stem(src: RepoConfig) -> str:
+    """The stem a branch added from `src` takes: the entry's own when it gives the entry's
+    own namespace, else none. An older build's upsert leaves the stem of a retired row on
+    the entry that takes its place, and a stem that names another namespace is not this
+    entry's."""
+    own = namespace_for(src.repo, src.git_branch, src.name_stem) == src.namespace
+    return src.name_stem if own else ""
+
+
 def _named(readable: str, *identity: str) -> str:
     """`<readable>_<digest>`, the digest the first 32 hex characters of sha256 over the
     JSON list of `identity`. The digest decides the name; `readable` is for the person

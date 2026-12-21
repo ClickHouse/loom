@@ -345,3 +345,87 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
         CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
     )
     assert later.namespace == "code-api-b-dev"
+
+
+async def test_a_row_limit_on_the_registry_reads_does_not_pass_a_duplicate_add(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse `limit` setting cuts a read short with no error: the duplicate check
+    under the claim must read every row or fail. Under the Postgres authority the registry
+    is read from Postgres, which that setting does not reach."""
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.core import ch
+    from server.core.errors import ValidationError
+
+    org = as_platform_admin
+    await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="other/aaa", branch="main", name="aaa")
+    )
+    right = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
+    )
+    assert right.namespace == "code-right"
+    real = ch.statement_settings
+
+    def limited(sql: str, extra: Any = None, cls: Any = None) -> Any:
+        out = real(sql, extra, cls)
+        if "loom.code_repos" in sql:
+            out["limit"] = 1
+        return out
+
+    monkeypatch.setattr(ch, "statement_settings", limited)
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin.handle_code_repo_add(
+            CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
+        )
+    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    monkeypatch.setattr(ch, "statement_settings", real)
+    assert await reg.active_count(org) == 2
+
+
+async def test_a_stem_a_retired_row_left_is_not_inherited_by_a_branch(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The previous build's upsert names no `name_stem` column, so it keeps the stem of the
+    retired row it writes over: the new entry's namespace is not the one that stem gives,
+    and a branch added to it takes the entry's own name."""
+    from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.store.index import CodeRepo
+    from server.core import pg, pg_code_repos
+
+    if not pg.enabled():
+        pytest.skip("only the Postgres upsert keeps a column the writing build does not name")
+    org = as_platform_admin
+    first = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/widgets", branch="dev", name="api")
+    )
+    assert first.namespace == "code-api-dev"
+    assert await CodeRepo().deactivate_code_repo(org, "code-api-dev")
+    with monkeypatch.context() as older:
+        older.setattr(
+            pg_code_repos, "NAMES", tuple(c for c in pg_code_repos.NAMES if c != "name_stem")
+        )
+        await reg.insert_entry(
+            org=org,
+            namespace="code-api-dev",
+            repo="team-b/api-dev",
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="ops@x",
+        )
+    row = await CodeRepo().code_repo_row(org, "code-api-dev")
+    assert row is not None and row["name_stem"] == "api"  # the retired row's, kept
+    await CodeRepo().set_state(org, "code-api-dev", "git_head", "b" * 40)
+    await reg.refresh_db_repos(force=True)
+    out = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=org, namespace="code-api-dev", branch="test")
+    )
+    assert out.namespace == "code-api-dev-test"

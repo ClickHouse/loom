@@ -1195,7 +1195,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "fetch a branch of it",
             code="INDEXED_ELSEWHERE",
         )
-    await _require_branch_claim_fleet(src.name_stem)
+    stem = reg.inherited_stem(src)
+    await _require_branch_claim_fleet(stem)
     await _require_sandbox()
     # The branch inherits the entry's git proxy identity: as for naming one in an add.
     _require_git_proxy_admin(
@@ -1237,7 +1238,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         join_policy = "open"
     else:
         join_policy = "approval"
-    namespace = reg.namespace_for(src.repo, branch, src.name_stem)
+    namespace = reg.namespace_for(src.repo, branch, stem)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
@@ -1273,7 +1274,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
-        name_stem=src.name_stem,
+        name_stem=stem,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

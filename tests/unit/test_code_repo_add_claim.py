@@ -239,3 +239,33 @@ def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -
     journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     files = sorted(journal.glob("*_code_repo_name_stem.sql"))
     assert [int(f.name[:3]) for f in files] == [CODE_REPO_NAME_STEM_MIGRATION]
+
+
+def _entry(repo: str, branch: str, stem: str, namespace: str) -> Any:
+    return SimpleNamespace(repo=repo, git_branch=branch, name_stem=stem, namespace=namespace)
+
+
+def test_a_branch_inherits_a_stem_only_when_it_gives_the_entrys_own_namespace() -> None:
+    from server.code.app.index import repo_registry as reg
+
+    named = _entry("team-b/api", "dev", "api-b", "code-api-b-dev")
+    assert reg.inherited_stem(named) == "api-b"
+    main_line = _entry("team-b/api", "main", "api-b", "code-api-b")
+    assert reg.inherited_stem(main_line) == "api-b"
+    # No stem stays none.
+    assert reg.inherited_stem(_entry("team-a/api", "dev", "", "code-api-dev")) == ""
+    # A stem left by a retired row of another repository names another namespace.
+    stale = _entry("team-b/api-dev", "main", "api", "code-api-dev")
+    assert reg.inherited_stem(stale) == ""
+    # A stem that gives another branch's namespace is not this entry's.
+    assert reg.inherited_stem(_entry("team-b/api", "dev", "api-b", "code-api-b-feat")) == ""
+
+
+def test_a_stem_whose_namespace_was_cut_at_the_length_limit_is_still_inherited() -> None:
+    from server.code.app.index import repo_registry as reg
+
+    stem = "x" * 70
+    cut = reg.namespace_for("team-b/api", "dev", stem)
+    assert len(cut) < len("code-" + stem)  # the stored namespace is the cut one
+    assert reg.inherited_stem(_entry("team-b/api", "dev", stem, cut)) == stem
+    assert reg.inherited_stem(_entry("team-b/api", "dev", stem, cut + "y")) == ""

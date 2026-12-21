@@ -52,6 +52,10 @@ class CodeReposMixin(CodeRepoBase):
             FROM loom.code_repos FINAL
             WHERE active OR row_kind = 'page'
             ORDER BY org, namespace
+            -- Every row or an error: a `limit` or a `break` overflow mode would cut the
+            -- list with no error, and the duplicate check of an add reads it as whole.
+            SETTINGS limit = 0, offset = 0, result_overflow_mode = 'throw',
+                     read_overflow_mode = 'throw'
             """
         )
         return rows
