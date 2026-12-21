@@ -449,6 +449,36 @@ def test_no_listed_output_schema_bounds_the_length_of_a_fenced_field() -> None:
     assert bounded == {}
 
 
+def test_the_full_profile_unbounds_each_model_a_fenced_field_names() -> None:
+    """A fenced field whose schema is a reference has every string of the model it names
+    fenced, and of the models that one names, so the `full` listing bounds none of them;
+    a model only an unfenced field names keeps its bound."""
+    from pydantic import BaseModel, Field
+
+    from server.transport.mcp_schemas import full_descriptor
+
+    class Alias(BaseModel):
+        label: str = Field(max_length=50)
+
+    class Speaker(BaseModel):
+        name: str = Field(max_length=200)
+        aliases: list[Alias] = []
+
+    class Owner(BaseModel):
+        name: str = Field(max_length=200)
+
+    class Output(BaseModel):
+        speakers: list[Speaker]
+        owner: Owner
+
+    schema = Output.model_json_schema()
+    defs = full_descriptor({"name": "t", "outputSchema": schema})["outputSchema"]["$defs"]
+    assert "maxLength" not in defs["Speaker"]["properties"]["name"]
+    assert "maxLength" not in defs["Alias"]["properties"]["label"]
+    assert defs["Owner"]["properties"]["name"]["maxLength"] == 200
+    assert schema["$defs"]["Speaker"]["properties"]["name"]["maxLength"] == 200
+
+
 def test_a_single_channel_client_keeps_the_note_on_its_pointer() -> None:
     structured = {"results": [_hit("imported")]}
     fenced = _call_result(lean_results.tool_text(None, structured), structured)

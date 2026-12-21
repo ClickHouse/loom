@@ -35,8 +35,8 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
   allDocumentsOnly,
   ANSWER_APP_AUTHOR,
-  excludedAuthors,
   effectiveRetentionLine,
+  excludedAuthors,
   isRuleChange,
   keptWithoutRetention,
   KEEP_PENDING,

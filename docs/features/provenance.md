@@ -37,7 +37,7 @@ The dashboard shows them as one line above a document's text, such as "Imported 
 
 `knowledge.get` at a past time (`revision` or `known_as_of`) refuses `exclude` with 422 `PAST_TIME_UNSUPPORTED`: it serves the document whole. With `include_turns` it refuses `exclude` with 422 `VALIDATION_FAILED` (`reason: "include_turns_with_exclude"`): each turn's range counts the whole text, which the cut shortens. Read the turns with `demote` or `include`, where each turn names its `author_kind`. A page's `cut.next` keeps `exclude`, so every page is cut from the same text.
 
-The order is applied before the page is cut, so a person's passage ranked below ten bot passages is on the first page. A search ordered by date (`order: "recent"`) keeps its order under `demote`; `exclude` still leaves the hits out.
+The order is applied before the page is cut, so a person's passage ranked below ten bot passages is on the first page. A search ordered by date (`order: "recent"`) keeps its order under `demote`; `exclude` still leaves the hits out, after the page is cut, so a page can hold fewer hits than `top_k`, or none, and still name the cursor of the next.
 
 ```bash
 loom docs search 'refund policy' --namespace team --machine-authored exclude
