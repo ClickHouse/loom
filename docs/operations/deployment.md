@@ -1035,10 +1035,12 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   stops between batches with the scores it has. A search that finds the slot taken keeps
   its fused order and names `busy` in `degraded` at once when another search holds the
   wait and it may not take it, or when the last inference's rate says not even its first
-  candidate would finish, after the running one, before its rerank timeout or its
-  caller's cut; a waiting search does the same when that time runs out. A search that
+  candidate would finish, after the running one, before its rerank timeout or a fixed
+  cut of its caller's less 500 ms, or when its wait would end before the running
+  inference should; a waiting search does the same when its time runs out. A search that
   finds the slot free scores at least its first candidate, unless the time spent before
-  it, such as a store read, left too little for even that; it then names
+  it, such as a store read, left too little for even that, where the time from the
+  rerank's call to its end would have been enough; it then names
   `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, or
   `cut spent before inference` when its caller's cut set the end, and in `code.search`,
   when its `deadline_ms` set the end, `rerank scored no candidate in the time left` in
