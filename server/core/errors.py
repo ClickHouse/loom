@@ -168,12 +168,13 @@ class ValidationError(LoomServerError):
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
     filter (`knowledge`, or the live sources).
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
-    more document sets than `insights_doc_sets_max`, and the search's `limit_exceeded` and
-    `unknown_source` for a set's `sources` and `kinds`; with `DocSetRefusedError` and
-    `name`, `reason` `doc_set_unsupplied` for a statement that reads `docs_<name>` after
-    FROM or JOIN while `doc_sets` names no such set, `doc_set_unreferenced` for a set the
-    statement never reads that way, and `doc_set_no_word` for a set whose `query` holds no
-    word to match."""
+    more document sets than `insights_doc_sets_max`, and with a search's refusals of a
+    set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
+    among them) with the set's `name`; with `DocSetRefusedError` and `name`, `reason`
+    `doc_set_unsupplied` for a statement that reads `docs_<name>` after FROM or JOIN while
+    `doc_sets` names no such set, `doc_set_unreferenced` for a set the statement never
+    reads that way, and `doc_set_no_word` for a set whose `query` holds no letter or
+    digit."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

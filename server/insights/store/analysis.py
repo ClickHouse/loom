@@ -401,7 +401,7 @@ async def count_doc_set_probe(form: DocSetForm, *, password: str, extra: dict[st
             None,
             ExternalData(
                 file_name=doc_sets.table(doc_sets.PROBE_SET),
-                data=doc_sets.external_data([row]),
+                data=doc_sets.external_line(row),
                 fmt="JSONEachRow",
                 structure=doc_sets.DOC_SET_STRUCTURE,
             ),

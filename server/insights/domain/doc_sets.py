@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -47,13 +47,17 @@ PROBE_SET = "probe"
 
 # What a reference skips: a string literal (backslash and doubled-quote escapes), a
 # heredoc literal and a comment, each read as one space; a quoted identifier is kept.
+# Each form left open, by a backslash at the very end too, runs to the end of the
+# statement, so one pass reads any statement in linear time: an opener whose form ended
+# nowhere would be scanned again from each later opener. ClickHouse refuses such a
+# statement anyway.
 _SKIPPED = re.compile(
-    r"(?P<skip>'(?:[^'\\]|\\.|'')*'"
-    r"|\$(?P<tag>[A-Za-z0-9_]*)\$.*?\$(?P=tag)\$"
+    r"(?P<skip>'(?:[^'\\]|\\.?|'')*(?:'|\Z)"
+    r"|\$(?P<tag>[A-Za-z0-9_]*)\$.*?(?:\$(?P=tag)\$|\Z)"
     r"|(?:--|#!|# )[^\n]*"
-    r"|/\*.*?\*/)"
-    r"|`(?:[^`\\]|\\.|``)*`"
-    r'|"(?:[^"\\]|\\.|"")*"',
+    r"|/\*.*?(?:\*/|\Z))"
+    r"|`(?:[^`\\]|\\.?|``)*(?:`|\Z)"
+    r'|"(?:[^"\\]|\\.?|"")*(?:"|\Z)',
     re.DOTALL,
 )
 # A set's table right after FROM or JOIN, bare or quoted; a qualified name is another table.
@@ -139,11 +143,6 @@ def external_line(row: DocSetRow) -> bytes:
     return line.encode("utf-8", "replace") + b"\n"
 
 
-def external_data(rows: Iterable[DocSetRow]) -> bytes:
-    """A set's external table: its members' lines."""
-    return b"".join(external_line(r) for r in rows)
-
-
 def set_byte_share(sets: int) -> int:
     """Each set's share of `DOC_SETS_MAX_BYTES`: a fixed share rather than a pool the
     sets race for, so the same request always cuts the same rows."""
@@ -172,7 +171,6 @@ __all__ = [
     "TABLE_PREFIX",
     "DocSetForm",
     "canonical_line",
-    "external_data",
     "external_line",
     "param_cte",
     "param_value",

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from typing import Any, cast
 import pydantic
 import pytest
 
+from server.core import scan_slots
 from server.core.errors import (
     AnalysisUnavailableError,
     DocSetRefusedError,
@@ -32,6 +34,7 @@ from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import doc_set_resolve as resolver
 from server.knowledge.app.coverage_sources import SourcesUnread
 from server.knowledge.domain.docset import DocSetRow
+from server.knowledge.domain.sources import KnowledgeSource, home
 from server.observability import problems
 from server.observability.event_args import project_args, project_result, text_digest
 from server.settings import settings
@@ -93,10 +96,35 @@ def _returns(value: Any) -> Callable[..., Any]:
         ("SELECT x_from docs_a", set()),
         ("SELECT * FROM docs_A", set()),
         ("SELECT * FROM `docs_a", set()),
+        # a literal or a comment left open runs to the end
+        ("SELECT 'FROM docs_a", set()),
+        ("SELECT 1 /* FROM docs_a", set()),
+        ("SELECT $x$ FROM docs_a", set()),
+        ("SELECT * FROM docs_a WHERE title = 'it\\", {"a"}),
     ],
 )
 def test_a_statement_reads_the_sets_named_after_from_or_join(sql: str, names: set[str]) -> None:
     assert domain.referenced_sets(sql) == names
+
+
+# Statements of about 20,000 characters, the most `sql` takes, that open a literal,
+# a comment or a quoted name again and again and never close one.
+_UNCLOSED = {
+    "quote": "'\\" * 10_000,
+    "comment": "/*a" * 6_666,
+    "backtick": "`\\" * 10_000,
+    "double quote": '"\\' * 10_000,
+    "heredoc": "".join(f"$t{n}$ " for n in range(3_000)),
+}
+
+
+@pytest.mark.parametrize("opener", sorted(_UNCLOSED))
+def test_a_statement_of_unclosed_literals_is_read_in_linear_time(opener: str) -> None:
+    # Fails when each opener whose literal or comment never closes scans the rest of the
+    # statement again: about a second for 20,000 characters, on the event loop.
+    started = time.perf_counter()
+    domain.referenced_sets(_UNCLOSED[opener])
+    assert time.perf_counter() - started < 0.2
 
 
 def test_no_allowlisted_table_can_be_shadowed_by_a_set() -> None:
@@ -216,18 +244,75 @@ def test_with_sets_sent_a_cte_read_as_a_set_is_refused_as_unsupplied() -> None:
     assert "rename" in str(caught.value)
 
 
-def test_a_set_query_with_no_word_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def _checked(spec: DocSetSpec | None = None, chosen: Any = None) -> resolver.Checked:
+    """Set `a` of `spec` as `check` answers it, with the source selection `chosen`."""
+    specs = {"a": spec or DocSetSpec()}
+    (checked,) = asyncio.run(resolver.check("acme", "ns", specs)).values()
+    return checked._replace(chosen=chosen)
+
+
+@pytest.mark.parametrize("query", ["!?", "-- //"])
+def test_a_set_query_with_no_letter_or_digit_is_refused(query: str) -> None:
     with pytest.raises(DocSetRefusedError) as caught:
-        asyncio.run(resolver.check("acme", "ns", "a", DocSetSpec(query="a b")))
+        _checked(DocSetSpec(query=query))
     assert caught.value.extra == {"reason": "doc_set_no_word", "name": "a"}
+
+
+@pytest.mark.parametrize(
+    ("query", "words"), [("UI", ["ui"]), ("a b", ["a", "b"]), ("CI build", ["build"])]
+)
+def test_a_set_query_matches_the_words_a_search_by_date_matches(
+    query: str, words: list[str]
+) -> None:
+    # Fails when a set reads a query's words otherwise than `knowledge.search` with
+    # `order: "recent"`, which matches a short word when the query holds no longer one.
+    checked = _checked(DocSetSpec(query=query))
+    assert checked.words == words
+    assert resolver._query("ns", checked, top_k=10).tokens == words
 
 
 def test_a_set_whose_until_precedes_its_since_is_refused() -> None:
     spec = DocSetSpec(
         since=datetime(2026, 2, 1, tzinfo=UTC), until=datetime(2026, 1, 1, tzinfo=UTC)
     )
-    with pytest.raises(ValidationError):
-        asyncio.run(resolver.check("acme", "ns", "a", spec))
+    with pytest.raises(ValidationError) as caught:
+        _checked(spec)
+    assert caught.value.extra["name"] == "a"
+
+
+def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="wiki", source_id="w")
+    reads: list[list[str]] = []
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        reads.append(namespaces)
+        return [wiki]
+
+    monkeypatch.setattr(resolver.source_store, "active_sources_in", active_sources_in)
+    specs = {"a": DocSetSpec(sources=["wiki"]), "b": DocSetSpec(kinds=["wiki"]), "c": DocSetSpec()}
+    checked = asyncio.run(resolver.check("acme", "ns", specs))
+    assert reads == [["ns"]]
+    assert [c.chosen.homes if c.chosen else None for c in checked.values()] == [
+        (home(wiki),),
+        (home(wiki),),
+        None,
+    ]
+    bad = {"a": DocSetSpec(sources=["wiki"]), "b": DocSetSpec(sources=["wikk"])}
+    with pytest.raises(ValidationError) as unknown:
+        asyncio.run(resolver.check("acme", "ns", bad))
+    extra = unknown.value.extra
+    assert (extra["reason"], extra["field"], extra["index"], extra["name"]) == (
+        "unknown_source",
+        "sources",
+        0,
+        "b",
+    )
+    monkeypatch.setattr(settings, "search_sources_max", 1)
+    with pytest.raises(LimitExceededError) as many:
+        asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(kinds=["a", "b"])}))
+    assert (many.value.extra["field"], many.value.extra["name"]) == ("kinds", "z")
 
 
 # --- the two forms --------------------------------------------------------------------
@@ -280,10 +365,14 @@ def test_every_set_has_an_equal_share_of_the_request_bytes() -> None:
     assert domain.set_byte_share(0) == domain.DOC_SETS_MAX_BYTES
 
 
-def _resolved(*sets: tuple[str, list[DocSetRow]], **flags: Any) -> resolver.Resolved:
+def _resolved(
+    *sets: tuple[str, list[DocSetRow]],
+    encode: resolver.Encode = lambda r: (0, r),
+    **flags: Any,
+) -> resolver.Resolved:
     collected = {}
     for name, rows in sets:
-        out = resolver.Collected(rows={r.source_uri: r for r in rows}, ms=3)
+        out = resolver.Collected(rows={r.source_uri: encode(r)[1] for r in rows}, ms=3)
         for key, value in flags.get(name, {}).items():
             setattr(out, key, value)
         collected[name] = out
@@ -293,11 +382,12 @@ def _resolved(*sets: tuple[str, list[DocSetRow]], **flags: Any) -> resolver.Reso
 def _stub_resolution(
     monkeypatch: pytest.MonkeyPatch, resolved: resolver.Resolved, seen: dict[str, Any]
 ) -> None:
-    async def check(org: str, namespace: str, name: str, spec: DocSetSpec) -> None:
-        seen.setdefault("checked", []).append(name)
+    async def check(org: str, namespace: str, specs: dict[str, DocSetSpec]) -> dict[str, Any]:
+        seen["checked"] = list(specs)
+        return {name: f"checked {name}" for name in specs}
 
-    async def resolve(org: str, namespace: str, specs: Any, **caps: Any) -> resolver.Resolved:
-        seen.update(caps, specs=dict(specs))
+    async def resolve(org: str, namespace: str, checked: Any, **caps: Any) -> resolver.Resolved:
+        seen.update(caps, sets=dict(checked))
         return resolved
 
     monkeypatch.setattr(resolver, "check", check)
@@ -308,14 +398,16 @@ def test_the_parameter_form_caps_a_set_and_sends_one_parameter_a_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: dict[str, Any] = {}
-    _stub_resolution(monkeypatch, _resolved(("a", [_row()]), ("b", [])), seen)
+    resolved = _resolved(("a", [_row()]), ("b", []), encode=doc_sets.param_encoded)
+    _stub_resolution(monkeypatch, resolved, seen)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", 50_000)
     specs = {"a": DocSetSpec(), "b": DocSetSpec()}
     sets = asyncio.run(doc_sets.resolve("acme", "ns", specs, form="parameter"))
     assert seen["cap"] == domain.PARAM_MAX_DOCUMENTS
     assert seen["byte_cap"] == 100_000
-    assert seen["measure"] is doc_sets.param_row_bytes
+    assert seen["encode"] is doc_sets.param_encoded
     assert seen["checked"] == ["a", "b"]
+    assert seen["sets"] == {"a": "checked a", "b": "checked b"}
     assert sets.params == {"docs_a": [domain.param_value(_row())], "docs_b": []}
     assert sets.ctes == (domain.param_cte("a"), domain.param_cte("b"))
     assert sets.external is None
@@ -328,18 +420,19 @@ def test_the_parameter_form_caps_a_set_and_sends_one_parameter_a_set(
 def test_the_external_form_sends_one_table_a_set(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
     rows = [_row(), _row("https://example.com/b")]
-    _stub_resolution(monkeypatch, _resolved(("a", rows), ("b", [])), seen)
+    resolved = _resolved(("a", rows), ("b", []), encode=doc_sets.external_encoded)
+    _stub_resolution(monkeypatch, resolved, seen)
     monkeypatch.setattr(settings, "insights_doc_set_max_documents", 10_000)
     specs = {"a": DocSetSpec(), "b": DocSetSpec()}
     sets = asyncio.run(doc_sets.resolve("acme", "ns", specs, form="external"))
     assert seen["cap"] == 10_000
     assert seen["byte_cap"] == domain.DOC_SETS_MAX_BYTES // 2
-    assert seen["measure"] is doc_sets.external_row_bytes
+    assert seen["encode"] is doc_sets.external_encoded
     assert sets.params is None and sets.ctes == ()
     assert sets.external is not None
     files = {f.file_name: f for f in sets.external.files}
     assert list(files) == ["docs_a", "docs_b"]
-    assert files["docs_a"].data == domain.external_data(rows)
+    assert files["docs_a"].data == b"".join(domain.external_line(r) for r in rows)
     assert files["docs_b"].data == b""
     assert {(f.fmt, f.structure) for f in files.values()} == {
         ("JSONEachRow", domain.DOC_SET_STRUCTURE)
@@ -407,7 +500,7 @@ def _reads(cap: int = 100, byte_cap: int = 10**9, **fields: Any) -> resolver._Re
         "plan": plan,
         "cap": cap,
         "byte_cap": byte_cap,
-        "measure": lambda r: 10,
+        "encode": lambda r: (10, r),
         "by_creation": False,
     }
     return resolver._Reads(**(base | fields))
@@ -573,15 +666,17 @@ class _Fill:
             raise
 
 
-def _stub_plan(monkeypatch: pytest.MonkeyPatch, fills: dict[str, _Fill]) -> None:
-    plan = SimpleNamespace(searched_sources={}, failed=False, unread=False)
+def _stub_plan(monkeypatch: pytest.MonkeyPatch, fills: dict[str, Any]) -> None:
+    plan = SimpleNamespace(searched_sources={}, failed=False, unread=False, marked=False)
     monkeypatch.setattr(resolver.source_access, "prepare", _returns(plan))
 
     async def beside(work: Any, org: str, namespaces: Any, **_: Any) -> Any:
         return await work, []
 
     monkeypatch.setattr(resolver.coverage_sources, "beside", beside)
-    monkeypatch.setattr(resolver, "_reads", lambda org, namespace, spec, *rest: fills[spec.query])
+    monkeypatch.setattr(
+        resolver, "_reads", lambda org, namespace, checked, *rest: fills[checked.asked.query]
+    )
 
 
 def _resolve(specs: dict[str, str], timeout_s: float = 5.0) -> resolver.Resolved:
@@ -589,10 +684,10 @@ def _resolve(specs: dict[str, str], timeout_s: float = 5.0) -> resolver.Resolved
         resolver.resolve(
             "acme",
             "ns",
-            {name: (DocSetSpec(query=q), None) for name, q in specs.items()},
+            {name: _checked(DocSetSpec(query=q)) for name, q in specs.items()},
             cap=100,
             byte_cap=10**6,
-            measure=lambda r: 1,
+            encode=lambda r: (1, r),
             timeout_s=timeout_s,
         )
     )
@@ -623,6 +718,46 @@ def test_a_set_that_raises_fails_the_call_and_stops_the_others(
     with pytest.raises(ValidationError, match="refused"):
         _resolve({"bad": "bad words", "slow": "slow words"})
     assert slow.cancelled
+
+
+def test_every_set_that_raised_has_its_error_read() -> None:
+    # Fails when a second set that raised in the same wait leaves its error unread, which
+    # asyncio logs once the task is collected.
+    async def refuse(n: int) -> None:
+        raise ValidationError(f"refused {n}")
+
+    async def run() -> list[bool]:
+        tasks = {f"s{n}": asyncio.create_task(refuse(n)) for n in range(2)}
+        await asyncio.sleep(0)
+        with pytest.raises(ValidationError, match="refused 0"):
+            await resolver._within(tasks, {n: resolver.Collected() for n in tasks}, 5.0)
+        return [t._log_traceback for t in tasks.values()]
+
+    assert asyncio.run(run()) == [False, False]
+
+
+class _Account:
+    """A set's reads that note the scan slot account they count on."""
+
+    def __init__(self) -> None:
+        self.accounts: list[Any] = []
+
+    async def fill(self, out: resolver.Collected) -> None:
+        self.accounts.append(scan_slots.ACCOUNT.get())
+
+
+def test_every_set_of_a_call_counts_on_one_scan_slot_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when each set claims a scan slot of its own under the Postgres authority, so
+    # one call holds as many of the org's slots as it has sets.
+    monkeypatch.setattr(resolver.pg, "enabled", lambda: True)
+    fills = {f"words {n}": _Account() for n in range(3)}
+    _stub_plan(monkeypatch, fills)
+    _resolve({f"s{n}": f"words {n}" for n in range(3)})
+    accounts = [a for f in fills.values() for a in f.accounts]
+    assert len(accounts) == 3 and accounts[0] is not None
+    assert all(a is accounts[0] for a in accounts)
 
 
 class _LongPages:
@@ -703,31 +838,32 @@ def test_a_lone_set_of_the_same_documents_stops_at_its_count(
     assert list(order.pages.values()) == [2]
 
 
-def test_a_set_that_selects_no_source_here_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    chosen = SimpleNamespace(homes=(), namespaces=())
-    spec = DocSetSpec(sources=["wiki"])
-    reads = resolver._reads(
-        "acme", "ns", spec, cast(Any, chosen), cast(Any, None), 1, 1, lambda r: 1
-    )
-    assert reads is None
+def test_a_set_that_selects_no_source_here_reads_nothing() -> None:
+    checked = _checked(chosen=SimpleNamespace(homes=(), namespaces=()))
+    assert resolver._reads("acme", "ns", checked, cast(Any, None), 1, 1, lambda r: (1, r)) is None
+
+
+@pytest.mark.parametrize(("cap", "top_k"), [(100, 101), (999, 1_000), (50_000, 1_000)])
+def test_a_set_reads_a_page_of_at_most_one_more_than_its_cap(cap: int, top_k: int) -> None:
+    reads = resolver._reads("acme", "ns", _checked(), cast(Any, None), cap, 1, lambda r: (1, r))
+    assert reads is not None and reads.query.top_k == top_k == min(resolver._PAGE, cap + 1)
 
 
 def test_a_set_reads_as_a_search_ordered_by_date_reads_its_filters() -> None:
-    listing = resolver._query("acme", "ns", DocSetSpec(), None)
+    listing = resolver._query("ns", _checked(), top_k=resolver._PAGE)
     assert listing.list_all and listing.recent and listing.top_k == resolver._PAGE
     assert (listing.namespaces, listing.include_hidden) == (("ns",), False)
 
-    literal = resolver._query(
-        "acme", "ns", DocSetSpec(contains="x-ab-12", contains_whole=True, tags=["t"]), None
-    )
+    literal_spec = DocSetSpec(contains="x-ab-12", contains_whole=True, tags=["t"])
+    literal = resolver._query("ns", _checked(literal_spec), top_k=10)
     assert not literal.list_all and literal.tags == ["t"]
     assert (literal.docset.contains, literal.docset.contains_whole) == ("x-ab-12", True)
 
     since = datetime(2026, 1, 1, tzinfo=UTC)
     spec = DocSetSpec(query="disk full", match="all", date="created", since=since)
     homes = (("ns", "source:wiki"),)
-    chosen = cast(Any, SimpleNamespace(homes=homes, namespaces=frozenset({"ns"})))
-    words = resolver._query("acme", "ns", spec, chosen)
+    chosen = SimpleNamespace(homes=homes, namespaces=frozenset({"ns"}))
+    words = resolver._query("ns", _checked(spec, chosen), top_k=10)
     assert words.tokens == ["disk", "full"] and words.every_token == ["disk", "full"]
     assert words.created is not None and words.dated is None
     assert words.source_homes == homes and not words.list_all
@@ -813,7 +949,8 @@ def test_a_call_with_sets_reports_them_and_digests_the_statement(
     ready: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: dict[str, Any] = {}
-    _stub_resolution(monkeypatch, _resolved(("oom", [_row()])), seen)
+    resolved = _resolved(("oom", [_row()]), encode=doc_sets.external_encoded)
+    _stub_resolution(monkeypatch, resolved, seen)
     sql = "SELECT count() FROM docs_oom"
     out = asyncio.run(
         app.handle_insights_query(_query(sql, {"oom": {"contains": "out of memory"}}))

@@ -40,6 +40,7 @@ from typing import Any
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
+from server.settings.catalog import DOC_SETS_CEILING
 
 # Fields that already live in dedicated columns on the row; never duplicated
 # into the map.
@@ -799,19 +800,14 @@ def _retrieval_work_columns(work: Any) -> dict[str, str]:
     return out
 
 
-# Of an `insights.query` answer's document sets, the most `out_doc_sets` holds: as many
-# as one request may name.
-_DOC_SETS_MAX = 32
-
-
 def _doc_set_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
     """`out_doc_sets` of an `insights.query` answer: its document sets, at most
-    `_DOC_SETS_MAX`, as compact JSON `[{name, documents, from_mirrors, form, truncated,
-    cut, resolve_ms}]`, `cut` the reason it was cut or null. Set names, counts and flags
-    only; `names` False leaves the names out."""
+    `DOC_SETS_CEILING`, as many as one request may name, as compact JSON `[{name,
+    documents, from_mirrors, form, truncated, cut, resolve_ms}]`, `cut` the reason it was
+    cut or null. Set names, counts and flags only; `names` False leaves the names out."""
     sets = result.get("doc_sets")
     entries: list[dict[str, Any]] = []
-    for report in sets[:_DOC_SETS_MAX] if isinstance(sets, list) else ():
+    for report in sets[:DOC_SETS_CEILING] if isinstance(sets, list) else ():
         if not isinstance(report, Mapping):
             continue
         cut = report.get("cut")

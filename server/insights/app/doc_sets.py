@@ -82,51 +82,45 @@ def statement_of(sql: str, specs: Mapping[str, DocSetSpec]) -> str:
     )
 
 
-def param_row_bytes(row: DocSetRow) -> int:
-    """What a member adds to its set's parameter, in bytes, as every list parameter is
-    measured (`sent_bytes`)."""
+def param_encoded(row: DocSetRow) -> tuple[int, tuple[Any, ...]]:
+    """A member as its set's parameter sends it, with what it adds to the parameter in
+    bytes, as every list parameter is measured (`sent_bytes`)."""
     texts = (row.source_uri, row.title, row.source_link, *row.tags)
-    return sum(sent_bytes(t) for t in texts) + _PARAM_ROW_OVERHEAD
+    return sum(sent_bytes(t) for t in texts) + _PARAM_ROW_OVERHEAD, domain.param_value(row)
 
 
-def external_row_bytes(row: DocSetRow) -> int:
-    """What a member adds to its set's external table: its line."""
-    return len(domain.external_line(row))
+def external_encoded(row: DocSetRow) -> tuple[int, bytes]:
+    """A member as its set's external table sends it: its line, and the line's length."""
+    line = domain.external_line(row)
+    return len(line), line
 
 
 async def resolve(
     org: str, namespace: str, specs: Mapping[str, DocSetSpec], *, form: DocSetForm
 ) -> Sets:
     """Resolve `specs` (from `checked`) under the caller's reach in `form`: each set's own
-    fields are checked first, so a refusal comes before any document is read."""
-    chosen = {
-        name: (spec, await doc_set_resolve.check(org, namespace, name, spec))
-        for name, spec in specs.items()
-    }
+    fields are checked first, so a refusal comes before any document is read. Each
+    member is encoded once, as it is kept."""
+    checked = await doc_set_resolve.check(org, namespace, specs)
     share = domain.set_byte_share(len(specs))
     cap = int(settings.insights_doc_set_max_documents)
+    encode: doc_set_resolve.Encode = external_encoded
     if form == "parameter":
-        cap, share, measure = (
-            min(cap, domain.PARAM_MAX_DOCUMENTS),
-            min(share, MAX_LIST_BYTES),
-            param_row_bytes,
-        )
-    else:
-        measure = external_row_bytes
+        cap, share = min(cap, domain.PARAM_MAX_DOCUMENTS), min(share, MAX_LIST_BYTES)
+        encode = param_encoded
     resolved = await doc_set_resolve.resolve(
         org,
         namespace,
-        chosen,
+        checked,
         cap=cap,
         byte_cap=share,
-        measure=measure,
+        encode=encode,
         timeout_s=float(settings.insights_doc_set_resolve_timeout_s),
     )
     reports = [_report(name, out, form) for name, out in resolved.sets.items()]
     if form == "parameter":
         params = {
-            domain.table(name): [domain.param_value(r) for r in out.rows.values()]
-            for name, out in resolved.sets.items()
+            domain.table(name): list(out.rows.values()) for name, out in resolved.sets.items()
         }
         ctes = tuple(domain.param_cte(name) for name in resolved.sets)
         return Sets(reports, ctes, params, None, resolved.coverage())
@@ -147,9 +141,10 @@ def _report(name: str, out: doc_set_resolve.Collected, form: DocSetForm) -> DocS
 
 
 def _external_tables(sets: Mapping[str, doc_set_resolve.Collected]) -> ExternalData:
-    """One external table a set, `docs_<name>`, in JSONEachRow; `sets` holds at least one."""
+    """One external table a set, `docs_<name>`, its members' JSONEachRow lines as they
+    were kept; `sets` holds at least one."""
     (first, data), *rest = [
-        (domain.table(name), domain.external_data(out.rows.values())) for name, out in sets.items()
+        (domain.table(name), b"".join(out.rows.values())) for name, out in sets.items()
     ]
     structure = domain.DOC_SET_STRUCTURE
     tables = ExternalData(file_name=first, data=data, fmt="JSONEachRow", structure=structure)
@@ -158,4 +153,4 @@ def _external_tables(sets: Mapping[str, doc_set_resolve.Collected]) -> ExternalD
     return tables
 
 
-__all__ = ["Sets", "checked", "external_row_bytes", "param_row_bytes", "resolve", "statement_of"]
+__all__ = ["Sets", "checked", "external_encoded", "param_encoded", "resolve", "statement_of"]

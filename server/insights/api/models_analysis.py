@@ -12,13 +12,11 @@ from server.core.read_envelope import Coverage, Cut
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
+from server.settings.catalog import DOC_SETS_CEILING
 
 # A document set's name: its statement reads it as the table `docs_<name>`. Checked by a
 # validator, not a key type, so each SDK types the sets' values.
 DOC_SET_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
-# The most sets one request may name: the maximum of `insights_doc_sets_max`, which bounds
-# each call at run time.
-DOC_SETS_WIRE_MAX = 32  # not a setting: the wire bound of the setting
 
 
 class InsightsQueryInput(ReplyChars, PerItemInput):
@@ -45,7 +43,7 @@ class InsightsQueryInput(ReplyChars, PerItemInput):
     )
     doc_sets: dict[str, DocSetSpec] | None = Field(
         default=None,
-        max_length=DOC_SETS_WIRE_MAX,
+        max_length=DOC_SETS_CEILING,
         fail_fast=True,
         description=(
             "Named document sets the statement reads as tables `docs_<name>` (source_uri, "

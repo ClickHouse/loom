@@ -235,9 +235,10 @@ every `docs_<name>` it reads that way; otherwise the call answers `VALIDATION_FA
 `reason` `doc_set_unreferenced` or `doc_set_unsupplied` and the set's `name`. A call names
 at most `insights_doc_sets_max` sets (8 by default, up to 32), and past it answers
 `limit_exceeded` naming the setting. A set's filters are refused as the search refuses
-them, and a `query` with no word to match (a run of three or more letters or digits)
-answers `reason` `doc_set_no_word`: a search ordered by date reads it as no query and
-would list every document.
+them, with the set's `name`, and a `query` with no letter or digit answers `reason`
+`doc_set_no_word`: a search ordered by date reads it as no query and would list every
+document. A set matches a query's words as that search does, so `query: "UI"` matches
+the word `ui`.
 
 The answer's `doc_sets` reports each set: `documents`, its rows; `from_mirrors`, the
 members only a mirror holds; `form` (below); and `resolve_ms`. A set holds at most

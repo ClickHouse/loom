@@ -96,4 +96,22 @@ async def _refuse_unknown(
             raise unknown_source("sources", index, nearest)
 
 
-__all__ = ["SourceSelection", "resolve"]
+def select(
+    found: Sequence[KnowledgeSource], *, sources: Sequence[str], kinds: Sequence[str]
+) -> SourceSelection:
+    """The sources of `found`, every readable active one, homed (`mirrors.homed_all`),
+    that `sources` and `kinds` name, as `resolve` selects them, for a caller that reads
+    them once for several filters. The first name of `sources` that none of `found` has
+    is refused, with the names close to it."""
+    known = {s.name for s in found}
+    for index, name in enumerate(sources):
+        if name not in known:
+            nearest = difflib.get_close_matches(name, sorted(known), n=NEAREST_SOURCES_MAX)
+            raise unknown_source("sources", index, nearest)
+    named, of_kind = set(sources), set(kinds)
+    return SourceSelection.of(
+        s for s in found if (not named or s.name in named) and (not of_kind or s.kind in of_kind)
+    )
+
+
+__all__ = ["SourceSelection", "resolve", "select"]

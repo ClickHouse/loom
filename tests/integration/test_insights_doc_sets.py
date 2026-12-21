@@ -1,15 +1,21 @@
 """`insights.query` over named document sets against a running server: a set holds the
 documents a `knowledge.search` ordered by date lists with the same filters, paged to its
-end, and no text; a statement and its sets must name each other; and two calls that send
-a set of the same name each read only their own members.
+end, and no text, and no document for a match in a chunk hidden from agents; a statement
+reads eight sets at once; a set past its cap is cut and flagged while the statement runs;
+a statement and its sets must name each other, and a raised limit on the sets serves at
+once; and two calls that send a set of the same name each read only their own members.
 
-Skipped under Loom Lite, where no analyst user runs a statement."""
+The cases that change a live setting clear it when they end. Skipped under Loom Lite,
+where no analyst user runs a statement."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -17,6 +23,7 @@ import httpx
 import pytest
 
 from tests.fixtures.read_surface import WHOLE_ID_DECOY, WHOLE_ID_MATCH, WHOLE_ID_NEEDLE
+from tests.integration._eventually import overrides_adopted_sync
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
 pytestmark = pytest.mark.lite_differs(
@@ -71,6 +78,36 @@ def _answer(base: str, token: str, org: str, sql: str, sets: dict[str, Any]) -> 
     answer = r.json()
     assert "ignored_args" not in answer, answer["ignored_args"]
     return dict(answer)
+
+
+@contextlib.contextmanager
+def _setting(
+    base: str, mint_test_token: Callable[..., str], name: str, value: int
+) -> Iterator[None]:
+    """Live setting `name` at `value` on every process of the server while the block runs."""
+    operator = mint_test_token(org="*", roles=["platform_admin"], subject="doc-sets-operator")
+
+    def sent(**body: Any) -> None:
+        r = httpx.post(
+            f"{base}/v1/admin/settings.set",
+            json={"name": name, **body},
+            headers={"Authorization": f"Bearer {operator}"},
+            timeout=30,
+        )
+        assert r.status_code == 200, r.text
+
+    sent(value=value)
+    overrides_adopted_sync()
+    try:
+        yield
+    finally:
+        sent(clear=True)
+        overrides_adopted_sync()
+
+
+def _counts(names: list[str]) -> str:
+    """One statement that counts each set of `names`."""
+    return "SELECT " + ", ".join(f"(SELECT count() FROM docs_{n})" for n in names)
 
 
 def _listed(base: str, token: str, org: str, filters: dict[str, Any]) -> list[str]:
@@ -199,3 +236,114 @@ def test_two_calls_with_a_set_of_one_name_read_their_own_members(
     for (_, _, count), answer in zip(callers, answers, strict=True):
         assert answer["rows"] == [[count]]
         assert answer["doc_sets"][0]["documents"] == count
+
+
+def test_eight_sets_run_in_one_statement(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    # Fails when one statement cannot read eight sets at once, or a set takes in another
+    # set's members.
+    org = unique_org("insights-sets-eight")
+    token = mint_test_token(org=org, namespaces=[NS])
+    _write(
+        control_plane_url,
+        token,
+        org,
+        {f"t{n}-{i}": (OOM, [f"team-{n}"]) for n in range(8) for i in range(n + 1)},
+    )
+    names = [f"t{n}" for n in range(8)]
+    sets = {name: {"tags": [f"team-{name[1:]}"]} for name in names}
+    answer = _answer(control_plane_url, token, org, _counts(names), sets)
+    assert answer["rows"] == [list(range(1, 9))]
+    assert [(r["name"], r["documents"]) for r in answer["doc_sets"]] == list(
+        zip(names, range(1, 9), strict=True)
+    )
+    assert len(answer["statement"].split("\n")) == 9
+
+
+def test_a_set_over_its_cap_is_flagged_and_the_statement_still_runs(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    # Fails when a set holds more documents than its live cap, or one cut there is not
+    # flagged, or the statement does not run with what the set holds.
+    org = unique_org("insights-sets-cap")
+    token = mint_test_token(org=org, namespaces=[NS])
+    _write(control_plane_url, token, org, {f"oom-{n:03d}": (OOM, ["incident"]) for n in range(101)})
+    sets = {"oom": {"tags": ["incident"]}}
+    with _setting(control_plane_url, mint_test_token, "insights_doc_set_max_documents", 100):
+        answer = _answer(control_plane_url, token, org, "SELECT count() FROM docs_oom", sets)
+    assert answer["rows"] == [[100]]
+    (report,) = answer["doc_sets"]
+    assert (report["documents"], report["truncated"], report["cut"]["reason"]) == (100, True, "cap")
+    assert answer["coverage"]["complete"] is False
+
+
+def test_raising_the_limit_runs_twelve_sets_and_refuses_thirteen(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    # Fails when a raised `insights_doc_sets_max` needs a restart, or a call past it runs.
+    org = unique_org("insights-sets-limit")
+    token = mint_test_token(org=org, namespaces=[NS])
+    _write(control_plane_url, token, org, {"oom": (OOM, ["incident"])})
+
+    def call(count: int) -> httpx.Response:
+        names = [f"s{n}" for n in range(count)]
+        sets = {name: {"tags": ["incident"]} for name in names}
+        return _query(control_plane_url, token, org, _counts(names), sets)
+
+    with _setting(control_plane_url, mint_test_token, "insights_doc_sets_max", 12):
+        ran, refused = call(12), call(13)
+    assert ran.status_code == 200, ran.text
+    assert ran.json()["rows"] == [[1] * 12]
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["setting"], detail["limit"], detail["sent"]) == (
+        "limit_exceeded",
+        "insights_doc_sets_max",
+        12,
+        13,
+    )
+
+
+async def test_a_match_in_a_hidden_chunk_is_in_no_set(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    # Fails when a set keeps a document for text in a chunk hidden from agents, which the
+    # search by date leaves out.
+    from server.embedding import get_embedder
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("insights-sets-hidden")
+    token = mint_test_token(org=org, namespaces=[NS])
+    needle = f"zqhidden{uuid.uuid4().hex[:10]}"
+    text = f"the {needle} rota"
+    async with process_stores(control_plane_url) as ch:
+        await _mirrored_copy.document(org, NS, "shown", text, title="shown")
+        hidden = await _mirrored_copy.document(org, NS, "hidden", "A visible intro.", title="x")
+        width = len(await get_embedder().embed(text))
+        await ch.insert(
+            "loom.chunks",
+            [
+                {
+                    "org": org,
+                    "namespace": NS,
+                    "source_uri": "hidden",
+                    "chunk_idx": 1,
+                    "content": text,
+                    "doc_version": hidden["version"],
+                    "chunk_metadata": json.dumps({"revision": 0}),
+                    "embedding_model": get_embedder().model_name,
+                    "embedding_dim": 0,
+                    "embedding": [0.0] * width,
+                    "tags": [],
+                    "hidden": 1,
+                    "hidden_reason": "markup_comment",
+                }
+            ],
+        )
+    filters = {"contains": needle}
+    assert _listed(control_plane_url, token, org, filters) == ["shown"]
+    sql = "SELECT groupArray(source_uri) FROM docs_h"
+    answer = _answer(control_plane_url, token, org, sql, {"h": filters})
+    assert answer["rows"] == [[["shown"]]]

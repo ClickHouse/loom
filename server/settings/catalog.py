@@ -956,6 +956,11 @@ OperatorProfile = Annotated[
     str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$"), AfterValidator(_operator_profile)
 ]
 
+# The most named document sets one insights.query may ever name: the wire bound of
+# `doc_sets`, insights_doc_sets_max's ceiling, and the most sets an answer's ledger row
+# records.
+DOC_SETS_CEILING: Final = 32
+
 
 class ClickHouseSettings(BaseModel):
     """ClickHouse connection, query shaping and vector storage."""
@@ -1134,7 +1139,7 @@ class ClickHouseSettings(BaseModel):
     # --- document sets of insights.query (`doc_sets`) ---
     # Most named document sets one insights.query statement reads; a request with more is
     # refused (422 limit_exceeded naming this setting).
-    insights_doc_sets_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=32)
+    insights_doc_sets_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=DOC_SETS_CEILING)
     # Most documents one set holds; a set with more is cut here and flagged (`truncated`,
     # `cut.reason: "cap"`), and the statement still runs.
     insights_doc_set_max_documents: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=50_000)
