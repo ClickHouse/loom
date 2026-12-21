@@ -392,6 +392,7 @@ def test_operator_endpoints_defer_a_short_identity_wait(wire, monkeypatch, sende
                     prompt_template="",
                     query="q",
                     candidates=[rerank.RerankCandidate("k", "ns", "v", "fact", 1.0)],
+                    org="o",
                 )
             )
     assert wire.agents == ["agent-l", "agent-l"]
@@ -670,7 +671,9 @@ def test_identity_headers_go_only_to_the_gateways_hosts(wire, monkeypatch) -> No
     candidates = [rerank.RerankCandidate("k", "ns", "v", "fact", 1.0)]
     for endpoint in ("gw", "ops", "builtin:cohere"):
         asyncio.run(
-            rerank.rerank(endpoint=endpoint, prompt_template="", query="q", candidates=candidates)
+            rerank.rerank(
+                endpoint=endpoint, prompt_template="", query="q", candidates=candidates, org="o"
+            )
         )
     # Only a classifier at a gateway host is a model call; one elsewhere is posted on its
     # own client with no identity headers (tests/unit/test_classify_endpoint_off_gateway.py).
@@ -702,7 +705,9 @@ def test_a_reranker_or_classifier_refusal_is_an_error_not_a_kept_order(wire, mon
     candidates = [rerank.RerankCandidate("k", "ns", "v", "fact", 1.0)]
     with pytest.raises(ModelCallRefused):
         asyncio.run(
-            rerank.rerank(endpoint="gw", prompt_template="", query="q", candidates=candidates)
+            rerank.rerank(
+                endpoint="gw", prompt_template="", query="q", candidates=candidates, org="o"
+            )
         )
     with pytest.raises(ModelCallRefused):
         asyncio.run(
@@ -718,7 +723,9 @@ def test_a_reranker_or_classifier_refusal_is_an_error_not_a_kept_order(wire, mon
     _as("agent-f")  # the provider's failure: the input order and the caller's type stay
     assert (
         asyncio.run(
-            rerank.rerank(endpoint="gw", prompt_template="", query="q", candidates=candidates)
+            rerank.rerank(
+                endpoint="gw", prompt_template="", query="q", candidates=candidates, org="o"
+            )
         )
         == candidates
     )

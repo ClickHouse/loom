@@ -797,6 +797,7 @@ def test_grep_traces_literal_and_regex_routes(monkeypatch: pytest.MonkeyPatch) -
         return {}
 
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
 
     class _Repo:
         async def grep_chunks(self, org, ns, pattern, *, regex, case_sensitive, path_prefix, limit):

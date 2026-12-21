@@ -3656,6 +3656,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )
+    # The link rows one item may own over all its asserters, 100 to 20,000. Past it a
+    # write keeps its strong links first; the rest are counted in the source's
+    # `links_capped`, not stored.
+    knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -7946,6 +7950,13 @@ def alias_max_cap() -> int:
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
     setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
     return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
+
+
+def links_per_item_cap() -> int:
+    """The most links one item can hold: the upper bound of `knowledge_links_per_item_max`,
+    whatever its value now, since lowering the setting keeps the links an unchanged item
+    holds past it. A source's retraction sizes its first page of items by it."""
+    return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
 # ===== Task ===================================================================

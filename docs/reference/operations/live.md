@@ -27,6 +27,7 @@ Run approved live operations and get current rows from a namespace's live source
 | `handle_ttl_s` | `int \| None` | `None` | Seconds a result this request stores stays readable, with calls only; live_handle_ttl_s when unset, and never longer. |
 | `deadline_ms` | `int \| None` | `None` | Most milliseconds the request waits for its calls, with calls only; live_query_deadline_s when unset, and at most live_query_deadline_max_s. |
 | `max_age_s` | `float \| None` | `None` | The oldest cached result, in seconds, a call may be answered from, with calls only; 0 reads the upstream. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -67,6 +68,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `value_columns` | `list[str] \| None` | `None` | `<db>.<table>.<column>` columns whose values the table's card lists; the table must be one of `objects`. |
 | `required_filters` | `dict[str, str] \| None` | `None` | `{table: column}` every statement over the table must filter on; the table must be one of `objects`. |
 | `ad_hoc_sql` | `bool \| None` | `None` | Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -112,6 +114,7 @@ Approve a live source's pending spec by its digest.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
 | `digest` | `str` | required | The pending spec's digest, as live.source.set_spec answered it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -156,6 +159,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -202,6 +206,7 @@ List the namespace's live sources.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `50` | Sources to return, at most; default 50. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -241,6 +246,7 @@ Replace a live source's credential.
 | `name` | `str` | required | The source's name in the namespace. |
 | `credential` | `str` | required |  |
 | `login` | `str \| None` | `None` | Another database user to log in as; default the stored one. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

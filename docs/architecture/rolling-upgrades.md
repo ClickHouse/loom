@@ -12784,9 +12784,10 @@ in ClickHouse as before.
      replica runs `VOCABULARY_MIGRATION` (entry 582), since accepting a draft stores its
      code refs; until then it answers `code_skipped` `rollout_incomplete`. N's ontology
      drafts send their drafted description in `reject` as well as `apply`, which N-1's
-     register stores as it stores any description. N-1's dashboard and CLI ignore the new
-     answer fields and decide a draft from code with its own `apply` and `reject`, as any
-     ontology draft. Nothing is stored apart from what a person accepts or rejects, so a
+     register stores as it stores any description. N-1's dashboard and CLI never send
+     `sources`, whose default is `["memories"]`, so N drafts nothing from code for them,
+     and N-1's `loom namespace tune --from` applies no ontology draft, one from code
+     included. Nothing is stored apart from what a person accepts or rejects, so a
      rollback leaves nothing behind. `tests/unit/test_namespace_tune_code.py` checks N's
      side; the mixed-version gate does not check this rule.
 
@@ -13181,6 +13182,59 @@ in ClickHouse as before.
      writes. Nothing is stored apart from the tombstones, so a rollback leaves nothing
      behind. `tests/unit/test_okf_cli_sync.py` checks the import against a server that
      does not know `own`; the mixed-version gate does not check this rule.
+
+602. **Items own their links** (`324_item_link_writers.sql`, no statement;
+     `item_links_write.LINK_WRITE_MIGRATION`; the sync-state keys `links_written`,
+     `links_retracted`, `links_invalid`, `links_capped` and `links_refused`): N writes
+     the rows of `loom.item_links`, `loom.address_aliases` and `loom.item_derivations`
+     that migration 317 created, which N-1 neither reads nor writes. N writes a link, an
+     alias or a record only once `machines.fleet_at` says every live replica runs
+     migration 324 (`links_open`), so no row exists while N-1 serves: until then a
+     document write derives nothing, and `assert_links` and `assert_aliases` answer 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30). A deletion, a
+     source's removal and a move touch only rows that exist, so they run whenever a row
+     may (`may_hold_rows`): a replica whose kept answer reads closed reads the fleet
+     again. N's `knowledge.source.remove` retracts the source's links before it records
+     the removal, and answers 503 `BACKEND_UNAVAILABLE` (`retry_after_s` 5) with the
+     source still active when that fails; N-1 removes a source without retracting,
+     which is safe because no row exists while N-1 serves. N's sync turn writes the five
+     sync-state keys, zeros while the gate is closed. N-1's turn keeps them as stored,
+     since its writers carry keys they do not know, and N-1's `knowledge.source.list`
+     and `knowledge.source.inspect` show none of them, which `loom knowledge source list`
+     and the dashboard read as no counts. A rollback below 324 after rows were written
+     leaves a gap: while any live replica is behind, `may_hold_rows` reads closed, so a
+     deletion, a removal or a move retracts nothing, and N-1 retracts nothing either.
+     Those rows stay live after the roll-forward until a later write of their address
+     replaces its writer's set or a privacy purge removes them, and a sync state shows
+     the counts of the last turn N ran until N's next turn of the source
+     ([links](links.md#rolling-upgrade)). `tests/unit/test_item_links_write.py` checks
+     the gate; the mixed-version gate does not check this rule.
+
+603. **A user erasure rewrites the user as a memory's verifier** (no migration, no
+     stored form): N's user erasure writes `human:<erased>` (`process:<erased>` for a
+     service account's check) where `verified_by` of a memory of any writer names the
+     user, in `loom.memory`, `loom.memory_versions` and, under the Postgres authority,
+     the heads and the journal's rows (`pg_verified_by.scrub`, `verified_by.scrub`), and
+     its census counts the rows that still name the user (`verified_by:<table>`). N-1
+     has neither step: a user saga it runs while both builds serve completes with the
+     names left, and its census does not count them. A saga N-1 started and N resumes
+     runs both steps, which N-1's checkpoint does not list; a saga N started and N-1
+     resumes skips them, and N-1 ignores the census keys it does not know when it
+     reopens steps. Every user erasure a build without the steps completed, during the
+     roll or before it, left the names. Once every server runs N,
+     `loom erasure-re-verify --completed-since <oldest completed user erasure> --resume`
+     rewrites them, from the oldest completed user saga the ledger holds, at most 90
+     days back: for each user erasure completed since, it rewrites the attestations made
+     before the erasure's census. An older user erasure is reached only by issuing its
+     `erasure.request` again, which starts a new saga: it erases everything the user
+     holds then, what they wrote after the first erasure included. The repair, like the
+     census, reads the user's spellings when it runs, after the saga's
+     `personal.retire`, and so reaches only the user id: an attestation made under
+     another spelling the person used is reached by an `erasure.request` with that
+     spelling as its `user_id`. Both builds store rows of one form, and a rollback needs
+     no step. `tests/unit/test_erasure_verifier_scrub.py` and
+     `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

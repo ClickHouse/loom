@@ -24,6 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.domain.catalog_card import (
+    COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
     ITEM_CARD_ENTRIES_MAX,
@@ -41,6 +42,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -411,6 +413,21 @@ class KnowledgeSourceRate(BaseModel):
     rate_limited_24h: int = Field(default=0, ge=0)
 
 
+class CostView(BaseModel):
+    """A source's spend over the window, from the ledger rows booked to it, shown to
+    namespace admins on the catalogue card."""
+
+    # Dollars its embedding calls cost.
+    embedding_usd: float = Field(..., ge=0)
+    # Dollars its model calls cost: extracting decisions and other records.
+    extraction_usd: float = Field(..., ge=0)
+    # Whether the spend on its mirrored copies is counted: true for a source shown to every
+    # reader of its namespace and to a platform admin, false otherwise.
+    includes_mirrors: bool
+    # The days summed.
+    window_days: int = COST_WINDOW_DAYS
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
@@ -485,6 +502,9 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
+    # The source's spend over the last 30 days, to a namespace admin; null for anyone
+    # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
+    cost_30d: CostView | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.
@@ -498,7 +518,7 @@ class CatalogCard(BaseModel):
         return out
 
 
-class KnowledgeCatalogInput(ReplyChars):
+class KnowledgeCatalogInput(ReplyChars, PerItemInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is, then the repository and pushed document sets. A mirrored
     item shows only to readers its copies admit. A cut answer's `next` reads on."""

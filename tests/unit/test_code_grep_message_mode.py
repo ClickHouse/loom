@@ -399,6 +399,7 @@ def _grep(repo: _Repo, **kw):
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(grep, "schedule_code_trace", new=lambda **k: None),
         ):
             return await grep.handle_code_grep(CodeGrepInput(org="o", namespace="n", **kw))
@@ -554,6 +555,7 @@ def _files(repo: _Repo, **kw):
         with (
             patch.object(files, "CodeRepo", return_value=repo),
             patch.object(files, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(files, "schedule_code_trace", new=lambda **k: None),
         ):
             return await files.handle_code_files(CodeFilesInput(org="o", namespace="n", **kw))

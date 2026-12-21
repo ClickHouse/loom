@@ -343,8 +343,9 @@ its name must send all seven fields (`relation_unreadable`).
 
 ### Links under the registry
 
-These are pure functions over the namespace's index (`load_relations`); as with
-reference rules, no sync or op stores a link through them.
+These are pure functions over the namespace's index (`load_relations`). The link writer
+runs every stated link through them before it stores one
+([writing links](#writing-links)).
 
 `normalise` turns a stated link into its stored form. A spelling the index does not hold,
 or a pending relation, is refused `relation_unknown`; a retired one, `relation_retired`.
@@ -394,23 +395,23 @@ the earlier build writes the entry's relation fields back to their defaults
 ## Tables and keys
 
 Every row of these tables is derived from one item, its owner, and carries the identity
-tuple of its writer. Migration 317 creates them; no build writes them yet
-([rolling upgrade](#rolling-upgrade)).
+tuple of its writer. Migration 317 creates them; the link writer stores rows once every
+live replica runs migration 324 ([rolling upgrade](#rolling-upgrade)).
 
 | Table                  | One row per                                                                           | Written by                |
 | ---------------------- | ------------------------------------------------------------------------------------- | ------------------------- |
-| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)` | no writer yet             |
+| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)` | the link writer           |
 | `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                | `item_link_ends_mv`       |
-| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | no writer yet             |
+| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | the link writer           |
 | `address_alias_owners` | the same alias, keyed by its owner                                                    | `address_alias_owners_mv` |
 | `document_facets`      | typed field value of an item, keyed by field and value                                | no writer yet             |
 | `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv` |
-| `item_derivations`     | item: the revision, digests and counts of its last derivation                         | no writer yet             |
+| `item_derivations`     | item: the revision, digests and counts of its last derivation                         | the link writer           |
 | `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | no writer yet             |
 
 `server/knowledge/store/item_links.py` builds the rows of `item_links` (`link_row`),
-`address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`); no op or worker
-calls them yet.
+`address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`), and holds the
+link writer's statements.
 
 A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
 states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
@@ -430,7 +431,8 @@ owner-keyed one (`item_links`, `address_alias_owners`, `document_facet_items`) l
 from one key list read from both. A link's `owner_uri` is the stored address of the
 owner, a mirrored copy's `#<source id>` suffix kept, so a copy's links are its own; its
 two addresses are canonical, with no suffix. `link_row` refuses an end address that is
-not canonical (`address_not_canonical`).
+not canonical (`address_not_canonical`), and so does `alias_row` for an alias's target,
+except an item's own `lookup_form` alias, whose target is the item's stored address.
 
 ## Addresses
 
@@ -462,6 +464,144 @@ The key of an address is the first 8 bytes of `sha256(org \0 canonical address)`
 big-endian, and never 0 (a 0 becomes 1). It carries no namespace, since an address names
 none: a link resolves to whichever namespace holds the item. `strip_mirror` gives the
 item a stored address names, by the ownership tag of its copy.
+
+## Writing links
+
+`server/knowledge/app/item_links_write.py` writes the rows. An item owns its links and
+aliases, and a write states the whole set that one writer's asserter classes hold for
+the item (`plan`, then `diff` and `alias_diff`):
+
+- a row the set holds unchanged is not written;
+- a new row, or one whose relation fields, attributes, validity or authority changed, is
+  written at a new version;
+- a live row of the writer's classes that the set no longer holds is tombstoned, with a
+  copy of its columns.
+
+A row of another class is never touched, so a link a person declared outlives a sync of
+the item's text. A new version is `max(now, previous version + 1)` in nanoseconds, so a
+write lands above the row it replaces whatever the replicas' clocks say.
+
+Each stated link passes the namespace's registry before it is stored: its addresses lose
+their signature parameters (`strip_link_signature`), then `normalise`,
+`check_attributes`, the validity and `settle_authority` run, and a refused link is
+counted, never stored. An item holds at most `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` live
+links over all its asserters: a write gets the room the other classes leave, keeps its
+strong links first, and counts the rest as capped.
+
+| Writer     | Owns                                                                   | Runs                                                                |
+| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| derive     | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
+| unsourced  | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
+| retraction | every class and every alias                                            | when a document is deleted or retired                               |
+| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
+
+A derive reads each written source item's stored row, never a fetch: its contributors
+(`Contributor`) read the stored text, tags and fields, and a text step over 16,384
+characters runs off the event loop (`anchoring.off_loop`). No contributor is registered
+yet, so a derive writes the item's lookup alias and its derivation record. The lookup
+alias maps the canonical form of the item's address to its stored address, so a link that
+names the canonical form finds a mirrored copy. A derive never fails the document write
+it follows: a failed wave is logged and counted (`loom.links.derive_deferred`), and its
+items' records read `pending`. A sync that marks copies behind derives them again at its
+next turn (`catch_up`, below), any other sync derives such an item again when it changes
+upstream, and a document no source wrote gets its lookup alias and record at its next
+write.
+
+A written document that no source sync wrote takes the unsourced route: it owns its
+lookup alias and loses every link and alias a derive wrote. When it has a derivation
+record, because a person's edit took it from the sync or a failed wave left it
+`pending`, the record is written again `current` under no source name, so a later
+removal of the source does not select the item and leaves its lookup alias and moved
+aliases live. A document with no record gets none.
+
+Each write takes its statements in this order: a `pending` derivation record for every
+item whose rows change, the link rows, the alias rows, then the items' final records
+(`current`, or `retracted` after a retraction), versioned when they are written, so,
+while the replicas' clocks agree, a record a source's removal wrote meanwhile does not
+hide them. A statement holds whole items, new versions before tombstones, and at most
+100,000 rows and 64 MiB. A write cut between two statements leaves its records `pending`,
+so the next write states the item's whole set again; a reader in between sees more links
+than the item states, never fewer.
+
+A source's removal retracts what the source's items own before the removal is recorded
+(`retract_source`), over the items whose derivation record the source wrote and that is
+`pending` or `current`. One `INSERT … SELECT` marks their `current` records `pending`.
+Then, a page of items at a time in address order, three more tombstone each live link of
+the source classes, then each alias, then mark the page's records still `pending`
+`retracted`. Each statement of a page reads only the page's range of addresses and its
+items' rows. A page holds as many items as three million link rows allow (the tombstones
+and their end rows, `RETRACT_PAGE_ROWS`). The first page of an attempt counts each item
+at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
+an unchanged item holds (`first_page`), so it fits the statement deadline
+(`LOOM_CH_TIMEOUT_WRITE_S`). Each next page counts each item at the link rows per item of
+the page before, with at most four times its items and at most 50,000 (`next_page`). A
+dense run of items after a sparse one can still meet a page too large and be cut. A
+failed statement leaves the records of its page and of the pages after it `pending`. The
+retry starts at that page with a first page again and keeps what the failed attempt
+finished, so retries converge, and a removal that
+already ran writes no row. While the source stays, its syncs derive the items left again
+as they do a failed wave's. A record a wave wrote `current` while a page's statements
+ran stays `current`, since the wave's rows may have landed after the tombstones read, so
+the next pass selects it. The statements go with no deduplication token, and each
+selects again what is left. The link statement also writes again every tombstone at or
+past its item's `pending` record. A cut attempt on the same page wrote such a tombstone,
+or a wave since the record was marked, such as a derive that failed after its link
+statement. Writing it again writes the end rows of one whose view block was lost, and
+only the cut page's tombstones go again. The alias statement reads the view's target,
+where such a tombstone still reads live. These statements and a deletion's reads of the
+rows it tombstones are decision statements: they run with the query condition cache off,
+and each forms its parts at about 100,000 rows rather than the server's million, which
+bounds its memory. When a statement fails in a way a retry may pass (the store down or
+giving no answer, busy or past the deadline, or in a state of ClickHouse's own that
+clears by itself), the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and
+the source stays. Any other error, such as a statement ClickHouse refuses, raises as it
+is.
+
+The retraction runs before the removal takes the namespace's sources lease, whose bound
+on one write a large source's retraction outlasts. A removal refused or failed after it,
+for a busy lease among others, marks the source's `current` records `pending` again
+(`mark_source_pending`). A wave that read its rows before the retraction and wrote its
+record after it holds a `current` record over tombstoned rows, and the mark leaves it to
+the source's next syncs with the other items. Only a wave whose record lands after that
+mark leaves such an item `current` without its links, until it changes upstream or the
+removal is retried. A second pass, the last step under the lease, tombstones what a write
+racing the removal stored, and a wave that derives after the removal reads the source
+retired and retracts the source's rows itself, as its last step, once its other
+documents are written and its deleted ones retracted. Both read every derivation record
+of the namespace, so each is cut within its lease or claim: the second pass at nine
+tenths of what is left of the lease's block, a wave's at half of what is left of its
+claim's. A cut pass ends as a failed one does and leaves the rest of the block its time:
+the removal's is logged, and a wave's fails the wave as any of its failed steps does.
+A declarer's links survive the removal; only their item's deletion removes them. A
+moved item's live links and aliases are written again under its new address at new
+versions with their `asserted_at` kept, before the old address's tombstone retracts
+them (`carry_on_move`); a failed carry is logged and the move stands.
+
+A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
+or a worker source, reads the derivation records of the stored copies it compares
+(`behind`). A copy whose record is missing, not `current`, or at another revision is
+behind: when it is unchanged upstream, the turn derives it again from its stored text
+once its listing ends (`catch_up`), 100 copies at a time under their claims, with no
+fetch. The catch-up runs after the turn's revalidation pass, on what the pass's bound
+leaves, so it never takes the bound from the source's own freshness, and it derives at
+most 2,000 copies a turn, so one source's backlog is bounded per turn. A wave whose
+claims are busy, and every copy past the turn's 2,000 or the pass's bound, waits for a
+later pass. A wave that fails once its heads are read marks its copies `pending`, as a
+failed document wave does. A `slack` or `linear` source, a mirrored source and a worker
+source mark no copy behind: an item of theirs left `pending` is derived again when it
+changes upstream.
+
+Every write counts the rows it stored and tombstoned, the links refused as invalid (an
+attribute, an address, the validity, or an asserter outside the writer's classes or of no
+known kind), refused by the registry by reason, and cut at the cap. The metrics are
+`loom.links.written` by relation and authority (a relation outside the seed vocabulary
+counts as `other`) and `loom.links.refused` by reason. A sync turn sums its writes into
+the source's sync state (`links_written`, `links_retracted`, `links_invalid`,
+`links_capped`, `links_refused`), which `knowledge.source.list`,
+`knowledge.source.inspect` and `loom knowledge source list` show, and the dashboard's
+source page shows to the namespace's administrators. A mirrored, worker or connected
+source's answer leaves its counts at their zero defaults (`sync_shown`), and the
+dashboard shows no block for it.
 
 ## Erasure
 
@@ -511,11 +651,24 @@ of the item they sample.
 ## Rolling upgrade
 
 A build that writes links must know that every live process can retract and alias what
-it stores, so link writes wait for a later migration of their own, which every live
-replica runs before the first link is written (`LINK_STORE_MIGRATION` names the tables'
-migration). A build that has only migration 317 reads no row and writes none; the census,
-the erasure steps and the purge already cover the tables, so a row a later build writes
-is erased by this one.
+it stores, so link writes wait for migration 324 (`LINK_WRITE_MIGRATION`), which holds no
+statement: every live replica reports it before the first row is written
+(`item_links_write.links_open`, whose answer each process keeps 30 seconds). Until then a
+derive writes nothing, and `assert_links` and `assert_aliases` refuse
+`rollout_incomplete` (503, retryable). A deletion, a source's removal and a move touch
+only rows that exist, so they run whenever a row may: while the kept answer reads closed
+they read the fleet again (`may_hold_rows`), and a replica whose answer lags the gate's
+opening never leaves live a row another replica wrote. A build that has only migration
+317 reads no row and writes none; the census, the erasure steps and the purge already
+cover the tables, so a row a later build writes is erased by this one
+([rule 602](rolling-upgrades.md#the-rules)).
+
+A rollback below migration 324 after rows were written leaves a gap. While any live
+replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
+move retracts nothing, and the earlier build retracts nothing either. The rows those
+owners held stay live after the roll-forward: a removed source's records still read
+`current`, and nothing revisits a deleted address. A later write of the address replaces
+the set its writer owns, and a privacy purge of the address removes every row it owns.
 
 ## Source entry points
 
@@ -540,10 +693,17 @@ is erased by this one.
   `parse_entity`, `person_address`, `strip_mirror`.
 - `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
   `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
-  keys.
-- `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`.
+  keys; `diff`, `alias_diff`, `cap`, `statements`, a retraction's page sizes
+  (`first_page`, `next_page`), `WriteCounts`, `LinkTally`, `Contributor`.
+- `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
+  `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
+  `retract_source_rows`, `mark_source_pending` and the inserts.
+- `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
+  `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
+  `retract_late`, `behind`, `catch_up`, `carry_on_move`.
 - `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.
 - `schemas/migrations/317_item_links.sql`: the tables and their views.
+- `schemas/migrations/324_item_link_writers.sql`: the link writers' marker.
 
 ## Invariants
 
@@ -559,6 +719,9 @@ is erased by this one.
   holds a contact in clear.
 - Each pair's owner-keyed table is deleted after its other table, by whole key.
 - A held owner keeps its links, aliases and facet values.
+- A write replaces only the rows its own asserter classes hold; a source's removal never
+  tombstones a declarer's link.
+- A link is stored only after the namespace's registry accepts it.
 
 ## Related
 

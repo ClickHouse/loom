@@ -57,6 +57,7 @@ from server.core.errors import (  # noqa: E402
     UNVERIFIED_CODES,
     error_class,
 )
+from server.operations.arguments import PerItemInput  # noqa: E402
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -376,7 +377,12 @@ def _field_rows(model: type, with_default: bool) -> list[str]:
 
     comments = _class_comments(model)
     rows = []
-    for name, info in model.model_fields.items():  # type: ignore[attr-defined]
+    # A field every content read inherits lists after the op's own, as in its schema.
+    fields = sorted(
+        model.model_fields.items(),  # type: ignore[attr-defined]
+        key=lambda item: item[0] in PerItemInput.model_fields,
+    )
+    for name, info in fields:
         meaning = info.description or comments.get(name, "") or _COMMON_FIELDS.get(name, "")
         cells = [f"`{info.alias or name}`", f"`{_cell(_type_name(info.annotation))}`"]
         if with_default:

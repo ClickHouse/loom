@@ -22,6 +22,7 @@ Inboxes the caller may see: those owned by ``namespace`` (the authorized namespa
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `mine_everywhere` | `bool` | `False` | Also list every org inbox the caller may post to (write on its owner namespace, or listed as a poster); false lists only inboxes owned by `namespace`. |
 | `limit` | `int` | `200` | At most this many inbox rows are read, 1-500 (with `mine_everywhere`, before the visibility filter). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -111,6 +112,7 @@ The identities loom already knows in the org — the poster picker's source.
 | `webhook_url` | `str` | `''` | Where signed wake-up notices (event kinds and task ids, never task text) are POSTed: an http(s) URL on a public host (checked again at each delivery); "" sends none. |
 | `webhook_secret_ref` | `str` | `''` | Name of the environment variable holding the webhook signing secret (never stored): `LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, ORG the org id with a-z upper-cased, digits kept and any other byte as `_` and two hex digits (`acme-corp` →… |
 | `if_match_version` | `int \| None` | `None` | The inbox `version` this edit was based on; a different current version answers 409. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

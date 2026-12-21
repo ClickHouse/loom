@@ -250,7 +250,7 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> Env:
     store = Store()
     traces: list[dict[str, Any]] = []
 
-    async def as_of(*_a: Any) -> dict[str, Any]:
+    async def as_of(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {"commit": HEAD, "branch": "main", "status": "fresh"}
 
     async def present(_cfg: Any) -> str:
@@ -280,6 +280,7 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> Env:
     monkeypatch.setattr(read_bundle, "CodeRepo", lambda: FakeRepo(world))
     monkeypatch.setattr(read_bundle, "repo_for_namespace", lambda *_: None)
     monkeypatch.setattr(read_bundle, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(read_bundle, "present_dir", present)
     monkeypatch.setattr(read_bundle, "history_dir", history)
     monkeypatch.setattr(read_bundle, "schedule_code_trace", lambda **row: traces.append(row))

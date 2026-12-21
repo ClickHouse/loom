@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -59,14 +60,15 @@ ROWS = [
 
 class Vocabulary:
     """The vocabulary cache's two reads and the caller's readable repositories; `present`
-    None fails the presence read, and `delay` holds the presence answer that many
-    seconds."""
+    None fails the presence read, `delay` holds the presence answer that many seconds,
+    and `build_delay` holds the build's rows that many seconds."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.present: bool | None = True
         self.rows: list[dict[str, Any]] = list(ROWS)
         self.build_error: Exception | None = None
         self.delay = 0.0
+        self.build_delay = 0.0
         monkeypatch.setattr(store, "any_vocabulary", self._any)
         monkeypatch.setattr(store, "read_vocabulary", self._read)
         self.states: list[dict[str, Any]] = []  # the refs' live rows
@@ -86,6 +88,7 @@ class Vocabulary:
         return self.present
 
     async def _read(self, org: str, namespace: str, *, chars: int, cap: int) -> list[Any]:
+        await asyncio.sleep(self.build_delay)
         if self.build_error is not None:
             raise self.build_error
         return [{**r, "total": len(self.rows)} for r in self.rows[:cap]]
@@ -142,6 +145,31 @@ def test_a_prompt_that_names_a_term_gets_its_line(vocab: Vocabulary) -> None:
     # after mentor, ahead of the memories
     assert out.rendered.index("<vocabulary>") < out.rendered.index("<memories>")
     assert out.vocabulary_manifest is None
+
+
+def test_the_meta_counts_every_term_the_text_names_and_says_when_one_is_left_out(
+    vocab: Vocabulary,
+) -> None:
+    """Fails when the match stops at the five a block serves: the meta would say five
+    terms and complete for a prompt whose last two were never served, which the try op
+    lists as `entry_cap` skips."""
+    names = ["ledger", "refund", "payout", "chargeback", "settlement", "remittance", "voucher"]
+    vocab.rows = [_row(n, usage_notes="Posted nightly.") for n in names]
+    ids = [f"entity_type/{n}" for n in names]
+    query = "compare the " + ", ".join(names)
+    meta = _pack(query=query).section_meta["vocabulary"]
+    assert meta["served_ids"] == ids[:5]
+    assert (meta["matched"], meta["complete"]) == (7, False)
+    tried = asyncio.run(
+        handle_namespace_try_ontology(
+            NamespaceTryOntologyInput(org="o", namespace="ns", prompt=query)
+        )
+    )
+    assert [s.id for s in tried.skipped if s.reason == "entry_cap"] == ids[5:]
+    # the session holds two of them: the block serves the other five, and none is left out
+    meta = _pack(query=query, vocabulary_seen=ids[:2]).section_meta["vocabulary"]
+    assert meta["served_ids"] == ids[2:]
+    assert (meta["matched"], meta["complete"]) == (7, True)
 
 
 def test_a_changed_ref_is_served_at_its_current_place_with_the_stale_marker(
@@ -459,3 +487,93 @@ def test_a_plan_slower_than_the_memories_wait_shadows_nothing_and_still_renders(
     out = _pack()
     assert "definition/invoice" in out.sections["memories"]
     assert out.section_meta["vocabulary"]["served_ids"] == ["entity_type/invoice"]
+
+
+def _recording(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[tuple[str, str]]]:
+    """The degradations the pack notes, and the vocabulary reads it counts."""
+    noted: list[str] = []
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        context_pack.degradations,
+        "partial",
+        lambda provider, effect, reason="": noted.append(effect),
+    )
+    monkeypatch.setattr(
+        context_pack.metrics, "record_vocabulary_read", lambda r, o: counted.append((r, o))
+    )
+    return noted, counted
+
+
+def test_a_plan_its_bound_cuts_before_the_presence_read_leaves_the_pack_as_it_was(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a presence read slower than the plan's bound changes a pack that did not
+    ask for vocabulary or is noted as a degradation, or when a pack that asked is not
+    told the server could not decide."""
+    off = _pack(include_vocabulary=False)
+    monkeypatch.setattr(context_pack, "_VOCABULARY_PLAN_S", 0.05)
+    vocab.delay = 0.5
+    noted, counted = _recording(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=context_pack.__name__):
+        out = _pack()
+    assert out.model_dump_json() == off.model_dump_json()
+    assert "vocabulary_dropped" not in noted and counted == [("presence", "failed")]
+    assert "vocabulary plan dropped before its presence read" in caplog.text
+    explicit = _pack(include_vocabulary=True)
+    assert explicit.section_meta["vocabulary"] == {"dropped": True}
+    assert "vocabulary" not in explicit.sections
+    startup = _pack(mode="startup", query="", vocabulary_manifest=True)
+    assert startup.section_meta["vocabulary"] == {"dropped": True}
+    assert "vocabulary" not in startup.sections and startup.vocabulary_manifest is None
+    assert "vocabulary_dropped" not in noted
+
+
+def test_a_plan_its_bound_cuts_after_the_presence_read_is_noted_and_dropped_whole(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pack()  # the sections' first imports, which hold the loop, are not timed below
+    voc.forget("o", "ns")  # the next pack reads presence again and builds again
+    monkeypatch.setattr(context_pack, "_VOCABULARY_PLAN_S", 0.2)
+    vocab.build_delay = 2.0
+    noted, _ = _recording(monkeypatch)
+    out = _pack()
+    assert "vocabulary_dropped" in noted
+    assert out.section_meta["vocabulary"] == {"dropped": True}
+    assert "vocabulary" not in out.sections
+
+
+def test_a_plan_the_request_deadline_cuts_is_dropped_whole(vocab: Vocabulary) -> None:
+    """Fails when the plan outlives the request's deadline: the presence read answers
+    after 5 s, and the section would then be served."""
+    vocab.delay = 5.0
+    out = _pack(include_vocabulary=True, deadline_ms=400)
+    assert out.section_meta["vocabulary"] == {"dropped": True}
+    assert "vocabulary" not in out.sections
+
+
+def test_a_waiter_the_deadline_cancels_leaves_the_plan_to_the_render() -> None:
+    """Fails without the shield: a memories section the deadline cancels while it waits
+    for the plan would cancel the plan, and the pack's own wait for it would raise."""
+
+    async def run() -> None:
+        input = ContextPackInput(org="o", namespace="ns", agent="a", query="an invoice")
+        st = context_pack._PackState(input, {})
+        release = asyncio.Event()
+        plan: Any = object()
+
+        async def planned() -> Any:
+            await release.wait()
+            return plan
+
+        st.vocabulary_task = asyncio.create_task(planned())
+        waiter = asyncio.create_task(st.vocabulary_plan(wait_s=60.0))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert not st.vocabulary_task.done()
+        release.set()
+        assert await st.vocabulary_plan() is plan
+        assert not st.vocabulary_failed
+
+    asyncio.run(run())

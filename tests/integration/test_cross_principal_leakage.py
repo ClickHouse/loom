@@ -15165,6 +15165,107 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
         assert trace not in theirs.text, trace
 
 
+async def test_knowledge_catalog_spend_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespace A holds a source a ledger row books spend to. The admin of namespace B
+    names A among its extra namespaces, and an admin of another org names A. Fails when
+    B's answer differs from the one naming a namespace nobody has, or names A, the source
+    or its spend, or when the other org's admin is answered anything of A; A's admin reads
+    the spend on the source's card (the positive control)."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+    from server.observability import events
+    from tests.integration._catalog import counted
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-spend"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"spend-a-{tag}", f"spend-b-{tag}", f"spend-x-{tag}"
+    name, source_id, spent = f"chat-{tag}", str(uuid.uuid4()), 0.125
+    async with process_stores(control_plane_url):
+        await sources.insert_source(
+            KnowledgeSource(
+                org=org,
+                namespace=ns_a,
+                name=name,
+                kind="slack",
+                source_id=source_id,
+                items=[{"type": "channel", "id": "C1"}],
+                created_at=datetime.now(UTC).replace(microsecond=0),
+                active=True,
+            )
+        )
+        await events.write_event(
+            events.AgentEvent(
+                ts=datetime.now(UTC) - timedelta(hours=1),
+                org=org,
+                namespace=ns_a,
+                agent="-",
+                user_id="-",
+                session_id="-",
+                operation="knowledge.source.worker.put",
+                request_id=str(uuid.uuid4()),
+                latency_ms=1,
+                success=True,
+                kind="request",
+                args={"source_id": source_id},
+                upstream_cost_usd=spent,
+            )
+        )
+
+    def admin(of: str, ns: str) -> str:
+        return str(
+            mint_test_token(
+                org=of,
+                namespaces=[ns],
+                roles=["admin"],
+                subject=f"admin-{ns}@example.com",
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    # Positive control: A's admin reads the spend booked to A's source.
+    seen = _post(
+        control_plane_url, admin(org, ns_a), "knowledge.catalog", {"org": org, "namespace": ns_a}
+    )
+    assert seen.status_code == 200, seen.text[:300]
+    [card] = seen.json()["sources"]
+    assert card["cost_30d"]["embedding_usd"] == spent, seen.text[:300]
+
+    admin_b = admin(org, ns_b)
+    # B's document sets counted first, so both answers read the same.
+    await counted(
+        lambda: asyncio.to_thread(
+            _post, control_plane_url, admin_b, "knowledge.catalog", {"org": org, "namespace": ns_b}
+        )
+    )
+    theirs = _post(
+        control_plane_url,
+        admin_b,
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_b, "namespaces": [ns_a]},
+    )
+    absent = _post(
+        control_plane_url,
+        admin_b,
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_b, "namespaces": [nobody]},
+    )
+    assert theirs.status_code == absent.status_code == 200, theirs.text[:300]
+    assert theirs.json() == absent.json()
+    for trace in (ns_a, name, source_id, str(spent)):
+        assert trace not in theirs.text, trace
+
+    foreign = admin(unique_org("leak-spend-foreign"), ns_a)
+    refused = _post(
+        control_plane_url, foreign, "knowledge.catalog", {"org": org, "namespace": ns_a}
+    )
+    assert refused.status_code == 403, refused.text[:300]
+    for trace in (name, source_id, str(spent)):
+        assert trace not in refused.text, trace
+
+
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     control_plane_url, mint_test_token
 ) -> None:

@@ -21,6 +21,7 @@ import pytest
 
 import server.code.app.backport as h
 import server.code.app.backport_gaps as hg
+import server.code.app.common as common
 import server.code.workers.backport_gaps as wk
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBackportGapInput, CodeBackportGapsInput
@@ -752,7 +753,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _as_of(repo, org, ns):
         return {"commit": f"{ns}-head", "status": "fresh"}
 
-    monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     authz: list[list[str]] = []
 
     async def _authorize(org, namespaces, *, op="code.search"):
@@ -909,7 +910,7 @@ def _line_unread(monkeypatch, wired) -> None:
 
 
 def _lag_unknown(monkeypatch, wired) -> None:
-    as_of = h.index_as_of
+    as_of = common.index_as_of
 
     async def read(repo, org, ns):
         if ns != _CUT_NS:
@@ -917,7 +918,7 @@ def _lag_unknown(monkeypatch, wired) -> None:
         degradations.partial("git_mirror", "lag_unknown", "git rev-list failed")
         return {**(await as_of(repo, org, ns)), "lag_commits": -1, "status": "unknown"}
 
-    monkeypatch.setattr(h, "index_as_of", read)
+    monkeypatch.setattr("server.code.app.common.index_as_of", read)
 
 
 def _budget(monkeypatch, name) -> None:
@@ -1064,7 +1065,7 @@ async def test_a_branch_index_watermark_read_that_failed_leaves_the_fix_unwritte
 ) -> None:
     """Without the index watermark a branch can read `unknown(no_index)` where it would read
     `not_affected`, so the fix keeps last night's rows."""
-    as_of = h.index_as_of
+    as_of = common.index_as_of
 
     async def read(repo, org, ns):
         if ns != _CUT_NS:
@@ -1072,7 +1073,7 @@ async def test_a_branch_index_watermark_read_that_failed_leaves_the_fix_unwritte
         degradations.partial("code_index", "as_of_unread", RuntimeError("boom"))
         return {}
 
-    monkeypatch.setattr(h, "index_as_of", read)
+    monkeypatch.setattr("server.code.app.common.index_as_of", read)
     rows, result, ctx, seen = await _worker_pass(monkeypatch)
     assert "code_index: as_of_unread (RuntimeError)" in seen
     assert rows == [] and result.fixes_unavailable == 1
@@ -1126,7 +1127,7 @@ async def test_a_symbol_presence_read_cut_or_failed_is_named(monkeypatch) -> Non
         return {"commit": "head"}
 
     monkeypatch.setattr(fanout, "authorize", _authorize)
-    monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     degradations.begin()
     out = await h._symbol_presence("o", _Repo(), ["failed", "slow"], ["f"], 50)
     assert out == {

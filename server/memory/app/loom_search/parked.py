@@ -36,7 +36,7 @@ import asyncio
 import json
 import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, TypedDict
@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Final, TypedDict
 from pydantic import BaseModel
 
 from server.auth.context import current_auth, principal_of
-from server.core.ch import current_query_tag, get_client, query_tag
+from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
     Applied,
@@ -82,7 +82,7 @@ if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
 
 PAGE_VERSION_REFS: Final = 3
-# Ends the query tag of each statement a page runs (`_page_tag`).
+# Ends the query tag of each statement a page runs (`query_step_tag`).
 PAGE_TAG: Final = "search.page"
 # The sections whose hits a cut parks, in the order a `search.query` reply serves them.
 # Live hits are never parked.
@@ -479,17 +479,11 @@ class PageAnswer:
         return self.blob_key, self.at(), self.end
 
 
-def _page_tag() -> AbstractContextManager[None]:
-    """The request's query tag with `search.page` after it, for the statements that read
-    a page: still the request's in the query log."""
-    return query_tag(f"{current_query_tag()} {PAGE_TAG}".lstrip())
-
-
 async def read_page(
     op: str, org: str, namespace: str, handle: str
 ) -> search_pages.ParkedPage | None:
     """The page `handle` names, of any version, for `op`'s reader, which dispatches on it."""
-    with _page_tag():
+    with query_step_tag(PAGE_TAG):
         return await search_pages.read_page(
             get_client(), org, namespace, handle, version=None, op=op
         )
@@ -522,7 +516,7 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     answer = PageAnswer(blob_key, {}, 0, verdict)
     first = _first_window(blob, len(refs))
     start = offset
-    with _page_tag(), _unnoted():
+    with query_step_tag(PAGE_TAG), _unnoted():
         for refill in (False, True):
             missing = first - len(answer.at())
             if start >= len(refs) or missing <= 0:

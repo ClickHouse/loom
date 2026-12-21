@@ -1647,6 +1647,30 @@ def test_list_says_until_when_a_source_is_rate_limited(
     assert _list_lines(monkeypatch, capsys, _slack_source(older, [])) == [""]
 
 
+def test_list_says_what_a_source_s_last_pass_did_to_its_links(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    at = "2026-01-02T00:00:00+00:00"
+    sync = {
+        "last_synced_at": at,
+        "links_written": 3,
+        "links_retracted": 0,
+        "links_invalid": 0,
+        "links_capped": 0,
+        "links_refused": {"self_link": 1, "relation_unknown": 0},
+    }
+    lines = _list_lines(monkeypatch, capsys, {"name": "tickets", "kind": "gdrive", "sync": sync})
+    assert lines == [
+        f"tickets: links last pass ({at}): 3 written, 0 retracted, 1 refused (self_link 1), "
+        "0 invalid, 0 capped"
+    ]
+    # Nothing counted, or an older server's answer without the fields: no line.
+    quiet = {**sync, "links_written": 0, "links_refused": {}}
+    for counts in (quiet, {"last_synced_at": at}):
+        source = {"name": "tickets", "kind": "gdrive", "sync": counts}
+        assert _list_lines(monkeypatch, capsys, source) == [""]
+
+
 def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1794,6 +1818,17 @@ def test_the_kind_help_names_every_kind() -> None:
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+
+
+# Fails when the item flags' help does not say where an item's KEY is read.
+def test_the_item_flags_help_names_where_a_key_comes_from() -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    update = source._subparsers._group_actions[0].choices["update"]  # type: ignore[union-attr]
+    helps = {a.dest: " ".join((a.help or "").split()) for a in update._actions}
+    for dest in ("item_description", "item_tag"):
+        assert "`loom sources catalog --source NAME --json`" in helps[dest], dest
 
 
 @pytest.mark.parametrize(
