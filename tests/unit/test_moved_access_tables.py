@@ -259,11 +259,9 @@ SITES = {
     "server/knowledge/store/legal_holds.py::namespace_retention_days": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources' and notice_waiting_sources' join of the head",
     "server/knowledge/store/pg_sources.py::org_page": "pg: org_sources_page's join of the head",
+    "server/knowledge/store/sources.py::_failing_sources_sql": "ch_only: _pg_failing_sources under Postgres",
+    "server/knowledge/store/sources.py::_notice_waiting_sql": "ch_only: pg_sources.notice_waiting_sources under Postgres",
     "server/knowledge/store/sources.py::_org_page_sql": "ch_only: pg_sources.org_page under Postgres",
-    "server/knowledge/store/sources.py::_served_states": (
-        "builder: failing_sources, notice_waiting_sources, each behind its mode branch "
-        "(pg_sources._served under Postgres)"
-    ),
     "server/knowledge/store/sources.py::directory_row": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::is_agent_home": "ch_only: the head's writer or reader under Postgres",
@@ -555,6 +553,12 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     ),
     "server/identity/store/namespaces.py::unclaimed_rows": (
         "server/identity/app/agent_claim.py::_proven",
+    ),
+    "server/knowledge/store/sources.py::_failing_sources_sql": (
+        "server/knowledge/store/sources.py::failing_sources",
+    ),
+    "server/knowledge/store/sources.py::_notice_waiting_sql": (
+        "server/knowledge/store/sources.py::notice_waiting_sources",
     ),
     "server/knowledge/store/sources.py::_org_page_sql": (
         "server/knowledge/store/sources.py::org_sources_page",

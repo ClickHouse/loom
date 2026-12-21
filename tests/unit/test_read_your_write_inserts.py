@@ -156,8 +156,8 @@ def test_default_read_path_tables_are_written_synchronously(rel_path: str, table
 
 
 # (module, table, window). "switched": batched_insert_settings(), committed with the switch
-# off; "audit" adds the rows nobody waits for, an op's audit row and the live broker's
-# (unawaited_insert_settings); "brief": a deletion's tombstone is batched, and a save
+# off; "audit" adds the rows nobody waits for, an op's audit row and the live broker's and
+# handles' (unawaited_insert_settings); "brief": a deletion's tombstone is batched, and a save
 # under its claim is committed so the next holder's head read sees it
 # (mirrored_insert_settings, for its revisions view).
 # The others are waited async inserts whether or not batching is on
