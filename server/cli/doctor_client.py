@@ -2087,7 +2087,12 @@ def write_spool_check(tmp: Path, now: float) -> Check:
         return (name, PASS, f"no writes waiting for the server in {tmp}")
     if not lost and age <= WRITE_SPOOL_OLD_S:
         them = "it" if waiting == 1 else "them"
-        return (name, PASS, f"{wait}; the hooks post {them} again once the server answers")
+        return (
+            name,
+            PASS,
+            f"{wait}; the hooks post {them} again once the server answers, if the token that "
+            f"wrote {them} is still the one in use; a write of another token expires after 24 h",
+        )
     parts = []
     if waiting:
         parts.append(wait)
@@ -2098,7 +2103,8 @@ def write_spool_check(tmp: Path, now: float) -> Check:
         parts.append(f"{lost} dropped ({reasons})")
     fix = (
         " Fix: the server and auth checks above; the hooks post a waiting write again once "
-        "the server answers."
+        "the server answers, if the token that wrote it is still the one in use; a write of "
+        "another token expires after 24 h."
         if waiting and age > WRITE_SPOOL_OLD_S
         else ""
     )

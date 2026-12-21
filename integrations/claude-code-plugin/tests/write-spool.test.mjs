@@ -980,3 +980,109 @@ test("startReplay: a claim a dead replayer left starts one only when asked for o
     assert.equal(starts.length, 1);
     assert.ok(fs.existsSync(claim));
   }));
+
+test("a replay that claims the spool between a trim's stat and its read leaves the appended line in the claim", (t) =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    // A day-old first line sends the trim to read the spool's first bytes.
+    seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
+    const spool = spoolFile(tmp);
+    const real = fs.openSync;
+    let armed = true;
+    t.mock.method(fs, "openSync", (...args) => {
+      if (armed && args[0] === spool && args[1] === "r") {
+        armed = false;
+        claimFile(spool, { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+      }
+      return real(...args);
+    });
+    assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+    assert.equal(armed, false, "the claim happened between the stat and the read");
+    const [claim] = named(tmp, CLAIM_RE);
+    assert.deepEqual(
+      fs
+        .readFileSync(path.join(tmp, claim), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l).key),
+      ["stale", "new"],
+    );
+    assert.deepEqual(named(tmp, SPOOL_RE), []);
+  }));
+
+test("a replay that cannot put its lines back leaves its claim, and the next one takes it over", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [{ key: "kept", ts_ms: now - 1000 }]);
+    const spool = spoolFile(tmp);
+    const planted = path.join(tmp, "planted");
+    // The spool's path becomes a hard link, which writePrivateFile refuses.
+    const post = async () => {
+      fs.writeFileSync(planted, "");
+      fs.linkSync(planted, spool);
+      return DOWN;
+    };
+    const out = await replayWrites({ tmp, now, post, isOff: () => false });
+    assert.equal(out.kept, 1);
+    const [claim] = named(tmp, CLAIM_RE);
+    assert.ok(claim, "the claim stays");
+    assert.match(fs.readFileSync(path.join(tmp, claim), "utf8"), /"key":"kept"/);
+    fs.unlinkSync(spool);
+    const s = server();
+    await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["kept"],
+    );
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("sweepExpiredSpools removes drop counts a day old, by ts or by mtime, and keeps the ones it writes", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const huge = (tid, at) => appendWrite(write({ tid, body: { huge: "y".repeat(MAX_BYTES) } }), { tmp, now: at });
+    const dropsOf = (tid) => tmpStatePath("write-spool", `${URL_}|${tid}`, { ext: ".drops.json", tmp });
+    huge("old", now - 25 * HOUR);
+    huge("new", now);
+    const noTs = dropsOf("nots");
+    fs.writeFileSync(noTs, "{not json");
+    const aged = new Date(now - 25 * HOUR);
+    fs.utimesSync(noTs, aged, aged);
+    const fresh = dropsOf("fresh-mtime");
+    fs.writeFileSync(fresh, "{not json");
+    // An expired spool whose sweep writes a drop count of its own, with ts = now.
+    seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }], "w");
+    fs.utimesSync(spoolFile(tmp, "w"), aged, aged);
+    sweepExpiredSpools({ tmp, now });
+    assert.ok(!fs.existsSync(dropsOf("old")), "a count whose ts is a day old");
+    assert.ok(!fs.existsSync(noTs), "a count with no ts and a day-old mtime");
+    assert.ok(fs.existsSync(fresh), "a count with no ts and a fresh mtime");
+    assert.ok(fs.existsSync(dropsOf("new")));
+    assert.ok(fs.existsSync(dropsOf("w")), "the count the sweep just wrote");
+    // spoolBacklog only reads: the old file it ignores stays until a sweep.
+    huge("old2", now - 25 * HOUR);
+    assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 1);
+    assert.ok(fs.existsSync(dropsOf("old2")));
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+  }));
+
+test("a drop count is renamed into place from a temporary file, which never stays", (t) =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const renames = [];
+    const real = fs.renameSync;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      renames.push([path.basename(from), path.basename(to)]);
+      return real(from, to);
+    });
+    for (let i = 0; i < 3; i += 1) appendWrite(write({ body: { huge: "y".repeat(MAX_BYTES) } }), { tmp, now });
+    const [drops] = named(tmp, DROPS_RE);
+    assert.equal(renames.length, 3);
+    for (const [from, to] of renames) {
+      assert.equal(to, drops);
+      assert.match(from, /\.tmp$/);
+    }
+    assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 3);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ["home", drops]);
+    assert.equal(fs.statSync(path.join(tmp, drops)).mode & 0o777, 0o600);
+  }));

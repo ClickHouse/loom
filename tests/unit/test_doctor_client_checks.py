@@ -1622,10 +1622,14 @@ def test_write_spool_check_counts_writes_waiting_under_an_hour(tmp_path: Path) -
         claim.unlink()
     _spool(tmp_path, 30)
     one = dc.write_spool_check(tmp_path, NOW)[2]
-    assert (
-        one
-        == "1 write waiting for the server (oldest 0 min); the hooks post it again once the server answers"
+    assert one == (
+        "1 write waiting for the server (oldest 0 min); the hooks post it again once the server "
+        "answers, if the token that wrote it is still the one in use; a write of another token "
+        "expires after 24 h"
     )
+    _spool(tmp_path, 30, 60)
+    two = dc.write_spool_check(tmp_path, NOW)[2]
+    assert "if the token that wrote them is still the one in use" in two
 
 
 def test_write_spool_check_warns_when_the_oldest_waits_over_an_hour(tmp_path: Path) -> None:
@@ -1634,6 +1638,10 @@ def test_write_spool_check_warns_when_the_oldest_waits_over_an_hour(tmp_path: Pa
     assert (name, grade) == ("client:write-spool", "WARN")
     assert detail.startswith("2 writes waiting for the server (oldest 2.0 h).")
     assert "Fix:" in detail and "dropped" not in detail
+    assert detail.endswith(
+        "the hooks post a waiting write again once the server answers, if the token that wrote "
+        "it is still the one in use; a write of another token expires after 24 h."
+    )
 
 
 def test_write_spool_check_warns_on_drops_and_names_each_reason(tmp_path: Path) -> None:

@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { writeDurable } from "./durable-state.mjs";
 import { outcomeOf, spawnDetached } from "./flush-job.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { requestJson, requestTimeoutMs, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
@@ -124,7 +125,9 @@ function addDrops(srv, tid, counts, { tmp, now }) {
   const base = Number(old.ts) > now - MAX_AGE_MS ? old : {};
   const next = { ts: now };
   for (const k of DROP_KEYS) next[k] = (Number(base[k]) || 0) + (counts[k] || 0);
-  writeJsonFile(file, next);
+  // The rename keeps a reader from seeing a half-written file; two counters at
+  // the same instant can still lose one update (the counts only feed the doctor).
+  writeDurable(file, next);
 }
 
 /** Append `text` to the spool at `file`, again when a claim (a replay's or a
@@ -195,14 +198,14 @@ function firstTs(file) {
  *  full spool is rewritten once in many appends. */
 function trim(srv, tid, { tmp, now }) {
   const file = spoolPath(srv, tid, tmp);
-  let size;
+  let full;
   try {
-    size = fs.statSync(file).size;
+    const { size } = fs.statSync(file);
+    full = size > MAX_BYTES || (size >= MAX_EVENTS * MIN_LINE_BYTES && countLines(file) > MAX_EVENTS);
+    if (!full && now - firstTs(file) <= MAX_AGE_MS) return;
   } catch {
-    return; // claimed since the append: its claimer settles the lines
+    return; // claimed since the append, even between the stat and a read: its claimer settles the lines
   }
-  const full = size > MAX_BYTES || (size >= MAX_EVENTS * MIN_LINE_BYTES && countLines(file) > MAX_EVENTS);
-  if (!full && now - firstTs(file) <= MAX_AGE_MS) return;
   const taken = claimOf(file, tmp);
   if (!taken) return;
   // A spool past a cap is cut below it; one only a day old loses its expired lines.
@@ -273,10 +276,10 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
 /** What waits and what was dropped, over this user's spool and claim files
  *  of every server and token: `events` and `bytes` of the lines not older
  *  than MAX_AGE_MS, `oldestMs` the ts_ms of the oldest (0 for none), `drops`
- *  the counts by reason, each forgotten MAX_AGE_MS after its last change; a
- *  drops file past that is removed. The hooks do not call it: it is the read
- *  the tests check the spool through (`loom doctor` reads the files itself).
- *  Never throws. */
+ *  the counts by reason, each forgotten MAX_AGE_MS after its last change
+ *  (sweepExpiredSpools removes the file). It only reads, and the hooks do not
+ *  call it: it is the read the tests check the spool through (`loom doctor`
+ *  reads the files itself). Never throws. */
 export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   const out = { events: 0, bytes: 0, oldestMs: 0, drops: Object.fromEntries(DROP_KEYS.map((k) => [k, 0])) };
   try {
@@ -290,10 +293,7 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
     }
     for (const { file } of ownFiles(tmp, DROPS_RE)) {
       const d = readJsonFile(file, {});
-      if (!(Number(d.ts) > now - MAX_AGE_MS)) {
-        removeFile(file);
-        continue;
-      }
+      if (!(Number(d.ts) > now - MAX_AGE_MS)) continue;
       for (const k of DROP_KEYS) out.drops[k] += Number(d[k]) || 0;
     }
   } catch {
@@ -387,7 +387,7 @@ export async function replayWrites({
       put(back, { tmp, now });
       for (const { srv, tid, ...counts } of drops.values()) addDrops(srv, tid, counts, { tmp, now });
     } catch {
-      /* tmp not writable: those lines are lost */
+      return; // tmp not writable: the claims stay, and the next replay takes them over once stale
     }
     for (const c of claims) removeFile(c);
   };
@@ -511,13 +511,20 @@ export function startReplay({
  * than MAX_AGE_MS are counted as `expired` drops of the identity each names
  * (the files of another token or server are never replayed from here, so
  * nothing else would end them), the other lines go back to their spools, and
- * only the claim is removed, so a line appended meanwhile is never lost. One
- * directory listing and a stat each, and a read only of a file that is taken.
- * Returns how many old files it took; never throws.
+ * only the claim is removed, so a line appended meanwhile is never lost. A drop
+ * count file whose `ts` (its mtime when it has none) is older than MAX_AGE_MS is
+ * removed, as spoolBacklog forgets it. One directory listing and a stat each, and
+ * a read only of a file that is taken or a drop count file.
+ * Returns how many old spool files it took; never throws.
  */
 export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   let removed = 0;
   try {
+    // Before the loop, so a count it writes now (ts = now) is never taken for old.
+    for (const { file, st } of ownFiles(tmp, DROPS_RE)) {
+      const ts = Number(readJsonFile(file, {}).ts);
+      if ((ts > 0 ? ts : st.mtimeMs) <= now - MAX_AGE_MS) removeFile(file);
+    }
     for (const { file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
       if (now - st.mtimeMs <= MAX_AGE_MS) continue;
       const taken = claimOf(file, tmp);
