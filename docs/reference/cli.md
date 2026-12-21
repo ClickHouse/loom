@@ -1050,7 +1050,7 @@ python scripts/codegen/docs_reference.py
 | `loom bot` | Bots and CI jobs that sign in with a key or their CI's identity. |  |
 | `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--replace`, `--clear-flags` |
 | `loom bot list` | Every bot, active or disabled. |  |
-| `loom bot disable` | Refuse its proofs and revoke the tokens it holds. | `--name` |
+| `loom bot disable` | Refuse its proofs, and revoke the tokens it holds and the consents people gave it. | `--name` |
 | `loom identity` | The router's email-to-org index for this cell. |  |
 | `loom identity reindex` | Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more. | `--org` |
 | `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--capacity-org`, `--capacity-namespace`, `--token` |

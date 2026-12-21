@@ -66478,7 +66478,7 @@
         },
         {
          "dest": "disable",
-         "help": "Refuse its proofs and revoke the tokens it holds.",
+         "help": "Refuse its proofs, and revoke the tokens it holds and the consents people gave it.",
          "metavar": "disable"
         }
        ]

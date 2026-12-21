@@ -5,11 +5,12 @@ The caller below the role holds the next role down on the row's scope; an op a v
 call has none. The caller outside the scope holds the op's own role where the scope does
 not reach: another namespace of the org (`namespace`), another org (`org`), no bearer at
 all (`deployment`), or a person's token where a worker subject's claim is asked for
-(`worker`) or a bot's own token (`bot`). Each answers `_REFUSAL[...]`, unless `_REFUSES_AS` names the op with the
-answer it gives and why. A row addressed only by an org-wide id is asked, whatever its
-scope, by a token of the org on namespace B at the row's own role, which the gate admits:
-it answers that caller for a real row of namespace A as it answers a random id, below 500
-and with the same status, code and answer, but for the fields the caller sent.
+(`worker`) or a bot's own token (`bot`). Each answers `_REFUSAL[...]`, unless
+`_REFUSES_AS` names the op with the answer it gives and why. A row addressed only by an
+org-wide id is asked, whatever its scope, by a token of the org on namespace B at the
+row's own role, which the gate admits: it answers that caller for a real row of namespace
+A as it answers a random id, below 500 and with the same status, code and answer, but for
+the fields the caller sent.
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
 from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation

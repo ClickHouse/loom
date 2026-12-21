@@ -13,7 +13,9 @@ from server.identity.app import delegation as h
 from server.operations.base import Operation, Role
 
 OPERATIONS: list[Operation] = [
-    # Any member of the org reaches the handler, which answers only a bot's own token. The
+    # Any member of the org reaches the handler, which answers only a bot's own token. That
+    # token carries namespace roles and no org role, and the op names no namespace, so the
+    # gate admits it on its best namespace role in its own org (`deployment_scoped`). The
     # link is signed and single-use, so no replay keeps it.
     Operation(
         name="delegation.consent_link",
@@ -22,6 +24,7 @@ OPERATIONS: list[Operation] = [
         handler=h.handle_consent_link,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        deployment_scoped=True,
         maturity="experimental",
         idempotent=True,
         audit=True,
@@ -29,7 +32,8 @@ OPERATIONS: list[Operation] = [
         replays=False,
     ),
     # Any member of the org reaches the handler, which answers only the person's own
-    # sign-in session: the person approves, never a client on their behalf.
+    # sign-in session: the person approves, never a client on their behalf. A bot's
+    # namespace-scoped token reaches it too, as for the link, and is refused there.
     Operation(
         name="delegation.grant",
         input_model=DelegationGrantInput,
@@ -37,6 +41,7 @@ OPERATIONS: list[Operation] = [
         handler=h.handle_grant,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
+        deployment_scoped=True,
         maturity="experimental",
         idempotent=False,
         audit=True,

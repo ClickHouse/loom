@@ -441,7 +441,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         CONSENT_PERSON,
         {"uid": "ada"},
-        token_ttl_s=consent.TOKEN_TTL_MAX_S,
+        unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
     "revocation refresh": lambda c: revocation.refresh(),

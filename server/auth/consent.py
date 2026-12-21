@@ -27,10 +27,9 @@ with sequential consistency.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -49,7 +48,7 @@ from server.auth import (
 from server.auth.grant_claims import consent_change
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, open_artifact, sign_artifact
 from server.core import ch, governance_journal
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.versions import next_version
@@ -71,8 +70,9 @@ CODE_TTL_S: Final = 60  # not a setting: a code is redeemed the moment the bot r
 # the revocation list lasts this long past the consent's own expiry.
 # not a setting: the entry must outlast every delegation token, whatever lifetime one has
 TOKEN_TTL_MAX_S: Final = 900
-# A consent not yet ended: not revoked, and a token minted under it may still be live.
-_UNENDED: Final = "revoked = 0 AND expires_at + toIntervalSecond({ttl:UInt32}) > now64(3)"
+# A consent not yet ended: not revoked, and a token minted under it may still be live. The
+# erasure steps read it too (`steps_principals.matched_consents`), so both count one set.
+UNENDED: Final = f"revoked = 0 AND expires_at + toIntervalSecond({TOKEN_TTL_MAX_S}) > now64(3)"
 # not a setting: bounds the revocation list's concurrent writes, not a workload size
 _REVOKE_CONCURRENCY: Final = 8
 # Past a link's own expiry, how long its spent nonce is kept: a clock a little behind
@@ -381,9 +381,9 @@ async def unended(org: str, bot: str) -> list[str]:
             SELECT consent_id
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND kind = '{PERSON}'
-              AND {_UNENDED}
+              AND {UNENDED}
             """,
-            {"org": org, "bot": bot, "ttl": TOKEN_TTL_MAX_S},
+            {"org": org, "bot": bot},
             settings=ch.decision_settings(),
         )
     return [str(r["consent_id"]) for r in rows]
@@ -396,6 +396,10 @@ async def revoke_bot(org: str, bot: str, *, by: str, reason: str) -> None:
 
 
 # ---- the link and the code -----------------------------------------------------------------
+
+
+# The text claims of a link's state (`link`), each a string in a state this deployment signed.
+_LINK_CLAIMS: Final = ("sub", "org", "hint", "ret", "cst", "cc", "jti")
 
 
 def _audience(artifact: str) -> str:
@@ -431,16 +435,19 @@ def link(
     return state, datetime.fromtimestamp(issued + ttl, UTC)
 
 
-def page_url(org: str, state: str) -> str:
-    """Where the link opens the authorization page: the org's own host when this server
-    serves it, so a sign-in through the org's identity provider starts there; else the
-    deployment's issuer."""
-    base = (
-        org_host.origin(org)
-        if org_host.serves(org)
-        else (settings.oauth_issuer or settings.public_base_url).rstrip("/")
-    )
-    return f"{base}{PAGE_PATH}?{urlencode({'state': state})}"
+def page_origin(org: str) -> str:
+    """The origin of the authorization page `org`'s links open: the org's own host when
+    this server serves it, so a sign-in through the org's identity provider starts there;
+    else the deployment's issuer. '' where the server names no address of its own
+    (`oauth_issuer`, `public_base_url`): a path alone is no link a bot can hand a person."""
+    if org_host.serves(org):
+        return org_host.origin(org)
+    return (settings.oauth_issuer or settings.public_base_url).strip().rstrip("/")
+
+
+def page_url(origin: str, state: str) -> str:
+    """The link that opens the authorization page at `origin` (`page_origin`) for `state`."""
+    return f"{origin}{PAGE_PATH}?{urlencode({'state': state})}"
 
 
 def read_link(state: str, *, now: datetime) -> LinkState:
@@ -453,23 +460,20 @@ def read_link(state: str, *, now: datetime) -> LinkState:
         raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
     except TokenError as e:
         raise (LinkExpired if e.reason == "expired" else LinkInvalid)(str(e)) from e
-    subject = claims.get("sub")
-    fields = (claims.get(k) for k in ("org", "hint", "ret", "cst", "cc", "jti"))
-    org, hint, ret, cst, cc, nonce = fields
-    texts = (subject, org, hint, ret, cst, cc, nonce)
-    if not all(isinstance(v, str) for v in texts) or not str(subject).startswith("sa:"):
+    texts = all(isinstance(claims.get(k), str) for k in _LINK_CLAIMS)
+    if not texts or not claims["sub"].startswith("sa:"):
         raise LinkInvalid("not a consent link")
     expires_at = datetime.fromtimestamp(claims["exp"], UTC)
     if expires_at <= now:
         raise LinkExpired("the consent link has expired")
     return LinkState(
-        org=str(org),
-        bot=str(subject).removeprefix("sa:"),
-        hint=str(hint),
-        return_url=str(ret),
-        client_state=str(cst),
-        code_challenge=str(cc),
-        nonce=str(nonce),
+        org=claims["org"],
+        bot=claims["sub"].removeprefix("sa:"),
+        hint=claims["hint"],
+        return_url=claims["ret"],
+        client_state=claims["cst"],
+        code_challenge=claims["cc"],
+        nonce=claims["jti"],
         expires_at=expires_at,
     )
 
@@ -565,9 +569,12 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     collection they may not read, is left out, named and counted nowhere. The view reads the
     bound caller: bind `person` first. ConsentUnavailable when the view cannot be told."""
     with _unavailable("read the bot's namespaces"):
-        roles, view = await asyncio.gather(
-            machines.live_roles(m), org_view.org_wide_view(person, m["org"])
+        # The first read to fail cancels the other.
+        reads: tuple[Coroutine[Any, Any, Any], ...] = (
+            machines.live_roles(m),
+            org_view.org_wide_view(person, m["org"]),
         )
+        roles, view = await gather_or_cancel(*reads)
     if view is None:
         raise ConsentUnavailable("Loom could not tell what you may read; retry", retryable=True)
     read_only = bot_flags.from_row(m).read_only

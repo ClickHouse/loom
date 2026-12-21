@@ -218,9 +218,9 @@ def test_a_namespace_erasure_ends_the_consents_naming_it_and_trims_a_narrowed_on
     calls: list[Any] = []
 
     async def matched(
-        org: str, where: str, params: dict[str, Any], *, token_ttl_s: int
+        org: str, where: str, params: dict[str, Any], *, unended: str
     ) -> list[MatchedConsent]:
-        calls.append(("read", params, token_ttl_s))
+        calls.append(("read", params, unended))
         return [
             MatchedConsent("named", 7, unended=True, named=True),
             MatchedConsent("revoked", 5, unended=False, named=True),
@@ -244,7 +244,7 @@ def test_a_namespace_erasure_ends_the_consents_naming_it_and_trims_a_narrowed_on
     monkeypatch.setattr(consent, "revoke", revoke)
     assert asyncio.run(saga_steps._step_delete_consents_by_ns(ORG, "support")) == 4
     assert calls == [
-        ("read", {"ns": "support"}, consent.TOKEN_TTL_MAX_S),
+        ("read", {"ns": "support"}, consent.UNENDED),
         ("revoke", "named", "erasure"),
         ("delete", ["named", "revoked"]),
         ("trim", {"ns": "support"}, {"narrowed": 9}),
@@ -315,9 +315,7 @@ def test_an_erasure_revokes_a_consent_that_expired_a_moment_ago(tmp_path: Path) 
         ),
     )
     matched = asyncio.run(
-        matched_consents(
-            ORG, CONSENT_PERSON, {"uid": "ada"}, token_ttl_s=consent.TOKEN_TTL_MAX_S, ch=ch
-        )
+        matched_consents(ORG, CONSENT_PERSON, {"uid": "ada"}, unended=consent.UNENDED, ch=ch)
     )
     assert {c.consent_id: (c.unended, c.named) for c in matched} == {
         "a-minute-ago": (True, True),

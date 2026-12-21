@@ -11,24 +11,27 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import jwt as pyjwt
 import pytest
 import pytest_asyncio
 
-from server.auth import consent
+from server.auth import consent, machines
 from server.core.ch import sequential_reads, set_query_tag
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
+BASE = "https://loom.example.com"
 RETURN = "https://helper.example.com/back"
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(b"a-verifier").digest()).rstrip(b"=").decode()
 PASSWORD = f"pw-{uuid.uuid4().hex}"
@@ -37,8 +40,9 @@ FRONT_DOOR = "front-door-service"
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The store client and the real operations, admin routes and sign-in pages on a server
-    that requires a token, signs people in with a password and has delegation on."""
+    """The store client and the real operations, admin routes, sign-in pages and token
+    endpoint on a server at `BASE` that requires a token, signs people in with a password
+    and has delegation on."""
     from fastapi import FastAPI
 
     from server.auth import oauth, revocation
@@ -48,6 +52,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     from server.transport import http as http_transport
 
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "public_base_url", BASE)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
@@ -60,9 +65,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app.include_router(admin_router)
         oauth.attach(app)
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="https://loom.example.com", timeout=60.0
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE, timeout=60.0) as client:
             yield ch, client
     set_current_auth(None)
 
@@ -71,7 +74,8 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 class World:
     """An org with two people, ada and bob, who sign in with a password; an ordinary
     namespace `ordinary` and a restricted one `restricted` neither holds a grant on; and
-    the bot `bot`, registered with `delegation: consented` on both."""
+    the bot `bot`, registered with `delegation: consented` on both. `keys` holds each
+    bot's private key."""
 
     ch: Any
     client: httpx.AsyncClient
@@ -82,16 +86,23 @@ class World:
     ordinary: str
     restricted: str
     bot: str
+    keys: dict[str, str] = field(default_factory=dict)
 
-    def bot_token(self, bot: str = "") -> str:
-        return str(
-            self.mint(
-                org=self.org,
-                namespaces=[self.ordinary, self.restricted],
-                roles=["viewer"],
-                subject=f"sa:{bot or self.bot}",
-            )
-        )
+    async def bot_token(self, bot: str = "") -> str:
+        """The bot's own token, as the token endpoint mints it for a proof signed with the
+        bot's key: namespace roles and no org role."""
+        name, now = bot or self.bot, int(time.time())
+        proof = {"iss": name, "sub": name, "aud": f"{BASE}/oauth/token", "iat": now}
+        proof |= {"exp": now + 120, "jti": uuid.uuid4().hex}
+        form = {
+            "grant_type": "client_credentials",
+            "client_id": name,
+            "client_assertion_type": machines.ASSERTION_TYPE,
+            "client_assertion": pyjwt.encode(proof, self.keys[name], algorithm="ES256"),
+        }
+        r = await self.client.post("/oauth/token", data=form)
+        assert r.status_code == 200, r.text[:400]
+        return str(r.json()["access_token"])
 
     def session(self, person: str, org: str = "") -> str:
         """A person's own primary sign-in session."""
@@ -182,6 +193,7 @@ async def _bot(w: World, name: str, *, delegation: str = "consented") -> None:
         "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {operator}"}
     )
     assert r.status_code == 200, r.text[:400]
+    w.keys[name] = r.json()["private_key_pem"]
 
 
 @pytest_asyncio.fixture
@@ -228,7 +240,7 @@ def _link_body(hint: str, client_state: str = "") -> dict[str, Any]:
 async def _link(w: World, *, hint: str = "", client_state: str = "") -> str:
     """The state of a consent link the bot asks for, for `hint` (ada by default)."""
     r = await _op(
-        w, w.bot_token(), "delegation.consent_link", _link_body(hint or w.ada, client_state)
+        w, await w.bot_token(), "delegation.consent_link", _link_body(hint or w.ada, client_state)
     )
     assert r.status_code == 200, r.text[:400]
     url = urlsplit(r.json()["url"])
@@ -331,17 +343,18 @@ async def test_consent_link_answers_only_a_consented_bot_for_a_registered_return
     assert person.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
 
     elsewhere = {**_link_body(w.ada), "return_url": "https://elsewhere.example.com/back"}
-    unregistered = await _op(w, w.bot_token(), "delegation.consent_link", elsewhere)
+    unregistered = await _op(w, await w.bot_token(), "delegation.consent_link", elsewhere)
     assert unregistered.status_code == 422, unregistered.text[:400]
 
     plain = f"plain{uuid.uuid4().hex[:6]}"
     await _bot(w, plain, delegation="")
-    refused = await _op(w, w.bot_token(plain), "delegation.consent_link", _link_body(w.ada))
+    plain_token = await w.bot_token(plain)
+    refused = await _op(w, plain_token, "delegation.consent_link", _link_body(w.ada))
     assert refused.status_code == 403, refused.text[:400]
     assert refused.json()["detail"]["reason"] == "delegation_not_registered"
 
     monkeypatch.setattr(settings, "auth_delegation_enabled", False)
-    off = await _op(w, w.bot_token(), "delegation.consent_link", _link_body(w.ada))
+    off = await _op(w, await w.bot_token(), "delegation.consent_link", _link_body(w.ada))
     assert off.status_code == 403, off.text[:400]
     assert off.json()["detail"]["reason"] == "delegation_disabled"
 
@@ -355,7 +368,7 @@ async def test_delegation_grant_approves_once_from_the_persons_own_session(
     w = world
     state = await _link(w, client_state="cs-2")
     for refused in (
-        await _op(w, w.bot_token(), "delegation.grant", {"state": state}),
+        await _op(w, await w.bot_token(), "delegation.grant", {"state": state}),
         await _op(
             w,
             w.mint(org=w.org, namespaces=["*"], roles=["writer"], subject=FRONT_DOOR),

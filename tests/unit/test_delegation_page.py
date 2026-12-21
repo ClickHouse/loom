@@ -7,6 +7,8 @@ ticket of another kind."""
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -17,6 +19,7 @@ from fastapi.testclient import TestClient
 from server.auth import consent, machines, oauth, org_view, scim
 from server.auth.oauth_store import token_id
 from server.auth.org_view import OrgWideView
+from server.core.errors import BackendTimeoutError, GrantBusyError
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -254,6 +257,38 @@ def test_a_consent_that_cannot_be_written_shows_the_page_that_asks_for_a_new_lin
     )
     assert "req-2" in r.text and "try again" not in r.text.lower()
     assert store.rows == []
+
+
+def test_an_approval_whose_consent_another_change_holds_answers_the_page_not_json(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the consent claim another change to the same bot and person holds
+    escapes as the JSON of GRANT_BUSY: the link is spent by then, so the person's browser
+    is told in a page to ask the bot for a new link."""
+
+    @asynccontextmanager
+    async def held(*_: Any) -> AsyncIterator[None]:
+        raise GrantBusyError("another change to the consent is running; retry shortly")
+        yield
+
+    monkeypatch.setattr(consent, "consent_change", held)
+    client = _client()
+    r = _decide(client, _ticket(_sign_in(client, _link())), "approve")
+    assert r.status_code == 503 and r.headers["content-type"].startswith("text/html")
+    assert "Ask the bot for a new link and approve again." in r.text and "req-2" in r.text
+    assert store.rows == []
+
+
+def test_a_read_past_its_deadline_shows_the_page_and_saves_no_ticket(
+    site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a statement that ran past its deadline while the page reads the bot's
+    namespaces escapes as the JSON of BACKEND_TIMEOUT, in place of the page."""
+    timed_out = AsyncMock(side_effect=BackendTimeoutError("read ran past 30 s"))
+    monkeypatch.setattr(machines, "live_roles", timed_out)
+    page = _sign_in(_client(), _link())
+    assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
+    assert "req-1" in page.text and 'name="ticket"' not in page.text
 
 
 def test_a_link_whose_return_url_the_bot_dropped_sends_nothing_there(

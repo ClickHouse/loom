@@ -21,6 +21,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GovernanceOutboxUnavailable,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.identity.api.models_delegation import DelegationConsentLinkInput, DelegationGrantInput
@@ -98,8 +99,8 @@ class Store:
         if "cid" in p:
             return [r for r in rows if r["consent_id"] == p["cid"]][:1]
         now = datetime.now(UTC).replace(tzinfo=None)
-        if "ttl" in p:  # a bot's unended consents
-            until = now - timedelta(seconds=p["ttl"])
+        if "person" not in p:  # a bot's unended consents
+            until = now - timedelta(seconds=consent.TOKEN_TTL_MAX_S)
             return [
                 r
                 for r in rows
@@ -245,9 +246,16 @@ def test_the_page_url_is_the_issuers_unless_the_org_has_a_host(
 ) -> None:
     monkeypatch.setattr(settings, "oauth_issuer", "https://loom.example.com/")
     monkeypatch.setattr(settings, "org_host_suffix", "")
-    assert consent.page_url("acme", "a.b c") == (
+    origin = consent.page_origin("acme")
+    assert consent.page_url(origin, "a.b c") == (
         "https://loom.example.com/oauth/delegate?state=a.b+c"
     )
+    monkeypatch.setattr(settings, "oauth_issuer", "")
+    monkeypatch.setattr(settings, "public_base_url", "https://public.example.com/")
+    assert consent.page_origin("acme") == "https://public.example.com"
+    # No address of its own: no origin, rather than a path no person can open.
+    monkeypatch.setattr(settings, "public_base_url", "")
+    assert consent.page_origin("acme") == ""
 
 
 # -- who approves ---------------------------------------------------------------------------
@@ -644,6 +652,7 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
     monkeypatch.setattr(consent, "consented_bot", registered)
     monkeypatch.setattr(machines, "require_fleet", AsyncMock())
     monkeypatch.setattr(ch, "get_client", lambda: None)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     asked = DelegationConsentLinkInput(
         platform_user_hint="ada@example.com",
         return_url=long_url,
@@ -657,3 +666,26 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
         assert raised.value.message.startswith("return_url, client_state, platform_user_hint:")
         with pytest.raises(AuthInsufficientError, match="in its own org"):
             await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))
+
+
+async def test_consent_link_on_a_server_with_no_address_of_its_own_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a server that names neither `public_base_url` nor `oauth_issuer` answers
+    a path as the link: the bot hands it to a person on another platform, where a path
+    opens nothing."""
+    from server.identity.app import delegation
+
+    bot = AsyncMock(return_value=_bot())
+    monkeypatch.setattr(consent, "consented_bot", bot)
+    for name in ("public_base_url", "oauth_issuer", "org_host_suffix"):
+        monkeypatch.setattr(settings, name, "")
+    asked = DelegationConsentLinkInput(
+        platform_user_hint="ada@example.com", return_url=RETURN, code_challenge=CHALLENGE
+    )
+    with acting_as(principal(subject="sa:helpdesk")):
+        with pytest.raises(PreconditionFailedError) as raised:
+            await delegation.handle_consent_link(asked)
+    assert raised.value.extra["reason"] == "no_public_address"
+    assert "LOOM_PUBLIC_BASE_URL" in raised.value.message
+    bot.assert_not_awaited()

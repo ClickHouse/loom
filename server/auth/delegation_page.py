@@ -24,7 +24,7 @@ import html
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -35,10 +35,13 @@ from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import LoomServerError
 from server.core.request_ids import bind_request, request_id_from
 from server.observability import metrics
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.login import Identity
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +90,15 @@ def _unrecorded(request_id: str, shown: str = "") -> Response:
         503,
         shown=shown,
     )
+
+
+def _failed(e: LoomServerError, request_id: str, shown: str) -> Response:
+    """The page for a coded error a step past the checks raised: a store that failed,
+    stayed busy or ran out of time (5xx) records nothing, and the browser is told so in a
+    page, never answered the error's JSON. Any other is raised."""
+    if e.status_code < 500:
+        raise e
+    return _unrecorded(request_id, shown)
 
 
 def _wrong_account(shown: str) -> Response:
@@ -202,7 +214,7 @@ async def delegate_password(request: Request) -> Response:
     return await consent_page({"kind": KIND, "link": state}, identity, "", request_id=rid)
 
 
-def _person(identity: Any, now: datetime) -> AuthInfo:
+def _person(identity: Identity, now: datetime) -> AuthInfo:
     """The person's claims as a first-party sign-in would carry them, with no token: bound
     as the caller, so `consent.offered` reads the person's view and the consent's journal
     records name them."""
@@ -219,7 +231,7 @@ def _person(identity: Any, now: datetime) -> AuthInfo:
 
 
 async def consent_page(
-    pending: dict[str, Any], identity: Any, email: str, *, request_id: str = ""
+    pending: dict[str, Any], identity: Identity, email: str, *, request_id: str = ""
 ) -> Response:
     """The authorization page for the person `identity` signed in as (with the verified
     `email` of an identity provider sign-in, '' for a password one): what the bot would
@@ -230,7 +242,7 @@ async def consent_page(
     if not rid:  # the identity provider's callback binds none
         rid = request_id_from(None)
         bind_request("delegation.page", rid)
-    subject, org = str(identity[0]), str(identity[1])
+    subject, org = identity[0], identity[1]
     shown = email or subject
     link = await _open(str(pending.get("link", "")), shown)
     if isinstance(link, Response):
@@ -250,8 +262,8 @@ async def consent_page(
         return _wrong_account(shown)
     except consent.BotNotConsented:
         return _bot_gone(shown)
-    except (BackendUnavailableError, OverloadedError):
-        return _unrecorded(rid, shown)
+    except LoomServerError as e:
+        return _failed(e, rid, shown)
     if not roles:
         return _said(
             "Nothing to approve",
@@ -320,8 +332,10 @@ async def decide(request: Request) -> Response:
             taken = await oauth.store.take_pending(tid)
         except consent.BotNotConsented:
             return _bot_gone(shown)
-        except (BackendUnavailableError, claims.Busy):
+        except claims.Busy:
             return _unrecorded(rid, shown)
+        except LoomServerError as e:
+            return _failed(e, rid, shown)
         if taken is None:
             return expired
         metrics.record_delegation(outcome="denied")
@@ -352,8 +366,8 @@ async def decide(request: Request) -> Response:
         return _wrong_account(shown)
     except consent.BotNotConsented:
         return _bot_gone(shown)
-    except (BackendUnavailableError, OverloadedError):
-        return _unrecorded(rid, shown)
+    except LoomServerError as e:
+        return _failed(e, rid, shown)
     try:
         await oauth.store.take_pending(tid)
     except claims.Busy:

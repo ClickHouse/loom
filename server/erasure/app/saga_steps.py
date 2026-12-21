@@ -66,6 +66,7 @@ from server.erasure.store.mutations import (
     step_scope,
     wait_for_saga_mutations,
 )
+from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
 from server.identity.app import ontology_refs
 from server.knowledge.app import ingest_jobs, source_claims
 from server.knowledge.app import mirrors as knowledge_mirrors
@@ -558,8 +559,6 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
 async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
     """The consents the user gave a bot or approved: each unended one revoked, then every
     version deleted. Returns the rows deleted."""
-    from server.erasure.store.predicates import CONSENT_PERSON
-
     return await _delete_consents(org, CONSENT_PERSON, {"uid": user_id})
 
 
@@ -567,8 +566,6 @@ async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
     """The consents that name the namespace: one whose newest version names it revoked if
     unended, then every version deleted; one narrowed since, whose newest version no longer
     names it, keeps that version, and only its older versions that name it are deleted."""
-    from server.erasure.store.predicates import CONSENT_NS
-
     scope = namespace if isinstance(namespace, str) else list(namespace)
     return await _delete_consents(org, CONSENT_NS, {"ns": scope})
 
@@ -584,9 +581,7 @@ async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
     from server.auth import consent
     from server.memory.app.provenance import writer_actor
 
-    matched = await principal_steps.matched_consents(
-        org, where, params, token_ttl_s=consent.TOKEN_TTL_MAX_S
-    )
+    matched = await principal_steps.matched_consents(org, where, params, unended=consent.UNENDED)
     revoked = [c.consent_id for c in matched if c.named and c.unended]
     await consent.revoke_each(org, revoked, by=writer_actor("-"), reason="erasure")
     ended = [c.consent_id for c in matched if c.named]

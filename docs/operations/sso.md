@@ -767,14 +767,15 @@ its platform, one of its redirect URIs exactly, its PKCE challenge and its own s
 link carries the address, the URI and the bot's state in one state of at most 2048
 characters, so keep the three short: a link that would be longer answers 422 with
 `reason: link_too_long`. The 512-character cap on a redirect URI leaves a link room for a
-short address and state beside it. The
-answer is a link to the authorization page (`/oauth/delegate`) that lasts
-`LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s by default). The person opens it and signs in
-through the org's identity provider (or the deployment's, under `oauth_login_provider:
-oidc`), or with a password otherwise. The page names the bot and its org, the namespaces
-and roles it would read as the person, the audiences and the expiry
-(`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says who is signed in. Approve
-records the consent in `loom.delegation_consents` and sends the browser back to the
+short address and state beside it. The answer is a link to the authorization page
+(`/oauth/delegate`) that lasts `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s by default). The
+link starts with the server's own address, so a server that sets neither
+`LOOM_PUBLIC_BASE_URL` nor `LOOM_OAUTH_ISSUER` answers 409 with `reason: no_public_address`.
+The person opens it and signs in through the org's identity provider (or the deployment's,
+under `oauth_login_provider: oidc`), or with a password otherwise. The page names the bot
+and its org, the namespaces and roles it would read as the person, the audiences and the
+expiry (`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says who is signed in.
+Approve records the consent in `loom.delegation_consents` and sends the browser back to the
 redirect URI with a single-use code, which lasts 60 s, and the bot's state; Deny records
 nothing and sends `error=access_denied`. A link whose redirect URI the bot no longer
 registers sends nothing there: the page refuses it, Approve and Deny alike. No endpoint

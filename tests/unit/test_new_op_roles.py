@@ -393,13 +393,15 @@ def test_the_role_is_the_registrys_and_the_sdks(row: dict[str, Any]) -> None:
 def test_the_scope_matches_the_ops_flags(row: dict[str, Any]) -> None:
     """`deployment` is an op the gate checks no namespace of, for any caller the deployment
     admits; `org` is one whose handler authorizes the caller in its own org (it skips the
-    namespace check, and may also be deployment-scoped, as `namespace.register` is);
-    `namespace` is gated on the namespace it names."""
+    namespace check, and may also be deployment-scoped, as `namespace.register` is); `bot`
+    is one whose handler answers only a bot's own token, whose namespace roles the gate
+    admits it on (deployment-scoped too); `namespace` is gated on the namespace it names."""
     op, scope = _op(row), row["scope"]
     assert scope != "deployment" or op.deployment_scoped, f"{op.name} is not deployment-scoped"
-    assert not op.deployment_scoped or scope in ("deployment", "org"), (
-        f"{op.name} is deployment-scoped: its scope is deployment, or org"
+    assert not op.deployment_scoped or scope in ("deployment", "org", "bot"), (
+        f"{op.name} is deployment-scoped: its scope is deployment, org or bot"
     )
+    assert scope != "bot" or op.deployment_scoped, f"{op.name} refuses a bot's own token"
     assert scope != "namespace" or not op.skip_namespace_authz, f"{op.name} skips the check"
     assert scope != "org" or op.skip_namespace_authz, f"{op.name} is gated on a namespace"
 

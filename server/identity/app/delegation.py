@@ -36,6 +36,10 @@ _NOT_THE_BOT = "delegation.consent_link is called by the bot with its own token"
 _OTHER_ORG = "a bot asks for consent links in its own org only"
 _NOT_THE_PERSON = "delegation.grant is approved by the person in their own session"
 _DISABLED = "delegation is turned off in this deployment"
+_NO_ADDRESS = (
+    "this server names no address of its own for a consent link to open: an operator sets "
+    "LOOM_PUBLIC_BASE_URL or LOOM_OAUTH_ISSUER"
+)
 
 
 def _root_bot(auth: AuthInfo | None) -> str:
@@ -71,6 +75,9 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
         raise AuthInsufficientError(_OTHER_ORG)
     if not settings.auth_delegation_enabled:
         raise _disabled()
+    origin = consent.page_origin(auth.org)
+    if not origin:
+        raise PreconditionFailedError(_NO_ADDRESS, reason="no_public_address")
     try:
         m = await consent.consented_bot(auth.org, bot)
     except consent.BotNotConsented as e:
@@ -99,10 +106,12 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
             reason="link_too_long",
         ) from e
     metrics.record_delegation(outcome="link_issued")
-    return DelegationConsentLinkOutput(url=consent.page_url(auth.org, state), expires_at=expires_at)
+    return DelegationConsentLinkOutput(url=consent.page_url(origin, state), expires_at=expires_at)
 
 
-def consent_link_audit_subject(input: DelegationConsentLinkInput, output: Any) -> dict[str, Any]:
+def consent_link_audit_subject(
+    input: DelegationConsentLinkInput, output: dict[str, Any]
+) -> dict[str, Any]:
     """What delegation.consent_link's audit row records: the return URL, never the person's
     address or the link."""
     return {"return_url": input.return_url}
@@ -155,6 +164,6 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
     )
 
 
-def grant_audit_subject(input: DelegationGrantInput, output: Any) -> dict[str, Any]:
+def grant_audit_subject(input: DelegationGrantInput, output: dict[str, Any]) -> dict[str, Any]:
     """What delegation.grant's audit row records: the consent's id, never the link."""
-    return {"consent_id": output["consent_id"] if isinstance(output, dict) else ""}
+    return {"consent_id": output["consent_id"]}

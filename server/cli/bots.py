@@ -151,7 +151,10 @@ def register_bot_cli(sub: Any) -> None:
     p_create.set_defaults(func=_cmd_create)
     p_list = bot.add_parser("list", help="Every bot, active or disabled.")
     p_list.set_defaults(func=_cmd_list)
-    p_disable = bot.add_parser("disable", help="Refuse its proofs and revoke the tokens it holds.")
+    p_disable = bot.add_parser(
+        "disable",
+        help="Refuse its proofs, and revoke the tokens it holds and the consents people gave it.",
+    )
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
 

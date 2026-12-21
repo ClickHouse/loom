@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg, pg_registry
-from server.core.ch import query_tag
+from server.core.ch import decision_settings, query_tag, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.repo_base import _CHClient, _default_client
 
@@ -304,26 +304,22 @@ async def matched_consents(
     where: str,
     params: dict[str, Any],
     *,
-    token_ttl_s: int,
+    unended: str,
     ch: _CHClient | None = None,
 ) -> list[MatchedConsent]:
     """Every consent of `org` with a version `where` matches, as its newest version reads:
     a step ends the consent when that version is in the scope, and otherwise deletes only
-    the older versions that are. A consent is unended until `token_ttl_s` past its expiry,
-    the longest a token minted under it may outlive it. Read with sequential consistency:
-    a consent approved a moment ago must not be deleted unrevoked."""
-    from server.core.ch import decision_settings, sequential_reads
-
+    the older versions that are. `unended` is the condition of a consent not yet ended,
+    which the auth plane owns (`consent.UNENDED`). Read with sequential consistency: a
+    consent approved a moment ago must not be deleted unrevoked."""
     ch = ch or _default_client()
     where, params = _consent_scope(where, params)
     with query_tag(CONSENTS_TAG), sequential_reads():
         rows = await ch.query_all(
-            "SELECT consent_id, version, revoked = 0 AND expires_at + "
-            "toIntervalSecond({ttl:UInt32}) > now64(3) AS unended, "
-            f"({where}) AS named FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND "
-            f"consent_id IN (SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} "
-            f"AND {where})",
-            {"org": org, "ttl": token_ttl_s, **params},
+            f"SELECT consent_id, version, ({unended}) AS unended, ({where}) AS named "
+            f"FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND consent_id IN "
+            f"(SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} AND {where})",
+            {"org": org, **params},
             settings=decision_settings(),
         )
     return [
