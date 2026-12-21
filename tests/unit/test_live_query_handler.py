@@ -347,9 +347,9 @@ async def test_one_address_sent_twice_is_ranked_once(
     ranked: list[str] = []
     real = query._ranked
 
-    def counted(requested: str, candidates: Any) -> Any:
+    async def counted(requested: str, found: Any) -> Any:
         ranked.append(requested)
-        return real(requested, candidates)
+        return await real(requested, found)
 
     monkeypatch.setattr(query, "_ranked", counted)
     out = await query.handle_live_query(
@@ -358,6 +358,91 @@ async def test_one_address_sent_twice_is_ranked_once(
     assert [c.status for c in out.calls] == ["not_found"] * 3
     assert out.calls[0].rewrite == out.calls[1].rewrite
     assert ranked == ["team/evnts/daily", "ops/jbs/daily"]
+
+
+async def test_only_the_first_addresses_of_a_request_are_ranked(
+    caller: ScriptedReach, store: Store, catalogue: Catalogue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(query, "_RANKINGS_MAX", 2)
+    out = await query.handle_live_query(
+        _input(*(_call(f"team/evnts{i}/daily") for i in range(3)), _call("team/evnts0/daily"))
+    )
+    first, second, past, again = out.calls
+    assert first.rewrite is not None and first.rewrite["operations"]
+    assert second.rewrite is not None and second.rewrite["operations"]
+    assert past.rewrite == {
+        "operations": [],
+        "text": "No operation team/evnts2/daily that you can read.",
+    }
+    assert again.rewrite == first.rewrite
+
+
+async def test_a_store_that_fails_under_close_matches_keeps_every_answer(
+    caller: ScriptedReach,
+    store: Store,
+    catalogue: Catalogue,
+    engine: TableEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(sources, "ready_heads", failing)
+    out = await query.handle_live_query(_input(_call(), _call("team/evnts/daily")))
+    answered, missing = out.calls
+    assert answered.status == "ok" and answered.row_count == 1
+    assert (missing.status, missing.source) == ("not_found", None)
+    assert missing.rewrite == {
+        "operations": [],
+        "text": "No operation team/evnts/daily that you can read.",
+    }
+
+
+def _sources(n: int, ops: int) -> list[Any]:
+    return [
+        (
+            f"team/src{i}",
+            [(f"team/src{i}/op{j}", replace(OP, id=f"op{j}", title=f"Op {j}")) for j in range(ops)],
+        )
+        for i in range(n)
+    ]
+
+
+async def test_past_the_ranked_bound_the_nearest_sources_are_ranked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over `_RANKED_OPS` operations, the sources whose address is nearest the requested
+    one's are ranked, so a typo of the last source's operation still finds it."""
+    monkeypatch.setattr(query, "_RANKED_OPS", 8)
+    found = _sources(30, 4) + [("team/orders", [("team/orders/daily_totals", OP)])]
+    ranked = await query._ranked("team/orders/daily_totls", found)
+    assert ranked[0][0] == "team/orders/daily_totals"
+
+
+async def test_alike_candidates_rank_in_their_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of candidates equally alike, the earlier ranks first, and a later one never
+    displaces it once the five are full."""
+    found = _sources(1, 8)
+    ranked = await query._ranked("team/src0/opx", found)
+    assert [a for a, _ in ranked] == [f"team/src0/op{j}" for j in range(query.SUGGESTIONS_MAX)]
+
+
+async def test_a_ranking_gives_the_event_loop_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(query, "_YIELD_EVERY", 4)
+    turns = 0
+
+    async def ticker() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    tick = asyncio.create_task(ticker())
+    await asyncio.sleep(0)
+    before = turns
+    await query._ranked("team/src0/opx", _sources(4, 8))
+    tick.cancel()
+    assert turns - before >= 32 // 4
 
 
 async def test_a_wrongly_typed_parameter_is_refused_naming_it_and_nothing_runs(
@@ -557,6 +642,22 @@ async def test_a_refused_parameter_reads_its_fixed_sentence(
     [call] = out.calls
     assert (call.status, call.reason) == ("refused", "param_invalid")
     assert call.rewrite is not None and call.rewrite["text"] == text
+
+
+@pytest.mark.parametrize(
+    ("type_", "low", "high", "kind"),
+    [
+        ("int", 0, 1_000_000, "an integer from 0 to 1000000"),
+        ("int", 1, 2_147_483_647, "an integer from 1 to 2147483647"),
+        ("float", 0.5, 2.25, "a number from 0.5 to 2.25"),
+    ],
+)
+def test_a_bound_reads_as_the_caller_sends_it(
+    type_: str, low: float, high: float, kind: str
+) -> None:
+    schema = {"type": type_, "min": float(low), "max": float(high)}
+    text = outcomes.param_invalid_text("limit", schema, 5_000_000, ["limit"])
+    assert text == f"Parameter limit takes {kind}; the value sent does not fit."
 
 
 @pytest.mark.parametrize("namespace", ["team", "hidden"])

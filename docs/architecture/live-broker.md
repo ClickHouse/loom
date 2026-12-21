@@ -158,8 +158,9 @@ Each process holds at most a 32nd of its memory share of live rows across its re
 times that in Python objects); with no limit to read, 128 MiB. A run holds its rows' bytes
 under a lease, reserved 1 MiB at a time as an engine reads them, and gives them all back
 when it returns: `run`, `run_service_legs` and `run_service` open one when none is open,
-and a `live.query` request opens one around all its calls, so its rows count until it
-answers. A [shared call](#shared-calls) reserves under a lease of its own, given back when
+and a `live.query` request opens one around all its calls, so its rows count until its
+handler returns; the reply the transport then serializes from them is not counted. A
+[shared call](#shared-calls) reserves under a lease of its own, given back when
 it ends, and each leg that answers with its rows then counts their bytes under its own
 lease, past the bound, since the rows exist. A call that finds the bound held reads
 `skipped: budget` when it kept no row, and `cut_off: bytes` with the rows it kept

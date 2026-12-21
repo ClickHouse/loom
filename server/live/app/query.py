@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import heapq
+import logging
 import re
 import time
 import uuid
@@ -56,6 +57,8 @@ from server.live.store import specs as spec_store
 from server.operations.base import Role
 from server.settings import settings
 
+log = logging.getLogger(__name__)
+
 # The end of a request's wait kept for assembling and sending its answer.
 # not a setting: a share of the caller's deadline
 PUBLICATION_RESERVE_S: Final = 0.25
@@ -66,6 +69,13 @@ _SUGGEST_CUTOFF: Final = 0.4
 # not a setting: the namespaces, and the registrations in them, close matches come from
 _NAMESPACES_MAX: Final = 10_000
 _HEADS_MAX: Final = 1_000  # not a setting: as above
+# not a setting: the operations one requested address is ranked against, about; past it,
+# those of the live sources whose address is most like the requested one's
+_RANKED_OPS: Final = 512
+# not a setting: the distinct addresses of one request that are ranked for close matches
+_RANKINGS_MAX: Final = 4
+# not a setting: the comparisons a ranking makes between two turns it gives the event loop
+_YIELD_EVERY: Final = 256
 # not a setting: the reach reads of the suggestions' namespaces at once
 _REACH_READS: Final = 32
 # The requested address a sentence repeats, at most.
@@ -312,7 +322,8 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
     reach = broker.request_reach(current_auth())
     ids = [c.id or f"c{i}" for i, c in enumerate(input.calls)]
     chars = read_envelope.current_budget().chars
-    # The rows every call reads are held under this request's lease until it answers.
+    # The rows every call reads are held under this request's lease until the handler
+    # returns.
     with broker.result_lease():
         plans = await asyncio.gather(
             *(
@@ -469,11 +480,14 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
 
 # An operation the caller may call, by its address.
 _Candidate = tuple[str, Operation]
+# A live source the caller reads, by its `<namespace>/<name>`, with the operations of it
+# the caller may call.
+_Source = tuple[str, list[_Candidate]]
 
 
-async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Candidate], int]:
-    """The operations the caller may call, from the first registrations by namespace and
-    name in the namespaces it reads, and how many registrations it reads past those."""
+async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
+    """The live sources the caller reads with the operations it may call, the first by
+    namespace and name, and how many it reads past those."""
     if reach.unreadable or reach.org != org:
         return [], 0
     namespaces = await sources.ready_namespaces(org, limit=_NAMESPACES_MAX)
@@ -484,8 +498,9 @@ async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Candidate], int
     active = await spec_store.active_operations(org, keys)
     # One verdict per namespace and audience: most operations share an empty one.
     audiences: dict[tuple[str, tuple[str, ...]], bool] = {}
-    out: list[_Candidate] = []
+    out: list[_Source] = []
     for ns, name, _ in keys:
+        ops: list[_Candidate] = []
         for a in active.get((ns, name), ()):
             op = a.operation
             seen = audiences.get((ns, op.audience))
@@ -494,29 +509,68 @@ async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Candidate], int
                     await reach.audience_admits(ns, op.audience) is True
                 )
             if seen:
-                out.append((f"{ns}/{name}/{op.id}", op))
+                ops.append((f"{ns}/{name}/{op.id}", op))
+        if ops:
+            out.append((f"{ns}/{name}", ops))
     return out, max(0, total - len(heads))
 
 
-def _ranked(requested: str, candidates: Sequence[_Candidate]) -> list[_Candidate]:
-    """The candidates most like `requested` by address or title, best first, at most
-    `SUGGESTIONS_MAX` and each at least `_SUGGEST_CUTOFF` alike."""
+def _likeness(matcher: difflib.SequenceMatcher[str], text: str, floor: float) -> float:
+    """How alike `text` is to the matcher's requested string; 0 when its cheap upper
+    bounds already fall under `floor`."""
+    matcher.set_seq1(text)
+    if matcher.real_quick_ratio() < floor or matcher.quick_ratio() < floor:
+        return 0.0
+    return matcher.ratio()
+
+
+async def _nearest_first(requested: str, found: Sequence[_Source]) -> list[_Source]:
+    """`found` with the live sources whose `<namespace>/<name>` is most like the requested
+    address's first, the earlier of two alike first."""
+    matcher = difflib.SequenceMatcher()
+    matcher.set_seq2(requested.rpartition("/")[0])
+    near: list[float] = []
+    for at, (prefix, _) in enumerate(found):
+        if at % _YIELD_EVERY == 0:
+            await asyncio.sleep(0)
+        matcher.set_seq1(prefix)
+        near.append(matcher.ratio())
+    return [found[i] for i in sorted(range(len(found)), key=near.__getitem__, reverse=True)]
+
+
+async def _ranked(requested: str, found: Sequence[_Source]) -> list[_Candidate]:
+    """The operations most like `requested` by address or title, best first, at most
+    `SUGGESTIONS_MAX` and each at least `_SUGGEST_CUTOFF` alike. Past `_RANKED_OPS`
+    operations, only those of the live sources nearest the requested address are ranked,
+    so a ranking costs about the same in any org; the event loop gets a turn every
+    `_YIELD_EVERY` comparisons."""
+    if sum(len(ops) for _, ops in found) > _RANKED_OPS:
+        found = await _nearest_first(requested, found)
+    chosen: list[_Candidate] = []
+    for _, ops in found:
+        if len(chosen) >= _RANKED_OPS:
+            break
+        chosen.extend(ops)
     matcher = difflib.SequenceMatcher()
     matcher.set_seq2(requested)
-    # (likeness, -position): the earlier of two alike candidates ranks first.
-    scored: list[tuple[float, int]] = []
-    for at, (address, op) in enumerate(candidates):
-        best = 0.0
-        for text in (address, op.title):
-            matcher.set_seq1(text)
-            if (
-                matcher.real_quick_ratio() >= _SUGGEST_CUTOFF
-                and matcher.quick_ratio() >= _SUGGEST_CUTOFF
-            ):
-                best = max(best, matcher.ratio())
-        if best >= _SUGGEST_CUTOFF:
-            scored.append((best, -at))
-    return [candidates[-back] for _, back in heapq.nlargest(SUGGESTIONS_MAX, scored)]
+    # A min-heap of (likeness, -position, position): a later candidate only as alike as
+    # one kept never displaces it, and once the heap is full only a candidate more alike
+    # than its least is compared in full.
+    top: list[tuple[float, int, int]] = []
+    floor = _SUGGEST_CUTOFF
+    for at, (address, op) in enumerate(chosen):
+        if at % _YIELD_EVERY == 0:
+            await asyncio.sleep(0)
+        best = max(_likeness(matcher, address, floor), _likeness(matcher, op.title, floor))
+        if best < floor:
+            continue
+        if len(top) < SUGGESTIONS_MAX:
+            heapq.heappush(top, (best, -at, at))
+        else:
+            heapq.heappushpop(top, (best, -at, at))
+        if len(top) == SUGGESTIONS_MAX:
+            floor = top[0][0]
+    return [chosen[at] for _, _, at in sorted(top, reverse=True)]
 
 
 def _suggestion(address: str, op: Operation) -> dict[str, Any]:
@@ -534,25 +588,34 @@ async def _render_not_found(
     org: str, calls: list[LiveCallResult], reach: LiveReach
 ) -> list[LiveCallResult]:
     """Fill the `rewrite` of every `not_found` call: its sentence and close matches,
-    ranked once for each address the request repeats."""
+    ranked once for each address the request repeats and for the first `_RANKINGS_MAX`
+    addresses only. Close matches are best effort: a store that fails while they are read
+    leaves every call its sentence alone."""
     if not any(c.status == "not_found" for c in calls):
         return calls
-    candidates, unsearched = await _candidates(org, reach)
-    ranked: dict[str, list[_Candidate]] = {}
+    try:
+        found, unsearched = await _candidates(org, reach)
+    except Exception as e:  # noqa: BLE001 — close matches are best effort; the answered calls stand
+        log.warning("live.query close matches unread: %s", type(e).__name__)
+        found, unsearched = [], 0
+    # None: an address past the first `_RANKINGS_MAX`, not ranked.
+    ranked: dict[str, list[_Candidate] | None] = {}
     out: list[LiveCallResult] = []
     for c in calls:
         if c.status != "not_found":
             out.append(c)
             continue
         requested = c.op[:_OP_CHARS]
-        matches = ranked.get(requested)
-        if matches is None:
-            matches = ranked[requested] = _ranked(requested, candidates)
+        if requested not in ranked:
+            ranked[requested] = (
+                await _ranked(requested, found) if len(ranked) < _RANKINGS_MAX else None
+            )
+        matches = ranked[requested]
         text = outcomes.UNKNOWN_OPERATION.format(op=requested)
         if matches:
             text += outcomes.CLOSE_MATCHES.format(ops=", ".join(a for a, _ in matches))
-        if unsearched:
+        if matches is not None and unsearched:
             text += outcomes.NOT_SEARCHED.format(n=unsearched)
-        rewrite = {"operations": [_suggestion(a, op) for a, op in matches], "text": text}
+        rewrite = {"operations": [_suggestion(a, op) for a, op in matches or ()], "text": text}
         out.append(c.model_copy(update={"rewrite": rewrite, "source": None}))
     return out

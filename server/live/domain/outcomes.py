@@ -189,7 +189,9 @@ def upstream_error_text(name: str, cls: str, identifier: str | None) -> str:
 
 
 def _number(value: float) -> str:
-    return f"{value:g}"
+    """A bound as a caller sends it: a whole one without a fraction or an exponent, any
+    other in full."""
+    return str(int(value)) if float(value).is_integer() else str(value)
 
 
 def _range(schema: Mapping[str, Any]) -> str:

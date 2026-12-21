@@ -733,7 +733,9 @@ async def test_a_client_retired_before_its_caller_resumes_is_built_again(
     client: ScriptedClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A newer generation's build that ends in the step after an older one's retires the
-    older client before its caller resumes: the caller never reads through it."""
+    older client before its caller resumes: the caller never reads through it. The client
+    built again serves that caller alone and closes when it is done, beside the newer
+    generation's."""
     gate = asyncio.Event()
     clients: list[ScriptedClient] = []
 
@@ -748,10 +750,15 @@ async def test_a_client_retired_before_its_caller_resumes_is_built_again(
     newer = asyncio.ensure_future(clickhouse._CLIENTS.get(source_row(REG, generation=2), pinned))
     await _settle()
     gate.set()
-    held, _ = await asyncio.gather(older, newer)
+    held, current = await asyncio.gather(older, newer)
     await _settle()
     assert len(clients) == 3 and clients[0].closed
     assert held.client is clients[2] and not held.retired and held.users == 1
+    assert list(clickhouse._CLIENTS._held.values()) == [current]
+    clickhouse._CLIENTS.release(held)
+    clickhouse._CLIENTS.release(current)
+    await _settle()
+    assert clients[2].closed and not clients[1].closed
 
 
 async def test_the_least_recently_used_client_is_evicted(

@@ -505,27 +505,36 @@ async def run_service(
     if reg is None or op is None:
         raise LookupError("no such approved live operation")
     adapter = engines.adapter(reg.engine)
-    runner = adapter.runner if adapter is not None else None
+    if adapter is None or adapter.runner is None:
+        # No leg: there is nothing to run it with.
+        return LegResult(
+            id=f"svc:{operation}",
+            namespace=reg.namespace,
+            registration_id=reg.source_id,
+            source_name=reg.source_name,
+            engine=reg.engine,
+            operation_id=op.id,
+            credential_mode=reg.credential_mode,
+            state="unavailable",
+            reason="registration_refused",
+            rows=0,
+            bytes=0,
+            locators=(),
+            stats=LegStats(elapsed_ms=0, upstream_calls=0),
+        )
     bound = spec_domain.bind(op, params, utc_now(), limits=reg.limits)
     leg = Leg(
         id=f"svc:{operation}",
         registration=reg,
         kind="op",
-        runner=runner or _no_runner,
+        runner=adapter.runner,
         operation=op,
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
     )
-    if runner is None:
-        return not_run(leg, "unavailable", "registration_refused")
     if isinstance(bound, spec_domain.ParamRefusal):
         return not_run(leg, "refused", bound.reason)
     [result] = await run_service_legs([leg], deadline)
     return result
-
-
-async def _no_runner(leg: Leg, ctx: LegContext, /) -> EngineAnswer:
-    """The runner of a leg that never runs: its engine has none in this build."""
-    return EngineAnswer.unavailable("registration_refused")
 
 
 def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:

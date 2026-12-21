@@ -57,22 +57,25 @@ A call that does not answer `ok` says why in `reason`, a fixed word, and how to 
 No answer holds the source's own error text, host or user. The request's `request_id` is
 in every answer.
 
-| `status` | `reason` | `rewrite` | What to do |
-| --- | --- | --- | --- |
-| `not_found` | `unknown_operation` | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address. |
-| `refused` | `param_invalid` | `param`, `schema`, `value` | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer. |
-| `refused` | `required_filter_missing` | `param`, `schema`, `value` | Narrow the time range that starts at `param`. |
-| `unavailable` | `upstream_error` | `class`, `identifier` | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares. |
-| `unavailable` | `breaker_open` | | Retry after `retry_after_s`: the source failed repeatedly. |
-| `unavailable` | `registration_refused` | | A namespace admin fixes the source's checks or approves its spec. |
-| `unavailable` | `reach_unverified` | | Retry: Loom could not check your access. |
-| `unavailable` | | | Retry: the store that counts the source's calls did not answer, so nothing was sent. |
-| `rate_limited` | | | Retry after `retry_after_s`. |
-| `cut_off` | `deadline` or `bytes` | | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. |
-| `skipped` | `budget` | | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)). |
+| `status`       | `reason`                  | `rewrite`                                                                                                | What to do                                                                                                                                                                                                                                                   |
+| -------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `not_found`    | `unknown_operation`       | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address.                                                                                                                                                                                                                |
+| `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer.                                                                                                                                                       |
+| `refused`      | `required_filter_missing` | `param`, `schema`, `value`                                                                               | Narrow the time range that starts at `param`.                                                                                                                                                                                                                |
+| `unavailable`  | `upstream_error`          | `class`, `identifier`                                                                                    | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares. |
+| `unavailable`  | `breaker_open`            |                                                                                                          | Retry after `retry_after_s`: the source failed repeatedly.                                                                                                                                                                                                   |
+| `unavailable`  | `registration_refused`    |                                                                                                          | A namespace admin fixes the source's checks or approves its spec.                                                                                                                                                                                            |
+| `unavailable`  | `reach_unverified`        |                                                                                                          | Retry: Loom could not check your access.                                                                                                                                                                                                                     |
+| `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                         |
+| `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                 |
+| `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read.                                                                                                                                                |
+| `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
 
 An address in a namespace you cannot read answers exactly as one that names nothing:
-`not_found`, with close matches drawn only from the namespaces you read.
+`not_found`, with close matches drawn only from the namespaces you read. Close matches are
+listed for the first four distinct addresses of a request. Past 512 operations you can
+call, they come from the sources whose address is nearest the one sent. A call whose close
+matches cannot be read answers its sentence alone.
 
 ## What the source sees
 
@@ -89,12 +92,12 @@ Every statement Loom sends to a source carries, in the source's `system.query_lo
 
 ## Limits
 
-| Setting | Default | Bounds |
-| --- | --- | --- |
-| `live_query_max_calls` | 16 | Calls in one request; more answers 422 with `reason` `limit_exceeded`. |
-| `live_query_deadline_s` | 30 | The wait of a request that sends no `deadline_ms`. |
-| `live_query_deadline_max_s` | 120 | The longest wait; a longer `deadline_ms` is lowered and named in `applied`. |
-| `live_result_max_bytes` | 64 MiB | Row JSON one call reads; reading stops there with `cut_off: bytes`. |
+| Setting                     | Default | Bounds                                                                      |
+| --------------------------- | ------- | --------------------------------------------------------------------------- |
+| `live_query_max_calls`      | 16      | Calls in one request; more answers 422 with `reason` `limit_exceeded`.      |
+| `live_query_deadline_s`     | 30      | The wait of a request that sends no `deadline_ms`.                          |
+| `live_query_deadline_max_s` | 120     | The longest wait; a longer `deadline_ms` is lowered and named in `applied`. |
+| `live_result_max_bytes`     | 64 MiB  | Row JSON one call reads; reading stops there with `cut_off: bytes`.         |
 
 The Python and TypeScript SDKs wait 130 s for this op; a deadline above 125 s needs a
 longer client timeout.

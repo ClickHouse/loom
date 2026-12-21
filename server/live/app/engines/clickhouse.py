@@ -151,6 +151,9 @@ class _Held:
     # The blocks reading through the client now; a retired client closes after the last.
     users: int = 0
     retired: bool = False
+    # Built for a caller of an older generation than one held: kept by no one but its
+    # users, and retired after the last.
+    stale: bool = False
 
 
 _Key = tuple[str, str, int, str, str]
@@ -161,8 +164,9 @@ class _Clients:
     no client is built per principal or per call: the quota key rides each statement.
     At most `CLIENTS_MAX`, the least recently used evicted. A client of the same source
     with an older generation, or of the same host at another address, is retired when a
-    newer one is built. A retired or evicted client closes once no block reads through
-    it. Building is shared per key, and a failed build is not kept."""
+    newer one is built, and one built for an older generation than one held serves only
+    the callers that asked for it. A retired or evicted client closes once no block reads
+    through it. Building is shared per key, and a failed build is not kept."""
 
     def __init__(self, max_clients: int = CLIENTS_MAX) -> None:
         self._held: OrderedDict[_Key, _Held] = OrderedDict()
@@ -204,6 +208,9 @@ class _Clients:
         )
         held = _Held(client, asyncio.get_running_loop())
         org, source_id, generation, host, _ = key
+        if any(k[:2] == (org, source_id) and k[2] > generation for k in self._held):
+            held.stale = True
+            return held
         replaced = [
             k
             for k in self._held
@@ -229,8 +236,9 @@ class _Clients:
 
     def release(self, held: _Held) -> None:
         held.users -= 1
-        if held.retired and held.users == 0:
-            self._close(held)
+        if held.users == 0 and (held.retired or held.stale):
+            # Retired, so a caller of the same build that resumes after this builds again.
+            self.retire(held)
 
 
 async def _close(client: Any) -> None:
@@ -369,30 +377,26 @@ class RowStream:
         return row
 
 
-def _max_line() -> int:
-    return settings.live_result_max_bytes
-
-
 @asynccontextmanager
 async def stream_rows(
     client: Any,
     sql: str,
     params: Mapping[str, Any],
     *,
-    settings: Mapping[str, Any],
+    sent: Mapping[str, Any],
     headers: Mapping[str, str],
 ) -> AsyncIterator[RowStream]:
-    """The run statement, its header read. Leaving the block closes the response, which
-    stops the query on the target."""
+    """The run statement with the settings `sent`, its header read. Leaving the block
+    closes the response, which stops the query on the target."""
     body = await client.raw_stream(
         sql,
         parameters=dict(params),
-        settings=dict(settings),
+        settings=dict(sent),
         fmt=_FORMAT,
         transport_settings=dict(headers),
     )
     async with body:
-        stream = RowStream(body, max_line=_max_line())
+        stream = RowStream(body, max_line=settings.live_result_max_bytes)
         await stream.open()
         yield stream
 
@@ -613,7 +617,7 @@ async def run_operation(leg: Leg, ctx: LegContext) -> EngineAnswer:
                 client,
                 statement_of(op),
                 leg.params,
-                settings=sent,
+                sent=sent,
                 headers=statement_headers(ctx),
             ) as stream:
                 if checks.golden_result(op.columns, stream.header) is not None:
