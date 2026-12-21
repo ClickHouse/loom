@@ -2353,7 +2353,7 @@ async def test_the_pass_gives_the_leg_the_entries_that_hold_the_option(
 
     class _Repo:
         async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-            assert keys == ["git_head", docs.STATE_KEY]  # one statement reads both rows
+            assert keys == ["git_head", docs.STATE_KEY, "bootstrap_stage"]  # one statement
             return {k: world.state[k]["value"] for k in keys if k in world.state}
 
     monkeypatch.setattr(registry, "ensure_registered", nothing)
