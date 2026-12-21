@@ -280,9 +280,11 @@ def resolution_candidates(
     (`_expand_pattern`), and the compiler can take any entry below it. A subpath import of
     a package with no `exports` names no entry. Where `keys` is given, only the entries of
     those keys (`export_entries`), `.` with the fields and the `index`, and each by the
-    target's own form alone, as the compiler reads it through a link in node_modules from
-    a config the rewrite patches: a source of another form there moves the alias the
-    rewrite writes instead (`_source_for`)."""
+    target's own form alone, as the compiler reads it through a link in node_modules; for
+    a config the rewrite patches, a source of another form moves the alias it writes
+    instead (`_source_for`). Without `keys`, the forms the rewrite maps a target to count
+    as well: more than the compiler takes through a link, so a window rebuilds more,
+    never less."""
     named = [
         leaf
         for key, target in export_entries(data)
