@@ -44,8 +44,9 @@ def repo_tag(remote: str) -> str:
     prefix, no host in brackets and no scheme whose name holds a digit, a ``.`` or a
     ``-``, reads digits after ``login@host:`` as a port, splits an owner or a name at
     a ``:``, and hashes the first three folders of a path on the machine, a value
-    with nothing before the ``:`` that ends its host part and a part that holds an
-    ``@``, a ``?`` or a ``#``: for those the server derives another tag, or none.
+    with nothing before the ``:`` that ends its host part whose first part then holds
+    a ``:`` and a part that holds an ``@``, a ``?`` or a ``#``: for those the server
+    derives another tag, or none.
     """
     text = re.sub(r"^[a-z+]+://", "", (remote or "").strip(), flags=re.I)
     text = re.sub(r"^[^@/]+@", "", text)

@@ -129,8 +129,9 @@ def without_user_info(reference: str) -> str:
     a lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
     a `?` or a `#`, written or percent-encoded, or a `\\`, or is a path on the machine.
     `loom holds`, whose operations derive a repository id from the value alone, sends
-    and prints the value read here in place of a reduction the server reads as another
-    repository, or as none (`cli_holds._repository`)."""
+    and prints the value read here in place of a reduction that holds a `:` after its
+    host, or that the server reads as another repository, or as none
+    (`cli_holds._repository`)."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:
@@ -233,8 +234,8 @@ def _unhosted(first: str) -> bool:
     brackets that it starts with. The reduction replaces the `:` that ends the host
     part, so one is left in the first part only where no host stands before that `:`,
     or where brackets follow other text. Read again, such a part is a host and a port,
-    or a host and a path: with no identity for it, the parts a reference has read as
-    themselves."""
+    or a host and a path: with no identity for it, no `:` of the parts a reference has
+    ends a host when they are read again."""
     rest = first[first.find("]") + 1 :] if first.startswith("[") else first
     return ":" in rest
 

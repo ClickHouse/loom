@@ -929,8 +929,9 @@ host and a path, as git reads it. A reference with nothing before the `:` that e
 host part has no identity where the first part of its reduction then holds a `:`
 outside a host in brackets that it starts with (`https://:host:8443/owner/name`,
 `https://:8443/acme:team/api`): no host stands before that `:`, and the part read
-again would be a host and a port, or a host and a path. So the `host/owner/name` a
-reference names reads as itself. An `owner/name` written alone whose owner holds a `:`
+again would be a host and a port, or a host and a path. So no `:` of the
+`host/owner/name` a reference names ends a host when it is read again. An `owner/name`
+written alone whose owner holds a `:`
 (`acme:team/api`) has no host before that `:`, so it reads as a host and a path, or as
 a host and a port: name such a repository by its `host/owner/name`, its `repo:<id>` or
 its code namespace. The host part is read after its last `@`, since a host

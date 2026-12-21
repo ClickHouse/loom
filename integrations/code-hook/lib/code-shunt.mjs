@@ -257,7 +257,7 @@ export function onTheMachine(reference) {
  *  the host part, so one is left in the first part only where no host stands
  *  before that `:`, or where brackets follow other text. Read again, such a
  *  part is a host and a port, or a host and a path: with no identity for it,
- *  the parts a reference has read as themselves. */
+ *  no `:` of the parts a reference has ends a host when they are read again. */
 function unhosted(first) {
   const rest = first.startsWith("[") ? first.slice(first.indexOf("]") + 1) : first;
   return rest.includes(":");
