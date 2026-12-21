@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import ingest_pass, store_sweep
+from server.code.app.index.entry_lock import EntryLockHeld
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
 from server.code.workers import embed_recovery
@@ -58,18 +59,32 @@ async def test_a_branch_that_left_the_registry_is_forgotten_by_the_freeing(
     assert set(store_sweep._own_since) == {("o", "kept")}
 
 
-async def test_the_store_of_a_repository_that_left_the_registry_is_forgotten_by_the_sweep(
+async def test_a_store_that_was_held_or_failed_is_tried_again_on_the_next_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    listed = SimpleNamespace(org="o", repo="r/x")
-    kept = ("o", store_sweep.content_stores.store_namespace("o", "r/x"))
-    monkeypatch.setattr(repos, "registry_repos", lambda: [listed])
-    monkeypatch.setattr(store_sweep, "free_store", AsyncMock(return_value=0))
-    monkeypatch.setattr(store_sweep, "_freed", {kept: 0.0, ("o", "crs-" + "1" * 24): 0.0})
+    held = ("o", "crs-" + "1" * 24)
+    failed = ("o", "crs-" + "2" * 24)
+    listed = AsyncMock(return_value=[held, failed])
+    outcomes = {held: [EntryLockHeld("o", "s", "p"), 0], failed: [RuntimeError("x"), 0]}
+
+    async def free_store(org: str, store: str) -> int:
+        out = outcomes[(org, store)].pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    monkeypatch.setattr(store_sweep, "held_stores", listed)
+    monkeypatch.setattr(store_sweep, "free_store", free_store)
+    monkeypatch.setattr(store_sweep, "_listed_at", -store_sweep._DAY_S)
+    monkeypatch.setattr(store_sweep, "_due", [])
+    monkeypatch.setattr(store_sweep.ch_core, "get_client", lambda: None)
 
     await store_sweep.sweep_when_due()
+    assert store_sweep._due == [held, failed]
+    await store_sweep.sweep_when_due()
 
-    assert set(store_sweep._freed) == {kept}
+    assert store_sweep._due == []
+    assert listed.await_count == 1, "the listing is read once a day, not at each pass"
 
 
 def test_vectors_written_to_a_store_republish_the_branches_that_read_it(
@@ -120,31 +135,86 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
     assert leased == [f"code_store:{STORE}"]
 
 
-async def test_the_registry_is_read_again_once_the_pass_holds_its_leases(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A pin that finished since the pass chose its entries routes their writes to the
-    branch's own rows: the snapshot that routes them is read after the leases are taken, which
-    a pin holds while it copies."""
+def _registry(monkeypatch: pytest.MonkeyPatch, order: list[str], *, readable: bool = True) -> None:
+    """The registry's strict read: `refresh_db_repos(strict=True)` raises when it cannot read."""
     from server.code.app.index import repo_registry
-    from server.core import leases
 
-    order: list[str] = []
+    async def refresh(*, force: bool = False, strict: bool = False, **_: Any) -> list[Any]:
+        order.append(f"registry:{force}:{strict}")
+        if strict and not readable:
+            raise RuntimeError("ClickHouse is down")
+        return []
+
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", refresh)
+
+
+def _leases(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
+    from server.core import leases
 
     async def take(name: str, **_: Any) -> Any:
         order.append("lease")
         return SimpleNamespace(name=name)
 
-    async def refresh(*, force: bool = False, **_: Any) -> list[Any]:
-        order.append(f"registry:{force}")
-        return []
-
     monkeypatch.setattr(leases, "take", take)
     monkeypatch.setattr(leases, "release_shielded", AsyncMock())
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", refresh)
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["read", "unread"])
+async def test_the_registry_is_read_again_once_the_pass_holds_its_leases(
+    monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    """A pin that finished since the pass chose its entries routes their writes to the
+    branch's own rows: the snapshot that routes them is read after the leases are taken, which
+    a pin holds while it copies, and an entry whose registry could not be read is served by
+    no write: it waits for the next pass."""
+    order: list[str] = []
+    _leases(monkeypatch, order)
+    _registry(monkeypatch, order, readable=readable)
     cfg = SimpleNamespace(org="o", namespace="n", label="o/n")
+    result = SimpleNamespace(errors=[], tier_failed=lambda *a: order.append("failed"))
 
-    async with ingest_pass._refresh_leases([cfg], SimpleNamespace(errors=[])) as leased:
-        assert list(leased) == [("o", "n")]
+    async with ingest_pass._refresh_leases([cfg], result) as leased:
+        assert list(leased) == ([("o", "n")] if readable else [])
 
-    assert order == ["lease", "registry:True"]
+    assert order == ["lease", "registry:True:True", *([] if readable else ["failed"])]
+    assert bool(result.errors) is not readable
+
+
+@pytest.mark.parametrize("pg_mode", [True, False], ids=["postgres", "clickhouse"])
+@pytest.mark.parametrize("single", [True, False], ids=["code.refresh", "worker pass"])
+async def test_no_write_starts_on_a_registry_snapshot_that_could_not_be_read_again(
+    monkeypatch: pytest.MonkeyPatch, single: bool, pg_mode: bool
+) -> None:
+    """The targeted pass of a code.refresh and a worker pass without per-entry leases read
+    the registry again before serving, and serve nothing when the read fails."""
+    from server.code.app.index import entry_lock, shards
+    from server.code.domain.index import repos as domain_repos
+
+    if pg_mode and not single:
+        pytest.skip("the Postgres worker pass reads under its leases, above")
+    cfg = SimpleNamespace(org="o", namespace="n", label="o/n")
+    order: list[str] = []
+    _registry(monkeypatch, order, readable=False)
+    served = AsyncMock()
+    monkeypatch.setattr(ingest_pass, "_serve", served)
+    monkeypatch.setattr(ingest_pass, "selected_repos", lambda *_: [cfg])
+    monkeypatch.setattr(ingest_pass, "_inactive_namespaces", AsyncMock(return_value=set()))
+    monkeypatch.setattr(
+        ingest_pass, "_without_indexed_elsewhere", AsyncMock(side_effect=lambda r: r)
+    )
+    monkeypatch.setattr(ingest_pass, "_without_unsandboxed", lambda r, _res: r)
+    monkeypatch.setattr(ingest_pass, "sync_restricted_page_branches", AsyncMock(), raising=False)
+    monkeypatch.setattr(
+        "server.code.app.index.maintainers.sync_restricted_page_branches", AsyncMock()
+    )
+    monkeypatch.setattr(ingest_pass.org_registry, "work_refused", AsyncMock(return_value=set()))
+    monkeypatch.setattr(ingest_pass.pg, "enabled", lambda: pg_mode)
+    monkeypatch.setattr(shards, "owned", AsyncMock(side_effect=lambda r: r))
+    result = ingest_pass.CodeIngestResult()
+
+    await ingest_pass._run(result, *(("o", "n") if single else ("", "")))
+
+    assert order == ["registry:False:False", "registry:True:True"]  # the pass reads, then again
+    assert served.await_count == 0
+    assert len(result.errors) == 1 and result.errors[0].startswith("o/n: registry unread")
+    assert entry_lock and domain_repos  # imported for the monkeypatches above

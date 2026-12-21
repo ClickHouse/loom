@@ -41,7 +41,6 @@ from server.code.app.index.entry_lock import (
     take_copy_claim,
 )
 from server.code.app.index.pass_budget import PassBudget
-from server.code.domain.extract.chunker import chunk_key_id
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import content_store
 from server.code.store.index.base import _fenced
@@ -53,7 +52,7 @@ from server.core.vectors.code_tables import code_vector_table, mapping
 
 logger = logging.getLogger("loom.code_index.store_fill")
 
-MARKER_KEY = "store_copy_version"
+MARKER_KEY = content_stores.COPY_MARKER_KEY
 _FILES = 1000  # the files of a first batch; the rule brings it down, so an index that fits
 # in 90 seconds is copied in few batches, each of which pays one scan for the next
 _GROUP = 10  # the files one `_page` writes, so that a batch that runs out knows what got done
@@ -175,8 +174,12 @@ async def _next_batch(
     repo: Any, org: str, ns: str, tables: list[str], marker: int, size: int
 ) -> list[tuple[str, int]]:
     """The `size` files, at least, whose newest chunk row is newer than `marker`, the oldest
-    first, with every file of the last version taken."""
-    newest: dict[str, int] = {}
+    first, with every file of the last version taken. A table that its limit cut has rows
+    past its last version: no row newer than the earliest such last version counts, so that
+    the marker, the newest version taken, never passes a row of that table that was not read.
+    A file is copied whole, whatever table its version comes from."""
+    pages: list[list[dict[str, Any]]] = []
+    bound: int | None = None
     for table in tables:
         rows = await repo._ch.query_all(
             f"SELECT path, max(version) AS v FROM {table} WHERE org = {{org:String}}"
@@ -184,8 +187,15 @@ async def _next_batch(
             " ORDER BY v LIMIT {size:UInt32} WITH TIES",
             {"org": org, "ns": ns, "marker": marker, "size": size},
         )
+        pages.append(rows)
+        if len(rows) >= size:  # cut by its limit
+            last = int(rows[-1]["v"])
+            bound = last if bound is None else min(bound, last)
+    newest: dict[str, int] = {}
+    for rows in pages:
         for r in rows:
-            newest[str(r["path"])] = max(newest.get(str(r["path"]), 0), int(r["v"]))
+            if bound is None or int(r["v"]) <= bound:
+                newest[str(r["path"])] = max(newest.get(str(r["path"]), 0), int(r["v"]))
     ordered = sorted(newest.items(), key=lambda pv: (pv[1], pv[0]))
     if len(ordered) > size:
         last = ordered[size - 1][1]
@@ -206,9 +216,9 @@ def _store_ids(
         key = (r["path"], r["scope"], str(r["content_hash"]))
         out[(str(r["embedding_model"]), r["path"], str(r["chunk_id"]))] = next(
             (
-                chunk_key_id(store, *key, n)
+                content_stores.chunk_id_in(store, *key, n)
                 for n in range(same[key])
-                if chunk_key_id(ns, *key, n) == str(r["chunk_id"])
+                if content_stores.chunk_id_in(ns, *key, n) == str(r["chunk_id"])
             ),
             None,
         )
@@ -226,8 +236,8 @@ async def _page(
     for table in tables:
         rows = await ch.query_all(
             "SELECT embedding_model, path, chunk_id, scope, toString(content_hash) AS content_hash,"
-            " kind, start_line, end_line, doc_lines, toString(indexed_commit) AS indexed_commit,"
-            " embedding_dim, embed_last_error"
+            " kind, start_line, end_line, doc_lines, symbol_ids,"
+            " toString(indexed_commit) AS indexed_commit, embedding_dim, embed_last_error"
             f" FROM {table} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
             " AND tombstoned_at IS NULL",

@@ -195,7 +195,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     if not pg.enabled() or (org and namespace):
-        await _serve(result, budget, repos, starts, None)
+        # A code.refresh holds the entry's lease and a ClickHouse worker pass holds none: the
+        # registry that routes the writes is read again before they start, and read.
+        if await _registry_read_again(repos, result):
+            await _serve(result, budget, repos, starts, None)
         return
     # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
     # sweep keeps the mirrors of the entries it serves until it ends.
@@ -235,12 +238,14 @@ async def _refresh_leases(
                 logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
                 continue
             leased[(cfg.org, cfg.namespace)] = lease
-        if leased:
-            # An entry pinned since the pass chose it is routed by the snapshot to the branch's
-            # own rows; a pin holds the lease while it copies, so what is read now is final.
-            from server.code.app.index.repo_registry import refresh_db_repos
-
-            await refresh_db_repos(force=True)
+        # An entry pinned since the pass chose it is routed by the snapshot to the branch's
+        # own rows; a pin holds the lease while it copies, so what is read now is final. A
+        # read that fails leaves the entries to the next pass, as a lease that cannot be taken.
+        if leased and not await _registry_read_again(
+            [c for c in repos if (c.org, c.namespace) in leased], result
+        ):
+            yield {}
+            return
         # A copy: the block gives some up early, and this finally still releases every
         # lease when the block is cancelled; a second release of one is a no-op.
         yield dict(leased)
@@ -250,6 +255,26 @@ async def _refresh_leases(
         await asyncio.shield(
             asyncio.gather(*(leases.release_shielded(lease) for lease in leased.values()))
         )
+
+
+async def _registry_read_again(entries: list[Any], result: CodeIngestResult) -> bool:
+    """Read the registry again, now, so that the snapshot that routes a write is not older
+    than the lease the entries are held under. False when the read failed (the snapshot is
+    stale): every entry is an error of this pass and waits for the next."""
+    from server.code.app.index.repo_registry import refresh_db_repos
+
+    if not entries:
+        return True
+    try:
+        await refresh_db_repos(force=True, strict=True)
+    except Exception as e:  # noqa: BLE001 - the entries wait, as for a lease that cannot be taken
+        logger.warning("code_ingest: the registry could not be read; %d entries wait", len(entries))
+        for cfg in entries:
+            result.errors.append(f"{cfg.label}: registry unread: {caller_text(e)}")
+            pass_context.note_failure(e, cfg.namespace)
+            result.tier_failed(cfg, "ingest", caller_text(e))
+        return False
+    return True
 
 
 def _in_order(entries: list[Any], start: str, items: Mapping[str, Any]) -> list[Any]:

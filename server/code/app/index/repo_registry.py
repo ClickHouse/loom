@@ -219,14 +219,17 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
     )
 
 
-async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> list[RepoConfig]:
+async def refresh_db_repos(
+    *, force: bool = False, ch: Any | None = None, strict: bool = False
+) -> list[RepoConfig]:
     """Re-read loom.code_repos when the snapshot is older than
     ``code_repos_refresh_seconds`` (or ``force``) into the domain's registry
-    snapshot. Never raises: a directory that cannot be read keeps the last snapshot."""
+    snapshot. Never raises: a directory that cannot be read keeps the last snapshot. With
+    ``strict``, for a caller that routes writes by the snapshot, it raises."""
     if not settings.code_self_service_enabled:
         return []
     if force or time.monotonic() - _LOADED_AT >= settings.code_repos_refresh_seconds:
-        await read_registry(ch)
+        await read_registry(ch, strict=strict)
     return registry_repos()
 
 
@@ -279,9 +282,10 @@ async def _read_changes() -> None:
         _cursor = changed[-1][1]
 
 
-async def read_registry(ch: Any | None = None) -> bool:
+async def read_registry(ch: Any | None = None, *, strict: bool = False) -> bool:
     """Read loom.code_repos into the snapshot now. False when that read failed
-    and the last snapshot was kept, noted; True with self-service off."""
+    and the last snapshot was kept, noted (with ``strict`` it raises instead); True with
+    self-service off."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
@@ -294,10 +298,12 @@ async def read_registry(ch: Any | None = None) -> bool:
             set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
         return True
-    except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
+    except Exception as e:  # keep the last snapshot, which answers stale
         logger.warning(
             "code_repos: refresh failed, keeping %d entries: %s", len(registry_repos()), e
         )
+        if strict:
+            raise
         degradations.partial("code_index", "registry_unread", e)
         return False
 
