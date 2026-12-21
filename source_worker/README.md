@@ -286,6 +286,22 @@ The optional fields are:
   absent, `null` or empty revision counts as none.
 - `require_output_schema`: default `true`; set `false` only for a tool that
   advertises no `outputSchema`.
+- `fields`: a field profile, which names the fields of the document object that
+  may leave the worker and how the kept ones are redacted first. Every path the
+  mapping reads must lie inside `keep`, and neither the ID path nor the revision
+  path is redacted. With it, `text_path` may be `[]`: the text is then the
+  profiled object, one `path: value` line per kept value. A search row is not
+  read through it, so a profile with one answers each search row's ID as its
+  title. The
+  [field profiles](../docs/architecture/mcp-source-worker.md#field-profiles)
+  section has the format:
+
+  ```json
+  {
+    "keep": ["id", "title", "uri", "status", "contact.email"],
+    "redact": { "contact.email": "domain" }
+  }
+  ```
 
 The value at `id_path` must equal the selected resource ID.
 
@@ -299,6 +315,22 @@ from pathlib import Path
 from loom_source_worker.main import profile_digests
 
 print(profile_digests(Path("config.json").read_bytes()))
+PYTHON
+```
+
+A routes file may state each profile's field profile beside its digest, for an
+administrator to read when approving it. `profile_fields` gives, for each
+profile in order, the `keep` paths and the `redact` lines (`<path>: <form>`) of
+its read mapping's field profile, or `None` for a profile without one. Printed
+as JSON, each entry is the `fields` value of that profile's routes entry:
+
+```sh
+python - <<'PYTHON'
+import json
+from pathlib import Path
+from loom_source_worker.main import profile_fields
+
+print(json.dumps(profile_fields(Path("config.json").read_bytes()), indent=2))
 PYTHON
 ```
 
@@ -1182,9 +1214,11 @@ canonical JSON (sorted keys, no spaces, UTF-8), so every spelling of one profile
 has one digest. `loom-source-sync --check` parses the settings and the profiles,
 prints each profile's digest beside its file name, and exits without sending a
 request; an administrator passes that digest as `--profile-digest` when
-assigning a source. The worker claims only a source whose digest it holds. What
-a reader reaches comes from its profile alone: a claim names no address, root
-or credential. Two keys are the same for every reader:
+assigning a source. A profile with a field profile (`fields`) adds how many
+paths it keeps and redacts: `<digest>  wiki.json  fields keep=3 redact=1`. The
+worker claims only a source whose digest it holds. What a reader reaches comes
+from its profile alone: a claim names no address, root or credential. Two keys
+are the same for every reader:
 
 - `origin`: the upstream's `https://host[:port]`, or `http://address[:port]` where
   the address is a loopback literal.

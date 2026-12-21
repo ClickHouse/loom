@@ -269,6 +269,8 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
         "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
+        "profile_changed": False,
+        "fields": None,
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
@@ -534,3 +536,100 @@ def test_ended_clears_the_held_record_when_access_is_revoked() -> None:
     # A status a person ends by signing in again keeps what the source listed.
     waiting = _ended(record, error="reconnect_required")
     assert {k: waiting[k] for k in record} == record
+
+
+def test_a_changed_profile_is_marked_until_a_full_listing_after_it_completes() -> None:
+    """Fails when a changed profile is not marked, a second change before the rewrite
+    replaces the digest the oldest copies were made under or keeps the earlier listing's
+    note, or the mark goes with a turn that could not have rewritten every copy: one
+    claimed before the change, one that lists only what changed, one cut short or one
+    that failed."""
+    first = schedule.profile_changed({}, from_digest="a" * 64, now=NOW - timedelta(hours=2))
+    assert first == {"from": "a" * 64, "at": _iso(NOW - timedelta(hours=2))}
+    noted = {"profile_changed": {**first, "unsent": True}}
+    mark = schedule.profile_changed(noted, from_digest="b" * 64, now=NOW - timedelta(minutes=5))
+    assert mark == {"from": "a" * 64, "at": _iso(NOW - timedelta(minutes=5))}
+    marked = {"profile_changed": mark}
+    shown = schedule.shown(marked, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["profile_changed"] is True
+
+    assert "profile_changed" not in _ended(marked)  # a full listing claimed after the mark
+    before = NOW - timedelta(minutes=10)
+    for kept in (
+        _ended(marked, claimed_at=before),
+        _ended(marked, listing="partial"),
+        _ended(marked, error="timeout"),
+        _ended({**marked, "last_full_at": _iso(NOW - timedelta(hours=1)), "turn_version": VERSION}),
+    ):
+        assert kept["profile_changed"] == mark
+    unreadable = {"profile_changed": {"from": "a" * 64, "at": "not a time"}}
+    assert _ended(unreadable)["profile_changed"] == unreadable["profile_changed"]
+
+
+def test_a_full_listing_that_left_a_copy_unsent_keeps_the_mark() -> None:
+    """Fails when the mark goes with a full listing any of whose turns sent no put for a
+    document that may hold a copy, the earlier turn of a listing that spans two
+    included, or when such a listing keeps the next one that sends every document from
+    clearing it; or when a document with no copy (`over_cap`), a turn that lists only
+    what changed or one claimed before the mark notes a document unsent."""
+    mark = {"from": "a" * 64, "at": _iso(NOW - timedelta(minutes=5))}
+    marked = {"profile_changed": mark}
+    claimed = NOW - timedelta(seconds=30)
+
+    def noted(
+        detail: dict[str, Any], counts: dict[str, int], *, full: bool = True, at: datetime = claimed
+    ) -> dict[str, Any]:
+        return schedule.profile_noted(detail, counts, full=full, claimed_at=at)
+
+    # The first turn refuses a record and stops at its bound; the next completes the
+    # listing and refuses none.
+    first = _ended(noted(marked, {"listed": 3, "profile_refused": 1}), listing="partial")
+    assert first["profile_changed"] == {**mark, "unsent": True}
+    resumed = NOW + timedelta(seconds=10)
+    second = _ended(
+        noted(first, {"listed": 2, "uploaded": 2}, at=resumed),
+        claimed_at=resumed,
+        now=resumed + timedelta(minutes=1),
+    )
+    assert second["profile_changed"] == mark
+    # The next full listing, a full interval on, sends every document.
+    due = resumed + timedelta(seconds=FULL + 120)
+    third = _ended(
+        noted(second, {"listed": 5, "unchanged": 5}, at=due),
+        claimed_at=due,
+        now=due + timedelta(minutes=1),
+    )
+    assert "profile_changed" not in third
+
+    for name in ("too_large", "failed", "over_budget", "access_missing", "withheld_n1"):
+        assert noted(marked, {name: 1})["profile_changed"]["unsent"] is True, name
+    for quiet in (
+        noted(marked, {"over_cap": 2}),
+        noted(marked, {"failed": 1}, full=False),
+        noted(marked, {"failed": 1}, at=NOW - timedelta(minutes=10)),
+    ):
+        assert quiet == marked
+    assert noted({}, {"failed": 1}) == {}
+    assert noted(marked, {}) is not marked  # a copy the commit goes on to fill
+
+
+def test_the_sync_block_shows_what_the_field_profile_did() -> None:
+    """Fails when a turn's field profile counts are not shown as the sync block names
+    them, a refused document is not an unconverted one, or a turn without a profile
+    shows a fields block."""
+    counts = {
+        "listed": 3,
+        "uploaded": 2,
+        "fields_dropped": 7,
+        "redactions_domain": 2,
+        "redactions_mask": 0,
+        "redactions_drop": 1,
+        "profile_refused": 1,
+    }
+    detail = _ended({"counts": counts})
+    shown = schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["fields"] == {"dropped": 7, "redactions": {"domain": 2, "drop": 1}, "refused": 1}
+    assert shown["unconverted_reasons"] == {"profile_refused": 1}
+    assert shown["profile_changed"] is False
+    plain = _ended({"counts": {"listed": 3, "uploaded": 3}})
+    assert schedule.shown(plain, version=VERSION, interval=INTERVAL, now=NOW)["fields"] is None

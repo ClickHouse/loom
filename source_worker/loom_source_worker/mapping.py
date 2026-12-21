@@ -3,10 +3,10 @@
 A mapping pins each tool by the digest of its advertised definition, builds every call
 from an argument template, and says how a result is read. Version 2 adds HTTP calls,
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
-states, a link pattern, live operations, pacing and the `conformance` block: the keys
-`V2_DEFAULTS` names. A version 1 mapping is a version 2 mapping without them. `load`
-checks the complexity budget (`mapping_budget`) before the model, and admits nothing the
-format does not name.
+states, a link pattern, live operations, pacing, the `conformance` block and a field
+profile (`fields`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
+mapping without them. `load` checks the complexity budget (`mapping_budget`) before the
+model, and admits nothing the format does not name.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from pydantic import (
 from . import jsonpath, link_pattern, mapping_budget
 from ._syntax import canonical, https_origin
 from .conformance.spec import Conformance
+from .field_profile import ELEMENT, FieldsSpec, Step
 from .sync_types import ToolDefinition
 
 PLACEHOLDER = "$value"
@@ -382,8 +383,8 @@ class Fetch(_Bound):
         if self.result == "text":
             if any(path is not None for path in paths) or self.tombstone is not None:
                 raise ValueError("a text result has no paths")
-        elif None in (self.id_path, self.text_path) or self.text_frame or self.title_regex:
-            raise ValueError("a JSON result names its id and text paths, and no text frame")
+        elif self.id_path is None or self.text_frame or self.title_regex:
+            raise ValueError("a JSON result names its id path, and no text frame")
         if self.title_regex is not None:
             try:
                 groups = re.compile(self.title_regex).groups
@@ -405,6 +406,25 @@ class Fetch(_Bound):
             self.access_domains_path,
             self.access_anyone_path,
         )
+
+    def read_paths(self) -> dict[str, PathSpec]:
+        """Every path the fetch reads of its result, by its key."""
+        named = {
+            "id_path": self.id_path,
+            "title_path": self.title_path,
+            "text_path": self.text_path,
+            "link_path": self.link_path,
+            "revision_path": self.revision_path,
+            "tags_path": self.tags_path,
+            "access_emails_path": self.access_emails_path,
+            "access_groups_path": self.access_groups_path,
+            "access_domains_path": self.access_domains_path,
+            "access_anyone_path": self.access_anyone_path,
+            "modified_path": self.modified_path,
+            "created_path": self.created_path,
+            "author_path": self.author_path,
+        }
+        return {key: path for key, path in named.items() if path is not None}
 
 
 class Listing(_Bound):
@@ -475,6 +495,9 @@ class Mapping(_Model):
     live_ops: tuple[LiveOp, ...] = Field((), max_length=32)
     pacing: Pacing | None = None
     conformance: Conformance | None = None
+    # What of a fetched record may leave the worker: the keep and redact paths it is
+    # read through before any path of the fetch is.
+    fields: FieldsSpec | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mapping:
@@ -497,7 +520,39 @@ class Mapping(_Model):
         ):
             # A version 1 call names its `arguments`; version 2 defaults them to none.
             raise ValueError("a version 1 call names its arguments")
+        if self.fields is None:
+            if self.fetch.result != "text" and self.fetch.text_path is None:
+                raise ValueError("a JSON result without a field profile names its text path")
+        else:
+            _profiled(self.fetch, self.fields)
         return self
+
+
+def _steps(path: PathSpec) -> tuple[Step, ...]:
+    """A mapping path as a field profile's steps: an index and `[*]` step into each
+    element of an array."""
+    if isinstance(path, tuple):
+        return path
+    return tuple(
+        ELEMENT if not isinstance(segment, str) else segment for segment in jsonpath.parse(path)
+    )
+
+
+def _profiled(fetch: Fetch, fields: FieldsSpec) -> None:
+    """Refuse a field profile the fetch reads around: a text result, which holds no
+    fields, a path the fetch reads outside `keep`, a redacted id, which would never
+    equal the document's, and a redacted revision, which would read the same after
+    every upstream edit, so no edit would be sent."""
+    if fetch.result == "text":
+        raise ValueError("fields: a field profile reads a JSON result")
+    profile = fields.profile
+    read = fetch.read_paths()
+    for key, path in read.items():
+        if not profile.keeps(_steps(path)):
+            raise ValueError(f"fields: fetch.{key} reads outside keep")
+    for key in ("id_path", "revision_path"):
+        if key in read and profile.redacts(_steps(read[key])):
+            raise ValueError(f"fields: fetch.{key} is redacted")
 
 
 # Every key version 2 added, as a dotted path from the mapping's root, with its default;
@@ -528,6 +583,7 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "live_ops": [],
         "pacing": None,
         "conformance": None,
+        "fields": None,
     }
 )
 # The version 1 fetch keys a mapping is hashed without when it does not name them, so a

@@ -16,12 +16,15 @@ its `permission_lag_bound_s` (`_kept`), and one that leaves `discover_org_wide` 
 copies at the previous home are retired, and its next turn, a full one once they are
 gone, sends every document to the new home. A switch to `mirrored` narrows who reads the
 copies and applies at once; one to `namespace` widens it, so the call confirms it with
-the `preview_sha256` its preview answered (`_hash_of`). The subject's kind decides the
-place (`_require_place`). An agent's subject syncs only the agent's own
-namespace, and not while the agent has lent it to another agent (`grants.share_agent`
-refuses the other way round). Any other subject, a service account that runs a worker
-for a team, syncs only a namespace no workload trust made for an agent and that takes a
-shared source: its readers are the audience, as for a source added to the namespace.
+the `preview_sha256` its preview answered (`_hash_of`). A call that sends another
+`profile_digest` marks the source's sync state `profile_changed` (`_Plan.profile_from`)
+until a full listing claimed after it completes with every document it listed sent again
+or held current. The subject's kind decides the place (`_require_place`). An agent's
+subject syncs only the agent's own namespace, and not while the agent has lent it to
+another agent (`grants.share_agent` refuses the other way round). Any other subject, a
+service account that runs a worker for a team, syncs only a namespace no workload trust
+made for an agent and that takes a shared source: its readers are the audience, as for a
+source added to the namespace.
 Add and change are one op, since a host applies its wanted state repeatedly: a call
 that changes nothing writes nothing. `knowledge.source.update` pauses and resumes an
 assignment through `set_paused`, and sets its `discover_org_wide` through
@@ -71,6 +74,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import copy_freshness, mirrors
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -257,11 +261,13 @@ def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
     )
 
 
-def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> KnowledgeSource | None:
+def _change(
+    held: KnowledgeSource, row: KnowledgeSource, registrant: str
+) -> tuple[KnowledgeSource | None, AssignedSourceConfig]:
     """The version row that turns the assignment `held` into `row`, or None when they
-    say the same. Refused for anyone but the subject that assigned it, and when the
-    worker subject, reader or connection differs. Another access is a change: the
-    switch `_planned` names."""
+    say the same, and the configuration `held` stores. Refused for anyone but the
+    subject that assigned it, and when the worker subject, reader or connection
+    differs. Another access is a change: the switch `_planned` names."""
     if held.registrant_subject != registrant:
         raise AuthInsufficientError(
             f"source {held.name!r} is managed by {held.registrant_subject}; only that "
@@ -284,11 +290,12 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
         raise replaced
     same = (was, was_items, held.discover_org_wide) == (now, now_items, row.discover_org_wide)
     if held.access == row.access and same:
-        return None
+        return None, was
     # The same registration: its id and creation carry on, so its copies stay its own.
-    return dataclasses.replace(
+    changed = dataclasses.replace(
         row, source_id=held.source_id, created_at=held.created_at, created_by=held.created_by
     )
+    return changed, was
 
 
 @dataclasses.dataclass(frozen=True)
@@ -328,6 +335,8 @@ class _Plan:
     changed: bool
     # The switch of the held source's access the assignment makes; None for none.
     switch: _Switch | None = None
+    # The profile digest the held source was assigned on, when the assignment changes it.
+    profile_from: str = ""
 
 
 def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
@@ -392,7 +401,11 @@ async def _planned(request: _Request) -> _Plan:
         row = with_discovery(row, assigned.discover_org_wide)
     # Before the fleet gate: a change the held source refuses is refused for good, never
     # answered with a retry once the rollout is done.
-    changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
+    changed, profile_from = None, ""
+    if assigned is not None:
+        changed, was = _change(assigned, row, row.registrant_subject)
+        if changed is not None and was.profile_digest != request.config.profile_digest:
+            profile_from = was.profile_digest
     if row.access == MIRRORED_ACCESS:
         if request.config.changed_since:
             raise BadConfigError(
@@ -419,7 +432,12 @@ async def _planned(request: _Request) -> _Plan:
                 )
         switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
     return _Plan(
-        request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
+        request.name,
+        changed or assigned,
+        created=False,
+        changed=changed is not None,
+        switch=switch,
+        profile_from=profile_from,
     )
 
 
@@ -490,6 +508,8 @@ async def handle_knowledge_source_worker_assign(
             )
         if plan.switch is not None:
             await _switch_from(plan.switch.held, plan.row)
+        if plan.profile_from:
+            await _mark_profile_changed(plan.row, plan.profile_from)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
         if plan.switch is not None:
@@ -503,6 +523,18 @@ async def handle_knowledge_source_worker_assign(
         changed=plan.changed,
         switch=plan.switch.way if plan.switch is not None else "",
     )
+
+
+async def _mark_profile_changed(row: KnowledgeSource, was: str) -> None:
+    """Before the row that changes the profile digest from `was` is written, under the
+    sources lease: mark the sync state, since copies made under that profile hold what
+    its field profile let leave until a full listing sends them again or finds them
+    current. Written first, so a row write that fails leaves a mark the next complete
+    full listing clears, never a new digest stored with no mark, which a retry would
+    not write."""
+    state = await source_ops._read_state(row)
+    mark = schedule.profile_changed(source_ops._state_detail(state), from_digest=was, now=utc_now())
+    await source_ops._update_state(row, state, {schedule.PROFILE_CHANGED: mark})
 
 
 async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
@@ -632,7 +664,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             items=items,
             discover_org_wide=held.discover_org_wide,
         )
-        changed = _change(held, row, registrant)
+        changed, _config = _change(held, row, registrant)
         if not paused:
             # A resume restarts the worker subject's writes, so it needs the role a
             # re-sent assignment needs, whatever the flag holds now.
@@ -676,7 +708,8 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
             # A worker row this build does not read as an assignment is not changed.
             source_ops._require_native(held)
             raise
-        if (changed := _change(held, with_discovery(held, on), registrant)) is not None:
+        changed, _config = _change(held, with_discovery(held, on), registrant)
+        if changed is not None:
             await store.insert_assigned_source(changed)
 
 

@@ -68,6 +68,7 @@ import {
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
+  PROFILE_CHANGED,
   rateLimitLine,
   retentionLine,
   retentionSummary,
@@ -358,6 +359,8 @@ function SourceRow({
           {waiting && <Badge text={waiting} state="warning" size="sm" />}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
+          {/* Some copies may hold what the earlier field profile let leave until a full pass. */}
+          {assigned && s.sync.profile_changed === true && <Badge text={PROFILE_CHANGED} state="info" size="sm" />}
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
               by keyboard from the row menu. */}
           {s.on_hold && s.hold_ids?.length ? (

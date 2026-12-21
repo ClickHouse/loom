@@ -195,6 +195,7 @@ twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these ke
 | `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                               |
 | `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
 | `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
+| `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                               |
 
 A path is a list of object keys, as in version 1, or a JSON path: `$` followed by at
 most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (`..`),
@@ -217,6 +218,16 @@ source waits as one with no worker does; the mapped reader refuses it as well, s
 document is read in part. A file the budget or the format refuses stops the host's
 run, and the error names the file.
 
+A mapping with `fields` reads each fetched record through its field profile before any
+path of the fetch reads it, and a record the profile cannot be applied to refuses with
+`profile_refused`, which costs that document and not the turn. `load` refuses a profile
+around which the fetch reads: a `text` result, a path of the fetch outside `keep`, and a
+redacted `id_path`. Under a profile `text_path` is optional: without one the document's
+text is the profiled record's rendering, one `path: value` line per kept value, and its
+media type `text/plain`. The listing gives the document only its id, revision and
+modified time, since a listed title, link, author or creation time did not pass the
+profile. A mapping without `fields` keeps its digest.
+
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
 `loom-source-sync qualify --offline --mapping FILE` builds the same subject over the
@@ -224,7 +235,10 @@ recording alone, before a host loads the file. A file that loads and holds no
 `conformance` block, as every version 1 file does, claims no word: the command exits 0
 and prints `spec <digest>  the mapping loads, and holds no conformance block to qualify`
 (with `--json`, `{"conformance": null, "spec_digest": "<digest>"}`), and a host loads
-the file. For a file it cannot qualify it exits 2 and prints why:
+the file. A mapping with `fields` prints, after its report, the first record its
+recording lists as it would leave the worker: the put's title, link, tags and text, and
+what the profile dropped and redacted, or the code that refused it. For a file it cannot
+qualify it exits 2 and prints why:
 
 - a line for each key `loom-source-sync spec-check` refuses, which names the file, the
   key's JSON path, the reason and a code
@@ -658,6 +672,15 @@ and `fetch` raises `too_large`. The document's date is the `date` column, and th
 row's time when the profile maps none; its media type follows `body_format`. Its tags
 are the row's, without a tag over 64 characters, a tag that starts with a prefix the
 put sets itself, and any tag after the 32nd.
+
+**Field profile.** A profile with `fields` reads a row as the record of the columns its
+keep paths name, each a plain column name: the fetch statement selects those columns
+and no other content column, and reads the row's time, date, revision and marks as
+before. The record goes through the
+[field profile](mcp-source-worker.md#field-profiles), and the copy's title, link, tags
+and text are its columns of the names the profile maps, after the redactions. The text
+is the record's rendering when the body column is not kept as text. A row the profile
+cannot be applied to raises `profile_refused`, which costs the one document.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id

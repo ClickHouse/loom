@@ -10490,6 +10490,10 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: its profile digest changed after copies were made, so some may hold what the earlier field profile let leave. A  */
+  profile_changed?: boolean;
+  /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
+  fields?: KnowledgeSourceSyncFields | null;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
   slack_changes_reflected_at?: string;
   /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
@@ -10533,6 +10537,15 @@ export interface KnowledgeSourceSync {
   flagged_pinned?: number;
   unextracted?: number;
   extract_error?: string;
+}
+
+export interface KnowledgeSourceSyncFields {
+  /** Fields the profile left out of the records the reader read. */
+  dropped?: number;
+  /** Values redacted in the fields it kept, by form: domain (an email address's domain kept), mask (replaced with `masked`) and drop (deleted). */
+  redactions?: Record<string, number>;
+  /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
+  refused?: number;
 }
 
 export interface KnowledgeSourceDocument {
@@ -11464,6 +11477,16 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
   withheld_n1?: number;
+  /** Fields the reader's field profile left out of the records it read. */
+  fields_dropped?: number;
+  /** Values the field profile replaced with an email address's domain. */
+  redactions_domain?: number;
+  /** Values the field profile replaced with `masked`. */
+  redactions_mask?: number;
+  /** Values the field profile deleted from a kept field. */
+  redactions_drop?: number;
+  /** Documents not sent: their record does not have the shape the reader's field profile needs. */
+  profile_refused?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -12038,6 +12061,15 @@ export interface WorkerProfileChoice {
   approval_active: boolean;
   /** Exact decimal approval generation to send when changing it; 0 is none. */
   approval_generation: string;
+  /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
+  fields?: WorkerProfileFields | null;
+}
+
+export interface WorkerProfileFields {
+  /** Paths of a record the worker keeps; no other leaves. */
+  keep: string[];
+  /** Kept paths redacted before a record leaves, each `<path>: <form>`: domain (an email address's domain), mask (`masked`) or drop (deleted). */
+  redact: string[];
 }
 
 export interface KnowledgeSourceWorkerProfilesOutput {

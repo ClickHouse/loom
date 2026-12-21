@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,8 @@ OPTIONAL = {
     "fresh_until": "fresh_until",
     "container": "repository",
 }
+# A column a field profile keeps, as the body statement reads it: `name` AS kept_<n>.
+_KEPT = re.compile(r"`(\w+)`\)? AS (kept_\d+)")
 # 2026-01-05T00:00:00Z in milliseconds: the time of the first scripted row.
 START_MS = 1_767_571_200_000
 _UNESCAPES = {
@@ -107,6 +110,8 @@ class Row:
     deleted: int = 0
     private: int | None = 0
     container: str = ""
+    # The row's other columns, by name: only a field profile reads them.
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def _unescaped(value: str) -> str:
@@ -223,16 +228,21 @@ class Table(httpx.AsyncBaseTransport):
         if row is None:
             return []
         too_large = row.body is not None and len(row.body.encode()) > int(values["text_bytes"])
+        too_large = too_large and "0 AS too_large" not in statement
         date = row.date if ".`updated_at`" in statement else row.at
+        body = "" if too_large else row.body
         answer = {
-            "title": row.title,
             "too_large": int(too_large),
-            "body": "" if too_large else row.body,
-            "link": row.link,
             "at": str(row.at),
             "date": None if date is None else str(date),
             **self._marks_of(statement, row),
         }
+        if " AS kept_" in statement:
+            named = {COLUMNS["id"]: row.id, "title": row.title, "body": body, "link": row.link}
+            named = {**named, "tags": row.tags, **row.extra}
+            answer.update({kept: named[name] for name, kept in _KEPT.findall(statement)})
+            return [answer]
+        answer.update(title=row.title, body=body, link=row.link)
         if " AS tags" in statement:
             answer["tags"] = row.tags
         return [answer]

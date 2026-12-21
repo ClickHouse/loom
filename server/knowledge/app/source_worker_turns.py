@@ -825,10 +825,11 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = dict(detail)
+        counts = input.counts.model_dump()
+        after = schedule.profile_noted(detail, counts, full=full, claimed_at=turn.claimed_at)
         if input.done:
             after = schedule.ended(
-                detail,
+                after,
                 version=src.version,
                 listing=input.listing,
                 error=input.error,
@@ -847,7 +848,7 @@ async def _commit(
             turn=turn_id,
             turn_seq=input.seq,
             turn_done=input.done,
-            counts=input.counts.model_dump(),
+            counts=counts,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check was cut is not whole: it clears no held count.
@@ -872,6 +873,7 @@ async def _commit(
         )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
+        _count_field_profile(counts, state.counts if same_turn else {})
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -879,6 +881,20 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None:
+    """Count what the turn's field profile did since its last commit that landed, from
+    the turn's totals so far `counts` and those it stored `before`."""
+
+    def since(name: str) -> int:
+        return max(0, counts[name] - before.get(name, 0))
+
+    metrics.record_source_fields(
+        dropped=since("fields_dropped"),
+        redactions={form: since(f"redactions_{form}") for form in ("domain", "mask", "drop")},
+        refused=since("profile_refused"),
+    )
 
 
 def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:

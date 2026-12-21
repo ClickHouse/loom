@@ -316,6 +316,28 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Documents the worker kept back: they carry an access list and the "
         "server stores none.",
     )
+    fields_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Fields the reader's field profile left out of the records it read.",
+    )
+    redactions_domain: int = Field(
+        default=0,
+        ge=0,
+        description="Values the field profile replaced with an email address's domain.",
+    )
+    redactions_mask: int = Field(
+        default=0, ge=0, description="Values the field profile replaced with `masked`."
+    )
+    redactions_drop: int = Field(
+        default=0, ge=0, description="Values the field profile deleted from a kept field."
+    )
+    profile_refused: int = Field(
+        default=0,
+        ge=0,
+        description="Documents not sent: their record does not have the shape the reader's "
+        "field profile needs.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):

@@ -1587,6 +1587,31 @@ a leading note is removed, then every other option the reader reported as
 `name: value`. Before a sync reports them it says that they are shown after the first
 sync, for a reader that reports them.
 
+#### What a worker's field profile lets leave
+
+A worker profile may hold a field profile: the paths of an upstream record its worker
+keeps, and how it redacts them (`domain`, `mask` or `drop`) before the record leaves the
+worker. Nothing else of the record reaches Loom, and a record the profile cannot be
+applied to is not sent ([field profiles](../architecture/mcp-source-worker.md#field-profiles)).
+The last commit of each turn carries what the profile did, and `knowledge.source.list`
+and `inspect` answer it as `sync.fields`: `dropped`, the fields left out, `redactions`,
+the values redacted by form, and `refused`, the documents not sent, which also count in
+`sync.unconverted_reasons` as `profile_refused`. `sync.fields` is null for a turn
+without a profile, and for a mirrored source, whose counts are shown to none.
+
+A changed profile changes the profile digest the source is assigned on, and from that
+assignment `sync.profile_changed` is true: some copies may still hold what the earlier
+field profile let leave. A full listing sends a document again only when its field
+profile changed, since the revision a copy is stored at folds in the field profile
+alone; a digest that changed for another reason sends nothing again. The mark clears
+once a full listing claimed after the change completes with every document it listed
+sent again or already current, over every turn the listing spans: a document refused,
+failed, too large or not stored in any of them keeps the mark until the next full
+listing.
+`knowledge.source.worker_profiles` lists the field profile the operator states for each
+profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
+who approves it; the worker applies its own configuration whatever the statement says.
+
 #### Searching one source and reading a copy by its id
 
 A copy's `source_uri` is `source-doc:<source id>:<sha256 hex of the document id>`: the

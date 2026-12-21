@@ -16,6 +16,7 @@ from loom_source_worker import mcp_client
 from loom_source_worker._mcp_transport import resolve_public_address
 from loom_source_worker._syntax import MAX_METADATA_BYTES
 from loom_source_worker.direct_backend import ApprovedProfile
+from loom_source_worker.field_profile import FieldsSpec
 from loom_source_worker.main import _parse_settings
 from loom_source_worker.mcp_client import (
     MCPBearer,
@@ -774,6 +775,89 @@ def test_mapping_refuses_an_empty_field_path(field: str) -> None:
 def test_mapping_accepts_an_empty_document_path() -> None:
     _, mapping = _mapped_source()
     validate_mcp_tool_mapping(replace(mapping, document_path=()), policy=MCPDataPolicy())
+
+
+def _fields(keep: list[str], redact: dict[str, str] | None = None) -> FieldsSpec:
+    return FieldsSpec.model_validate_json(json.dumps({"keep": keep, "redact": redact or {}}))
+
+
+def _profiled_source() -> tuple[_Source, MCPToolMapping]:
+    """A read whose document holds more than its profile keeps; its text is the
+    profiled object's rendering."""
+    source, mapping = _mapped_source()
+    source.tool_result["structuredContent"].update(
+        contact={"email": "Pat@Example.com", "phone": "+1 555 0100"}, notes="call back"
+    )
+    fields = _fields(["id", "title", "uri", "contact.email"], {"contact.email": "domain"})
+    return source, replace(mapping, text_path=(), fields=fields)
+
+
+@pytest.mark.asyncio
+async def test_a_profiled_read_returns_only_the_kept_fields_redacted(pin: list[str]) -> None:
+    source, mapping = _profiled_source()
+    async with _client(source, read=mapping) as client:
+        item = await client.read(_DOCUMENT)
+    assert item.text == "\n".join(
+        [f"id: {_DOCUMENT}", "title: title", f"uri: {_DOCUMENT}", "contact.email: example.com"]
+    )
+    assert (item.resource_id, item.title, item.uri) == (_DOCUMENT, "title", _DOCUMENT)
+
+
+@pytest.mark.asyncio
+async def test_a_document_its_profile_cannot_be_applied_to_is_a_schema_error(
+    pin: list[str],
+) -> None:
+    source, mapping = _profiled_source()
+    source.tool_result["structuredContent"]["contact"] = "Pat@Example.com"
+    fields = _fields(["id", "title", "uri", "contact"], {"contact.email": "mask"})
+    mapping = replace(mapping, fields=fields)
+    async with _client(source, read=mapping) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        _fields(["id", "uri"]),  # the title is read outside keep
+        _fields(["id", "title", "uri"], {"id": "mask"}),  # the id is redacted
+    ],
+)
+def test_a_profile_its_mapping_reads_around_is_a_config_error(fields: FieldsSpec) -> None:
+    _, mapping = _profiled_source()
+    validate_mcp_tool_mapping(mapping, policy=MCPDataPolicy())
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        validate_mcp_tool_mapping(replace(mapping, fields=fields), policy=MCPDataPolicy())
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        validate_mcp_tool_mapping(replace(mapping, text_path=("text",)), policy=MCPDataPolicy())
+
+
+def test_a_redacted_revision_is_a_config_error() -> None:
+    """Fails when a read whose revision path is redacted validates: its revision would
+    read `masked` after every edit."""
+    _, mapping = _profiled_source()
+    mapping = replace(
+        mapping, revision_path=("rev",), fields=_fields(["id", "title", "uri", "rev"])
+    )
+    validate_mcp_tool_mapping(mapping, policy=MCPDataPolicy())
+    redacted = _fields(["id", "title", "uri", "rev"], {"rev": "mask"})
+    with pytest.raises(MCPSourceError, match="^MCP source config$"):
+        validate_mcp_tool_mapping(replace(mapping, fields=redacted), policy=MCPDataPolicy())
+
+
+def test_a_read_mapping_without_fields_keeps_its_approved_digest() -> None:
+    schema = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+    read = MCPToolMapping("read", schema, {"type": "object"}, "id")
+
+    def approved(read: MCPToolMapping) -> str:
+        return ApprovedProfile(MCPSourceConfig(_ENDPOINT, read=read), ("tenant",)).digest
+
+    # The digest a build without field profiles computes: approvals are bound to it.
+    pinned = "95f5b9756d1735f424b16e1e5b35bd72518cedf21cb4fc82b0d2739842914f1a"
+    assert approved(read) == pinned
+    profiled = approved(replace(read, fields=_fields(["id", "text", "title", "uri"])))
+    reordered = approved(replace(read, fields=_fields(["uri", "title", "text", "id"])))
+    assert profiled == reordered != pinned
 
 
 _DIALECT = "https://json-schema.org/draft/2020-12/schema"

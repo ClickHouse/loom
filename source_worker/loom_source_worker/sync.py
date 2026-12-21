@@ -44,6 +44,13 @@ step of the turn's share. What ends the turn at a step (an upstream rate limit, 
 a lost claim) ends it once the report is made, and no live check after it calls the
 upstream. The turn's last commit carries the report as `qualification`. A harness that
 fails costs the turn nothing: the report says so.
+
+A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
+document it built through another profile, or none, is not uploaded, and neither is one
+whose record the profile could not be applied to: each counts `profile_refused`. Every
+revision is compared and put with the profile folded in (`field_profile.revision`), so a
+changed profile sends each document again at the next pass that lists it. Each commit
+of such a turn carries what the profile dropped and redacted.
 """
 
 from __future__ import annotations
@@ -63,6 +70,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
+from . import field_profile
 from .budget import Pacer, Step
 from .conformance import harness
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
@@ -71,6 +79,7 @@ from .sync_types import (
     FollowsMoves,
     Listed,
     Page,
+    Profiled,
     ReaderError,
     ReportsOptions,
     SourceReader,
@@ -127,7 +136,7 @@ _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
+_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -467,6 +476,10 @@ class _Turn:
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
         self._reports: ReportsOptions | None = None
+        # The bound reader, when it reads each record through a field profile, and the
+        # documents of the turn that did not pass it.
+        self._profiled: Profiled | None = None
+        self._profile_refused = 0
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
@@ -497,6 +510,25 @@ class _Turn:
         self.pacer = pacer
         pacer.take(claimed, features=features)
 
+    def _counted(self) -> dict[str, int]:
+        """The turn's counts, with what a reader's field profile did."""
+        counts = dict(self._counts)
+        if self._profiled is not None:
+            done = self._profiled.field_counts
+            counts.update(
+                fields_dropped=done.fields_dropped,
+                redactions_domain=done.redactions["domain"],
+                redactions_mask=done.redactions["mask"],
+                redactions_drop=done.redactions["drop"],
+                profile_refused=self._profile_refused,
+            )
+        return counts
+
+    def _revision(self, revision: str) -> str:
+        """`revision` as the source holds a document read through the reader's profile."""
+        digest = self._profiled.fields_digest if self._profiled is not None else ""
+        return field_profile.revision(revision, digest)
+
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
     ) -> TurnReport:
@@ -505,7 +537,7 @@ class _Turn:
             retry_after_s=retry_after_s,
             listing=listing,
             error=error,
-            counts=dict(self._counts),
+            counts=self._counted(),
             retired=self._retired,
             reader_stats=self._reports.counters() if self._reports is not None else {},
         )
@@ -518,6 +550,8 @@ class _Turn:
                 # An upstream that answers no rate limit is paced to a declared rate alone.
                 self.pacer.off()
             self._reports = reader if isinstance(reader, ReportsOptions) else None
+            if isinstance(reader, Profiled) and reader.fields_digest:
+                self._profiled = reader
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
             if self._qualify:
@@ -656,7 +690,7 @@ class _Turn:
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": dict(self._counts),
+            "counts": self._counted(),
             "done": done,
             "listing": listing,
             "error": error,
@@ -931,7 +965,7 @@ class _Turn:
         observation the copy earned (`gone`, `denied` or '' for none) and the id the
         reader found the document moved to, else ''."""
         counts = self._counts
-        if self._current(held, item.revision):
+        if self._current(held, self._revision(item.revision)):
             counts["unchanged"] += 1
             return "", ""
         if held is None and self._count_unsent(None):
@@ -955,6 +989,10 @@ class _Turn:
             if e.code == "too_large":
                 counts["too_large"] += 1
                 return "", moved
+            if e.code == "profile_refused":
+                # Nothing of the record leaves: the copy it holds stays as it is.
+                self._profile_refused += 1
+                return "", moved
             if held and e.code == "protocol":
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone.
@@ -963,6 +1001,11 @@ class _Turn:
                     return "gone", moved
             counts["failed"] += 1
             return ("denied" if held and e.code == "denied" else ""), moved
+        if self._profiled is not None:
+            if document.fields_digest != self._profiled.fields_digest:
+                self._profile_refused += 1
+                return "", ""
+            document = dataclasses.replace(document, revision=self._revision(document.revision))
         if document.id == item.id:
             await self._put(document, held)
             return "", ""
@@ -996,7 +1039,7 @@ class _Turn:
         try:
             arguments = {
                 **self._scope(),
-                **_upload(
+                **upload(
                     document, with_access=self._mirrored and self._lists, with_dates=self._dates
                 ),
             }
@@ -1038,7 +1081,7 @@ class _Turn:
         return status in _PUT_HELD
 
 
-def _upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
     its access list when it has one, and with `with_dates` its creation time and author
     when it has them."""

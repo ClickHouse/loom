@@ -319,6 +319,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "fields_dropped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "listed": {
               "default": 0,
               "minimum": 0,
@@ -330,6 +335,26 @@
               "type": "integer"
             },
             "over_cap": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "profile_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "redactions_domain": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "redactions_drop": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "redactions_mask": {
               "default": 0,
               "minimum": 0,
               "type": "integer"

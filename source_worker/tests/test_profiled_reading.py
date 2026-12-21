@@ -1,0 +1,246 @@
+"""A mapping with a field profile: what `load` refuses around it, the document the mapped
+reader builds through it, and what the sync engine puts and counts."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+from typing import Any
+
+import pytest
+from loom_source_worker.field_profile import FieldCounts
+from loom_source_worker.mapping import digest, load
+from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.sync_types import ReaderError, SyncDocument
+from test_mapped_v2_reader import _deadline, _listed, _raw, _reader, _Upstream
+from test_sync_engine import _NO_COUNTS, _Backend, _Server, _turn
+
+_KEEP = {"keep": ["id", "status", "contact.email"], "redact": {"contact.email": "domain"}}
+_RENDERED = "id: {id}\nstatus: open\ncontact.email: example.com"
+# What the upstream holds that the profile keeps out, or redacts away.
+_LEFT_OUT = ("pat@", "555", "call back", "phone", "notes", "Listed title", "Listed author")
+
+
+def _record(document_id: str) -> dict[str, Any]:
+    return {
+        "id": document_id,
+        "status": "open",
+        "contact": {"email": "Pat@Example.com", "phone": "+1 555 0100"},
+        "notes": "call back",
+    }
+
+
+def _upstream() -> _Upstream:
+    """Two listed records, each with a listed title, author and creation time."""
+    upstream = _Upstream()
+    for item in upstream.items:
+        item.update(name="Listed title", by="Listed author", made="2025-01-01T00:00:00Z")
+    upstream.pages = {key: _record(key) for key in ("d1", "d2")}
+    return upstream
+
+
+def _profiled(fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The reader tests' mapping, read through `fields`: its fetch reads the id alone,
+    and the document's text is the profiled record."""
+    raw = _raw(title_path="$.name", author_path="$.by", created_path="$.made")
+    for key in ("title_path", "text_path", "tags_path", "modified_path"):
+        del raw["fetch"][key]
+    for key in ("created_path", "author_path"):
+        del raw["fetch"][key]
+    raw["fields"] = copy.deepcopy(fields or _KEEP)
+    return raw
+
+
+def _load(raw: dict[str, Any]) -> Any:
+    return load(json.dumps(raw).encode())
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        (lambda raw: raw["fetch"].update(title_path="$.title"), "fetch.title_path reads outside"),
+        (lambda raw: raw["fetch"].update(tags_path="$.contact[*].x"), "fetch.tags_path reads"),
+        (lambda raw: raw["fields"]["redact"].update(id="mask"), "fetch.id_path is redacted"),
+        (lambda raw: raw["fields"].update(keep=["status"], redact={}), "fetch.id_path reads"),
+        (lambda raw: raw["fields"].update(keep=[]), "keep"),
+        (lambda raw: raw["fields"]["redact"].update(notes="drop"), r"redact\[1\] is outside"),
+    ],
+)
+def test_a_profile_a_fetch_reads_around_is_refused(change: Any, refusal: str) -> None:
+    raw = _profiled()
+    _load(raw)
+    change(raw)
+    with pytest.raises(ValueError, match=refusal):
+        _load(raw)
+
+
+def test_a_fetch_reads_only_under_a_kept_path() -> None:
+    raw = _profiled({"keep": ["id", "contact", "labels[]"], "redact": {}})
+    raw["fetch"].update(author_path="$.contact.name", tags_path="$.labels[*].name")
+    _load(raw)
+
+
+def test_a_redacted_revision_is_refused() -> None:
+    """Fails when a fetch whose revision path is redacted loads: each record's revision
+    would read `masked`, so the engine would count an edited record unchanged and never
+    send it again."""
+    raw = _profiled({"keep": ["id", "status", "rev"], "redact": {}})
+    raw["fetch"]["revision_path"] = "$.rev"
+    _load(raw)
+    raw["fields"]["redact"]["rev"] = "mask"
+    with pytest.raises(ValueError, match="fetch.revision_path is redacted"):
+        _load(raw)
+
+
+def test_a_json_result_without_a_text_path_needs_a_profile() -> None:
+    raw = _profiled()
+    del raw["fields"]
+    with pytest.raises(ValueError, match="without a field profile names its text path"):
+        _load(raw)
+
+
+def test_a_mapping_without_fields_keeps_its_digest() -> None:
+    plain = _raw()
+    assert digest(_load(plain)) == digest(_load({**plain, "fields": None}))
+    profiled = _profiled()
+    reordered = _profiled({**_KEEP, "keep": list(reversed(_KEEP["keep"]))})
+    assert digest(_load(profiled)) == digest(_load(reordered))
+    other = _profiled({**_KEEP, "redact": {"contact.email": "mask"}})
+    assert digest(_load(other)) != digest(_load(profiled))
+
+
+async def test_a_profiled_record_leaves_with_only_its_kept_fields_redacted() -> None:
+    reader = _reader(_upstream(), _profiled())
+    listed, _ = await _listed(reader)
+    document = await reader.fetch("d1", deadline=_deadline())
+    profile = _load(_profiled()).fields.profile
+    assert document == SyncDocument(
+        id="d1",
+        # No title, author or creation time is kept: the listing's do not fill them.
+        title="d1",
+        text=_RENDERED.format(id="d1"),
+        link="",
+        revision=listed["d1"].revision,
+        modified_at="2026-03-02T09:30:00Z",
+        mime_type="text/plain",
+        fields_digest=profile.digest,
+    )
+    assert reader.fields_digest == profile.digest
+    # The phone and the notes.
+    assert reader.field_counts.fields_dropped == 2
+    assert reader.field_counts.redactions == {"domain": 1}
+
+
+async def test_a_kept_text_path_is_read_from_the_profiled_record() -> None:
+    raw = _profiled({"keep": ["id", "status", "contact"], "redact": {"contact.phone": "drop"}})
+    raw["fetch"].update(text_path="$.status", author_path="$.contact.email")
+    reader = _reader(_upstream(), raw)
+    await _listed(reader)
+    document = await reader.fetch("d1", deadline=_deadline())
+    assert (document.text, document.mime_type) == ("open", "text/plain")
+    assert document.author == "Pat@Example.com"
+    assert reader.field_counts.fields_dropped == 1
+    assert reader.field_counts.redactions == {"drop": 1}
+
+
+async def test_a_record_the_profile_cannot_be_applied_to_is_refused() -> None:
+    upstream = _upstream()
+    upstream.pages["d1"]["contact"] = "Pat@Example.com"
+    raw = _profiled({"keep": ["id", "contact"], "redact": {"contact.email": "domain"}})
+    reader = _reader(upstream, raw)
+    await _listed(reader)
+    with pytest.raises(ReaderError) as refused:
+        await reader.fetch("d1", deadline=_deadline())
+    assert refused.value.code == "profile_refused"
+    assert reader.field_counts == FieldCounts()
+
+
+async def test_a_removal_check_counts_nothing_for_the_turn() -> None:
+    reader = _reader(_upstream(), _profiled())
+    await _listed(reader)
+    assert await reader.removed("d1", deadline=_deadline()) in ("present", "unknown")
+    assert reader.field_counts == FieldCounts()
+
+
+def _engine(fields: dict[str, Any] | None = None) -> tuple[_Upstream, MappedReader]:
+    upstream = _upstream()
+    return upstream, _reader(upstream, _profiled(fields))
+
+
+def _put_texts(server: _Server) -> str:
+    return json.dumps(server.sent("put"))
+
+
+async def test_nothing_the_profile_keeps_out_reaches_a_put() -> None:
+    _, reader = _engine()
+    server = _Server()
+    report = await _turn(server, _Backend(reader))
+    puts = server.sent("put")
+    assert [put["document_id"] for put in puts] == ["d1", "d2"]
+    assert all(put["payload"] == _RENDERED.format(id=put["document_id"]) for put in puts)
+    assert all(put["title"] == put["document_id"] for put in puts)
+    for left_out in _LEFT_OUT:
+        assert left_out not in _put_texts(server), left_out
+    counts = {
+        **_NO_COUNTS,
+        "listed": 2,
+        "uploaded": 2,
+        "fields_dropped": 4,
+        "redactions_domain": 2,
+        "redactions_mask": 0,
+        "redactions_drop": 0,
+        "profile_refused": 0,
+    }
+    assert report.counts == counts
+    assert server.commits[-1]["counts"] == counts
+    # Each copy's revision names the profile it was read through.
+    tail = "~f" + reader.fields_digest[:16]
+    assert all(put["revision"].endswith(tail) for put in puts)
+
+
+async def test_an_unappliable_record_is_not_put_and_the_turn_goes_on() -> None:
+    upstream, reader = _engine({"keep": ["id", "contact"], "redact": {"contact.email": "domain"}})
+    upstream.pages["d1"]["contact"] = ["Pat@Example.com"]
+    server = _Server()
+    report = await _turn(server, _Backend(reader))
+    assert [put["document_id"] for put in server.sent("put")] == ["d2"]
+    assert report.outcome == "done"
+    assert report.counts["profile_refused"] == 1
+    assert report.counts["uploaded"] == 1 and report.counts["failed"] == 0
+    assert report.counts["fields_dropped"] == 2
+    assert "Pat@" not in _put_texts(server)
+
+
+async def test_a_changed_profile_sends_every_document_again() -> None:
+    server = _Server()
+    _, reader = _engine()
+    await _turn(server, _Backend(reader))
+    _, reader = _engine()
+    again = await _turn(server, _Backend(reader))
+    assert again.counts["unchanged"] == 2 and again.counts["uploaded"] == 0
+
+    _, reader = _engine({**_KEEP, "redact": {"contact.email": "mask"}})
+    changed = await _turn(server, _Backend(reader))
+    assert changed.counts["uploaded"] == 2 and changed.counts["redactions_mask"] == 2
+    assert {copy["text"] for copy in server.copies.values()} == {
+        "id: d1\nstatus: open\ncontact.email: masked",
+        "id: d2\nstatus: open\ncontact.email: masked",
+    }
+
+
+class _Elsewhere(MappedReader):
+    """A reader whose documents name another profile than the one it reads through."""
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        document = await super().fetch(document_id, deadline=deadline)
+        return dataclasses.replace(document, fields_digest="0" * 64)
+
+
+async def test_a_document_read_through_another_profile_is_not_put() -> None:
+    upstream = _upstream()
+    reader = _Elsewhere(_load(_profiled()), upstream, items=[], scope="space")
+    server = _Server()
+    report = await _turn(server, _Backend(reader))
+    assert server.sent("put") == []
+    assert report.counts["profile_refused"] == 2

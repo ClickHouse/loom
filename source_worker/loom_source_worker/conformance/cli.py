@@ -13,11 +13,14 @@ lists checks (the `table` reader). A recording whose manifest names its own `sco
 read as that item. A spec first passes the checks of `spec-check`, and one that does not
 prints each finding. A read mapping is qualified on its recording alone, since its live
 stage runs on its host's turn, and one with no block prints its digest and that it
-loads. It reads no settings file, calls no Loom op and prints no fixture or upstream
-text: a reason is a code. Exit 0 when every claimed word is proven, a mapping with no
-block included, since it claims none; 1 when one failed; 2 for a usage error, a spec
-that cannot be read or is refused, a profile with no `conformance` block, or a mapping
-with a feature this worker does not run.
+loads. It reads no settings file, calls no Loom op and prints no upstream text but what
+a field profile lets leave: a reason is a code. A spec with a field profile shows, after
+its report, the first record of its recording as it would leave the worker: the put's
+title, link, tags and text, control characters escaped, and what the profile dropped
+and redacted. Exit 0 when every claimed word is proven, a mapping with no block
+included, since it claims none; 1 when one failed; 2 for a usage error, a spec that
+cannot be read or is refused, a profile with no `conformance` block, or a mapping with a
+feature this worker does not run.
 """
 
 from __future__ import annotations
@@ -31,16 +34,19 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 from .. import spec_check
+from .._syntax import escaped_controls
 from ..host_backend import READER, HostBackend
 from ..mapping import digest
 from ..mapping_budget import MAX_SPEC_BYTES
 from ..mapping_read import unsupported
 from ..service_backend import PROFILE_BYTES, ServiceBackend
 from ..spec_check import Finding
+from ..sync import upload
 from ..sync_binding import SyncBinding
-from ..sync_types import ReaderError
-from .fixtures import FixtureRefused, fixtures_digest
-from .harness import QUALIFY_BUDGET_S, CapabilityResult, Stage, Subject, qualify
+from ..sync_types import Profiled, ReaderError, SyncDocument
+from .fake_upstream import NO_FAULTS, FixtureMiss
+from .fixtures import FixtureRefused, FixtureSet, fixtures_digest
+from .harness import QUALIFY_BUDGET_S, CapabilityResult, Stage, Subject, qualified
 
 PROG = "loom-source-sync qualify"
 _DESCRIPTION = (
@@ -82,6 +88,14 @@ class _Unclaimed(NamedTuple):
     spec_digest: str
 
 
+class _Report(NamedTuple):
+    """A spec's report, and the lines that show its first recorded record leaving the
+    worker."""
+
+    result: CapabilityResult
+    leaving: list[str]
+
+
 def _usage(*messages: str) -> int:
     for message in messages:
         print(f"{PROG}: error: {message}", file=sys.stderr)
@@ -117,14 +131,74 @@ def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBin
     )
 
 
-async def _report(subject: Subject, stage: Stage) -> CapabilityResult:
+async def _report(subject: Subject, stage: Stage, *, leaving: bool) -> _Report:
+    """The subject's report and, with `leaving`, the lines that show its first recorded
+    record leaving the worker, read from the fixtures the report read."""
     deadline = asyncio.get_running_loop().time() + QUALIFY_BUDGET_S
-    return await qualify(subject, stage=stage, deadline=deadline, now=lambda: datetime.now(UTC))
+    try:
+        result, fixtures = await qualified(
+            subject, stage=stage, deadline=deadline, now=lambda: datetime.now(UTC)
+        )
+        if not leaving or fixtures is None:
+            return _Report(result, [])
+        return _Report(result, await _leaving(subject, fixtures, deadline))
+    finally:
+        await subject.aclose()
 
 
-async def _profile_report(
-    args: argparse.Namespace, stage: Stage
-) -> CapabilityResult | list[Finding] | str:
+async def _leaving(subject: Subject, fixtures: FixtureSet, deadline: float) -> list[str]:
+    """The lines that show the first record the first recorded epoch of `fixtures`
+    lists as it would leave the worker, read by a reader with a field profile; none for
+    a reader without one, or a recording that cannot be read. A record the profile
+    refuses shows the code."""
+    if not fixtures.epochs:
+        return []
+    head = "Leaving the worker (fixture record 1):"
+    try:
+        reader = await subject.make_reader(fixtures.epochs[0], NO_FAULTS)
+        if not isinstance(reader, Profiled) or not reader.fields_digest:
+            return []
+        listed = None
+        pages = reader.list_since(None, full=True, deadline=deadline)
+        try:
+            async for page in pages:
+                if page.items:
+                    listed = page.items[0]
+                    break
+        finally:
+            close = getattr(pages, "aclose", None)
+            if close is not None:
+                await close()
+        if listed is None:
+            return []
+        document = await reader.fetch(listed.id, deadline=deadline)
+    except ReaderError as e:
+        return [head, f"  nothing: {e.code}"]
+    except FixtureMiss:
+        return []
+    return [head, *_shown(document), *_counted(reader)]
+
+
+def _shown(document: SyncDocument) -> list[str]:
+    """The put's title, link, tags and text, as the worker sends them, each control
+    character escaped: the values are the upstream's, printed to a terminal."""
+    sent = upload(document, with_access=False, with_dates=False)
+    lines = [f"  title: {sent['title']}"]
+    if sent["source_link"]:
+        lines.append(f"  link: {sent['source_link']}")
+    if sent["tags"]:
+        lines.append(f"  tags: {', '.join(sent['tags'])}")
+    lines += ["  text:", *(f"    {line}" for line in document.text.splitlines())]
+    return [escaped_controls(line) for line in lines]
+
+
+def _counted(reader: Profiled) -> list[str]:
+    counts = reader.field_counts
+    redactions = ", ".join(f"{form}={n}" for form, n in sorted(counts.redactions.items()))
+    return [f"  dropped fields: {counts.fields_dropped}; redactions: {redactions or 'none'}"]
+
+
+async def _profile_report(args: argparse.Namespace, stage: Stage) -> _Report | list[Finding] | str:
     """The report of the profile, the findings of the checks it fails, or why it cannot
     be qualified."""
     try:
@@ -139,7 +213,7 @@ async def _profile_report(
         subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
         if subject is None:
             return "the profile holds no conformance block"
-        return await _report(subject, stage)
+        return await _report(subject, stage, leaving=not args.json)
     finally:
         await backend.aclose()
 
@@ -151,7 +225,7 @@ async def _offline(*_: object) -> NoReturn:
 
 async def _mapping_report(
     args: argparse.Namespace,
-) -> CapabilityResult | _Unclaimed | list[Finding] | str:
+) -> _Report | _Unclaimed | list[Finding] | str:
     """The offline report of the mapping, its digest when it claims no word, the
     findings of the checks it fails, or why it cannot be qualified. A host backend that
     holds the mapping and allows no connection builds the subject a host's turn
@@ -176,7 +250,7 @@ async def _mapping_report(
     subject = backend.qualification_plan(_binding(args, READER, spec_digest))
     if subject is None:
         return _Unclaimed(spec_digest)
-    return await _report(subject, "offline")
+    return await _report(subject, "offline", leaving=not args.json)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -205,5 +279,7 @@ def run(args: argparse.Namespace) -> int:
         else:
             print(f"spec {result.spec_digest}  {_LOADS}")
         return 0
-    _printed(result, args.json)
-    return 0 if result.declared_proven() else 1
+    _printed(result.result, args.json)
+    for line in result.leaving:
+        print(line)
+    return 0 if result.result.declared_proven() else 1

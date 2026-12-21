@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
+from loom_source_worker.conformance import cli
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.spec_check import BUDGET
@@ -221,3 +222,89 @@ def test_a_mapping_with_no_conformance_block_loads_and_exits_0(
     assert capsys.readouterr() == (loads, "")
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path), "--json") == 0
     assert json.loads(capsys.readouterr().out) == {"conformance": None, "spec_digest": spec}
+
+
+def test_a_profiled_mapping_shows_its_first_record_as_it_leaves_the_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the offline report of a mapping with a field profile does not show the
+    first recorded record as the put would carry it, or shows a field the profile keeps
+    out or a value it redacts; or when its JSON report reads a record to show."""
+    record = {
+        "id": "doc-0001",
+        "title": "Deploy runbook",
+        "contact": {"email": "pat@example.com", "phone": "+1 555 0100"},
+        "notes": f"call back {_CANARY}",
+    }
+    raw = _profiled(tmp_path, record)
+    path = _mapping_file(tmp_path, raw)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[1:] == [
+        f"{'listing':<22} proven  (fixtures)",
+        "Leaving the worker (fixture record 1):",
+        "  title: Deploy runbook",
+        "  link: https://docs.example.test/doc-0001",
+        "  text:",
+        "    id: doc-0001",
+        "    title: Deploy runbook",
+        "    contact.email: example.com",
+        "  dropped fields: 2; redactions: domain=1",
+    ]
+    shown = "\n".join(out.splitlines()[1:]) + err  # the spec line is a digest
+    for left_out in ("pat@", "555", "call back", _CANARY):
+        assert left_out not in shown, left_out
+
+    async def _unread(*_: object) -> list[str]:
+        raise AssertionError("a JSON report reads no record to show")
+
+    with monkeypatch.context() as json_only:
+        json_only.setattr(cli, "_leaving", _unread)
+        assert _qualify(monkeypatch, "--offline", "--mapping", str(path), "--json") == 0
+    out, _ = capsys.readouterr()
+    assert {r["word"]: r["outcome"] for r in json.loads(out)["results"]}["listing"] == "proven"
+
+    raw["fields"]["keep"] = ["id", "title", "contact"]
+    raw["fields"]["redact"] = {"contact.email.domain": "mask"}
+    path = _mapping_file(tmp_path, raw)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[-2:] == [
+        "Leaving the worker (fixture record 1):",
+        "  nothing: profile_refused",
+    ]
+
+
+def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a recorded value prints a control character to the terminal as it is,
+    so an escape sequence in the upstream's record could run there."""
+    record = {"id": "doc-0001", "title": "Deploy\x1b[2J runbook\x9b", "contact": {"email": "x"}}
+    path = _mapping_file(tmp_path, _profiled(tmp_path, record))
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, _ = capsys.readouterr()
+    assert "\x1b" not in out and "\x9b" not in out
+    leaving = out.splitlines()[out.splitlines().index("Leaving the worker (fixture record 1):") :]
+    assert leaving[1] == "  title: Deploy\\x1b[2J runbook\\x9b"
+    assert "    title: Deploy\\x1b[2J runbook\\x9b" in leaving
+
+
+def _profiled(tmp_path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    """A mapping whose recording fetches `record` for the first listed id, read through
+    a field profile that keeps its id, title and contact's email, the domain alone."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    fixtures = _recording(tmp_path, {"ids": ids})
+    fetched = fixtures / "e0" / "fetch.json"
+    recorded = json.loads(fetched.read_text())
+    recorded["result"]["content"][0]["text"] = json.dumps(record)
+    fetched.write_text(json.dumps(recorded))
+    raw = _claiming(fixtures, ["listing"])
+    for key in ("text_frame", "title_regex"):
+        del raw["fetch"][key]
+    raw["fetch"].update(result="json_text", id_path="$.id", title_path="$.title")
+    raw["fields"] = {
+        "keep": ["id", "title", "contact.email"],
+        "redact": {"contact.email": "domain"},
+    }
+    return raw

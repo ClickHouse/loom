@@ -5,6 +5,13 @@ The mapping names the tools, pins their definitions and says how a result is rea
 reader holds no credential and no organization: the caller it is given is its whole
 reach. A tool definition that changed, a result cut short and a result the mapping
 cannot read all refuse; none becomes a partial document.
+
+A mapping with a field profile (`fields`) has each fetched record read through it before
+any path of the fetch is, and a record it cannot be applied to refuses with
+`profile_refused`. The document is then built from the profiled record alone: without a
+text path its text is the record's rendering, and the listing gives it only its walk's
+id, revision and modified time, never a title, link, author or creation time that did
+not pass the profile.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from urllib.parse import quote
 
 from .._syntax import MAX_METADATA_BYTES, canonical, link_origin
 from ..conformance.fake_upstream import Recorded
+from ..field_profile import FieldCounts, Unappliable, render
 from ..mapping import (
     PARAM,
     Fetch,
@@ -268,6 +276,11 @@ class MappedReader:
         # while the scope still answers: the listing names an item again, or this
         # document reads again. Otherwise it may be a lost connection.
         self._read: str | None = None
+        self._profile = mapping.fields.profile if mapping.fields is not None else None
+        # The profile each document is read through, '' for none, and what it did over
+        # the turn's fetches (`sync_types.Profiled`).
+        self.fields_digest = self._profile.digest if self._profile is not None else ""
+        self.field_counts = FieldCounts()
 
     async def _verify(self) -> None:
         """Refuse before any call unless every mapped tool is advertised as pinned."""
@@ -387,7 +400,9 @@ class MappedReader:
             return listed.revision
         return effective_revision(hashlib.sha256(text.encode()).hexdigest(), link)
 
-    def _document(self, document_id: str, result: ToolResult) -> SyncDocument:
+    def _document(self, document_id: str, result: ToolResult, counts: FieldCounts) -> SyncDocument:
+        """The document a fetch's `result` holds; what a field profile did adds to
+        `counts`."""
         fetch, listed = self._mapping.fetch, self._listed.get(document_id)
         _refuse_error(self._mapping.denied, result)
         if _matches(self._mapping.removed.not_found, result):
@@ -404,6 +419,15 @@ class MappedReader:
         title = link = revision = modified = created = author = ""
         tags: tuple[str, ...] = ()
         access: SyncAccess | None = None
+        mime_type = fetch.media_type
+        profile = self._profile
+        if profile is not None:
+            try:
+                value = profile.apply(value, counts)
+            except Unappliable:
+                raise ReaderError("profile_refused") from None
+            # Only what passed the profile fills the document.
+            listed = None
         if fetch.result == "text":
             text = _framed(value, fetch.text_frame)
             if fetch.title_regex is not None:
@@ -411,10 +435,13 @@ class MappedReader:
                 match = re.search(fetch.title_regex, head)
                 title = match.group(1) if match else ""
         else:
-            assert fetch.id_path is not None and fetch.text_path is not None  # checked by load
+            assert fetch.id_path is not None  # checked by load
             if _identity(at(value, fetch.id_path)) != document_id:
                 raise ReaderError("protocol")
-            text = at(value, fetch.text_path)
+            if fetch.text_path is None:  # a profiled record; load refuses it otherwise
+                text, mime_type = render(value), "text/plain"
+            else:
+                text = at(value, fetch.text_path)
             if not isinstance(text, str):
                 raise ReaderError("protocol")
             title = optional(value, fetch.title_path)
@@ -431,18 +458,22 @@ class MappedReader:
             link = listed.link
         if not link and fetch.link_template is not None:
             link = self._link(fetch.link_template.replace("{id}", quote(document_id, safe="")))
+        # A profiled document keeps the listing's revision and modified time: the walk
+        # compares them, and neither is a field of the record.
+        walked = self._listed.get(document_id)
         return SyncDocument(
             id=document_id,
             title=title or (listed.title if listed else "") or document_id,
             text=text,
             link=link,
-            revision=self._revision(revision, listed, text),
-            modified_at=modified or (listed.modified_at if listed else ""),
+            revision=self._revision(revision, walked, text),
+            modified_at=modified or (walked.modified_at if walked else ""),
             tags=tags,
-            mime_type=fetch.media_type,
+            mime_type=mime_type,
             access=access,
             created_at=created or (listed.created_at if listed else ""),
             author=author or (listed.author if listed else ""),
+            fields_digest=self.fields_digest,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> ToolResult:
@@ -451,7 +482,8 @@ class MappedReader:
         return await self._call(_tool(fetch), fill(fetch.arguments, values), deadline)
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
-        document = self._document(document_id, await self._fetch(document_id, deadline))
+        result = await self._fetch(document_id, deadline)
+        document = self._document(document_id, result, self.field_counts)
         self._read = document_id
         return document
 
@@ -474,7 +506,8 @@ class MappedReader:
                 pass
         if self._read is None or self._read == document_id:
             return False
-        self._document(self._read, await self._fetch(self._read, deadline))
+        # A check reads no document for the turn: what its profile did is not counted.
+        self._document(self._read, await self._fetch(self._read, deadline), FieldCounts())
         return True
 
     async def removed(
@@ -490,7 +523,7 @@ class MappedReader:
             result = await self._fetch(document_id, deadline)
             if _matches(self._mapping.removed.not_found, result):
                 return "gone" if await self._still_reads(document_id, deadline) else "unknown"
-            self._document(document_id, result)
+            self._document(document_id, result, FieldCounts())
         except ReaderError:
             return "unknown"
         self._read = document_id

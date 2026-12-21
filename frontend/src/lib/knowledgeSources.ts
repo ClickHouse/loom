@@ -89,6 +89,10 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: what its reader counted in the last turn that reported it,
    *  by name. Absent from an older server. */
   reader_stats?: Record<string, number>;
+  /** Only on an assigned source: true when its profile changed after copies were made, so
+   *  some may hold what the earlier field profile let leave, until a full listing sends
+   *  every document again or finds it current. Absent from an older server. */
+  profile_changed?: boolean;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -1884,6 +1888,10 @@ function documentsWord(n: number): string {
  *  turn may retire, and the label of that state in the source's details. */
 export const RETIREMENT_HELD = "Retirement held";
 
+/** The badge of an assigned source whose profile changed after its copies were made
+ *  (`sync.profile_changed`). */
+export const PROFILE_CHANGED = "Profile changed: rewriting at next full pass";
+
 /** What an assigned source's row says while a retirement is held: how many copies its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -2100,6 +2108,7 @@ const REASON_LABEL: Record<string, string> = {
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
+  profile_refused: "refused by the field profile",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".

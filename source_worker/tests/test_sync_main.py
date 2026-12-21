@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
+import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
 from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
@@ -113,6 +114,26 @@ def test_a_profile_digest_is_canonical_and_check_prints_it(
 
     feeds = parse_profile(b'{"reader": "feeds"}').digest
     assert capsys.readouterr().out == f"{feeds}  feeds.json\n{profile.digest}  wiki.json\n"
+
+
+def test_check_prints_how_many_paths_a_field_profile_keeps_and_redacts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = _settings(tmp_path)
+    fields = {"keep": ["item_id", "title", "contact.email"], "redact": {"contact.email": "mask"}}
+    password = table_fakes.secret(tmp_path / "password", "table-password")
+    for name, keys in (("plain.json", {}), ("profiled.json", {"fields": fields})):
+        (tmp_path / "profiles" / name).write_text(
+            json.dumps(table_fakes.document(password, **keys))
+        )
+    _run_main(monkeypatch, tmp_path, settings, "--check")
+
+    def digest(**keys: Any) -> str:
+        return parse_profile(json.dumps(table_fakes.document(password, **keys)).encode()).digest
+
+    assert capsys.readouterr().out == (
+        f"{digest()}  plain.json\n{digest(fields=fields)}  profiled.json  fields keep=3 redact=1\n"
+    )
 
 
 def test_a_profile_its_reader_does_not_admit_stops_the_process(

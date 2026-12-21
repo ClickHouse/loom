@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from server.core import pg
 from server.knowledge.app.mcp_worker_route_config import load_worker_routes
-from server.knowledge.app.mcp_worker_routes import open_worker_routes
+from server.knowledge.app.mcp_worker_routes import ProfileFields, open_worker_routes
 from server.knowledge.app.mcp_worker_runtime import current_directory, source_worker_runtime
 from server.settings import Settings
 
@@ -141,6 +141,37 @@ async def test_a_profile_entry_may_allow_a_persons_authorization(tmp_path) -> No
     wrong["profiles"]["org"][0]["person_authorization"] = "yes"
     _provision(tmp_path, Ed25519PrivateKey.generate(), wrong)
     with pytest.raises(ValueError, match=r"profiles\.\[org\]\.0\.person_authorization"):
+        load_worker_routes(tmp_path / "routes.json")
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"keep": []},
+        {"keep": ["id"] * 501},
+        {"keep": ["id"], "redact": ["id: mask"] * 501},
+        {"keep": ["x" * 1101]},
+        {"keep": "id"},
+        {"keep": ["id"], "hash": ["id"]},
+        {"redact": ["id: mask"]},
+    ],
+)
+def test_a_profile_entry_may_state_its_field_profile(tmp_path, wrong) -> None:
+    route = json.loads(json.dumps(_ROUTE))
+    stated = {"keep": ["contact.email", "id"], "redact": ["contact.email: domain"]}
+    route["profiles"]["org"] = [
+        {"digest": "f" * 64, "modes": ["live"], "fields": stated},
+        {"digest": "e" * 64, "modes": ["live"]},
+    ]
+    _provision(tmp_path, Ed25519PrivateKey.generate(), route)
+    (loaded,) = load_worker_routes(tmp_path / "routes.json")
+    assert [profile.fields for profile in loaded.profiles] == [
+        ProfileFields(("contact.email", "id"), ("contact.email: domain",)),
+        None,
+    ]
+    route["profiles"]["org"][0]["fields"] = wrong
+    _provision(tmp_path, Ed25519PrivateKey.generate(), route)
+    with pytest.raises(ValueError, match=r"profiles\.\[org\]\.0\.fields"):
         load_worker_routes(tmp_path / "routes.json")
 
 

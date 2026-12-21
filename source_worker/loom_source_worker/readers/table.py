@@ -19,6 +19,13 @@ the rules below hold for every statement; no claim, setting or variable relaxes 
 
 A row marked deleted, or marked private while the profile does not allow private rows,
 is reported gone and never read.
+
+A profile with `fields` reads a row as a record of the columns its keep paths name, and
+no other, through the field profile (`field_profile`): the copy's title, link, tags and
+text are the record's columns of those names after the profile, the text its rendering
+when the body column is not kept. A row the profile cannot be applied to refuses with
+`profile_refused`. The row's id, times and revision are the listing's, read whatever the
+profile keeps.
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ import base64
 import ipaddress
 import json
 import logging
+import re
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -42,6 +50,7 @@ from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
 from .._syntax import visible_ascii
+from ..field_profile import FieldCounts, FieldsSpec, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
 
@@ -77,7 +86,8 @@ _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[_Address | None]]
 # A database, table or column name: it is written into a statement, so it is a plain
 # identifier and nothing else.
-_Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=128)]
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_Name = Annotated[str, StringConstraints(pattern=_NAME.pattern)]
 _Label = Annotated[str, StringConstraints(min_length=1, max_length=MAX_ID_BYTES)]
 # What a parameter's text escapes: ClickHouse reads it as an escaped value.
 _ESCAPES = str.maketrans(
@@ -128,6 +138,8 @@ class _Config(Strict):
     allow_private: bool = False
     allow_private_address: bool = False
     page_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
+    # The columns of a row that may leave the worker, and how they are redacted.
+    fields: FieldsSpec | None = None
 
     @model_validator(mode="after")
     def _admitted(self) -> _Config:
@@ -135,6 +147,11 @@ class _Config(Strict):
             raise ValueError("a table profile names a user and an absolute password file")
         if bool(self.items) != (self.columns.container is not None):
             raise ValueError("a table profile names its items with a container column only")
+        if self.fields is not None and not all(
+            _NAME.fullmatch(name) for name in self.fields.profile.columns()
+        ):
+            # Each is written into the statement.
+            raise ValueError("a table profile keeps columns by their names")
         return self
 
 
@@ -173,15 +190,33 @@ class _Statements:
             f"AND length({key}) BETWEEN 1 AND {{id_bytes:UInt32}} "
             f"ORDER BY {at}, {key} LIMIT {{page_rows:UInt32}} FORMAT JSON"
         )
+        cut = f"if(length({body}) > {{text_bytes:UInt64}}, '', {body})"
+        if config.fields is None:
+            self.kept: tuple[str, ...] = ()
+            content = [
+                f"{column(columns.title)} AS title",
+                f"{cut} AS body",
+                f"{column(columns.link)} AS link",
+                *([f"{column(columns.tags)} AS tags"] if columns.tags else []),
+            ]
+        else:
+            # A profile's record: each column it keeps, the n-th as `kept_<n>`; no other
+            # content column is read.
+            self.kept = config.fields.profile.columns()
+            content = [
+                f"{cut if name == columns.body else column(name)} AS kept_{n}"
+                for n, name in enumerate(self.kept)
+            ]
+        # A body the row is not read with is no copy's text, whatever its length.
+        reads_body = config.fields is None or columns.body in self.kept
         read = [
-            f"{column(columns.title)} AS title",
-            f"length({body}) > {{text_bytes:UInt64}} AS too_large",
-            f"if(length({body}) > {{text_bytes:UInt64}}, '', {body}) AS body",
-            f"{column(columns.link)} AS link",
+            f"length({body}) > {{text_bytes:UInt64}} AS too_large"
+            if reads_body
+            else "0 AS too_large",
             f"{milliseconds(columns.updated_at)} AS at",
             f"{milliseconds(columns.date or columns.updated_at)} AS date",
             *revision,
-            *([f"{column(columns.tags)} AS tags"] if columns.tags else []),
+            *content,
             *marks,
         ]
         # The newest row of the key: a table that is not read `FINAL` may hold a row twice.
@@ -492,6 +527,11 @@ class TableReader:
         # Whether this reader's listing read a page: without one, nothing shows that
         # the table still answers for the item.
         self._readable = False
+        self._profile = config.fields.profile if config.fields is not None else None
+        # The profile each row is read through, '' for none, and what it did over the
+        # turn's fetches (`sync_types.Profiled`).
+        self.fields_digest = self._profile.digest if self._profile is not None else ""
+        self.field_counts = FieldCounts()
 
     def _hidden(self, row: dict[str, Any]) -> bool:
         """Whether the row is gone for this source: marked deleted, or marked private
@@ -587,25 +627,53 @@ class TableReader:
         row = found[0]
         if row.get("too_large"):
             raise ReaderError("too_large")
-        body, updated = row.get("body"), _milliseconds(row.get("at"))
+        updated = _milliseconds(row.get("at"))
+        content, mime_type = self._content(row)
+        body = content.get("body")
         if not isinstance(body, str) or updated is None:
             # A NULL body is this row's defect: the engine counts `protocol` against
             # the one document, and the rows listed after it are still read. A NULL
             # title, link, date or revision reads as none.
             raise ReaderError("protocol")
-        tags, left_out = kept_tags(row.get("tags"))
+        if len(body.encode()) > MAX_TEXT_BYTES:
+            raise ReaderError("too_large")
+        tags, left_out = kept_tags(content.get("tags"))
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
         return SyncDocument(
             id=document_id,
-            title=_text(row, "title") or document_id,
+            title=_text(content, "title") or document_id,
             text=body,
-            link=_link(_text(row, "link")),
+            link=_link(_text(content, "link")),
             revision=_revision(row, updated),
             modified_at=_time(_milliseconds(row.get("date"))),
             tags=tags,
-            mime_type="text/markdown" if self._config.body_format == "markdown" else "text/plain",
+            mime_type=mime_type,
+            fields_digest=self.fields_digest,
         )
+
+    def _content(self, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """The row's title, body, link and tags, and the body's media type. Through a
+        profile they are the profiled record's columns of those names, the body its
+        rendering when the body column is not in it as text."""
+        markdown = "text/markdown" if self._config.body_format == "markdown" else "text/plain"
+        if self._profile is None:
+            return row, markdown
+        record = {name: row.get(f"kept_{n}") for n, name in enumerate(self._statements.kept)}
+        try:
+            profiled = self._profile.apply(record, self.field_counts)
+        except Unappliable:
+            raise ReaderError("profile_refused") from None
+        columns = self._config.columns
+        content = {
+            "title": profiled.get(columns.title),
+            "link": profiled.get(columns.link),
+            "tags": profiled.get(columns.tags) if columns.tags else None,
+            "body": profiled.get(columns.body),
+        }
+        if not isinstance(content["body"], str):
+            content["body"], markdown = render(profiled), "text/plain"
+        return content, markdown
 
     async def removed(
         self, document_id: str, *, deadline: float

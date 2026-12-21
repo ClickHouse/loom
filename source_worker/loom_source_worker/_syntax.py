@@ -3,6 +3,7 @@ backends and its mappings."""
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -26,6 +27,20 @@ _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 def has_cc_control(value: str) -> bool:
     """Whether value holds a character of Unicode category Cc: C0, DEL or C1."""
     return _CONTROL.search(value) is not None
+
+
+def escaped_controls(value: str) -> str:
+    """`value` with each character of Unicode category Cc written as `\\xNN`, so a
+    terminal shows it as text and runs no escape sequence it holds."""
+    return _CONTROL.sub(lambda found: f"\\x{ord(found.group()):02x}", value)
+
+
+def folded_revision(base: str, tail: str) -> str:
+    """`base` with `tail` appended, `base` first replaced by its own SHA-256 when the
+    result would pass the bound on a revision, so a long revision keeps its tail."""
+    if len(base.encode()) + len(tail.encode()) > MAX_METADATA_BYTES:
+        base = hashlib.sha256(base.encode()).hexdigest()
+    return base + tail
 
 
 def visible_ascii(value: str, maximum: int) -> bool:

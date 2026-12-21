@@ -775,6 +775,64 @@ async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     assert table_reader._link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
 
 
+_CONTACT = {"email": "Pat@Example.com", "phone": "+1 555 0100"}
+
+
+async def test_a_row_profile_reads_and_sends_only_the_columns_it_keeps(password: Path) -> None:
+    """Fails when a column the field profile does not keep is read from the table or
+    reaches a put, when a kept value leaves unredacted, or when a row without a kept
+    body is not sent as the rendering of its record."""
+    rows = _rows(2, title="Row title", extra={"contact": _CONTACT, "notes": "call back"})
+    fields = {"keep": ["item_id", "title", "contact.email"], "redact": {"contact.email": "domain"}}
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "tags", fields=fields))
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    # The phone of each row; a column the profile does not keep is never read.
+    assert (report.counts["fields_dropped"], report.counts["redactions_domain"]) == (2, 2)
+    statement = next(text for kind, text, _ in table.sent if kind == "body")
+    for column in ("`body`", "`link`", "`tags`", "`notes`"):
+        assert column not in statement, column
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    # The record's columns in the order of the keep paths.
+    assert puts["row-1"]["payload"] == (
+        "contact.email: example.com\nitem_id: row-1\ntitle: Row title"
+    )
+    assert (puts["row-1"]["title"], puts["row-1"]["mime_type"]) == ("Row title", "text/plain")
+    assert puts["row-1"]["tags"] == []
+    sent = json.dumps(loom.sent("put"))
+    for left_out in ("Pat@", "555", "call back", "whole text"):
+        assert left_out not in sent, left_out
+
+
+async def test_a_kept_body_is_the_text_and_a_row_the_profile_refuses_is_not_sent(
+    password: Path,
+) -> None:
+    """Fails when a kept body column is not the copy's text, a redacted title leaves as
+    it was, or a row the profile cannot be applied to is sent or ends the turn."""
+    rows = _rows(2, title="Row title", extra={"contact": {"email": "Pat@Example.com"}})
+    rows[1].extra = {"contact": "Pat@Example.com"}
+    fields = {
+        "keep": ["item_id", "title", "body", "contact"],
+        "redact": {"title": "mask", "contact.email": "mask"},
+    }
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, body_format="markdown", fields=fields))
+    assert (report.error, report.counts["uploaded"], report.counts["failed"]) == ("", 1, 0)
+    assert report.counts["profile_refused"] == 1
+    (put,) = loom.sent("put")
+    assert (put["document_id"], put["payload"]) == ("row-1", "The whole text of row 1.")
+    assert (put["title"], put["mime_type"]) == ("masked", "text/markdown")
+    assert "Pat@" not in json.dumps(put)
+
+
+@pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])
+def test_a_row_profile_keeps_columns_by_their_names(password: Path, keep: list[str]) -> None:
+    held = profile(password, fields={"keep": keep})
+    with pytest.raises(ValueError):
+        TableSource(held)
+    TableSource(profile(password, fields={"keep": ["item_id", "contact.email"]}))
+
+
 async def test_a_private_address_is_refused_unless_the_profile_allows_it(password: Path) -> None:
     """Fails when a statement goes to an address inside a private network or on this
     machine under a profile that does not allow one, goes anywhere but the one

@@ -44,7 +44,10 @@ _SERVE_HELP = (
     f"Claim the sources assigned to a service account and sync them, one turn at a time, "
     f"until told to stop. The settings file is the one {CONFIG_VARIABLE} names."
 )
-_CHECK_HELP = "print each approved profile's digest and file name, then exit"
+_CHECK_HELP = (
+    "print each approved profile's digest and file name, with how many paths its field "
+    "profile keeps and redacts, then exit"
+)
 
 
 class _Settings(Strict):
@@ -239,6 +242,15 @@ async def _run(
         await backend.aclose()
 
 
+def _fields_line(profile: Profile) -> str:
+    """How many paths a profile's field profile keeps and redacts, '' for none. Its
+    reader checked it when the backend was built: `keep` is there, `redact` may not be."""
+    fields = profile.config.get("fields")
+    if fields is None:
+        return ""
+    return f"  fields keep={len(fields['keep'])} redact={len(fields.get('redact', {}))}"
+
+
 def parser() -> argparse.ArgumentParser:
     """The entry point's arguments: none to serve, `--check`, or a subcommand."""
     entry = argparse.ArgumentParser(prog="loom-source-sync", description=_SERVE_HELP)
@@ -271,7 +283,7 @@ def main() -> None:
         if args.check:
             # What an administrator approves: each profile's digest, by its file.
             for name, profile in profiles.items():
-                print(f"{profile.digest}  {name}")
+                print(f"{profile.digest}  {name}{_fields_line(profile)}")
             return
         stop = asyncio.Event()
         asyncio.run(_run(settings, _loom(settings, stop), backend, stop))

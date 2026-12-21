@@ -3,7 +3,9 @@ the reader's options and counts on a turn's last commit, and `absence_cut` when 
 turn's time cut its absence check, without asking the server first: a server one build
 behind has no field for any of them, so both transports serve the commit and name the
 keys in `ignored_args`, and the turn lands. A worker one build behind sends none, and
-the server stores its commit as before."""
+the server stores its commit as before. A count inside `counts` that a server does not
+declare is dropped, so a worker sends a new count before every server reads it, and one
+a worker does not send reads 0."""
 
 from __future__ import annotations
 
@@ -91,3 +93,17 @@ def test_a_worker_one_build_behind_commits_as_before() -> None:
     assert (commit.reader_options, commit.reader_stats, commit.absence_cut) == (None, None, False)
     answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id="source-1")
     assert "ignored_args" not in arg_check.response_body(_COMMIT, args, answer)
+
+
+def test_a_count_the_server_does_not_declare_is_dropped_and_one_not_sent_reads_0() -> None:
+    """Fails when a commit whose counts carry a key the server does not declare is
+    refused, which would fail every commit of a worker one build ahead, or keeps the
+    key; or when a worker one build behind, which sends none of the field profile's
+    counts, reads as one whose profile left something out."""
+    args = _last_commit(counts={"listed": 4, "uploaded": 2, "later_count": 3})
+    assert arg_check.named_argument_error(_COMMIT, args) is None
+    sent = KnowledgeSourceWorkerCommitInput.model_validate(args).counts.model_dump()
+    assert "later_count" not in sent and (sent["listed"], sent["uploaded"]) == (4, 2)
+    behind = KnowledgeSourceWorkerCommitInput.model_validate(_last_commit()).counts
+    profiled = ("fields_dropped", "redactions_domain", "redactions_mask", "redactions_drop")
+    assert all(getattr(behind, name) == 0 for name in (*profiled, "profile_refused"))
