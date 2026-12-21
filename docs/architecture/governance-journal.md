@@ -161,7 +161,11 @@ are held to `knowledge.document_purge`'s tables by the strict-guard cases in
 `DELETE_SITES` entry: the deletes of originals that the `document_blob_gc` sweep shares
 with the purge (`blobs.delete`, `pg_blobs.delete`, `pg_blobs.delete_uploads`) are mapped to
 the purge's path and held to `knowledge.blob_gc`'s tables by the strict-guard cases in
-`tests/unit/test_document_blob_gc.py`.
+`tests/unit/test_document_blob_gc.py`. The tombstone purge of the `knowledge_retired_purge`
+pass (`document_purge.purge_page`, whose table is a loop variable) and the turn-map delete
+the pass shares with a move's take-back (`discussion_turns.delete_revisions`, mapped to
+`knowledge.reingest`) are held to `knowledge.retired_purge`'s tables by the strict-guard
+cases in `tests/unit/test_retired_purge.py`.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by

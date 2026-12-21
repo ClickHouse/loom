@@ -522,11 +522,32 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    # Every leg of the `knowledge_retired_purge` pass. Its old tombstones and drafts are
+    # not the document purge's: a closed mark, an ended link and an expired draft are no
+    # recorded removal.
     "knowledge.retired_purge": PathRule(
         "housekeeping",
-        frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
+        frozenset(
+            {
+                "loom.chunks",
+                "loom.chunk_vectors",
+                "loom.chunk_terms",
+                "loom.discussion_turns",
+                "loom.document_parses",
+                "loom.document_anchors",
+                "loom.document_open_marks",
+                "loom.document_links",
+                "loom.document_link_targets",
+                "loom.document_drafts",
+            }
+        ),
         "worker",
-        reason="removes chunk versions no reader is served",
+        reason=(
+            "removes what no reader is served: replaced chunk versions, the turn maps of "
+            "revisions their documents no longer serve and document side-table keys whose "
+            "newest row is an old tombstone; and drafts past their keep window, which a "
+            "restore brings back past it again"
+        ),
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
