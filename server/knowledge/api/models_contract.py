@@ -24,6 +24,9 @@ ROLLING_DAYS_MAX: Final = 3650  # not a setting: the wire's bound on a rolling w
 CACHE_TTL_MIN_S: Final = 60  # not a setting: the wire's bounds on a cache's time to live
 CACHE_TTL_MAX_S: Final = 86_400
 MODES_MAX: Final = 16  # not a setting: a spec declares at most 16 data sets
+# not a setting: the words one declared data set names, above the words any worker knows
+# yet, so a word a later worker declares never fails its commit
+DECLARED_WORDS_MAX: Final = 32
 TERMS_NOTE_MAX: Final = 500  # not a setting: the wire's bound on the terms' note
 _DATA_SET = re.compile(r"[a-z0-9_][a-z0-9_.-]{0,63}")
 
@@ -90,12 +93,14 @@ class LagBoundsInput(ClosedModel):
     """How far, in seconds, each clock of a source may lag before its state changes; a
     null clock is not changed."""
 
-    content_s: _LagBound | None = Field(None, description="The content clock's bound.")
-    permissions_s: _LagBound | None = Field(None, description="The permissions clock's bound.")
-    discoverability_s: _LagBound | None = Field(
-        None, description="The discoverability clock's bound."
+    content_s: _LagBound | None = Field(default=None, description="The content clock's bound.")
+    permissions_s: _LagBound | None = Field(
+        default=None, description="The permissions clock's bound."
     )
-    deletion_s: _LagBound | None = Field(None, description="The deletion clock's bound.")
+    discoverability_s: _LagBound | None = Field(
+        default=None, description="The discoverability clock's bound."
+    )
+    deletion_s: _LagBound | None = Field(default=None, description="The deletion clock's bound.")
 
     def sent(self) -> dict[ClockName, int]:
         """{clock: seconds} of each clock given."""
@@ -176,7 +181,7 @@ class DeclaredDataSet(ClosedModel):
 
     name: DataSetName = Field(..., description="The data set's name.")
     words: list[DeclaredWord] = Field(
-        default_factory=list, max_length=MODES_MAX, description="The words claimed for it."
+        default_factory=list, max_length=DECLARED_WORDS_MAX, description="The words claimed for it."
     )
 
 
@@ -190,8 +195,7 @@ class DeclaredContract(ClosedModel):
         description="The spec's data sets; [] for one, `documents`.",
     )
     lag_bounds: LagBoundsInput = Field(
-        default_factory=lambda: LagBoundsInput.model_validate({}),
-        description="The spec's lag bound of each clock.",
+        default_factory=LagBoundsInput, description="The spec's lag bound of each clock."
     )
     terms: TermsInput | None = Field(None, description="The upstream's terms; null for allowed.")
     credential_mode: CredentialMode = Field(

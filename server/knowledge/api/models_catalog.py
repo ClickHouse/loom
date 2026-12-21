@@ -40,7 +40,6 @@ from server.knowledge.domain.catalog_card import (
     hidden_char,
 )
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
-from server.knowledge.domain.contract_choice import UNREAD, CardContract
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
 from server.operations.arguments import PerItemInput
@@ -145,16 +144,6 @@ class SourceCardSummary(BaseModel):
     examples: list[CardExample] = Field(default_factory=list)
     # The source's archive; null when no archive date is set.
     lifecycle: CardLifecycle | None = None
-    _contract: CardContract = PrivateAttr(default=UNREAD)
-
-    @property
-    def stored_contract(self) -> CardContract:
-        """The contract columns the card's row holds, which the contract view reads;
-        unread, every data set at `none`, until `keep_contract` sets them. Never served."""
-        return self._contract
-
-    def keep_contract(self, contract: CardContract) -> None:
-        self._contract = contract
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -342,7 +331,7 @@ class TermsView(BaseModel):
     storage: str
     # bounded only: the days a copy is kept; null otherwise.
     bounded_days: int | None = None
-    # Why, as the spec or the admin wrote it.
+    # Why, as the spec or the admin wrote it; '' when a card's lint refuses it now.
     note: Annotated[str, CONTENT] = ""
 
 
@@ -360,7 +349,8 @@ class ContractView(BaseModel):
     version: Literal[2] = 2
     # native (Loom's own reader) or worker (an MCP source worker's).
     engine: str
-    # The digest of the spec the worker source is assigned; '' for a native kind.
+    # The digest of the spec the worker source is assigned, to a namespace admin; '' for
+    # anyone else and a native kind.
     spec_digest: str = ""
     # Each capability word's state, as the card's `capabilities`.
     words: dict[str, WordView] = Field(default_factory=dict)
@@ -520,7 +510,8 @@ class CatalogCard(BaseModel):
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
     facet_prefixes: list[str] = Field(default_factory=list)
-    # How the source is read; null when `fields` leaves `mode` out.
+    # How the source is read: its lowest data set's mode, so a card never shows more than
+    # every data set is read at; null when `fields` leaves `mode` out.
     mode: ModeView | None = None
     # The source's quality tier, from its computed mode; null when `fields` leaves `mode`
     # out or no tier applies.
@@ -531,8 +522,8 @@ class CatalogCard(BaseModel):
     clocks: ClocksView | None = None
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
-    # The source's contract, as knowledge.source.list and .inspect answer it; null when
-    # `fields` leaves it out.
+    # The source's contract, as knowledge.source.list and .inspect answer it; null unless
+    # `fields` names it.
     contract: ContractView | None = None
     # The items the caller may see, described ones first; [] when `include_items` is
     # false or `fields` leaves `items` out. A follow-mode chat source lists the followed
@@ -596,7 +587,8 @@ class KnowledgeCatalogInput(ReplyChars, PerItemInput):
     sources: list[FilterName] = Field(default_factory=list, max_length=CATALOG_SOURCES_MAX)
     # Source kinds to keep, such as slack; [] keeps every kind.
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
-    # Optional card parts to fill; [] fills every part, and a part left out is not read.
+    # Optional card parts to fill; [] fills every part but `contract`, which repeats the
+    # mode, capabilities and data sets, and a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
     # Whether each card lists its items; true by default.
     include_items: bool = True

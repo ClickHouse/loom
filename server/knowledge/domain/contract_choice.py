@@ -6,7 +6,8 @@ deployment's deletion bound.
 
 A choice only narrows what the source proves and its spec declares: a rung whose words
 are not proven, or above what the terms allow, is refused naming why; a bound or terms
-looser than the spec's are refused; and `delegated`, a reserved rung, is not built. The
+looser than the spec's are refused; no cache the card holds keeps a result longer than
+the permission bound; and `delegated`, a reserved rung, is not built. The
 choice is stored on the source's card as canonical JSON. A stored choice or terms this
 build cannot read never raises a rung: an unreadable choice reads as `none` for every
 data set, and unreadable terms as `forbidden`.
@@ -24,15 +25,14 @@ from server.knowledge.domain.catalog_card import rung_text
 from server.knowledge.domain.modes import Rung, RungName
 from server.knowledge.domain.source_contract import (
     WORDS,
-    Capabilities,
     ClockName,
     Contract,
-    DataSet,
     LagBounds,
     Storage,
     Terms,
     Word,
     clamp_deletion,
+    looser_terms,
     tighter_bounds,
     tighter_terms,
 )
@@ -182,13 +182,19 @@ def effective_bounds(declared: LagBounds, stored: CardContract, deletion_max_s: 
     return clamp_deletion(tighter_bounds(declared, stored.lag_bounds), deletion_max_s)
 
 
+def within_bound(choice: Rung | None, permissions_s: int) -> Rung | None:
+    """`choice` with a cache's time to live cut to the permission bound, so a bound that
+    tightened after the choice was set (a new spec's, the deployment's) never leaves a
+    cached result outliving a permission change."""
+    if choice is None or choice.name != "cache" or (choice.ttl_s or 0) <= permissions_s:
+        return choice
+    return replace(choice, ttl_s=permissions_s)
+
+
 def effective_terms(declared: Terms, stored: CardContract) -> Terms:
-    """The stricter of the spec's terms and the admin's."""
+    """The stricter of the spec's terms and the admin's; the admin's when both are as
+    strict."""
     return tighter_terms(declared, stored.terms)
-
-
-def _held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
-    return frozenset(word for word in data_set.declared if caps.proven(word))
 
 
 def _alternatives(
@@ -226,14 +232,13 @@ def _check_rung(
     *,
     contract: Contract,
     terms: Terms,
-    bounds: LagBounds,
     team_namespace: bool,
     permissioned: bool,
     assigned: bool,
     kind: str,
 ) -> None:
-    """Whether the data set `name` may take `choice`: its words proven, at most what the
-    terms allow, and a cache no longer than the permission bound."""
+    """Whether the data set `name` may take `choice`: its words proven and at most what
+    the terms allow."""
     data_set = next(ds for ds in contract.data_sets if ds.name == name)
     caps = contract.capabilities
     flags = {"team_namespace": team_namespace, "permissioned": permissioned}
@@ -241,7 +246,7 @@ def _check_rung(
     try:
         modes.check_choice(choice, by_terms, caps, data_set, **flags)
     except modes.RungUnproven as e:
-        words = _alternatives(choice.name, _held(caps, data_set), **flags)
+        words = _alternatives(choice.name, modes.held(caps, data_set), **flags)
         if assigned:
             why = "not proven under the current spec; qualify the source and set it again"
         else:
@@ -265,12 +270,18 @@ def _check_rung(
             data_set=name,
             rung=choice.name,
         ) from None
-    if choice.name == "cache" and (choice.ttl_s or 0) > bounds.permissions_s:
+
+
+def _check_ttl(name: str, choice: Rung, permissions_s: int) -> None:
+    """A cache keeps a result no longer than the permission bound, so no cached result
+    outlives a permission change."""
+    if choice.name == "cache" and (choice.ttl_s or 0) > permissions_s:
         raise ChoiceRefused(
             "cache_ttl_over_bound",
-            f"a cache may keep a result at most the permission lag bound, {bounds.permissions_s}s",
+            f"data set {name!r}: a cache may keep a result at most the permission lag "
+            f"bound, {permissions_s}s",
             data_set=name,
-            bound_s=bounds.permissions_s,
+            bound_s=permissions_s,
         )
 
 
@@ -288,12 +299,12 @@ def validate_change(
     """The card's contract after `change`, or ChoiceRefused for the first check it fails,
     in this order: each data set is one the source declares; no rung is `delegated`; each
     lag bound is at most the spec's (the deletion bound also at most `deletion_max_s`);
-    the terms are at most the spec's; then for each data set given a rung, its words are
-    proven under `contract.capabilities`, it is at most what the terms allow, and a cache
-    keeps a result no longer than the permission bound. A data set given None loses its
-    choice, which is never refused. `assigned` says the source can be qualified, which a
-    refusal of unproven words tells the admin to do; otherwise it names `kind`'s
-    release."""
+    the terms keep no more than the spec's; then per data set, in name order, a rung sent
+    has its words proven under `contract.capabilities` and is at most what the terms
+    allow, and every cache the card then holds, sent or stored, keeps a result no longer
+    than the permission bound. A data set given None loses its choice. `assigned` says
+    the source can be qualified, which a refusal of unproven words tells the admin to do;
+    otherwise it names `kind`'s release."""
     sent = change.modes or {}
     _check_names(sent, contract)
     for name, choice in sent.items():
@@ -317,27 +328,12 @@ def validate_change(
                 )
         new = replace(new, lag_bounds={**new.lag_bounds, **change.lag_bounds})
     if change.terms is not None:
-        if tighter_terms(contract.terms, change.terms) != change.terms:
+        if looser_terms(contract.terms, change.terms):
             raise ChoiceRefused(
                 "terms_looser",
                 f"terms can only be tightened: the spec allows {terms_text(contract.terms)}",
             )
         new = replace(new, terms=change.terms)
-    terms = effective_terms(contract.terms, new)
-    bounds = effective_bounds(contract.lag_bounds, new, deletion_max_s)
-    for name, choice in sorted(sent.items()):
-        if choice is not None:
-            _check_rung(
-                name,
-                choice,
-                contract=contract,
-                terms=terms,
-                bounds=bounds,
-                team_namespace=team_namespace,
-                permissioned=permissioned,
-                assigned=assigned,
-                kind=kind,
-            )
     if change.modes is not None:
         # A choice this build could not read is replaced, never merged into.
         choices = dict(new.mode_choices or {})
@@ -347,6 +343,21 @@ def validate_change(
             else:
                 choices[name] = choice
         new = replace(new, mode_choices=choices)
+    terms = effective_terms(contract.terms, new)
+    permissions_s = effective_bounds(contract.lag_bounds, new, deletion_max_s).permissions_s
+    for name, choice in sorted((new.mode_choices or {}).items()):
+        if sent.get(name) is not None:
+            _check_rung(
+                name,
+                choice,
+                contract=contract,
+                terms=terms,
+                team_namespace=team_namespace,
+                permissioned=permissioned,
+                assigned=assigned,
+                kind=kind,
+            )
+        _check_ttl(name, choice, permissions_s)
     return new
 
 

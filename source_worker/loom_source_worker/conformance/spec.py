@@ -76,7 +76,7 @@ class DataSet(BaseModel):
     model_config = _CLOSED
 
     name: str = Field(..., pattern=r"^[a-z0-9_][a-z0-9_.-]{0,63}$")
-    words: tuple[Word, ...] = Field((), max_length=DATA_SETS_MAX)
+    words: tuple[Word, ...] = Field((), max_length=len(WORDS))
 
 
 class Contract(BaseModel):

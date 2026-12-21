@@ -324,7 +324,7 @@
                 "pattern": "^[a-z_]{1,32}$",
                 "type": "string"
               },
-              "maxItems": 16,
+              "maxItems": 32,
               "type": "array"
             }
           },

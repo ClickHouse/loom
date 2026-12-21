@@ -204,6 +204,18 @@ def test_terms_are_only_tightened() -> None:
     )
 
 
+# Fails when terms as strict as the spec's are refused for their note, or the view keeps
+# the spec's note over the one the admin wrote.
+@pytest.mark.parametrize(
+    "spec", [Terms("bounded", 30, "the spec's"), Terms("allowed"), Terms("forbidden")]
+)
+def test_terms_as_strict_as_the_specs_are_kept_with_their_note(spec: Terms) -> None:
+    sent = dataclasses.replace(spec, note="Kept by contract")
+    kept = _change(_contract(EVERY, terms=spec), ContractChange(terms=sent))
+    assert kept.terms == sent
+    assert contract_choice.effective_terms(spec, kept) == sent
+
+
 # Fails when a cache keeps a result past the bound after which a permission change shows.
 def test_a_cache_longer_than_the_permission_bound_is_refused() -> None:
     refused = _refused(_contract(EVERY), _modes(documents=Rung("cache", ttl_s=7200)))
@@ -216,6 +228,36 @@ def test_a_cache_longer_than_the_permission_bound_is_refused() -> None:
     assert _change(_contract(EVERY), _modes(documents=Rung("cache", ttl_s=900))).choice(
         "documents"
     ) == Rung("cache", ttl_s=900)
+
+
+# Fails when a call leaves the card holding a stored cache longer than the permission
+# bound: a bound tightened below it, or any other change while it stands above it.
+def test_a_stored_cache_longer_than_the_bound_after_the_call_is_refused() -> None:
+    stored = CardContract(mode_choices={"documents": Rung("cache", ttl_s=3600)})
+    tightened = ContractChange(lag_bounds={"permissions": 600})
+    refused = _refused(_contract(EVERY), tightened, stored=stored)
+    assert (refused.reason, refused.extra) == (
+        "cache_ttl_over_bound",
+        {"data_set": "documents", "bound_s": 600},
+    )
+    over = CardContract(
+        mode_choices={"documents": Rung("cache", ttl_s=3600)}, lag_bounds={"permissions": 600}
+    )
+    assert (
+        _refused(_contract(EVERY), ContractChange(terms=Terms("forbidden")), stored=over).reason
+        == "cache_ttl_over_bound"
+    )
+    # The same call may shorten the cache, or remove it.
+    for modes_sent in ({"documents": Rung("cache", ttl_s=600)}, {"documents": None}):
+        kept = _change(_contract(EVERY), dataclasses.replace(tightened, modes=modes_sent), stored)
+        assert kept.lag_bounds == {"permissions": 600}
+
+
+def test_a_cache_is_read_cut_to_the_bound_in_force() -> None:
+    assert contract_choice.within_bound(Rung("cache", ttl_s=3600), 600) == Rung("cache", ttl_s=600)
+    assert contract_choice.within_bound(Rung("cache", ttl_s=300), 600) == Rung("cache", ttl_s=300)
+    assert contract_choice.within_bound(Rung("index"), 600) == Rung("index")
+    assert contract_choice.within_bound(None, 600) is None
 
 
 # Fails when a rung read from a card cannot be sent back as it reads.

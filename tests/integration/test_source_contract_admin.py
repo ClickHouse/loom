@@ -1,9 +1,11 @@
 """A namespace admin's contract fields against a real ClickHouse, through the real HTTP and
 MCP transports in this process on a server that requires a token: a rung a source has
 not proven is refused over both with the same reason, missing words and data set, and
-nothing is stored; a rung its words prove is stored on its card, and list, inspect and
-the update's answer show it as the admin's choice; a reserved rung, an unknown data set
-and a looser lag bound are refused; and a caller who is no admin is refused."""
+nothing is stored, by an update and by an assignment and its preview alike; a rung its
+words prove is stored on its card, and list, inspect and the update's answer show it as
+the admin's choice; a reserved rung, an unknown data set and a looser lag bound are
+refused; a caller who is no admin is refused; and an admin of another namespace is
+answered alike whether or not the source exists."""
 
 from __future__ import annotations
 
@@ -14,7 +16,8 @@ from typing import Any
 import pytest
 
 from tests.integration._catalog import served as served  # the fixture
-from tests.integration._resources import unique_org
+from tests.integration._resources import seed_namespaces, unique_org
+from tests.integration.test_source_worker_turn_ch import DIGEST, HOME, WORKER
 
 UPDATE = "knowledge.source.update"
 DOCUMENTS = "documents"
@@ -116,6 +119,51 @@ async def test_an_unproven_rung_is_refused_alike_over_http_and_mcp(
     assert data_set["mode"]["admin_choice"] is None
 
 
+# Fails when an assignment or its preview keeps a rung a new source has not proven, HTTP
+# and MCP refuse it differently, or the refused assignment stores a source.
+async def test_an_assignment_refuses_an_unproven_rung_alike_over_http_and_mcp(
+    served: Any, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    org = worker_source_org(unique_org("contract-assign"))
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
+    )
+    admin = _token(mint_test_token, org, HOME, "admin")
+    body = {
+        "org": org,
+        "namespace": HOME,
+        "name": "notes",
+        "worker_subject": WORKER,
+        "reader": "pages",
+        "ref": "notes-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "selected",
+        "items": [{"id": "page-1"}],
+        "modes": {DOCUMENTS: {"name": "rolling", "days": 28}},
+    }
+    missing: list[str] = []
+    for op in ("knowledge.source.worker_assign_preview", "knowledge.source.worker_assign"):
+        r = await _http(served, admin, op, body)
+        assert r.status_code == 422, r.text[:500]
+        detail = r.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "rung_unproven")
+        assert detail["data_set"] == DOCUMENTS and detail["missing"]
+        missing = detail["missing"]
+    result = await _mcp(served, admin, "knowledge.source.worker_assign", body)
+    assert result["isError"] is True
+    refused = result["structuredContent"]
+    assert (refused["reason"], refused["data_set"], refused["missing"]) == (
+        "rung_unproven",
+        DOCUMENTS,
+        missing,
+    )
+    listed = await _http(served, admin, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 200, listed.text[:500]
+    assert listed.json()["sources"] == []
+
+
 async def test_a_proven_rung_is_stored_and_shown_as_the_admins_choice(
     served: Any, mint_test_token: Any, scope: tuple[str, str]
 ) -> None:
@@ -174,3 +222,36 @@ async def test_a_caller_who_is_no_admin_is_refused(
     }
     r = await _http(served, writer, UPDATE, body)
     assert r.status_code == 403, r.text[:500]
+
+
+# Fails when an admin of one namespace is answered differently for a source of another
+# namespace that exists and for one that does not, or changes the source that exists.
+async def test_an_admin_of_another_namespace_learns_nothing_of_its_sources(
+    served: Any, mint_test_token: Any, scope: tuple[str, str]
+) -> None:
+    org, ns = scope
+    other = f"{ns}-b"
+    await _seed(org, other, "team-chat", "slack", "shared")
+    admin = _token(mint_test_token, org, ns, "admin")
+    answers = []
+    for name in ("team-chat", "absent"):
+        body = {
+            "org": org,
+            "namespace": other,
+            "name": name,
+            "modes": {DOCUMENTS: {"name": "none"}},
+        }
+        r = await _http(served, admin, UPDATE, body)
+        assert r.status_code == 403, r.text[:500]
+        detail = r.json()["detail"]
+        answers.append((detail["code"], detail["message"]))
+    assert answers[0] == answers[1]
+    owner = _token(mint_test_token, org, other, "admin")
+    inspected = await _http(
+        served,
+        owner,
+        "knowledge.source.inspect",
+        {"org": org, "namespace": other, "name": "team-chat"},
+    )
+    (data_set,) = inspected.json()["contract"]["data_sets"]
+    assert data_set["mode"]["admin_choice"] is None

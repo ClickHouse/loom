@@ -2,9 +2,10 @@
 `knowledge.source.worker_assign` (docs/architecture/source-contract.md#the-admins-choice):
 `modes`, the rung each data set is read at; `lag_bounds`, each clock's bound; and `terms`.
 Each is checked against the source's declared contract and the words it is proven to keep
-(`contract_choice`), then written as three columns of the source's card by the one card
-write (`catalog_admin.write_changes`), beside any other card field of the call. A refusal
-answers 422 and writes nothing. Nothing here writes."""
+(`contract_choice`), and the terms' note is linted as a card's text is, then written as
+three columns of the source's card by the one card write (`catalog_admin.write_changes`),
+beside any other card field of the call. A refusal answers 422 and writes nothing.
+Nothing here writes."""
 
 from __future__ import annotations
 
@@ -29,11 +30,18 @@ CONTRACT_FIELDS: Final = ("modes", "lag_bounds", "terms")
 def changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     """The contract columns of `ctx.src`'s card after `sent`, from `ctx.stored` and the
     sync state `ctx.detail` read under the sources lease; {} when nothing changes. A
-    change the contract does not allow raises 422 BAD_CONFIG with the refusal's reason and
-    what it names (`contract_choice.validate_change`)."""
+    terms note a card's lint refuses raises its 422 (`catalog_admin.check_note`), and a
+    change the contract does not allow 422 BAD_CONFIG with the refusal's reason and what
+    it names (`contract_choice.validate_change`)."""
+    from server.knowledge.app import catalog_admin  # it imports this module
+
     src = ctx.src
     if src is None:
+        # For the type checker: a repository set's card writes its text fields alone
+        # (`catalog_admin._place_card`), so no caller reaches here without a source.
         raise ValueError("a repository set takes no contract")
+    if (terms := sent.get("terms")) is not None:
+        catalog_admin.check_note(terms.note)
     stored = contract_choice.card_contract(ctx.stored)
     try:
         new = contract_choice.validate_change(

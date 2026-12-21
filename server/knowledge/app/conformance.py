@@ -230,7 +230,7 @@ def _pending(caps: Capabilities, claimed: Iterable[Word]) -> Capabilities:
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 
-def _shown(caps: Capabilities) -> Capabilities:
+def shown(caps: Capabilities) -> Capabilities:
     """`caps` without its reasons, for a reader who is no admin."""
     states = {
         word: WordState(state.declared, state.proven, state.proven_at)
@@ -239,35 +239,27 @@ def _shown(caps: Capabilities) -> Capabilities:
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 
-def capabilities_for(
-    src: KnowledgeSource, detail: Mapping[str, Any], *, admin: bool
-) -> Capabilities:
-    """The source's words as its card shows them. A native kind's are the release's; a
-    worker source's are those of the report its sync state holds, read fail closed: none
-    or an unreadable one proves nothing, another digest's proves none of the words it
-    claims, and an offline one none either. Without `admin` no reason is shown."""
+def qualified(
+    src: KnowledgeSource, detail: Mapping[str, Any]
+) -> tuple[Capabilities, QualificationReport | None]:
+    """The source's words as an admin's card shows them, each unproven one with why, and
+    the stored report of the spec the source runs, from one read of that report. A native
+    kind's words are the release's, and it has no report. A worker source's are those of
+    the report its sync state holds, read fail closed: none or an unreadable one proves
+    nothing, another digest's proves none of the words it claims and is not answered, and
+    an offline one proves none either. `shown` drops the reasons for anyone else."""
     digest = spec_digest(src)
     if not is_worker_source(src):
-        caps = _native(src.kind, digest)
-    else:
-        raw = detail.get(REPORT_KEY)
-        report = parse_report(raw)
-        if report is None:
-            caps = capabilities_from((), None, digest, unreadable=raw is not None)
-        else:
-            claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
-            caps = capabilities_from(claimed, report, digest)
-            if report.stage != "live" and digest and report.spec_digest == digest:
-                caps = _pending(caps, claimed)
-    return caps if admin else _shown(caps)
-
-
-def report_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> QualificationReport | None:
-    """The stored report of the spec the source runs; None for none, an unreadable one and
-    another digest's."""
-    report = parse_report(detail.get(REPORT_KEY))
-    digest = spec_digest(src)
-    return report if report is not None and digest and report.spec_digest == digest else None
+        return _native(src.kind, digest), None
+    raw = detail.get(REPORT_KEY)
+    report = parse_report(raw)
+    if report is None:
+        return capabilities_from((), None, digest, unreadable=raw is not None), None
+    claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
+    caps = capabilities_from(claimed, report, digest)
+    if not digest or report.spec_digest != digest:
+        return caps, None
+    return (caps if report.stage == "live" else _pending(caps, claimed)), report
 
 
 def contract_recorded(
@@ -294,14 +286,16 @@ def declared_of(detail: Mapping[str, Any], digest: str) -> DeclaredContract | No
         return None
 
 
-def contract_for(src: KnowledgeSource, detail: Mapping[str, Any], *, bounds: LagBounds) -> Contract:
-    """The source's contract, over `bounds`, the deployment's lag bounds for it. A native
-    kind's holds one data set with the words its release declares and its kind's terms; a
-    worker source's, the contract stored for its assigned digest, each declared bound
-    only tightening `bounds` and a data set declaring no word claiming every word the
-    report claims; any other worker source's, one data set, `bounds` and terms that allow
-    copies. The words are proven only by `capabilities_for`, which fails closed."""
-    caps = capabilities_for(src, detail, admin=True)
+def contract_for(
+    src: KnowledgeSource, detail: Mapping[str, Any], caps: Capabilities, *, bounds: LagBounds
+) -> Contract:
+    """The source's contract over `bounds`, the deployment's lag bounds for it, with `caps`,
+    its words as `qualified` read them. A native kind's holds one data set with the words
+    its release declares and its kind's terms; a worker source's, the contract stored for
+    its assigned digest, each declared bound only tightening `bounds` and a data set
+    declaring no word claiming every word the report claims; any other worker source's,
+    one data set, `bounds` and terms that allow copies. The words are proven only by the
+    report, read fail closed."""
     claimed = frozenset(word for word, state in caps.words.items() if state.declared)
     if not is_worker_source(src):
         spec = kinds.spec(src.kind)

@@ -653,6 +653,14 @@ def _state_detail(state: Mapping[str, str] | None) -> dict[str, Any]:
     return domain.json_object((state or {}).get("detail", ""))
 
 
+async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
+    """The `detail` of the source's stored sync state without its maps, read
+    sequentially; {} without one."""
+    with sequential_reads():
+        states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+    return _state_detail(states.get(src.name))
+
+
 def _participants(detail: dict[str, Any]) -> dict[str, Any]:
     """`participants` and `missing_scope` as the source's last sync pass found its
     credential, from its sync-state `detail`; none before the first."""
@@ -1223,11 +1231,11 @@ async def handle_knowledge_source_list(
     cards = await catalog_admin.cards_of(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
     )
-    contracts = contract_view.views(
+    contracts = await contract_view.views(
         found,
         {name: _state_detail(state) for name, state in states.items()},
-        cards,
-        admin=bool(found) and await viewer.admin(found[0]),
+        cards.contracts,
+        admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
@@ -1275,7 +1283,7 @@ async def handle_knowledge_source_list(
                 **options_shown(s, shown=details),
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
-                card=cards.get(s.name),
+                card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
                 **_participants(detail),
                 **slack,
@@ -1488,11 +1496,11 @@ async def handle_knowledge_source_inspect(
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
-        contracts = contract_view.views(
+        contracts = await contract_view.views(
             [src],
             {src.name: detail},
-            cards,
-            admin=await viewer.admin(src),
+            cards.contracts,
+            admin=lambda: viewer.admin(src),
             op="knowledge.source.inspect",
         )
         output = KnowledgeSourceInspectOutput(
@@ -1526,7 +1534,7 @@ async def handle_knowledge_source_inspect(
             exclusions=[
                 KnowledgeSourceExclusion(**e._asdict()) for e in _shown_exclusions(src, excluded)
             ],
-            card=cards.get(src.name),
+            card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
             **_participants(detail),
             **slack,
@@ -4347,6 +4355,7 @@ __all__ = [
     "retire_sources_of",
     "request_full_sync",
     "save_sync_detail",
+    "sync_detail",
     "assigned_interval",
     "erasure_open",
     "slack_team_ids",

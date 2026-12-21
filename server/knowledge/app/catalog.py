@@ -88,7 +88,7 @@ from server.knowledge.app.catalog_page import Line
 from server.knowledge.app.catalog_sets import SetsRead
 from server.knowledge.app.catalog_stats import GenerationOf
 from server.knowledge.app.source_access import AccessSet
-from server.knowledge.domain import card_tags, catalog_fill, kinds, modes
+from server.knowledge.domain import card_tags, catalog_fill, contract_choice, kinds, modes
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     PENDING_NOTICE,
@@ -100,6 +100,7 @@ from server.knowledge.domain.catalog_card import (
     visible_item,
 )
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.knowledge.domain.source_worker_schedule import parsed_time
@@ -130,6 +131,9 @@ CHAIN_MAX_S = 3_600
 NAMESPACES_AT_ONCE = 4  # not a setting: namespaces one answer reads at once
 # The parts the contract view fills.
 _CONTRACT_PARTS: tuple[CatalogField, ...] = ("mode", "capabilities", "data_sets", "contract")
+# The parts `fields: []` leaves out: the contract repeats the mode, capabilities and data
+# sets, so a card carries it only when `fields` names it.
+_ASKED_ONLY: frozenset[CatalogField] = frozenset({"contract"})
 REPOSITORY_KIND = "repository"  # a repository document set's kind
 # The input fields a refusal of a budget too small offers to narrow the answer by.
 NARROW = ("sources", "kinds", "fields", "include_items")
@@ -151,15 +155,15 @@ def register_provider(provider: CardProvider) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _Want:
-    """The parts a request fills: every part with no `fields`, else the listed ones, of
-    the `sources` it names (every source with none)."""
+    """The parts a request fills: every part but `_ASKED_ONLY` with no `fields`, else the
+    listed ones, of the `sources` it names (every source with none)."""
 
     parts: frozenset[CatalogField] | None
     include_items: bool
     sources: tuple[str, ...] = ()
 
     def has(self, part: CatalogField) -> bool:
-        return self.parts is None or part in self.parts
+        return part not in _ASKED_ONLY if self.parts is None else part in self.parts
 
     @property
     def one_source(self) -> bool:
@@ -687,6 +691,7 @@ def _items(
 def _card(
     src: KnowledgeSource,
     summary: SourceCardSummary,
+    stored: CardContract,
     detail: Mapping[str, Any] | None,
     seen: _Seen,
     probes: _Probes,
@@ -695,9 +700,10 @@ def _card(
     lint: bool,
     now: datetime,
 ) -> _Built:
-    """The source's card as `seen`'s reader sees it (`_items`). With `include_items`
-    false the items the reader sees are counted in the summary line; a follow-mode
-    source's followed channels are counted there too."""
+    """The source's card as `seen`'s reader sees it (`_items`), its contract read from
+    `stored`, its card's contract columns. With `include_items` false the items the
+    reader sees are counted in the summary line; a follow-mode source's followed channels
+    are counted there too."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     clocks = _judged_clocks(src, stats, now)
@@ -729,15 +735,11 @@ def _card(
     )
     if any(want.has(part) for part in _CONTRACT_PARTS):
         # The same view list and inspect answer, the admin's choice included.
-        contract = contract_view.view(src, detail or {}, summary.stored_contract, admin=seen.admin)
+        contract = contract_view.view(src, detail or {}, stored, admin=seen.admin)
         if want.has("mode"):
-            # The first data set's: a document source declares one.
-            card.mode = contract.data_sets[0].mode
-            computed = card.mode.computed
+            card.mode = contract_view.card_mode(contract)
             card.quality_tier = modes.quality_tier(
-                modes.Rung(computed.name, days=computed.days, ttl_s=computed.ttl_s),
-                mirrored=mirrored,
-                fetchable=True,
+                contract_view.rung_of(card.mode.computed), mirrored=mirrored, fetchable=True
             )
         if want.has("capabilities"):
             card.capabilities = contract.words
@@ -831,7 +833,7 @@ async def _namespace_cards(
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
 
-    summaries, details, stats, probes, rates, costs = await asyncio.gather(
+    cards, details, stats, probes, rates, costs = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want, pin),
@@ -850,7 +852,7 @@ async def _namespace_cards(
             viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
         ),
     )
-    if not summaries:  # `cards_of` answers {} for sources it could not read
+    if not cards.summaries:  # `cards_of` answers none for sources it could not read
         out.left("cards_unread", namespace)
     if details is None or stats is None or probes is None:
         out.left("sources_unread", namespace)
@@ -868,9 +870,17 @@ async def _namespace_cards(
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows.stats
         item_viewer = _item_viewer(auth, src, viewer)
         seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer, viewer.admin)
-        summary = summaries.get(src.name) or SourceCardSummary()
         built = _card(
-            src, summary, held.get(src.name), seen, probes or {}, want=want, lint=lint, now=now
+            src,
+            cards.summaries.get(src.name) or SourceCardSummary(),
+            # Unread cards: every data set read at `none`, never a guess above the choice.
+            cards.contracts.get(src.name, contract_choice.UNREAD),
+            held.get(src.name),
+            seen,
+            probes or {},
+            want=want,
+            lint=lint,
+            now=now,
         )
         built.card.rate = (rates or {}).get(src.source_id)
         built.card.cost_30d = (costs or {}).get(src.source_id)
@@ -927,7 +937,8 @@ async def cards_for(
 ) -> list[CatalogCard]:
     """The cards of the active sources of `namespaces` as the request's principal reads
     them, per namespace in name order, narrowed to `sources` and `source_kinds` when given,
-    filling only `parts` (every part with None), each with its items and waiting channels.
+    filling only `parts` (every part but the contract with None), each with its items and
+    waiting channels.
     The caller checks it may read each namespace."""
     read = await _read(
         current_auth(),
@@ -942,8 +953,8 @@ async def cards_for(
 
 
 async def full_card(org: str, namespace: str, source: str) -> CatalogCard | None:
-    """The one card of `source` as the request's principal reads it, every part filled
-    and every item listed; None when it is absent."""
+    """The one card of `source` as the request's principal reads it, every part but the
+    contract filled and every item listed; None when it is absent."""
     found = await cards_for(org, [namespace], sources=[source])
     return found[0] if found else None
 

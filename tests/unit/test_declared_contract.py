@@ -17,7 +17,13 @@ from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import conformance
 from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET
 from server.knowledge.domain.native_proof import NATIVE_PROVEN
-from server.knowledge.domain.source_contract import NATIVE_WORDS, LagBounds, Terms
+from server.knowledge.domain.source_contract import (
+    NATIVE_WORDS,
+    WORDS,
+    Contract,
+    LagBounds,
+    Terms,
+)
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.test_source_conformance import DIGEST, OTHER, _assigned, _report, _stored
 
@@ -33,6 +39,12 @@ DECLARED: dict[str, Any] = {
     "credential_mode": "obo",
 }
 LIVE = {"listing": ("proven", ""), "removal_evidence": ("proven", ""), "search": ("proven", "")}
+
+
+def _contract(src: KnowledgeSource, detail: dict[str, Any]) -> Contract:
+    """The source's contract over BOUNDS, its words read from `detail`."""
+    caps, _ = conformance.qualified(src, detail)
+    return conformance.contract_for(src, detail, caps, bounds=BOUNDS)
 
 
 def _detail(contract: dict[str, Any] | None = DECLARED, *, digest: str = DIGEST) -> dict[str, Any]:
@@ -69,7 +81,7 @@ def test_a_stored_contract_is_read_for_its_digest_alone() -> None:
 # Fails when a worker source's contract is not its spec's, a declared bound loosens the
 # deployment's, or a word this build does not know is read as one.
 def test_a_worker_sources_contract_is_the_one_its_spec_declared() -> None:
-    contract = conformance.contract_for(_assigned(), _detail(), bounds=BOUNDS)
+    contract = _contract(_assigned(), _detail())
     assert contract.engine == "worker"
     pages, files = contract.data_sets
     assert (pages.name, pages.declared) == ("pages", frozenset({"listing", "removal_evidence"}))
@@ -80,7 +92,7 @@ def test_a_worker_sources_contract_is_the_one_its_spec_declared() -> None:
     assert contract.terms == Terms("bounded", 30, "Copies kept thirty days.")
     assert contract.credential_mode == "obo"
     # The words are proven by the report alone, whatever the contract declares.
-    assert contract.capabilities == conformance.capabilities_for(_assigned(), _detail(), admin=True)
+    assert contract.capabilities == conformance.qualified(_assigned(), _detail())[0]
 
 
 @pytest.mark.parametrize(
@@ -91,7 +103,7 @@ def test_a_worker_sources_contract_is_the_one_its_spec_declared() -> None:
 def test_without_a_contract_of_its_digest_a_worker_source_has_one_data_set(
     detail: dict[str, Any],
 ) -> None:
-    contract = conformance.contract_for(_assigned(), detail, bounds=BOUNDS)
+    contract = _contract(_assigned(), detail)
     (only,) = contract.data_sets
     assert only.name == DEFAULT_DATA_SET
     assert (contract.lag_bounds, contract.terms) == (BOUNDS, Terms("allowed"))
@@ -100,7 +112,7 @@ def test_without_a_contract_of_its_digest_a_worker_source_has_one_data_set(
 
 def test_a_native_kinds_contract_is_its_releases() -> None:
     src = KnowledgeSource(org="acme", namespace="team", name="wiki", kind="notion", source_id="s-1")
-    contract = conformance.contract_for(src, {}, bounds=BOUNDS)
+    contract = _contract(src, {})
     (only,) = contract.data_sets
     assert (contract.engine, only.name) == ("native", DEFAULT_DATA_SET)
     assert only.declared == NATIVE_WORDS["notion"]
@@ -108,7 +120,7 @@ def test_a_native_kinds_contract_is_its_releases() -> None:
     assert proven == NATIVE_PROVEN["notion"]
     assert contract.lag_bounds == BOUNDS
     connected = dataclasses.replace(src, credential_mode="connected")
-    assert conformance.contract_for(connected, {}, bounds=BOUNDS).credential_mode == "connected"
+    assert _contract(connected, {}).credential_mode == "connected"
 
 
 @pytest.mark.parametrize(
@@ -149,4 +161,6 @@ def test_the_worker_spec_takes_no_contract_the_server_refuses() -> None:
     assert worker["LAG_BOUND_MAX_S"] <= models_contract.LAG_BOUND_MAX_S
     assert worker["ROLLING_DAYS_MAX"] <= models_contract.ROLLING_DAYS_MAX
     assert worker["DATA_SETS_MAX"] <= models_contract.MODES_MAX
+    # A data set of the worker's spec names at most as many words as it knows, the server's.
+    assert len(WORDS) <= models_contract.DECLARED_WORDS_MAX
     assert worker["TERMS_NOTE_MAX"] <= models_contract.TERMS_NOTE_MAX

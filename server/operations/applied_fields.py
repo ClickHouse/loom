@@ -217,7 +217,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind assigns a source every reader of the namespace reads, and
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
-    # `discover_org_wide` stores none and names it there.
+    # `discover_org_wide` stores none and names it there. One before the contract fields
+    # names `modes` and `lag_bounds` there and refuses `terms` as a near spelling of
+    # `items` (UNKNOWN_ARGUMENT), writing nothing.
     "knowledge.source.worker_assign": {
         "access": "",
         "permission_lag_bound_s": "",

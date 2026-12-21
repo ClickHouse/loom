@@ -5,13 +5,14 @@ keep, its lag bounds, its terms and its credential mode. `knowledge.source.list`
 none can disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
-columns of its card. Only a namespace admin is shown the qualification report and why a
-word is unproven.
+columns of its card. Only a namespace admin is shown the qualification report, the spec
+digest it judged and why a word is unproven.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import dataclasses
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from server.auth import sharing
@@ -22,15 +23,14 @@ from server.knowledge.api.models_catalog import (
     ModeView,
     QualificationView,
     RungView,
-    SourceCardSummary,
     TermsView,
     WordView,
 )
 from server.knowledge.app import conformance
 from server.knowledge.domain import contract_choice, modes
 from server.knowledge.domain.contract_choice import CardContract
-from server.knowledge.domain.source_contract import Capabilities, Contract
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, is_worker_source
+from server.knowledge.domain.source_contract import Capabilities, Contract, QualificationReport
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.observability import degradations
 from server.settings import settings
 
@@ -46,16 +46,29 @@ def mode_flags(src: KnowledgeSource) -> dict[str, bool]:
     }
 
 
-def contract_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> Contract:
-    """The source's declared contract over the deployment's lag bounds for it."""
+def _read(
+    src: KnowledgeSource, detail: Mapping[str, Any]
+) -> tuple[Contract, QualificationReport | None]:
+    """The source's declared contract over the deployment's lag bounds for it, and the
+    stored report of its spec, from one read of the report."""
     # catalog_stats reaches the sources module, which imports this one through catalog_admin.
     from server.knowledge.app.catalog_stats import bounds_for
 
-    return conformance.contract_for(src, detail, bounds=bounds_for(src))
+    caps, report = conformance.qualified(src, detail)
+    return conformance.contract_for(src, detail, caps, bounds=bounds_for(src)), report
+
+
+def contract_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> Contract:
+    """The source's declared contract over the deployment's lag bounds for it."""
+    return _read(src, detail)[0]
 
 
 def rung_view(rung: modes.Rung) -> RungView:
     return RungView(name=rung.name, days=rung.days, ttl_s=rung.ttl_s)
+
+
+def rung_of(view: RungView) -> modes.Rung:
+    return modes.Rung(view.name, days=view.days, ttl_s=view.ttl_s)
 
 
 def mode_view(found: modes.Mode) -> ModeView:
@@ -65,6 +78,14 @@ def mode_view(found: modes.Mode) -> ModeView:
         terms_ceiling=rung_view(found.terms_ceiling),
         admin_choice=rung_view(found.admin_choice) if found.admin_choice else None,
         missing=list(found.missing),
+    )
+
+
+def card_mode(contract: ContractView) -> ModeView:
+    """The mode a card shows for the whole source: its lowest data set's, so a card never
+    shows more than every data set is read at."""
+    return min(
+        (ds.mode for ds in contract.data_sets), key=lambda m: modes.rung_key(rung_of(m.computed))
     )
 
 
@@ -80,71 +101,78 @@ def word_views(caps: Capabilities) -> dict[str, WordView]:
     }
 
 
-def _qualification(src: KnowledgeSource, detail: Mapping[str, Any]) -> QualificationView | None:
-    report = conformance.report_of(src, detail) if is_worker_source(src) else None
-    if report is None:
-        return None
-    return QualificationView(
-        stage=report.stage, api_version=report.api_version, ran_at=report.ran_at
-    )
+def _note(note: str) -> str:
+    """The terms' note as an answer shows it: '' when a refusing rule of a card's text
+    catches it now, a link among them. A declared note was never linted on its way in."""
+    from server.knowledge.app.catalog_admin import note_refusals  # it imports this module
+
+    return "" if note_refusals(note) else note
 
 
 def view(
     src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContract, *, admin: bool
 ) -> ContractView:
     """The contract view of `src`, its sync state `detail` and its card's contract
-    columns `stored`, for an admin of its namespace or, without `admin`, any reader."""
-    contract = contract_of(src, detail)
+    columns `stored`, for an admin of its namespace or, without `admin`, any reader. A
+    cache's time to live is read cut to the permission bound in force."""
+    contract, report = _read(src, detail)
     terms = contract_choice.effective_terms(contract.terms, stored)
-    flags = mode_flags(src)
-    data_sets = [
-        DataSetView(
-            name=ds.name,
-            mode=mode_view(
-                modes.mode(contract.capabilities, ds, terms, stored.choice(ds.name), **flags)
-            ),
-        )
-        for ds in contract.data_sets
-    ]
     deletion_max = int(settings.knowledge_source_deletion_lag_max_seconds)
     bounds = contract_choice.effective_bounds(contract.lag_bounds, stored, deletion_max)
-    shown = (
-        contract.capabilities if admin else conformance.capabilities_for(src, detail, admin=False)
-    )
+    flags = mode_flags(src)
+    data_sets = []
+    for ds in contract.data_sets:
+        choice = stored.choice(ds.name)
+        bounded = contract_choice.within_bound(choice, bounds.permissions_s)
+        found = modes.mode(contract.capabilities, ds, terms, bounded, **flags)
+        mode = mode_view(dataclasses.replace(found, admin_choice=choice))
+        data_sets.append(DataSetView(name=ds.name, mode=mode))
+    caps = contract.capabilities
     return ContractView(
         engine=contract.engine,
-        spec_digest=contract.capabilities.spec_digest if contract.engine == "worker" else "",
-        words=word_views(shown),
+        spec_digest=caps.spec_digest if admin and contract.engine == "worker" else "",
+        words=word_views(caps if admin else conformance.shown(caps)),
         lag_bounds=LagBoundsView(
             content_s=bounds.content_s,
             permissions_s=bounds.permissions_s,
             discoverability_s=bounds.discoverability_s,
             deletion_s=bounds.deletion_s,
         ),
-        terms=TermsView(**contract_choice.terms_json(terms)),
+        terms=TermsView(**contract_choice.terms_json(terms) | {"note": _note(terms.note)}),
         credential_mode=contract.credential_mode,
         data_sets=data_sets,
-        qualification=_qualification(src, detail) if admin else None,
+        qualification=(
+            QualificationView(
+                stage=report.stage, api_version=report.api_version, ran_at=report.ran_at
+            )
+            if admin and report is not None
+            else None
+        ),
     )
 
 
-def views(
+async def views(
     srcs: Sequence[KnowledgeSource],
     details: Mapping[str, Mapping[str, Any]],
-    cards: Mapping[str, SourceCardSummary],
+    contracts: Mapping[str, CardContract],
     *,
-    admin: bool,
+    admin: Callable[[], Awaitable[bool]],
     op: str,
 ) -> dict[str, ContractView]:
     """{name: contract view} of one namespace's sources, from their sync states by name
-    (`details`, {} for a source whose state was not read) and their cards by name as
-    `catalog_admin.cards_of` answered them. {} when the cards could not be read, which
-    notes the answer partial: no source's view is guessed without its admin's choice."""
-    if srcs and not cards:
+    (`details`, {} for a source whose state was not read) and their cards' contract
+    columns by name as `catalog_admin.cards_of` read them, for an admin of the namespace
+    or anyone else as `admin`, the caller's role check, answers; it runs only when there
+    is a view to show. {} when the cards could not be read, which notes the answer
+    partial: no source's view is guessed without its admin's choice."""
+    if not srcs:
+        return {}
+    if not contracts:
         degradations.partial(op, "contract_unread")
         return {}
+    shown = await admin()
     return {
-        s.name: view(s, details.get(s.name, {}), cards[s.name].stored_contract, admin=admin)
+        s.name: view(s, details.get(s.name, {}), contracts[s.name], admin=shown)
         for s in srcs
-        if s.name in cards
+        if s.name in contracts
     }

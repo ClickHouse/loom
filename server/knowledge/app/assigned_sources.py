@@ -455,7 +455,7 @@ async def _with_contract(
         return plan
     await catalog_admin.require_cards_fleet()
     card = await catalog_admin.stored_card(held) if held is not None else None
-    detail = await catalog_admin.sync_detail(held) if held is not None else {}
+    detail = await source_ops.sync_detail(held) if held is not None else {}
     changes = contract_admin.changes(CardContext(plan.row, card, detail=detail), request.contract)
     return dataclasses.replace(plan, card_changes=changes, card=card, detail=detail)
 

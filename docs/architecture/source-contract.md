@@ -166,7 +166,8 @@ word and outcome ([telemetry](../features/observability/telemetry.md)).
 A source's terms are one of `allowed` (copies with no bound), `bounded` (copies kept for
 a number of days) or `forbidden` (no copies). An admin may tighten the spec's terms and
 never loosen them: `tighter_terms` keeps the stricter of the two, and of two bounded
-terms the fewer days.
+terms the fewer days. An admin's terms as strict as the spec's are kept, so the admin's
+note is the one shown; `looser_terms` judges the storage and days alone, never the note.
 
 ## Modes
 
@@ -234,7 +235,9 @@ canonical JSON in a column of the source's card (`mode_choices`, `lag_bounds`,
 - `lag_bounds`: the bound of each clock in seconds (`content_s`, `permissions_s`,
   `discoverability_s`, `deletion_s`), 60 to 31,536,000.
 - `terms`: `allowed`, `bounded` with `bounded_days`, or `forbidden`, with an optional
-  `note`.
+  `note`. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
+  with no link allowed since the view reads no origin of the source, and a refusing
+  finding refuses the call with reason `description_lint` before the checks below.
 
 ```bash
 loom call knowledge.source.update namespace=support name=team-wiki \
@@ -250,10 +253,10 @@ contract and the words it is proven to keep, and refuses the first check that fa
 | `unknown_data_set`     | a data set the source does not declare; the message lists those it does                                                                              |
 | `mode_not_built`       | the reserved rung `delegated`                                                                                                                        |
 | `lag_bound_looser`     | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds` |
-| `terms_looser`         | terms looser than the spec's                                                                                                                         |
+| `terms_looser`         | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                           |
 | `rung_unproven`        | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
 | `terms_ceiling`        | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
-| `cache_ttl_over_bound` | a `cache` whose `ttl_s` is above the permissions bound, so no cached result outlives a permission change                                             |
+| `cache_ttl_over_bound` | a `cache`, sent or already stored, whose `ttl_s` is above the permissions bound the change leaves, so no cached result outlives a permission change  |
 
 An unproven rung on a worker source says to qualify the source and set the rung again; on
 a native kind it names the kind and the highest rung its release proves. A new
@@ -283,15 +286,22 @@ word this build does not know is ignored. The contract declares; only a report p
 
 `knowledge.source.list`, `knowledge.source.inspect`, a write of a contract field and the
 catalogue's card answer one `contract`, built by `contract_view.view` from the source,
-its sync state and its card's columns: the engine, the spec digest of a worker source,
-each word's state, the effective lag bounds and terms (the tighter of the spec's and the
-admin's), the credential mode, and each data set's mode with its ceilings and the admin's
-choice. The card's `mode`, `capabilities` and `data_sets` are read from it, so the list
-and the catalogue cannot disagree. A namespace admin alone is shown the stored
-qualification report (`qualification`) and why a word is unproven. When the cards cannot
-be read, list and inspect answer no `contract` and note the answer partial
-(`contract_unread`) rather than show a mode without the admin's choice. The clocks on a
-card are judged against the deployment's bounds.
+its sync state and its card's columns: the engine, each word's state, the effective lag
+bounds and terms (the tighter of the spec's and the admin's), the credential mode, and
+each data set's mode with its ceilings and the admin's choice. The card's `mode`,
+`capabilities` and `data_sets` are read from it, so the list and the catalogue cannot
+disagree; the card's `mode` is its lowest data set's (`card_mode`), so it never shows more
+than every data set serves. A stored `cache` choice is cut to the permissions bound
+before the mode is computed (`within_bound`), so a bound tightened after the choice also
+shortens the cache. A namespace admin alone is shown the spec digest of a worker source,
+the stored qualification report (`qualification`) and why a word is unproven; anyone
+else gets `''` for the digest. The terms' note is `''` while the card's lint refuses it,
+so a note a later lint rule catches, or one a spec declares, is never shown unchecked.
+The catalogue fills `contract` only when `fields` names it, since it repeats the card's
+mode, words and data sets. When the cards cannot be read, list and inspect answer no
+`contract` and note the answer partial (`contract_unread`) rather than show a mode
+without the admin's choice. The clocks on a card are judged against the deployment's
+bounds.
 
 ## The four clocks
 
@@ -609,10 +619,10 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 
 - `server/knowledge/domain/source_contract.py`: `Word`, `WORDS`, `WORKER_WORDS`,
   `parse_report`, `capabilities_from`, `Capabilities`, `Terms`, `tighter_terms`,
-  `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
+  `looser_terms`, `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
   `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`.
-- `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `REQUIRES`, `required`,
-  `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
+- `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `rung_key`, `REQUIRES`, `required`,
+  `held`, `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
   `quality_tier`, `clock_state`, `deletion_incident`.
 - `server/cli/knowledge_source.py` (`_show_capabilities`): the worker words in order.
 - `source_worker/loom_source_worker/person_listing.py`: `GroundTruth`,
@@ -622,12 +632,12 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 - `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
   `server/knowledge/app/catalog.py`: the card's mode and clocks.
 - `server/knowledge/app/conformance.py`: `qualify_due`, `recorded`, `spec_digest`,
-  `capabilities_for`, `contract_recorded`, `contract_for`;
+  `qualified`, `shown`, `contract_recorded`, `contract_for`;
   `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`, `native_digest`.
 - `server/knowledge/domain/contract_choice.py`: `validate_change`, `card_contract`,
-  `columns_of`, `effective_bounds`, `effective_terms`;
+  `columns_of`, `effective_bounds`, `effective_terms`, `within_bound`;
   `server/knowledge/app/contract_admin.py` (`changes`),
-  `server/knowledge/app/contract_view.py` (`view`, `views`) and
+  `server/knowledge/app/contract_view.py` (`view`, `views`, `card_mode`) and
   `server/knowledge/api/models_contract.py`.
 - `source_worker/loom_source_worker/conformance/`: `spec.Conformance`, `spec.Contract`,
   `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fake_upstream.Recorded`,
