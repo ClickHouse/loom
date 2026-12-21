@@ -324,6 +324,29 @@ def test_a_grants_only_bots_grant_ops_pass_to_their_own_checks(op: str) -> None:
     assert bot_flags.refusal(auth, OPERATIONS_BY_NAME[op], "acme", "team") is None
 
 
+@pytest.mark.parametrize(("op", "screened"), [("grants.list", True), ("memory.search", False)])
+async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_alone(
+    monkeypatch: pytest.MonkeyPatch, op: str, screened: bool
+) -> None:
+    """Fails when the MCP namespace screen skips a grants-only bot's grant op, which the
+    op gate serves, or reads a namespace for its content read, which the op gate refuses
+    whatever it names."""
+    from server.transport import mcp_auth
+    from server.transport.mcp_op import TOOLS_BY_NAME
+
+    seen: list[str] = []
+
+    async def screen(*args: Any, **_: Any) -> None:
+        seen.append(str(args[1]))
+
+    monkeypatch.setattr(mcp_auth, "_screen_namespace", screen)
+    tool = next(name for name, o in TOOLS_BY_NAME.items() if o.name == op)
+    params = {"name": tool, "arguments": {"org": "acme", "namespace": "team"}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    assert await mcp_auth._screen_tool_call(call, _bot(BotFlags(grants_only=True))) is None
+    assert seen == ([tool] if screened else [])
+
+
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
     assert bot_flags.refuses(_bot(BotFlags(grants_only=True)))
     for flags in (NO_FLAGS, BotFlags(reads_as=("support",)), BotFlags(read_only=True)):

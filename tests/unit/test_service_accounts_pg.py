@@ -1128,7 +1128,11 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
         max_agents=1000,
         max_access_token_ttl=3600,
         platform_admin=False,
+        read_only=False,
+        grants_only=None,
+        acting_for="attribution",
         replace=False,
+        clear_flags=False,
     )
     assert dispatch._dispatch(args) == 2
     err = capsys.readouterr().err.strip().splitlines()
