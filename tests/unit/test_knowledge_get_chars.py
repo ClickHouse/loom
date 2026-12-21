@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.knowledge.api.models_knowledge import CharRange, KnowledgeGetInput, LineRange
@@ -130,6 +131,18 @@ async def test_refused_before_any_read(
     assert raised.value.extra == {"reason": reason}
     source_access.prepare.assert_not_awaited()  # type: ignore[attr-defined]
     documents.get_one.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("span", [{"start": 0, "stop": 100}, {"start": 0, "length": 100}])
+def test_a_span_with_an_unknown_key_is_refused_by_name(span: dict[str, int]) -> None:
+    """Fails when a span whose end is misspelt reads from `start` to the end of the text."""
+    with pytest.raises(PydanticValidationError) as raised:
+        KnowledgeGetInput.model_validate(
+            {"org": "acme", "namespace": "team", "source_uri": URI, "chars": span}
+        )
+    (unknown,) = set(span) - {"start"}
+    errors = [(e["type"], e["loc"]) for e in raised.value.errors()]
+    assert errors == [("extra_forbidden", ("chars", unknown))]
 
 
 @pytest.mark.parametrize(

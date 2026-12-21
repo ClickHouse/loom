@@ -9,7 +9,7 @@ import asyncio
 import builtins
 import hashlib
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -213,7 +213,8 @@ def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) ->
 # What the server answers `chars` sent with `lines`; the client refuses the pair first.
 CHARS_WITH_LINES = "send chars or lines, not both"
 # A span of characters: (start, end) or {"start": ..., "end": ...}, end exclusive, None to
-# the end of the text.
+# the end of the text. A mapping is sent as given, so the server refuses a key it does not
+# know by name rather than read to the end.
 CharSpan = tuple[int, int | None] | Mapping[str, int | None]
 
 
@@ -226,8 +227,9 @@ def _span(
     if chars is not None and lines is not None:
         raise ValueError(CHARS_WITH_LINES)
     if chars is not None:
-        start, end = (chars["start"], chars.get("end")) if isinstance(chars, Mapping) else chars
-        body["chars"] = {"start": start, "end": end}
+        body["chars"] = (
+            dict(chars) if isinstance(chars, Mapping) else {"start": chars[0], "end": chars[1]}
+        )
     if lines is not None:
         body["lines"] = {"start": lines[0], "end": lines[1]}
     if reply_chars is not None:
@@ -586,7 +588,7 @@ class KnowledgeClient:
         reply_chars: int | None = None,
         include_hidden: bool = False,
         include_superseded: bool = False,
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any], None]:
         """Every page of a read of the document, in order: the first answer as `get`
         answers it with these fields (one with `found: False` too), then the answer of
         each page's `cut.next`, posted as given, until a page names none. The pages'
@@ -595,9 +597,13 @@ class KnowledgeClient:
         (`complete`).
 
         `reply_chars` is the size of each page; without it the server serves the span in
-        one answer. Raises `NotAppliedError` when the server that answered does not know
-        a field a page sent, as a server a release behind answers a continuation, so a
-        read never serves its first page again."""
+        one answer. A page with `truncated: True` and no `cut.next` ends the read short
+        (a server a release behind cuts its answer so, and so does the transport's guard
+        of an answer that still does not fit), and a page with `set_changed: True` read
+        another version of the text than the pages before it: neither joins to the whole
+        span. Raises `NotAppliedError` when the server that answered does not know a
+        field a page sent, as a server a release behind answers a continuation, so a read
+        never serves its first page again."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -609,7 +615,7 @@ class KnowledgeClient:
         async for page in self._follow(answer):
             yield page
 
-    async def _follow(self, answer: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    async def _follow(self, answer: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
         """The answers that read on from `answer`: each page's `cut.next` posted to its op
         with the call's org, its arguments unchanged, until a page names none."""
         while (call := (answer.get("cut") or {}).get("next")) is not None:

@@ -73,7 +73,8 @@ LEGACY: dict[tuple[str, str], str] = {
         "stable; the list cursor, which a cut's `cut.next.arguments.cursor` repeats"
     ),
     ("knowledge.get", "coverage"): (
-        "stable; holds the extraction report until the op's contract moves it to its own field"
+        "stable; deprecated duplicate of `extraction` until the op's next contract makes it "
+        "the shared coverage block"
     ),
     ("knowledge.get", "history_coverage"): (
         "stable; the past-time block, named apart while `coverage` holds the extraction report"

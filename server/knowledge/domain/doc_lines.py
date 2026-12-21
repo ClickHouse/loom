@@ -112,13 +112,6 @@ def check_range(start: int, end: int) -> None:
         raise ValidationError("lines.end must be at least lines.start", reason="bad_lines")
 
 
-def select_lines(text: str, start: int, end: int) -> tuple[str, int]:
-    """Lines `start`..`end` (from 1, both included) of `text` joined with '\\n', and the
-    text's line count. An `end` past the last line stops there; a `start` past it gives ''."""
-    lines = split_lines(text)
-    return "\n".join(lines[start - 1 : end]), len(lines)
-
-
 __all__ = [
     "LINES_PAST_TIME",
     "LineIndex",
@@ -127,6 +120,5 @@ __all__ = [
     "line_feeds",
     "line_of",
     "line_span",
-    "select_lines",
     "split_lines",
 ]

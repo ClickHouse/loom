@@ -2,13 +2,13 @@
 pages stopped, cut to what the reply budget leaves for its text. Pure: no I/O.
 
 A page's text is measured as JSON writes it with every character outside printable ASCII
-escaped (`units.reply_chars`' measure, 6 or 12 characters for one such character), which
-is never less than either transport sends, so a fitted page fits the MCP text and the HTTP
-body alike. A cut ends after the last line feed of the page's second half, else after its
-last space or tab, and never between a carriage return and its line feed; a page of
-`lines` ends after its last whole line, or inside a line only when that one line does not
-fit. The pages of a span join, with nothing between them, to the one answer a read with
-no budget serves. Offsets count characters (code points), as `content` and `range` do.
+escaped (`escaped_text`, `units.reply_chars`' measure), which is never less than either
+transport sends, so a fitted page fits the MCP text and the HTTP body alike. A cut ends
+after the last line feed of the page's second half, else after its last space or tab, and
+never between a carriage return and its line feed; a page of `lines` ends after its last
+whole line, or inside a line only when that one line does not fit. The pages of a span
+join, with nothing between them, to the one answer a read with no budget serves. Offsets
+count characters (code points), as `content` and `range` do.
 """
 
 from __future__ import annotations
@@ -16,16 +16,15 @@ from __future__ import annotations
 import hashlib
 from bisect import bisect_left
 from dataclasses import dataclass
-from json.encoder import encode_basestring_ascii
 from typing import Final
+
+from server.core import escaped_text
 
 # not a setting: room for what the sent reply adds to the answer a page is measured in
 # (the lean MCP rendering of the continuation, the coverage sentence, `ignored_args`)
 PAGE_MARGIN_CHARS: Final = 512
 # not a setting: the least text a page that a refusal's budget serves holds
 PAGE_MIN_CHARS: Final = 256
-# Characters measured at a time when fitting a page.
-_BLOCK: Final = 4096
 # The digest characters a continuation names the text it read by.
 DIGEST_CHARS: Final = 32
 
@@ -71,7 +70,7 @@ def plan_page(text: str, req: PageRequest, room: int | None) -> Page:
     start = min(req.start + req.offset, req.end)
     end = req.end
     if room is not None and start < end:
-        end = _fitting(text, start, end, room)
+        end = escaped_text.fitting_end(text, start, end, room)
         if end < req.end:
             end = _snapped(text, start, end, by_lines=req.by_lines)
         if end <= start:
@@ -89,31 +88,6 @@ def version_digest(doc_id: str, text: str) -> str:
     digest.update(b"\0")
     digest.update(text.encode("utf-8", "surrogatepass"))
     return digest.hexdigest()[:DIGEST_CHARS]
-
-
-def _cost(text: str) -> int:
-    """`text`'s length as JSON writes it, every non-ASCII character escaped, unquoted."""
-    return len(encode_basestring_ascii(text)) - 2
-
-
-def _fitting(text: str, start: int, end: int, room: int) -> int:
-    """The end of the longest run of text[start:end] whose cost is at most `room`: whole
-    blocks by their cost, then a halving search inside the block that passes it."""
-    for at in range(start, end, _BLOCK):
-        block = text[at : min(at + _BLOCK, end)]
-        size = _cost(block)
-        if size <= room:
-            room -= size
-            continue
-        lo, hi = 0, len(block)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if _cost(block[:mid]) <= room:
-                lo = mid
-            else:
-                hi = mid - 1
-        return at + lo
-    return end
 
 
 def _snapped(text: str, start: int, end: int, *, by_lines: bool) -> int:
@@ -134,9 +108,10 @@ def _snapped(text: str, start: int, end: int, *, by_lines: bool) -> int:
 
 
 def _lines_page(text: str, start: int, end: int, *, last: bool) -> Page:
-    """A `lines` page of text[start:end] with each line break written "\\n", as
-    `select_lines` joins lines; the `last` page of the span also drops its final break.
-    Inside one line too long for a page, the characters as they are."""
+    """A `lines` page of text[start:end]: the lines `doc_lines.split_lines` gives for it,
+    each followed by "\\n" but the final one on the `last` page of the span, so a page's
+    "\\r\\n" is written "\\n". Inside one line too long for a page, the characters as
+    they are."""
     if start == end or (end < len(text) and text[end - 1] != "\n"):
         return Page(start, end, text[start:end])
     dropped = _finds(text, "\r\n", start, end)

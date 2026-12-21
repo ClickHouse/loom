@@ -34,13 +34,12 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
-from json.encoder import encode_basestring, encode_basestring_ascii
 from typing import Any, Final
 
 from pydantic import BaseModel
 
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import escaped_text, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
     Applied,
@@ -65,8 +64,6 @@ CLIP_MARKER: Final = "…[clipped: read the item by its address]"
 # A continuation argument as long as the handles a parker writes, so a reply measured with
 # it seldom overflows once the real continuation is filled in.
 _PLACEHOLDER_ARG: Final = "0" * 64
-# Characters of a text escaped at a time when fitting a slice of it.
-_BLOCK: Final = 4096
 # The tries a range cut makes while a filled continuation outgrows the placeholder, each
 # shorter by what the last went over.
 _RANGE_TRIES: Final = 4
@@ -187,31 +184,12 @@ class Measure:
 
     def text(self, value: str) -> int:
         """The escaped length of `value` without its quotes."""
-        return len(self._escape(value)) - 2
+        return escaped_text.escaped_len(value, ascii=self.ascii)
 
     def prefix(self, text: str, room: int) -> int:
         """The longest prefix of `text` whose escaped form takes at most `room`
-        characters: whole blocks by their escaped length, then a search inside the block
-        that passes the room."""
-        used = 0
-        for start in range(0, len(text), _BLOCK):
-            block = text[start : start + _BLOCK]
-            size = self.text(block)
-            if used + size <= room:
-                used += size
-                continue
-            lo, hi = 0, len(block)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if used + self.text(block[:mid]) <= room:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            return start + lo
-        return len(text)
-
-    def _escape(self, value: str) -> str:
-        return str(encode_basestring_ascii(value) if self.ascii else encode_basestring(value))
+        characters."""
+        return escaped_text.fitting_end(text, 0, len(text), room, ascii=self.ascii)
 
 
 def _compact(value: Any) -> str:

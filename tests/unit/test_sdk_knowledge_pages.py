@@ -73,7 +73,10 @@ def test_get_sends_chars_and_reply_chars_only_when_given() -> None:
         [_page("abc", None)],
         lambda a: a.knowledge.get("a.md", chars={"start": 4}, reply_chars=900),
     )
-    assert (sent[0][1]["chars"], sent[0][1]["reply_chars"]) == ({"start": 4, "end": None}, 900)
+    assert (sent[0][1]["chars"], sent[0][1]["reply_chars"]) == ({"start": 4}, 900)
+    # A mapping goes as given: the server names the key it does not know.
+    _, sent = _run([_page("abc", None)], lambda a: a.knowledge.get("a.md", chars={"stop": 9}))
+    assert sent[0][1]["chars"] == {"stop": 9}
     _, sent = _run([_page("abc", None)], lambda a: a.knowledge.get("a.md"))
     assert not {"chars", "reply_chars", "reply_offset", "reply_set"} & sent[0][1].keys()
 

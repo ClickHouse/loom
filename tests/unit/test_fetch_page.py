@@ -27,6 +27,12 @@ def _cost(text: str) -> int:
     return len(json.dumps(text)) - 2
 
 
+def _lines(text: str, first: int, last: int) -> str:
+    """Lines `first` to `last` of `text` (from 1, both included) as `split_lines` gives
+    them, joined by line feeds: what a `lines` read with no budget serves."""
+    return "\n".join(doc_lines.split_lines(text)[first - 1 : last])
+
+
 def _chain(text: str, req: PageRequest, room: int | None) -> list[Page]:
     """Every page of `req`, each read from where the one before stopped."""
     pages: list[Page] = []
@@ -87,14 +93,14 @@ def test_text_outside_ascii_fits_by_its_escaped_cost() -> None:
     assert max(len(p.content) for p in pages) < 100
 
 
-def test_a_lines_page_holds_whole_lines_joined_as_select_lines_joins_them() -> None:
+def test_a_lines_page_holds_whole_lines_joined_by_line_feeds() -> None:
     """A page before the last keeps its final line break, so the pages join with nothing
     between them to the lines a read with no budget serves."""
     text = "one\r\ntwo\nthree\r\nfour\n"
     feeds = doc_lines.line_feeds(text)
     start, end = doc_lines.line_span(feeds, len(text), 2, 4)
     whole = plan_page(text, PageRequest(start, end, by_lines=True), None)
-    assert whole.content == doc_lines.select_lines(text, 2, 4)[0] == "two\nthree\nfour"
+    assert whole.content == _lines(text, 2, 4) == "two\nthree\nfour"
     # "two\nthree\r\n" costs 14 as JSON writes it; one character less ends after "two".
     first = plan_page(text, PageRequest(start, end, by_lines=True), 14)
     assert first.content == "two\nthree\n" and text[first.end - 1] == "\n"
@@ -113,7 +119,7 @@ def test_a_first_line_longer_than_the_room_continues_inside_it() -> None:
     text = "a" * 300 + "\nshort\n"
     pages = _chain(text, PageRequest(0, len(text), by_lines=True), 100)
     assert [p.content for p in pages] == ["a" * 100] * 3 + ["\nshort"]
-    assert "".join(p.content for p in pages) == doc_lines.select_lines(text, 1, 2)[0]
+    assert "".join(p.content for p in pages) == _lines(text, 1, 2)
 
 
 def test_no_room_for_a_character_raises() -> None:

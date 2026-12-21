@@ -553,7 +553,7 @@ Fetch a single document by source_uri.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `namespace` | `str \| None` | The namespace that holds the document read. |
+| `namespace` | `str \| None` | The namespace the document is read in: for a mirrored copy, the reader's. |
 | `body_total` | `int \| None` | Characters in the whole text the read serves from: without the passages the original hid, or with them under `include_hidden`. |
 | `line_count` | `int \| None` | How many lines the whole text holds, split at each line feed. |
 | `range` | `TextRange \| None` | The span `content` holds in that text; its lines are null when it holds no character. |

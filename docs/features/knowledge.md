@@ -5028,9 +5028,9 @@ Every answer that finds the document says what it served:
 - `body_total` and `line_count`: the characters and lines of the whole text the read
   serves from (without the passages the original hid, or with them under
   `include_hidden`).
-- `range`: where `content` lies in that text, as `{char_start, char_end, line_start,
-line_end}`, lines from 1 and both included; the lines are null for a span that holds
-  no character.
+- `range`: where `content` lies in that text, as `char_start` and `char_end` with
+  `line_start` and `line_end`, lines from 1 and both included; the lines are null for a
+  span that holds no character.
 - `complete`: true when the pages read so far cover the whole text of one version: the
   span starts at 0, this page ends at `body_total` and every page read the same text.
   `evidence` says `complete` or `partial` beside it.
@@ -5045,13 +5045,15 @@ its `char_end` answers the hit's `content`.
 budget holds gets the first page: `truncated: true` and a `cut` whose `next` is the call
 that reads on. Send `cut.next` as given, with no change, until an answer has none; the
 pages' `content` joins, with nothing between, to the `content` of one read with no
-budget, and the last page of a whole read says `complete: true`. A page ends after a line break where it can, and never between a
-carriage return and its line feed; a page of `lines` holds whole lines unless one line
-alone is longer than the budget. If the document changes between two pages, the later
-pages say `set_changed: true` and `complete: false`: the pages do not join, so read it
-again. An HTTP call that sends no `reply_chars` gets the whole span in one answer, and a
-budget too small for any text is refused with `reason: "reply_budget_too_small"` and the
-least budget that serves a page.
+budget, and the last page of a whole read says `complete: true`. A page ends after a line
+break where it can, and never between a carriage return and its line feed; a page of
+`lines` holds whole lines unless one line alone is longer than the budget. If the
+document changes between two pages, the later pages say `set_changed: true` and
+`complete: false`: the pages do not join, so read it again. A page with `truncated: true`
+and no `cut.next` ends the read short: an answer that still did not fit was cut by the
+transport, which names no continuation. An HTTP call that sends no `reply_chars` gets
+the whole span in one answer, and a budget too small for any text is refused with
+`reason: "reply_budget_too_small"` and the least budget that serves a page.
 
 ```bash
 loom docs cat docs/runbook.md --chars 100:200
@@ -5061,7 +5063,10 @@ loom docs cat docs/runbook.md --reply-chars 20000 --json
 `loom docs cat --reply-chars N` reads the text in answers of at most N characters,
 following each `cut.next`, and prints the pages in order with nothing between; with
 `--json` it prints one array of the page answers. `--chars A:B` (`A:` to the end) prints
-that span. Neither takes `--lines`, `-n` or `--turns`.
+that span. Neither takes `--lines`, `-n` or `--turns`. A read that stops short (a page
+cut with no `cut.next`, a document that changed between two pages, a continuation the
+server does not support) prints what it read, names the character it stopped at on
+standard error and exits 2.
 
 - A range that ends before it starts answers 422: `reason: "bad_lines"` for `lines`,
   `"bad_chars"` for `chars`. `chars` with `lines` answers `"chars_with_lines"`, and with

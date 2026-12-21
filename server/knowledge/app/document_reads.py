@@ -1481,7 +1481,8 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     if served is None:
         return
     text, total = served.text, len(served.text)
-    req = _page_request(input, text)
+    feeds = doc_lines.line_feeds(text)
+    req = _page_request(input, total, feeds)
     if input.reply_set is not None and input.reply_set != fetch_page.version_digest(
         output.doc_id or "", text
     ):
@@ -1491,7 +1492,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     output.content = page.content
     output.hidden_passages = _passages_out(_in_span(served.passages, page))
     output.bidi_controls = len(invisible_chars.BIDI.findall(page.content))
-    output.range = _served_range(text, page)
+    output.range = _served_range(feeds, page)
     output.complete = req.start == 0 and page.end == total and not output.set_changed
     output.evidence = "complete" if output.complete else "partial"
     if page.end < req.end:
@@ -1529,31 +1530,31 @@ def _planned(
         ) from None
 
 
-def _page_request(input: KnowledgeGetInput, text: str) -> fetch_page.PageRequest:
-    """The span of `text` the read asks for, each end stopped at the text's end, and how
-    far earlier pages read it."""
-    total, offset = len(text), input.reply_offset or 0
+def _page_request(
+    input: KnowledgeGetInput, total: int, feeds: Sequence[int]
+) -> fetch_page.PageRequest:
+    """The span the read asks for of a text of `total` characters whose line feeds are at
+    `feeds`, each end stopped at the text's end, and how far earlier pages read it."""
+    offset = input.reply_offset or 0
     if input.chars is not None:
         end = total if input.chars.end is None else min(input.chars.end, total)
         return fetch_page.PageRequest(min(input.chars.start, total), end, offset=offset)
     if input.lines is not None:
-        feeds = doc_lines.line_feeds(text)
         start, end = doc_lines.line_span(feeds, total, input.lines.start, input.lines.end)
         return fetch_page.PageRequest(start, end, by_lines=True, offset=offset)
     return fetch_page.PageRequest(0, total, offset=offset)
 
 
-def _served_range(text: str, page: fetch_page.Page) -> TextRange:
-    """Where the page lies in `text`, its lines numbered as `doc_lines.line_of` numbers
-    them (a line feed belongs to the line it ends); no lines for a page of no text."""
+def _served_range(feeds: Sequence[int], page: fetch_page.Page) -> TextRange:
+    """Where the page lies in the text whose line feeds are at `feeds`, its lines
+    numbered by `doc_lines.line_of`; no lines for a page of no text."""
     if page.end <= page.start:
         return TextRange(char_start=page.start, char_end=page.end)
-    first = text.count("\n", 0, page.start) + 1
     return TextRange(
         char_start=page.start,
         char_end=page.end,
-        line_start=first,
-        line_end=first + text.count("\n", page.start, page.end - 1),
+        line_start=doc_lines.line_of(feeds, page.start),
+        line_end=doc_lines.line_of(feeds, page.end - 1),
     )
 
 

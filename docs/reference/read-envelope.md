@@ -394,8 +394,8 @@ lines from 1, both ends inclusive: `line_end` is the line of the hit's last char
 `knowledge.get` reads that text by the same counts: `chars: {start, end}` with
 `text_range`'s `char_start` and `char_end` serves the hit's text. Its answer carries
 `body_total`, the characters of the whole text, `range`, the span the page serves, and
-`complete`, `true` only when the page serves the whole text of the version it read
-([reading ranges and pages](../features/knowledge.md#reading-ranges-and-pages)).
+`complete`, `true` when the pages of the read, this one included, cover the whole text of
+one version ([reading ranges and pages](../features/knowledge.md#reading-ranges-and-pages)).
 
 | Field        | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |

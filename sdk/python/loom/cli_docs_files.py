@@ -28,7 +28,10 @@ and `property_equals`.
 `cat --chars` prints characters A to B of the text (from 0, B exclusive; `A:` to the end).
 `--reply-chars N` asks for answers of at most N characters and reads the text one page at
 a time, following each answer's `cut.next`, with or without --chars; --json then prints
-the list of every page's answer. Neither takes --lines, -n or --turns.
+the list of every page's answer. Neither takes --lines, -n or --turns. A read that stops
+short (a page cut with no `cut.next`, a document changed between two pages, a
+continuation the server ignores) prints what it read, then on standard error the
+character it stopped at, and exits 2.
 
 `cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
 turn starts in the recording, its UTC time and link) and then its text indented by two
@@ -49,6 +52,7 @@ import argparse
 import json
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import aclosing
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -69,7 +73,7 @@ from loom.cli_docs import (
     warn,
 )
 from loom.cli_output import notes, print_note_lines, print_notes
-from loom.errors import NotFound
+from loom.errors import NotAppliedError, NotFound
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -125,7 +129,7 @@ def add_ls_parser(actions: Any, common: argparse.ArgumentParser) -> None:
 
 
 def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
-    p = _command(actions, common, "cat", "print a document, or a range of its lines")
+    p = _command(actions, common, "cat", "print a document, or a range of its lines or characters")
     p.add_argument("address", help="a source_uri, or knowledge:<namespace>/<source_uri>")
     p.add_argument(
         "--lines",
@@ -208,11 +212,13 @@ def _char_range(text: str) -> tuple[int, int | None]:
     """`A:B` or `A:` (to the end), from 0, B excluded."""
     first, colon, last = text.partition(":")
     try:
+        if not colon:
+            raise ValueError(text)
         start = int(first)
         end = int(last) if last else None
     except ValueError:
         raise argparse.ArgumentTypeError(f"expected A:B or A:, got {text!r}") from None
-    if not colon or start < 0 or (end is not None and end < start):
+    if start < 0 or (end is not None and end < start):
         raise argparse.ArgumentTypeError(f"characters start at 0 and end at or after A: {text!r}")
     return start, end
 
@@ -354,31 +360,62 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
 async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:
     """The characters --chars names, else the whole text, each page's text printed as it
     comes with nothing between, then once each what the pages say they are missing.
-    --json prints the answer, or with --reply-chars the list of every page's answer."""
+    --json prints the answer, or with --reply-chars the list of every page's answer. A
+    read that stops short prints what it read, then where it stopped and why, and exits 2:
+    a page cut with no `cut.next` (a server a release behind, or the transport's guard),
+    a document that changed between two pages, or a continuation the server ignores."""
     pages: list[dict[str, Any]] = []
     said: list[str] = []
-    tail = ""
-    async for doc in agent.knowledge.get_pages(
-        source_uri,
-        chars=args.chars,
-        reply_chars=args.reply_chars,
-        include_hidden=args.include_hidden,
-    ):
-        if not doc.get("found"):
-            return _not_found(args, doc, namespace=agent.namespace, said=said)
-        pages.append(doc)
-        content = str(doc.get("content") or "")
-        if content and not args.json:
-            sys.stdout.write(line(content, keep="\t\n"))
-            tail = content
-        said += notes(doc)
+    served, tail, why = 0, "", ""
+    try:
+        async with aclosing(
+            agent.knowledge.get_pages(
+                source_uri,
+                chars=args.chars,
+                reply_chars=args.reply_chars,
+                include_hidden=args.include_hidden,
+            )
+        ) as answers:
+            async for doc in answers:
+                if not doc.get("found"):
+                    return _not_found(args, doc, namespace=agent.namespace, said=said)
+                pages.append(doc)
+                if doc.get("set_changed"):  # its text does not join the pages before it
+                    why = CLI_TEXT["cli.files.changed"]
+                    break
+                content = str(doc.get("content") or "")
+                served += len(content)
+                if content and not args.json:
+                    sys.stdout.write(line(content, keep="\t\n"))
+                    tail = content
+                said += notes(doc)
+    except NotAppliedError as e:
+        if not pages:  # nothing printed: the caller refuses it as such
+            raise
+        why = CLI_TEXT["cli.files.unsupported"].format(field=", ".join(e.fields))
+    if not why and pages[-1].get("truncated"):
+        why = CLI_TEXT["cli.files.cut_short"]
     if args.json:
         print(json.dumps(pages if args.reply_chars else pages[0], indent=2, default=str))
-        return EXIT_OK if any(page.get("content") for page in pages) else EXIT_NEGATIVE
-    if tail and not tail.endswith("\n"):
-        sys.stdout.write("\n")
-    print_note_lines(said)
-    return EXIT_OK if tail else EXIT_NEGATIVE
+    else:
+        if tail and not tail.endswith("\n"):
+            sys.stdout.write("\n")
+        print_note_lines(said)
+    if why:
+        return _stopped(args.address, pages, served, why)
+    return EXIT_OK if served else EXIT_NEGATIVE
+
+
+def _stopped(target: str, pages: Sequence[Mapping[str, Any]], served: int, why: str) -> int:
+    """Say on standard error where a read that stopped short stopped in the text (the
+    first page's start and the characters printed after it) and `why`; exit 2."""
+    at = int((pages[0].get("range") or {}).get("char_start") or 0) + served
+    total = pages[-1].get("body_total")
+    if total is None:  # a server a release behind says no length
+        warn("cli.files.stopped_at", address=target, at=at, why=why)
+    else:
+        warn("cli.files.stopped", address=target, at=at, total=total, why=why)
+    return EXIT_FAILED
 
 
 async def _cat_turns(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:

@@ -1080,7 +1080,8 @@ class LineRange(BaseModel):
 GET_NARROW: tuple[str, ...] = ("chars", "lines")
 
 
-class CharRange(BaseModel):
+# Closed: an unknown key is refused by name, so a misspelt `end` never reads to the end.
+class CharRange(ClosedModel):
     """A span of a document's text in characters, counted from 0, `end` exclusive."""
 
     # The first character, from 0.

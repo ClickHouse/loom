@@ -317,6 +317,12 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.pages_alone": (
         "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns"
     ),
+    # A paged read that stopped short, after what it printed: where, then why.
+    "cli.files.stopped": "loom docs cat: {address}: stopped at character {at} of {total}: {why}",
+    "cli.files.stopped_at": "loom docs cat: {address}: stopped at character {at}: {why}",
+    "cli.files.cut_short": "the server cut its answer and names no call that reads on",
+    "cli.files.changed": "the document changed between two pages, which do not join; read it again",
+    "cli.files.unsupported": "this server does not support {field}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (

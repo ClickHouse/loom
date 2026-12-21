@@ -607,16 +607,21 @@ def test_cat_ignored_lines_exits_2(wired: Wire, capsys: pytest.CaptureFixture[st
     )
 
 
-def _page_of(content: str, start: int, total: int, **cut: Any) -> dict[str, Any]:
+def _page_of(
+    content: str, start: int, total: int, follow: dict[str, Any] | None = None, **more: Any
+) -> dict[str, Any]:
     """A found answer serving `content` from character `start` of a `total`-character
-    text, with `cut`'s `next` when one is given."""
+    text, cut with `follow` as its `cut.next` when one is given."""
     end = start + len(content)
+    cut = {"truncated": True, "cut": {"reason": "reply_budget", "next": follow}} if follow else {}
+    whole = end == total and not follow and not more.get("set_changed")
     return _got(
         content,
         range={"char_start": start, "char_end": end},
         body_total=total,
-        complete=end == total and not cut,
-        **({"truncated": True, "cut": {"reason": "reply_budget", **cut}} if cut else {}),
+        complete=whole,
+        **cut,
+        **more,
     )
 
 
@@ -649,7 +654,7 @@ def test_cat_reply_chars_follows_each_cut_next_as_given(
         "reply_set": "a" * 32,
     }
     pages = [
-        _page_of("one", 0, 7, next={"op": "knowledge.get", "arguments": follow}),
+        _page_of("one", 0, 7, {"op": "knowledge.get", "arguments": follow}),
         _page_of(" two", 3, 7),
     ]
     server = wired(ScriptedServer(knowledge_get=list(pages)))
@@ -660,6 +665,25 @@ def test_cat_reply_chars_follows_each_cut_next_as_given(
     wired(ScriptedServer(knowledge_get=list(pages)))
     code, out, err = _docs(capsys, "cat", "a.md", "--reply-chars", "5000", "--json")
     assert (code, err) == (0, "") and json.loads(out) == pages
+
+
+@pytest.mark.parametrize(
+    ("chars", "said"),
+    [
+        ("10", "expected A:B or A:, got '10'"),
+        ("a:5", "expected A:B or A:, got 'a:5'"),
+        ("9:3", "characters start at 0 and end at or after A: '9:3'"),
+        ("-1:", "characters start at 0 and end at or after A: '-1:'"),
+    ],
+)
+def test_cat_chars_takes_a_start_and_an_end_after_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], chars: str, said: str
+) -> None:
+    server = wired(ScriptedServer())
+    with pytest.raises(SystemExit) as refused:
+        _docs(capsys, "cat", "a.md", f"--chars={chars}")
+    assert refused.value.code == 2 and said in capsys.readouterr().err
+    assert server.sent("knowledge.get") == []
 
 
 @pytest.mark.parametrize(
@@ -681,22 +705,69 @@ def test_cat_pages_take_no_lines_or_turns(
 def test_cat_chars_on_a_server_without_it_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A server a release behind serves the whole text and names `chars`, or a
-    continuation's `reply_offset`, in `ignored_args`: nothing is printed of that answer."""
+    """A server a release behind serves the whole text and names `chars` in
+    `ignored_args`: nothing is printed of that answer."""
     wired(ScriptedServer(knowledge_get=[_got("whole text", ignored_args=["chars"])]))
     assert _docs(capsys, "cat", "a.md", "--chars", "0:5") == (
         2,
         "",
         "this server does not support chars; nothing was printed\n",
     )
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_a_continuation_a_server_ignores_stops_the_read_where_it_got(
+    wired: Wire, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    """Fails when the first page of a read is not kept once a continuation lands on a
+    server a release behind, which answers it from the start and names `reply_offset`
+    and `reply_set` in `ignored_args`, or when the read does not say where it stopped
+    and exit 2."""
     follow = {"source_uri": "a.md", "namespace": "team", "reply_offset": 3, "reply_set": "a" * 32}
+    first = _page_of("one", 0, 7, {"op": "knowledge.get", "arguments": follow})
+    wired(ScriptedServer(knowledge_get=[first, _got("one two", ignored_args=list(follow)[2:])]))
+    code, out, err = _docs(capsys, "cat", "a.md", "--reply-chars", "3", *["--json"] * as_json)
+    assert (code, json.loads(out) if as_json else out) == (2, [first] if as_json else "one\n")
+    assert err == (
+        "loom docs cat: a.md: stopped at character 3 of 7: this server does not support "
+        "reply_offset\n"
+    )
+
+
+def test_a_page_cut_with_no_continuation_stops_the_read_and_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server a release behind knows `reply_chars` and cuts its answer to it with no
+    `cut.next`, nor any `range` or `body_total`; so does the transport's guard of an
+    answer that still does not fit. Fails when that clipped text is printed as the whole
+    document with exit 0."""
+    clipped = _got("one t", truncated=True, cut={"reason": "reply_budget", "clipped": 1})
+    wired(ScriptedServer(knowledge_get=[clipped]))
+    assert _docs(capsys, "cat", "a.md", "--reply-chars", "300") == (
+        2,
+        "one t\n",
+        "loom docs cat: a.md: stopped at character 5: the server cut its answer and names "
+        "no call that reads on\n",
+    )
+
+
+def test_a_document_that_changed_between_two_pages_stops_the_read(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a page that read another version of the text is printed after the
+    pages before it, which it does not join, or when the read exits 0."""
+    follow = {"source_uri": "a.md", "namespace": "team", "reply_offset": 4, "reply_set": "a" * 32}
     pages = [
-        _page_of("one", 0, 7, next={"op": "knowledge.get", "arguments": follow}),
-        _got("one two", ignored_args=["reply_offset", "reply_set"]),
+        _page_of("one ", 10, 30, {"op": "knowledge.get", "arguments": follow}),
+        _page_of("TWO", 14, 31, set_changed=True),
     ]
     wired(ScriptedServer(knowledge_get=pages))
-    code, out, err = _docs(capsys, "cat", "a.md", "--reply-chars", "3")
-    assert (code, out) == (2, "one") and "reply_offset" in err
+    assert _docs(capsys, "cat", "a.md", "--chars", "10:", "--reply-chars", "300") == (
+        2,
+        "one \n",
+        "loom docs cat: a.md: stopped at character 14 of 31: the document changed between "
+        "two pages, which do not join; read it again\n",
+    )
 
 
 def test_multi_namespace_paths_use_the_knowledge_address_and_cat_reads_it(

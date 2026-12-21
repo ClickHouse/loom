@@ -76,7 +76,7 @@ class FetchEvidence(BaseModel):
     """What a document read served of the text: where it is held, how long the text is,
     the span `content` holds and whether the pages read cover all of it."""
 
-    # The namespace that holds the document read.
+    # The namespace the document is read in: for a mirrored copy, the reader's.
     namespace: str | None = None
     # Characters in the whole text the read serves from: without the passages the
     # original hid, or with them under `include_hidden`.

@@ -1,10 +1,12 @@
 """A search hit's `text_range` reads back its own text, against a running server: for each
 kind of document a namespace holds (plain prose, markdown with sections, carriage returns
-and text outside ASCII, a meeting transcript, a chat thread and an extracted file with a
-passage the original hid), `knowledge.get` with `chars` set to a hit's `text_range`
-answers exactly the hit's `content`. A hit has no `text_range` only where a passage the
-read leaves out starts before the hit's passage ends. A source's mirrored copy, read only
-on a server that requires a bearer, is checked in `test_cross_principal_leakage.py`."""
+and text outside ASCII, a meeting transcript, a chat thread, an extracted file with a
+passage the original hid and a copy a source's worker pushed), `knowledge.get` with
+`chars` set to a hit's `text_range` answers exactly the hit's `content`. A hit has no
+`text_range` only where a passage the read leaves out starts before the hit's passage
+ends. A source's mirrored copy, read only on a server that requires a bearer, is checked
+in `test_cross_principal_leakage.py`, and a repository's file, which the code ingest pass
+writes in the test's process, in `test_repo_documents.py`."""
 
 from __future__ import annotations
 
@@ -139,3 +141,32 @@ async def test_an_extracted_files_hits_read_back_unless_a_left_out_passage_prece
         assert r.status_code == 200 and r.json()["hidden_omitted"] >= 1, r.text[:400]
         for hit in hits:
             assert hit["text_range"] is None or await _reads_back(c, person, at, hit), hit
+
+
+async def test_a_copy_a_sources_worker_pushed_reads_back_by_its_ranges(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A source's worker uploads a page into its home namespace as the source's copy: a
+    member's hits of that copy read back by their ranges."""
+    from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claimed, _upload
+    from tests.integration.test_source_worker_turn_ch import _post as post
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "hitrange-push"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    mine = {**at, "name": "notes", "claim": _claimed(control_plane_url, worker, org)["claim"]}
+    put = post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-1", SECTIONS)},
+    )
+    assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+    done = {**mine, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 1}}
+    committed = post(control_plane_url, worker, "knowledge.source.worker.commit", done)
+    assert committed.status_code == 200, committed.text[:300]
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        queries = ["night shift north gate", "keys café safe warden"]
+        assert await _check(c, member, at, queries, put.json()["source_uri"]) >= 2
