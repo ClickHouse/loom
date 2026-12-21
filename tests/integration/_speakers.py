@@ -16,8 +16,9 @@ from typing import Any
 from server.knowledge.app import discussion_writes
 from server.knowledge.app.source_sync_recording import listing_meta
 from server.knowledge.domain import slack
+from server.knowledge.domain.access_list import UNREAD, AccessList
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Participant, Turn, TurnMap
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
 from server.knowledge.domain.transcripts import (
     Entry,
     drive_export_turn_map,
@@ -100,10 +101,15 @@ async def thread(
     title: str,
     lines: Sequence[tuple[str, str]],
     participants: Sequence[Participant],
+    *,
+    permissions: AccessList = UNREAD,
 ) -> str:
     """Write a Slack thread as a Slack source writes a chat item: one message a line,
-    each placed on the participant of its name; its address."""
-    uri = f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    each placed on the participant of its name; its address. A mirrored source with its
+    `mirror` set writes it there, under `permissions`, at the address its copy keeps
+    (`mirror_uri`)."""
+    link = f"https://acme.slack.com/archives/C0LAUNCH/p{uuid.uuid4().int % 10**16:016d}"
+    uri = mirror_uri(link, src.source_id) if src.mirror else link
     text, turns = "", []
     for n, (who, words) in enumerate(lines, 1):
         paragraph = f"{who}: {words}"
@@ -117,7 +123,7 @@ async def thread(
                 said_at=START + timedelta(minutes=n),
                 char_start=len(text),
                 char_end=len(text) + len(paragraph),
-                permalink=f"{uri}?m={n}",
+                permalink=f"{link}?m={n}",
                 asr_confidence=None,
             )
         )
@@ -135,12 +141,14 @@ async def thread(
         low_confidence=(),
         confidence_available=False,
     )
-    item_id = uri.rsplit("/p", 1)[-1]
+    item_id = link.rsplit("/p", 1)[-1]
     f = {"id": f"thread-{item_id}", "name": title, "modifiedTime": "2026-11-03T14:00:00Z"}
     meta = ItemMeta(f["id"], uri, "slack_thread", START, title)
     item = DiscussionItem(meta, title, text, tm, {"source_item_type": "slack_thread"})
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
+        assert await discussion_writes.write_item(
+            src, f, item, ingested_format="markdown", permissions=permissions
+        )
     return uri
 
 

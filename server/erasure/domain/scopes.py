@@ -681,11 +681,23 @@ def hash_speaker_scope(
 
 
 def speaker_summary(scope_value: str) -> str:
-    """A speaker scope as anyone who may read its saga gets it: its namespaces and how
-    many identifiers of each kind, never a hash or an address; '{}' when unreadable."""
+    """`summary_of_scope` of a speaker scope in either form."""
+    return summary_of_scope(read_speaker_scope(scope_value))
+
+
+def read_speaker_scope(scope_value: str) -> SpeakerScope | None:
+    """`parse_speaker_scope`, None for a value it refuses."""
     try:
-        scope = parse_speaker_scope(scope_value)
+        return parse_speaker_scope(scope_value)
     except ValueError:
+        return None
+
+
+def summary_of_scope(scope: SpeakerScope | None) -> str:
+    """A speaker scope as anyone who may read its saga gets it: its namespaces and how
+    many identifiers of each kind, never a hash or an address; '{}' for an unreadable one
+    (None)."""
+    if scope is None:
         return "{}"
     return speaker_summary_of(
         scope.namespaces,

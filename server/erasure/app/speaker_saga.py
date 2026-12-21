@@ -2200,13 +2200,17 @@ async def _erase_released(
             org, namespace, se, free, held=held, erasure_id=erasure_id, row_of=row_of, erased=erased
         )
         for uri in page:
-            # A document purged whole since: only the keys its row names are left to purge,
-            # and every row of an `erased` one.
-            if uri not in loaded and uri not in tomb and uri not in left:
-                if not await _release_decisions(org, namespace, se, erasure_id, row_of.get(uri)):
-                    left.add(uri)
-                elif uri in erased:
-                    headless.append(uri)
+            if uri in loaded or uri in tomb or uri in left:
+                continue
+            # A document purged whole since: a hold placed after the release leg read its
+            # wait keeps it, by the source that row names, as no head names one. Else only
+            # the keys its row names are left to purge, and every row of an `erased` one.
+            if held.covers(str(row_of[uri].get("source_name") or "") or None, uri):
+                left.add(uri)
+            elif not await _release_decisions(org, namespace, se, erasure_id, row_of[uri]):
+                left.add(uri)
+            elif uri in erased:
+                headless.append(uri)
     below = await speaker_documents.version_heads(
         org, namespace, [u for u in clean if u not in left]
     )

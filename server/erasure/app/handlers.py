@@ -86,6 +86,7 @@ from server.erasure.domain.scope_sentences import (
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    SpeakerScope,
     names_ignored_keys,
     names_purge,
     names_reserved,
@@ -93,9 +94,11 @@ from server.erasure.domain.scopes import (
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
+    read_speaker_scope,
     scope_namespaces,
     shown_scope,
     speaker_summary_of,
+    summary_of_scope,
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
@@ -885,12 +888,20 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
     await gate_row("erasure.status")
     auth = auth_context.current_auth()
+    scope_type, scope_value = str(row["scope_type"]), str(row["scope_value"])
+    # Each read once for the whole answer: a speaker scope can name many addresses.
+    speaker = read_speaker_scope(scope_value) if scope_type == "speaker" else None
+    detail = _detail_of(row)
     out = ErasureStatusOutput(
         found=True,
         erasure_id=str(row["id"]),
         org=row["org"],
-        scope_type=row["scope_type"],
-        scope_value=_scope_for_reader(auth, str(row["scope_type"]), str(row["scope_value"])),
+        scope_type=scope_type,
+        scope_value=(
+            summary_of_scope(speaker)
+            if scope_type == "speaker"
+            else _scope_for_reader(auth, scope_type, scope_value)
+        ),
         requester=row["requester"],
         status=cast("ErasureStatus", row["status"]),
         current_step=int(row["current_step"]),
@@ -906,18 +917,16 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         purge=not may_have_tombstoned(row, completed=row["status"] == "completed"),
         reference=str(row.get("reference") or ""),
     )
-    out.copies_reached = _detail_copies(
-        out.erasure_id, str(row.get("detail") or ""), row.get("completed_at")
-    )
-    if str(row["scope_type"]) == "speaker":
-        _set_speaker_counts(out, _detail_counts(str(row.get("detail") or "")))
-        _set_speaker_receipt(out, row, auth)
-    if str(row["scope_type"]) == "user_id":
+    out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
+    if scope_type == "speaker":
+        _set_speaker_counts(out, _detail_counts(detail))
+        _set_speaker_receipt(out, speaker, detail, auth)
+    if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
         out.memories_written_left, out.memories_written_left_truncated = await _written_left(
-            "erasure.status", str(row["org"]), str(row["scope_value"])
+            "erasure.status", str(row["org"]), scope_value
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
@@ -927,7 +936,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         await _hold_fields(
             "erasure.status",
             str(row["org"]),
-            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
+            [(out.erasure_id, scope_type, scope_value)],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -1030,28 +1039,32 @@ _SPEAKER_COUNTS = (
 )
 
 
-def _detail_counts(detail: str) -> dict[str, int]:
-    """The counts a speaker saga's `detail` holds; {} for none."""
+def _detail_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A saga's `detail`, decoded once for the whole answer; {} for none, and for one that
+    does not decode to an object."""
+    raw = str(row.get("detail") or "")
     try:
-        counts = json.loads(detail).get("counts") if detail else None
-    except (ValueError, AttributeError):
+        detail = json.loads(raw) if raw else {}
+    except ValueError:
         return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def _detail_counts(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The counts a speaker saga's `detail` holds; {} for none."""
+    counts = detail.get("counts")
     return {str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
 
 
 def _detail_copies(
-    erasure_id: str, detail: str, completed_at: datetime | None
+    erasure_id: str, detail: Mapping[str, Any], completed_at: datetime | None
 ) -> list[CopyReachedOut] | None:
     """The stores a receipt's `detail` names as reached, each labelled, when the run that
     wrote them ended the saga (their stamp is the row's `completed_at`); None when it names
     none (a receipt written without them, a replayed one with no detail), while the saga
     runs, when another run ended it since (an older build's, which keeps the record as it
     was), and when any entry does not read, never a partial list."""
-    try:
-        parsed = json.loads(detail) if detail else {}
-        entries, stamp = parsed.get(COPIES_REACHED), parsed.get(REACHED_AT)
-    except (ValueError, AttributeError):
-        return None
+    entries, stamp = detail.get(COPIES_REACHED), detail.get(REACHED_AT)
     if entries is None or completed_at is None or stamp != reached_stamp(completed_at):
         return None
     try:
@@ -1062,23 +1075,18 @@ def _detail_copies(
 
 
 def _set_speaker_receipt(
-    out: ErasureStatusOutput, row: Mapping[str, Any], auth: AuthInfo | None
+    out: ErasureStatusOutput,
+    scope: SpeakerScope | None,
+    detail: Mapping[str, Any],
+    auth: AuthInfo | None,
 ) -> None:
-    """A speaker erasure's receipt fields, from its stored scope and its saga's detail: the
-    upstream ids matched, the listed documents the request left out, its mirror lines (a
-    count for a platform admin only), the source kinds whose upstream keeps an original,
-    the copies no erasure reaches, and the fixed words for what it leaves inside a unit
-    another author is credited with and for what it covered, worded for the kind of view
-    its requester confirmed it from (`scope_sentences.requester_view`), whoever reads it."""
-    try:
-        detail = json.loads(str(row.get("detail") or "")) if row.get("detail") else {}
-    except ValueError:
-        detail = {}
-    detail = detail if isinstance(detail, dict) else {}
-    try:
-        scope = parse_speaker_scope(str(row["scope_value"]))
-    except ValueError:
-        scope = None
+    """A speaker erasure's receipt fields, from its stored scope (None: unreadable) and its
+    saga's detail: the upstream ids matched, the listed documents the request left out,
+    its mirror lines (a count for a platform admin only), the source kinds whose upstream
+    keeps an original, the copies no erasure reaches, and the fixed words for what it
+    leaves inside a unit another author is credited with and for what it covered, worded
+    for the kind of view its requester confirmed it from
+    (`scope_sentences.requester_view`), whoever reads it."""
     chosen = scope.mirrors if scope else {}
     if scope:
         out.left_out = sum(

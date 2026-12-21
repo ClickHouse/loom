@@ -21,7 +21,7 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.erasure.app import saga_steps, speaker_entries, speaker_saga
+from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census, speaker_items
@@ -994,6 +994,35 @@ async def test_an_erased_document_held_at_the_purge_goes_once_its_hold_is_releas
     # No ReleaseLeft: the count read after the purge found no row left.
     await speaker_saga.erase_released(sw.ORG, NS, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows)
     assert world.copies.get((NS, PLANNING)) is None and (NS, PLANNING) not in world.gone
+
+
+# Fails when the release purges an `erased` document with no head without reading the
+# holds again: a hold placed after the release leg chose its waits would lose every copy.
+async def test_an_erased_document_with_no_head_held_again_at_its_release_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = _removed_since(world, held=True)
+    del world.live[(NS, PLANNING)]
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    run = sw.run_of(scope)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    [wait] = world.waits
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if entry_id == wait["suppression_entry"] else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    world.holds[(NS, PLANNING)] = (8,)  # placed once the first hold's release was read
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    with pytest.raises(hold_waits.ReleaseLeft):
+        await speaker_saga.erase_released(
+            sw.ORG, NS, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+        )
+    assert world.copies[(NS, PLANNING)] == [d.text]
+    assert f"purge_headless:{PLANNING}" not in world.calls
 
 
 async def test_code_rows_lose_the_text_of_each_login_the_person_matched(world: World) -> None:

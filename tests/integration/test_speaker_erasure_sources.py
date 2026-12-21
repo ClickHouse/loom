@@ -20,6 +20,12 @@ When the meeting was deleted after the sync that dropped the line, its restorabl
 holds none of the person's words while the revision below does: the meeting is counted in
 `copies_purged`, and no row of it is left, the deleted head included.
 
+In a namespace whose mirrored chat source keeps its copy of a thread in the namespace's
+mirror, a mirror line the request includes loses the person's words in every row of the
+mirror while the other author's stay, the census counts none left, and the receipt's line
+counts the copy for a platform admin alone. A line the request leaves keeps the mirror's
+copies as they were, and the namespace's own thread is erased all the same.
+
 In a repository namespace whose history is read from the code host, the code-row step
 run in this process takes the text out of the change history, review comment and
 decision read of the person's login, keeping each row's number, files and merge commit
@@ -29,9 +35,11 @@ change history, the keep-out entry written, stores the person's change without i
 A defect these fail on: a stale check that misses an edit in place or refuses on another
 author's edit or reply; a confirmation that refuses a passage its source removed, or an
 erasure that leaves the revision below the head holding it; a passage no copy holds
-reported erased, or a deleted head left restorable; a code row that keeps the person's
-text, or loses another author's; a keep-out entry the next sync passes; a receipt
-without its sentences or with another view's.
+reported erased, or a deleted head left restorable; an included mirror line that keeps the
+person's words or loses another author's, a left one written to, or a line's count shown
+to a namespace admin; a code row that keeps the person's text, or loses another author's;
+a keep-out entry the next sync passes; a receipt without its sentences or with another
+view's.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -55,10 +63,11 @@ from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import speaker_code_rows, speaker_suppressions
 from server.knowledge.app import speaker_documents
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import Participant
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as sources_store
-from tests.integration import _speakers
+from tests.integration import _mirrored_copy, _speakers
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
@@ -107,12 +116,18 @@ def _finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]
     return status
 
 
-def _request(url: str, token: str, org: str, ns: str) -> dict[str, Any]:
-    """The erasure.request body built from a new preview of Ana in `ns`."""
+def _request(
+    url: str, token: str, org: str, ns: str, leave_mirrors: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """The erasure.request body built from a new preview of Ana in `ns`, each mirror line
+    included but those of `leave_mirrors`."""
     request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
     answer = _post(url, token, "erasure.speaker_preview", request)
     body = speaker_request_from_preview(
-        {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-7"
+        {"request": request, "answer": answer},
+        requester="ops@acme.test",
+        reference="T-7",
+        leave_mirrors=leave_mirrors,
     )
     return {"org": org, **body}
 
@@ -287,6 +302,129 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     assert meetings.rows(gone) == []
+
+
+# A thread of Ana and Ben, as a chat source of the namespace keeps it and as a mirrored
+# one keeps it in the namespace's mirror.
+ANA_CHAT = Participant("Ana Ruiz", EMAIL, "U0ANA4321")
+BEN_CHAT = Participant("Ben Ortiz", "ben@acme.test", "U0BEN8765")
+ASK = "Is the export still on track for the release?"
+ANSWER = "Yes, the export ships on Friday after the review."
+PINNED = "The channel keeps its pinned notes here."
+_MEMBERS = AccessList(emails=(BEN_CHAT.email,))
+_CONTENTS = (
+    "SELECT content FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}"
+    " UNION ALL"
+    " SELECT content FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
+)
+_HEADS = (
+    "SELECT source_uri, revision, title, content FROM loom.documents FINAL"
+    " WHERE org = {org:String} AND namespace = {ns:String} ORDER BY source_uri"
+)
+
+
+class _Chats:
+    """A chat source of `ns` holding one thread, and a mirrored chat source whose copy of
+    a thread lives in the namespace's mirror beside the source's other copy."""
+
+    def __init__(self, ch: Any, org: str, ns: str) -> None:
+        self.ch, self.org, self.ns = ch, org, ns
+        self.home, self.mirror, self.copy = run(self._seed)
+
+    async def _seed(self) -> tuple[str, str, str]:
+        lines = [("Ben Ortiz", ASK), ("Ana Ruiz", ANSWER)]
+        chat = _speakers.source(self.org, self.ns, "eng-chat", "slack")
+        await sources_store.insert_source(chat)
+        home = await _speakers.thread(chat, "#launch thread", lines, [ANA_CHAT, BEN_CHAT])
+        channel = {"type": "channel", "id": "C0TEAM"}
+        installed = await _mirrored_copy.install(
+            self.org, self.ns, PINNED, _MEMBERS, name="team-chat", kind="slack", item=channel
+        )
+        mirrored = KnowledgeSource(
+            org=self.org,
+            namespace=self.ns,
+            name="team-chat",
+            kind="slack",
+            source_id=installed.source,
+            items=[channel],
+            access=MIRRORED_ACCESS,
+            active=True,
+            mirror=installed.mirror,
+        )
+        copy = await _speakers.thread(
+            mirrored, "#team thread", lines, [ANA_CHAT, BEN_CHAT], permissions=_MEMBERS
+        )
+        return home, installed.mirror, copy
+
+    def contents(self, ns: str) -> list[str]:
+        """The text of every row of `ns`, documents and chunks, each version a merge has
+        not replaced included."""
+        params = {"org": self.org, "ns": ns}
+        return [str(c) for (c,) in self.ch.query(_CONTENTS, parameters=params).result_rows]
+
+    def thread_rows(self, ns: str, uri: str) -> list[str]:
+        params = {"org": self.org, "ns": ns, "uri": uri}
+        return [str(c) for (c,) in self.ch.query(_ROWS, parameters=params).result_rows]
+
+    def heads(self, ns: str) -> list[tuple[Any, ...]]:
+        """Each live document of `ns`: its address, revision, title and text."""
+        params = {"org": self.org, "ns": ns}
+        return list(self.ch.query(_HEADS, parameters=params).result_rows)
+
+
+def _erased(url: str, token: str, org: str, sent: dict[str, Any]) -> dict[str, Any]:
+    """The finished saga of the request `sent`, after its checks of a whole erasure."""
+    started = _post(url, token, "erasure.request", sent)
+    status = _finished(url, token, org, started["erasure_id"])
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    assert status["documents_rewritten"] == 1, status
+    return status
+
+
+def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platform_admin(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    org, ns = unique_org("speaker-mirror"), f"eng-{uuid.uuid4().hex[:8]}"
+    chats = _Chats(ch_client, org, ns)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    platform = mint_test_token(org=org, roles=["platform_admin"], subject="root")
+    sent = _request(control_plane_url, admin, org, ns)
+    assert json.loads(sent["scope_value"])["mirrors"] == {chats.mirror: "include"}
+    assert any(ANSWER in content for content in chats.contents(chats.mirror))
+
+    status = _erased(control_plane_url, admin, org, sent)
+    for where, uri in ((ns, chats.home), (chats.mirror, chats.copy)):
+        assert all(ANSWER not in content for content in chats.contents(where)), where
+        rows = chats.thread_rows(where, uri)
+        assert rows and all(ASK in content for content in rows), (where, rows)
+    assert PINNED in chats.contents(chats.mirror)
+    line = {"code": chats.mirror, "choice": "include"}
+    assert status["mirror_lines"] == [{**line, "count": None}], status
+    read = {"org": org, "erasure_id": status["erasure_id"]}
+    by_platform = _post(control_plane_url, platform, "erasure.status", read)
+    assert by_platform["mirror_lines"] == [{**line, "count": 1}], by_platform
+
+
+def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    org, ns = unique_org("speaker-mirror-left"), f"eng-{uuid.uuid4().hex[:8]}"
+    chats = _Chats(ch_client, org, ns)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    sent = _request(control_plane_url, admin, org, ns, leave_mirrors=(chats.mirror,))
+    assert json.loads(sent["scope_value"])["mirrors"] == {chats.mirror: "leave"}
+    kept = chats.heads(chats.mirror)
+    assert any(ANSWER in str(row[-1]) for row in kept), kept
+
+    status = _erased(control_plane_url, admin, org, sent)
+    assert all(ANSWER not in content for content in chats.contents(ns))
+    rows = chats.thread_rows(ns, chats.home)
+    assert rows and all(ASK in content for content in rows), rows
+    assert chats.heads(chats.mirror) == kept
+    assert status["mirror_lines"] == [{"code": chats.mirror, "choice": "leave", "count": None}], (
+        status
+    )
 
 
 # The code rows' columns as the code plane's tables define them.

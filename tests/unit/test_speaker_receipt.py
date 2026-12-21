@@ -20,6 +20,7 @@ from server.erasure.api.erasure import ErasureStatusOutput
 from server.erasure.app import handlers, speaker_saga
 from server.erasure.domain.receipts import HELD_OUTSIDE
 from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE
+from server.erasure.domain.scopes import read_speaker_scope
 from server.operations.base import Role
 from tests.unit import speaker_world as sw
 
@@ -57,7 +58,8 @@ def _row(reach: Any = "org", detail: dict[str, Any] | None = None) -> dict[str, 
 
 def _receipt(row: dict[str, Any], auth: AuthInfo | None) -> ErasureStatusOutput:
     out = ErasureStatusOutput(found=True, erasure_id=sw.ERASURE_ID)
-    handlers._set_speaker_receipt(out, row, auth)
+    scope = read_speaker_scope(row["scope_value"])
+    handlers._set_speaker_receipt(out, scope, handlers._detail_of(row), auth)
     return out
 
 
