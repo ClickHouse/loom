@@ -1255,7 +1255,7 @@ page lists is the bot's ceiling cut to what the person may read: a restricted na
 person holds no grant on is not named. The consent lasts `LOOM_AUTH_DELEGATION_MAX_DAYS` (90
 days by default), and the link `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off
 until `LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a
-token yet: Loom records the consent, and the bot still reads with its own roles.
+token: Loom records the consent, and the bot reads with its own roles.
 
 ```bash
 # the bot, with its own token

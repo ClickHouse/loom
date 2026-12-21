@@ -777,10 +777,10 @@ and its org, the namespaces and roles it would read as the person, the audiences
 expiry (`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says who is signed in.
 Approve records the consent in `loom.delegation_consents` and sends the browser back to the
 redirect URI with a single-use code, which lasts 60 s, and the bot's state; Deny records
-nothing and sends `error=access_denied`. A link whose redirect URI the bot no longer
-registers sends nothing there: the page refuses it, Approve and Deny alike. No endpoint
-exchanges the code for a token yet: Loom records the consent, and the bot still reads with
-its own roles.
+nothing and sends `error=access_denied`. Either answer spends the link, so a second answer
+from it is refused. A link whose redirect URI the bot no longer registers sends nothing
+there: the page refuses it, Approve and Deny alike. No endpoint exchanges the code for a
+token: Loom records the consent, and the bot reads with its own roles.
 
 The page shows only what the person may read: a namespace of the bot's that is restricted
 and holds no grant of the person's, or a collection the person cannot read, is left out with
@@ -801,9 +801,10 @@ holds none until people approve it afresh. A create over a bot that still holds 
 disable that stopped part way, or an approval that raced it), or one that moves a
 delegating bot to another org while it does, is refused until a disable revokes them.
 `loom bot list` labels such a bot "reads as consenting people". A user erasure revokes and
-deletes the consents the person gave, and a namespace erasure every consent whose newest
-version names the namespace, each whole, so no earlier version is served as the consent
-again. A consent narrowed since, whose newest version no longer names the namespace, stays
+deletes the consents the person gave, and deletes those they revoked by disabling a bot. A
+namespace erasure revokes and deletes every consent whose newest version names the
+namespace. Each goes whole, so no earlier version is served as the consent again. A
+consent narrowed since, whose newest version no longer names the namespace, stays
 as that version, and only its older versions that name it are deleted. An expired consent
 is revoked too while a token minted under it may still live.
 

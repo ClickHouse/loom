@@ -12,7 +12,8 @@ expiry, and approves or denies.
    is saved in a single-use ticket, which the page's form posts back.
 3. `POST /oauth/delegate/decide` approves through `consent.approve`, with exactly the
    namespaces the ticket holds, and sends the browser to the bot with a code and its
-   state; or denies, writing nothing, with `error=access_denied`.
+   state; or denies through `consent.deny`, recording no consent, with
+   `error=access_denied`. Either spends the link, so it gets one answer.
 
 Every page after the sign-in says who is signed in. A page that refuses records nothing. The
 link's state is never logged: it names the person's address.
@@ -99,6 +100,10 @@ def _failed(e: LoomServerError, request_id: str, shown: str) -> Response:
     if e.status_code < 500:
         raise e
     return _unrecorded(request_id, shown)
+
+
+def _used(shown: str) -> Response:
+    return _said("This link was used already", "Ask the bot for a new one.", 409, shown=shown)
 
 
 def _wrong_account(shown: str) -> Response:
@@ -307,10 +312,20 @@ async def consent_page(
     )
 
 
+async def _take(tid: str) -> None:
+    """Take the answered ticket. A busy store leaves it to expire: the link it names is
+    spent, so it answers nothing again."""
+    try:
+        await oauth.store.take_pending(tid)
+    except claims.Busy:
+        log.info("delegation page: the answered ticket is left to expire")
+
+
 @router.post(f"{PATH}/decide")
 async def decide(request: Request) -> Response:
     """Approve or deny what the ticket's page showed. Approve records the consent through
-    `consent.approve` with the ticket's namespaces; Deny records nothing."""
+    `consent.approve` with the ticket's namespaces; Deny records none (`consent.deny`).
+    Both spend the link, and then the ticket."""
     rid = _bound(request)
     f = await oauth.form_body(request)
     tid = token_id(f.get("ticket", ""))
@@ -328,18 +343,16 @@ async def decide(request: Request) -> Response:
         return link
     if f.get("decision") != "approve":
         try:
-            await consent.returning_bot(link)  # never an answer to a URI the bot dropped
-            taken = await oauth.store.take_pending(tid)
+            denied = await consent.deny(link)
+        except consent.LinkSpent:
+            return _used(shown)
         except consent.BotNotConsented:
             return _bot_gone(shown)
-        except claims.Busy:
-            return _unrecorded(rid, shown)
         except LoomServerError as e:
             return _failed(e, rid, shown)
-        if taken is None:
-            return expired
+        await _take(tid)
         metrics.record_delegation(outcome="denied")
-        return RedirectResponse(consent.redirect(link, {"error": "access_denied"}), 303)
+        return RedirectResponse(denied, 303)
     held = [str(ns) for ns in ticket["namespaces"]]
 
     async def on_the_page(_: machines.Machine) -> list[str]:
@@ -358,7 +371,7 @@ async def decide(request: Request) -> Response:
     except consent.LinkExpired:
         return _expired(shown)
     except consent.LinkSpent:
-        return _said("This link was used already", "Ask the bot for a new one.", 409, shown=shown)
+        return _used(shown)
     except consent.DelegationDisabled:
         return _turned_off(shown)
     except consent.WrongAccount:
@@ -368,9 +381,6 @@ async def decide(request: Request) -> Response:
         return _bot_gone(shown)
     except LoomServerError as e:
         return _failed(e, rid, shown)
-    try:
-        await oauth.store.take_pending(tid)
-    except claims.Busy:
-        log.info("delegation page: the approved ticket is left to expire")
+    await _take(tid)
     metrics.record_delegation(outcome="approved")
     return RedirectResponse(url, 303)

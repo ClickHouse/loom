@@ -323,3 +323,43 @@ def test_an_erasure_revokes_a_consent_that_expired_a_moment_ago(tmp_path: Path) 
         "live": (True, True),
         "revoked": (False, True),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_user_erasure_ends_the_consents_the_user_revoked_for_others(tmp_path: Path) -> None:
+    """Fails when the user predicate leaves the revoker: a bot's disable writes the
+    operator into the tombstone of every consent people gave the bot, after `admin:`, and
+    erasing the operator would keep their subject there until the rows expire."""
+    from server.auth import consent
+    from server.erasure.store.predicates import CONSENT_PERSON
+    from server.erasure.store.steps_principals import matched_consents
+
+    def version(cid: str, person: str, revoked_by: str = "", n: int = 1) -> str:
+        revoked = int(bool(revoked_by))
+        return (
+            f"('acme', 'helpdesk', '{person}', '{cid}', ['support'], '{person}', now64(3), "
+            f"now64(3) + INTERVAL 1 DAY, {revoked}, '{revoked_by}', {n})"
+        )
+
+    ch = KeptCH(
+        tmp_path,
+        ddl("delegation_consents"),
+        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, namespaces,"
+        " granted_by, granted_at, expires_at, revoked, revoked_by, version) VALUES "
+        + ", ".join(
+            [
+                version("by-admin", "bob"),
+                version("by-admin", "bob", revoked_by="admin:ada", n=2),
+                version("by-op", "cy", revoked_by="human:user:ada"),
+                version("by-adam", "dee", revoked_by="admin:adam"),
+                version("live", "eve"),
+            ]
+        ),
+    )
+    matched = asyncio.run(
+        matched_consents(ORG, CONSENT_PERSON, {"uid": "ada"}, unended=consent.UNENDED, ch=ch)
+    )
+    assert {c.consent_id: (c.version, c.unended, c.named) for c in matched} == {
+        "by-admin": (2, False, True),
+        "by-op": (1, False, True),
+    }

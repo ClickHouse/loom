@@ -101,11 +101,12 @@ class Store:
         now = datetime.now(UTC).replace(tzinfo=None)
         if "person" not in p:  # a bot's unended consents
             until = now - timedelta(seconds=consent.TOKEN_TTL_MAX_S)
-            return [
+            unended = [
                 r
                 for r in rows
                 if r["bot_id"] == p["bot"] and not r["revoked"] and r["expires_at"] > until
             ]
+            return unended[: p.get("limit")]
         rows = [
             r
             for r in rows
@@ -256,6 +257,15 @@ def test_the_page_url_is_the_issuers_unless_the_org_has_a_host(
     # No address of its own: no origin, rather than a path no person can open.
     monkeypatch.setattr(settings, "public_base_url", "")
     assert consent.page_origin("acme") == ""
+    # An org host this server serves: the link opens there, in the public URL's scheme,
+    # so a sign-in through the org's own identity provider starts on its host.
+    monkeypatch.setattr(settings, "public_base_url", "https://public.example.com/")
+    monkeypatch.setattr(settings, "org_host_suffix", "orgs.example.com")
+    monkeypatch.setattr(settings, "cell", "")
+    assert consent.page_origin("acme") == "https://acme.orgs.example.com"
+    assert consent.page_url(consent.page_origin("acme"), "s").startswith(
+        "https://acme.orgs.example.com/oauth/delegate?"
+    )
 
 
 # -- who approves ---------------------------------------------------------------------------
@@ -538,6 +548,9 @@ async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_l
     assert sorted(await consent.unended("acme", "helpdesk")) == sorted(
         given[p].consent_id for p in ("ada", "bob", "cy")
     )
+    # Whether there is one reads one, not every id.
+    assert len(await consent.unended("acme", "helpdesk", limit=1)) == 1
+    assert store.sent[-1][0].rstrip().endswith("LIMIT {limit:UInt32}")
     del store.log[:]
     await consent.revoke_bot("acme", "helpdesk", by="ops", reason="bot disabled")
     revoked = {kw[0] for step, kw in store.log if step == "revocation"}

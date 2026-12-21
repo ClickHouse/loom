@@ -1279,8 +1279,8 @@ settings:
 
   # Lets bots registered with delegation consented ask people for consent to read as
   # them, and records each approval. No endpoint exchanges an approval's code for a
-  # token yet, so a bot still reads with its own roles. Off: no consent link is issued
-  # and no approval is recorded. [live]
+  # token, so a bot reads with its own roles. Off: no consent link is issued and no
+  # approval is recorded. [live]
   # auth_delegation_enabled: false
 
   # Days a consent lasts from its approval. [live]

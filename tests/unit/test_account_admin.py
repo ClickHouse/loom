@@ -1015,8 +1015,9 @@ def consents(world, monkeypatch) -> dict[str, list[str]]:
 
     given: dict[str, list[str]] = {}
 
-    async def unended(org: str, bot: str) -> list[str]:
-        return list(given.get(f"{org}/{bot}", []))
+    async def unended(org: str, bot: str, *, limit: int = 0) -> list[str]:
+        held = given.get(f"{org}/{bot}", [])
+        return list(held[:limit] if limit else held)
 
     async def revoke_bot(org: str, bot: str, *, by: str, reason: str) -> None:
         world["revoked"].append((f"consents of {org}/{bot}", reason))

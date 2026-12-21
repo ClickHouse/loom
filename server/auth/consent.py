@@ -12,7 +12,8 @@ and the authorization code an approval answers.
    read is never named to them.
 3. Approve runs `approve`, the one path for both: the link fresh, the bot active and
    consented, the person the link was made for, the nonce spent once, then the consent row
-   (`grant`) and a redirect to the bot with an authorization code and its state.
+   (`grant`) and a redirect to the bot with an authorization code and its state. Deny
+   (`deny`) spends the nonce too, so a link gets one answer.
 
 The link and the code are artifacts signed by the keyring for audiences of their own
 (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
@@ -29,11 +30,11 @@ from __future__ import annotations
 
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 from urllib.parse import urlencode
 
 from server.auth import (
@@ -108,7 +109,7 @@ class LinkInvalid(ValueError):
 
 
 class LinkSpent(ValueError):
-    """The consent link was approved already."""
+    """The consent link was approved or denied already."""
 
 
 class LinkTooLong(ValueError):
@@ -367,10 +368,15 @@ async def revoke_each(org: str, consent_ids: Iterable[str], *, by: str, reason: 
     )
 
 
-async def unended(org: str, bot: str) -> list[str]:
+async def unended(org: str, bot: str, *, limit: int = 0) -> list[str]:
     """The ids of the consents people gave `bot` in `org` that are not ended: not revoked,
-    and short of their expiry by less than the longest a delegation token outlives one.
-    ConsentUnavailable when they cannot be read."""
+    and less than `TOKEN_TTL_MAX_S` past their expiry, while a token minted under one may
+    still live. At most `limit` of them when it is set, so `limit=1` tells whether there is
+    one. ConsentUnavailable when they cannot be read."""
+    params: dict[str, Any] = {"org": org, "bot": bot}
+    if limit:
+        params["limit"] = limit
+    cap = "LIMIT {limit:UInt32}" if limit else ""
     with (
         _unavailable("read the bot's consents"),
         ch.query_tag("delegation.consents_of_bot"),
@@ -382,8 +388,9 @@ async def unended(org: str, bot: str) -> list[str]:
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND kind = '{PERSON}'
               AND {UNENDED}
+            {cap}
             """,
-            {"org": org, "bot": bot},
+            params,
             settings=ch.decision_settings(),
         )
     return [str(r["consent_id"]) for r in rows]
@@ -460,8 +467,10 @@ def read_link(state: str, *, now: datetime) -> LinkState:
         raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
     except TokenError as e:
         raise (LinkExpired if e.reason == "expired" else LinkInvalid)(str(e)) from e
-    texts = all(isinstance(claims.get(k), str) for k in _LINK_CLAIMS)
-    if not texts or not claims["sub"].startswith("sa:"):
+    if not (
+        all(isinstance(claims.get(k), str) for k in _LINK_CLAIMS)
+        and claims["sub"].startswith("sa:")
+    ):
         raise LinkInvalid("not a consent link")
     expires_at = datetime.fromtimestamp(claims["exp"], UTC)
     if expires_at <= now:
@@ -497,9 +506,9 @@ def _code(consent: Consent, state: LinkState, now: datetime) -> str:
 
 def redirect(state: LinkState, params: dict[str, str]) -> str:
     """The bot's return URL with `params` and the bot's own state."""
-    query = {**params, **({"state": state.client_state} if state.client_state else {})}
-    sep = "&" if "?" in state.return_url else "?"
-    return f"{state.return_url}{sep}{urlencode(query)}"
+    from server.auth.oauth import with_query
+
+    return with_query(state.return_url, params, state.client_state)
 
 
 # ---- who approves, what they are shown, and the approval -----------------------------------
@@ -570,11 +579,12 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     bound caller: bind `person` first. ConsentUnavailable when the view cannot be told."""
     with _unavailable("read the bot's namespaces"):
         # The first read to fail cancels the other.
-        reads: tuple[Coroutine[Any, Any, Any], ...] = (
-            machines.live_roles(m),
-            org_view.org_wide_view(person, m["org"]),
+        roles, view = cast(
+            tuple[list[tuple[str, str]], org_view.OrgWideView | None],
+            await gather_or_cancel(
+                machines.live_roles(m), org_view.org_wide_view(person, m["org"])
+            ),
         )
-        roles, view = await gather_or_cancel(*reads)
     if view is None:
         raise ConsentUnavailable("Loom could not tell what you may read; retry", retryable=True)
     read_only = bot_flags.from_row(m).read_only
@@ -624,3 +634,13 @@ async def approve(
         by=person,
     )
     return consent, redirect(state, {"code": _code(consent, state, now)})
+
+
+async def deny(state: LinkState) -> str:
+    """The redirect that tells the bot the person denied the link: the bot still sends
+    people to the link's return URL (`returning_bot`), and the link's nonce is spent, so no
+    Approve follows the answer. Records no consent."""
+    await returning_bot(state)
+    if not await _spend(state):
+        raise LinkSpent("this approval link was used already")
+    return redirect(state, {"error": "access_denied"})

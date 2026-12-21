@@ -1,8 +1,8 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The authorization page a bot's consent link opens (`server.auth.delegation_page`): it
 shows the signed-in person the bot's ceiling cut to their own view, records exactly what it
-showed on Approve and nothing on Deny, and refuses another person, a stale link and a
-ticket of another kind."""
+showed on Approve and nothing on Deny, answers a link once, and refuses another person, a
+stale link and a ticket of another kind."""
 
 from __future__ import annotations
 
@@ -200,6 +200,17 @@ def test_deny_records_nothing_and_sends_access_denied_with_the_bots_state(
     assert r.status_code == 303
     query = parse_qs(urlsplit(r.headers["location"]).query)
     assert query == {"error": ["access_denied"], "state": ["s-1"]}
+    assert store.rows == [] and site["outcomes"] == ["denied"]
+
+
+def test_a_denied_link_is_refused_an_approval(site: dict[str, Any], store: Store) -> None:
+    """Fails when Deny leaves the link's nonce unspent: the bot, told `access_denied` for
+    its state, would then get a code for the same state from another page of the link."""
+    client, state = _client(), _link()
+    denying, approving = _ticket(_sign_in(client, state)), _ticket(_sign_in(client, state))
+    assert _decide(client, denying, "deny").status_code == 303
+    again = _decide(client, approving, "approve")
+    assert again.status_code == 409 and "used already" in again.text
     assert store.rows == [] and site["outcomes"] == ["denied"]
 
 

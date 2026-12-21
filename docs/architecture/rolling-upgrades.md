@@ -13242,13 +13242,13 @@ in ClickHouse as before.
      `retry_after_s` 30) until `machines.fleet_at` says every live process runs migration
      322, and the authorization page (`/oauth/delegate`) says so too, so no link exists
      while N-1 serves. N-1 answers 404 to the page and to both `delegation.*` ops, and
-     would finish a sign-in of the `delegation` kind as a sign-in; the gate keeps every such
-     round trip away from it. N sets a bot's `delegation` and `redirect_uris` columns
+     fails the identity provider's callback of a `delegation` sign-in; the gate keeps every
+     such round trip away from it. N sets a bot's `delegation` and `redirect_uris` columns
      (`321_bot_flags.sql`); N-1 refuses to replace a bot whose row carries either, and a
      build before the columns writes them empty, which only stops the bot asking for
-     consent. Operators turn `auth_delegation_enabled` on once the rollout ends. A rollback
-     leaves consent rows nothing reads; they expire by their TTL and stay under the
-     erasure census. `tests/unit/test_consent.py` and `tests/unit/test_delegation_page.py`
+     consent. Operators turn `auth_delegation_enabled` on once the rollout ends. A rollback leaves consent rows nothing reads, outside
+     N-1's erasure, which neither counts nor deletes them, until their TTL clears them or
+     N serves again. `tests/unit/test_consent.py` and `tests/unit/test_delegation_page.py`
      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

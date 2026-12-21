@@ -3,9 +3,10 @@
 -- a renewal one with a later `expires_at` under the same `consent_id`. The hot read is a
 -- person's live consent for a bot, a prefix of the key. The TTL clears versions a year past
 -- their expiry: 365 days is the longest a consent lasts, and the audit log and the
--- governance journal keep the history. A user erasure deletes the consents the person gave
--- or approved, and a namespace erasure those whose newest version names the namespace,
--- each revoked first; of a consent narrowed since, only the older versions that name it.
+-- governance journal keep the history. A user erasure deletes the consents the person gave,
+-- approved or revoked, and a namespace erasure those whose newest version names the
+-- namespace, each revoked first; of a consent narrowed since, only the older versions that
+-- name it.
 -- The consent link and the authorization page wait until every live process runs this
 -- migration, so no process without the page sees a delegation sign-in.
 CREATE TABLE IF NOT EXISTS loom.delegation_consents

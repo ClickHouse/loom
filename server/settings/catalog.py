@@ -921,9 +921,9 @@ class AuthSettings(BaseModel):
     policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
     # Lets bots registered with delegation consented ask people for consent to read as them,
-    # and records each approval. No endpoint exchanges an approval's code for a token yet,
-    # so a bot still reads with its own roles. Off: no consent link is issued and no
-    # approval is recorded.
+    # and records each approval. No endpoint exchanges an approval's code for a token, so a
+    # bot reads with its own roles. Off: no consent link is issued and no approval is
+    # recorded.
     auth_delegation_enabled: Annotated[bool, LIVE] = False
     # Days a consent lasts from its approval.
     auth_delegation_max_days: Annotated[int, LIVE] = Field(default=90, ge=1, le=365)

@@ -323,17 +323,23 @@ def destination(redirect_uri: str) -> str:
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
 
 
+def with_query(redirect_uri: str, params: dict[str, str], state: str) -> str:
+    """`redirect_uri` with `params` and the client's `state`, when it sent one, added to
+    its query."""
+    if state:
+        params = {**params, "state": state}
+    sep = "&" if "?" in redirect_uri else "?"
+    return f"{redirect_uri}{sep}{urlencode(params)}"
+
+
 def back_to_client(
     redirect_uri: str, params: dict[str, str], state: str, *, iss: str
 ) -> RedirectResponse:
     """Send the browser back to the MCP client with `params`, its state and `iss`: the
     issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
     client talking to several servers can tell which one answered."""
-    if state:
-        params = {**params, "state": state}
-    query = urlencode({**params, "iss": iss})
-    sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
+    url = with_query(redirect_uri, {**params, "iss": iss}, state)
+    return RedirectResponse(url=url, status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:

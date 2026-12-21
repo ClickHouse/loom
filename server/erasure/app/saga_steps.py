@@ -557,8 +557,8 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
-    """The consents the user gave a bot or approved: each unended one revoked, then every
-    version deleted. Returns the rows deleted."""
+    """The consents the user gave a bot, approved or revoked: each unended one revoked,
+    then every version deleted. Returns the rows deleted."""
     return await _delete_consents(org, CONSENT_PERSON, {"uid": user_id})
 
 
@@ -1663,7 +1663,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
     ("pg_invites.forget_maker", _step_forget_pg_invite_maker_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
-    # The consents the user gave bots or approved: each revoked, then deleted.
+    # The consents the user gave bots, approved or revoked: each revoked, then deleted.
     ("delegation_consents.delete", _step_delete_consents_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.

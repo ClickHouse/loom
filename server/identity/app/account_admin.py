@@ -733,7 +733,7 @@ async def _refuse_unended_consents(
 
     if not bot_flags.from_row(existing).delegation or (active and existing["org"] == bot["org"]):
         return
-    if await consent.unended(existing["org"], existing["name"]):
+    if await consent.unended(existing["org"], existing["name"], limit=1):
         raise ValueError(
             f"people's consents to bot {existing['name']!r} are not all revoked: disable it, "
             "which revokes them, then create it"

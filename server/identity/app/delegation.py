@@ -122,8 +122,8 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
     if auth is None or not is_primary_session(auth):
         raise AuthInsufficientError(_NOT_THE_PERSON)
 
-    async def offered(m: machines.Machine) -> list[str]:
-        # The transport bound the caller, whose view `offered` reads.
+    async def shown(m: machines.Machine) -> list[str]:
+        # The transport bound the caller, whose view `consent.offered` reads.
         namespaces = [ns for ns, _ in await consent.offered(m, auth)]
         if not namespaces:
             raise ValidationError(
@@ -135,7 +135,7 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
     try:
         link = consent.read_link(input.state, now=datetime.now(UTC))
         approved, url = await consent.approve(
-            link, person=auth.subject, org=auth.org, verified_email="", shown=offered
+            link, person=auth.subject, org=auth.org, verified_email="", shown=shown
         )
     except consent.LinkInvalid as e:
         raise ValidationError("state: not a consent link", field="state") from e

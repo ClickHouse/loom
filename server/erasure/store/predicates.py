@@ -319,11 +319,14 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 
-# A consent the user gave a bot or approved, under either spelling of a person's subject:
-# the bare handle a sign-in carries and the `user:` principal.
+# A consent the user gave a bot, approved or revoked, under either spelling of a person's
+# subject: the bare handle a sign-in carries and the `user:` principal. A revoker is stored
+# bare, after `admin:` by the admin routes (a bot's disable revokes its consents), or after
+# `human:` or `process:` by an op (`trust.actor_for`).
+_CONSENT_SUBJECT = "({uid:String}, concat('user:', {uid:String}))"
 CONSENT_PERSON = (
-    "(person_id IN ({uid:String}, concat('user:', {uid:String})) "
-    "OR granted_by IN ({uid:String}, concat('user:', {uid:String})))"
+    f"(person_id IN {_CONSENT_SUBJECT} OR granted_by IN {_CONSENT_SUBJECT}"
+    f" OR replaceRegexpOne(revoked_by, '^(admin|human|process):', '') IN {_CONSENT_SUBJECT})"
 )
 # A consent that names the namespace, written around `namespace = {ns:String}` so a list
 # scope's rewrite (`ns_list_predicate`) applies to it too.
