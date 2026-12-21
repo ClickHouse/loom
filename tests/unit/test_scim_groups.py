@@ -214,12 +214,28 @@ def test_a_grants_only_bot_pushes_no_group(store: _Store) -> None:
 
 
 @pytest.mark.parametrize(
-    ("refusal", "wait", "said"),
+    ("refusal", "wait", "said", "counted_as"),
     [
-        (BotFlagsPending(frozenset({"read_only"})), "30", "flags yet (read_only)"),
-        (AuthUnavailable("the revocation list is not loaded"), "5", "cannot be checked yet"),
+        (
+            BotFlagsPending(frozenset({"read_only"})),
+            "30",
+            "flags yet (read_only)",
+            "bot_flags_pending",
+        ),
+        (
+            AuthUnavailable("the revocation list is not loaded"),
+            "5",
+            "tokens cannot be checked yet",
+            "unavailable",
+        ),
+        (
+            AuthUnavailable("provisioning is not readable", reason="provisioning"),
+            "5",
+            "tokens cannot be checked yet",
+            "invalid",
+        ),
     ],
-    ids=["bot_flags_pending", "unavailable"],
+    ids=["bot_flags_pending", "unavailable", "provisioning"],
 )
 def test_a_token_this_server_cannot_judge_yet_is_retried_after_its_wait(
     store: _Store,
@@ -227,10 +243,11 @@ def test_a_token_this_server_cannot_judge_yet_is_retried_after_its_wait(
     refusal: AuthUnavailable,
     wait: str,
     said: str,
+    counted_as: str,
 ) -> None:
     """Fails when a bot whose flags this server does not enforce is told to retry sooner
     than its wait, in words that do not name its flags, or is left out of
-    `loom.auth.refusals`."""
+    `loom.auth.refusals`, or when any other wait shows its own text."""
     counted: list[tuple[str, str]] = []
     monkeypatch.setattr(scim_groups, "authenticate_token", AsyncMock(side_effect=refusal))
     monkeypatch.setattr(
@@ -242,7 +259,7 @@ def test_a_token_this_server_cannot_judge_yet_is_retried_after_its_wait(
     assert refused.status_code == 503
     assert refused.headers["Retry-After"] == wait
     assert said in refused.json()["detail"]
-    assert counted == [(refusal.reason, "scim")]
+    assert counted == [(counted_as, "scim")]
 
 
 def test_the_group_routes_served() -> None:

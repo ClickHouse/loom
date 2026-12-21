@@ -2225,6 +2225,34 @@ async def test_the_middleware_tells_a_bot_whose_flags_it_cannot_enforce_what_eve
     assert detail["message"] == str(pending)
 
 
+@pytest.mark.asyncio
+async def test_the_middleware_tells_any_other_wait_only_its_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the middleware's 503 for a wait other than a bot's unenforced flags (a
+    provisioning check that cannot run yet) shows the error's text or names a reason."""
+    from server.auth import jwt
+    from server.transport import tenancy_gate
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    waiting = jwt.AuthUnavailable("provisioning cannot be checked yet", reason="provisioning")
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(side_effect=waiting))
+    app, send = AsyncMock(), AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/v1/me/sharing-summary",
+        "headers": [(b"authorization", b"Bearer x")],
+    }
+    await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
+    app.assert_not_awaited()
+    start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
+    assert start["status"] == 503 and (b"retry-after", b"5") in start["headers"]
+    detail = json.loads(body["body"])["detail"]
+    assert detail["code"] == "AUTH_UNAVAILABLE" and "reason" not in detail
+    assert str(waiting) not in detail["message"]
+
+
 def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

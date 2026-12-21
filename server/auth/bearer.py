@@ -23,7 +23,13 @@ from fastapi import HTTPException
 from server.auth import bot_flags
 from server.auth.context import quota_key_for
 from server.auth.gateway import is_end_user
-from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import (
+    AuthInfo,
+    AuthUnavailable,
+    BotFlagsPending,
+    TokenError,
+    authenticate_token,
+)
 from server.core.ch import set_quota_key
 from server.observability.metrics import auth_refusal_reason, record_auth_refusal
 
@@ -134,8 +140,8 @@ def refused_acting_for(e: PermissionError, *, surface: str = "other") -> HTTPExc
 
 
 def auth_unavailable(e: AuthUnavailable) -> HTTPException:
-    """503 AUTH_UNAVAILABLE with Retry-After: the token may be good, try again. A
-    refusal with a reason of its own (`bot_flags_pending`) names it."""
+    """503 AUTH_UNAVAILABLE with Retry-After: the token may be good, try again. A bot
+    whose flags this server does not enforce is told its reason, `bot_flags_pending`."""
     return HTTPException(
         status_code=503,
         detail={"code": "AUTH_UNAVAILABLE", "message": str(e), **unavailable_reason(e)},
@@ -144,8 +150,9 @@ def auth_unavailable(e: AuthUnavailable) -> HTTPException:
 
 
 def unavailable_reason(e: AuthUnavailable) -> dict[str, str]:
-    """`{"reason": ...}` for a 503 with a reason of its own; none for the plain wait."""
-    return {} if e.reason == AuthUnavailable.reason else {"reason": e.reason}
+    """`{"reason": "bot_flags_pending"}` for a bot whose flags this server does not
+    enforce; none for any other wait (the revocation list, the keyring, provisioning)."""
+    return {"reason": e.reason} if isinstance(e, BotFlagsPending) else {}
 
 
 async def verify_bearer(

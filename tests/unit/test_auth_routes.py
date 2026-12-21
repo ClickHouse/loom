@@ -13,7 +13,7 @@ from starlette.testclient import TestClient
 
 import server.auth.revocation as rev
 from server.auth import keyring, routes
-from server.auth.jwt import RevocationUnavailable, mint_token
+from server.auth.jwt import AuthUnavailable, RevocationUnavailable, mint_token
 from server.settings import settings
 from tests import end_user_issuer
 
@@ -120,17 +120,25 @@ def test_whoami_with_a_bad_token_is_a_200_with_the_reason() -> None:
     assert body["authenticated"] is False and body["reason"]
 
 
-def test_whoami_while_revocation_is_unloaded_is_a_retryable_503(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "wait",
+    [
+        RevocationUnavailable("revocation list not loaded"),
+        AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+    ],
+    ids=["revocation", "provisioning"],
+)
+def test_whoami_while_the_token_cannot_be_judged_yet_is_a_retryable_503(
+    monkeypatch: pytest.MonkeyPatch, wait: AuthUnavailable
 ) -> None:
-    def _unavailable(_token: str) -> None:
-        raise RevocationUnavailable("revocation list not loaded")
-
-    monkeypatch.setattr(routes, "authenticate_token", AsyncMock(side_effect=_unavailable))
+    """Fails when a wait other than a bot's unenforced flags is not retried after 5 s, or
+    names a reason the wire gives only `bot_flags_pending`."""
+    monkeypatch.setattr(routes, "authenticate_token", AsyncMock(side_effect=wait))
     r = _client().get("/v1/whoami", headers={"Authorization": "Bearer t"})
     assert r.status_code == 503
     assert r.headers["Retry-After"] == "5"
-    assert r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
+    detail = r.json()["detail"]
+    assert detail["code"] == "AUTH_UNAVAILABLE" and "reason" not in detail
 
 
 def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.MonkeyPatch) -> None:

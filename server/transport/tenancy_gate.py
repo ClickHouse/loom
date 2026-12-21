@@ -90,10 +90,10 @@ class TenancyMiddleware:
                     else await authenticate_token(token)
                 )
         except AuthUnavailable as e:
-            # Cannot judge the token yet: refused, never passed on unchecked. A refusal with
-            # a reason of its own (`bot_flags_pending`) is told in its fixed words, as every
-            # other surface tells it; for any other the caller gets the error's kind, and the
-            # text is logged.
+            # Cannot judge the token yet: refused, never passed on unchecked. A bot whose
+            # flags this server does not enforce is told so in `BotFlagsPending`'s fixed
+            # words, as every other surface tells it; for any other wait the caller gets the
+            # error's kind, and the text is logged.
             from server.observability.metrics import record_auth_refusal
 
             # The assistant's answers count as assistant.ask's requests; the rest are other.

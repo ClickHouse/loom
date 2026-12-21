@@ -60,10 +60,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
   `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
   carries the document bound's gate migration);
-- N reports `bot_flags: pending`; a bot N-1 registers is listed by N with every flag at
-  its default and an empty label, the token each build issues it is served by the other,
-  and N replaces it, as N refuses a replace only over a row that carries a flag (the bot
-  part noted, not judged, beside a base build that registers no such bot);
+- N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
+  gate), N lists it with every flag at its default and an empty label, the token each
+  build issues it is served by the other, and N replaces it, as N refuses a replace only
+  over a row that carries a flag;
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -1704,7 +1704,9 @@ class Scenario:
     def bot_token(self, build: str, name: str, key_pem: str) -> str:
         """The token `build` issues bot `name` for a client assertion signed with its
         key, as the Python SDK's bot login asks for it."""
-        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        sdk = str(ROOT / "sdk" / "python")
+        if sdk not in sys.path:  # this checkout's SDK, not an installed one
+            sys.path.insert(0, sdk)
         from loom.machine import MachineLogin
 
         login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
