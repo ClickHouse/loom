@@ -511,19 +511,29 @@ async def _native(
     every read answered. A card read that fails answers a namespace from its kept answer,
     at most WITHHOLD_CARDS_STALE_S old, and puts one with none in `unread_native`.
     `native_withheld` is decided on every call against the rows."""
-    asked = [ns for ns in dict.fromkeys(namespaces) if not is_reserved_name(ns)]
-    cached = {ns: entry for ns in asked if (entry := _withholding.get((org, ns))) is not None}
     began = time.monotonic()
-    missed = [ns for ns in asked if ns not in cached or began - cached[ns][0] > WITHHOLD_FRESH_S]
-    rows = {ns: cached[ns][1] for ns in asked if ns not in missed}
+    rows: dict[str, tuple[WithholdRow, ...]] = {}
+    # The namespaces read now, and the kept answer of those that hold one past its window.
+    missed: list[str] = []
+    stale: dict[str, tuple[WithholdRow, ...]] = {}
+    for ns in dict.fromkeys(namespaces):
+        if is_reserved_name(ns):
+            continue
+        entry = _withholding.get((org, ns))
+        if entry is not None and began - entry[0] <= WITHHOLD_FRESH_S:
+            rows[ns] = entry[1]
+            continue
+        missed.append(ns)
+        if entry is not None:
+            stale[ns] = entry[1]
     unread: set[str] = set()
     if missed:
         try:
             found, whole = await _read_withholding(org, missed, ch)
         except Exception as e:  # noqa: BLE001 — a card read that fails serves the kept answer, else withholds
             _withhold_unread(org, e, what="cards")
-            rows |= {ns: cached[ns][1] for ns in missed if ns in cached}
-            unread = {ns for ns in missed if ns not in cached}
+            rows |= stale
+            unread = {ns for ns in missed if ns not in stale}
         else:
             for ns in missed:
                 rows[ns] = found.get(ns, ())
@@ -539,22 +549,33 @@ async def _native(
     return tagged, frozenset(unread)
 
 
-async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:
+async def withheld(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    copies: Collection[str] | None = None,
+    ch: Any = None,
+) -> Withheld:
     """What a read of `namespaces` leaves out now: the sources whose stamp is more than
     `bound_seconds()` old, and of those the ones past the copy age bound
     (`Withheld.stale`), a stamp exactly at the bound served; and the native sources set
     to withhold whose deletion clock is past its bound (`_native`). Each comparison is
-    made on every call against the kept rows. Never raises: stamps that cannot be read
-    leave out every copy address of the namespaces asked, and the request is noted
-    `copy_stamps_unread`; withhold cards that cannot be read follow `_native`'s rule and
-    note `source_withhold_unread`."""
+    made on every call against the kept rows. The stamps are read for the namespaces of
+    `copies`, every one of `namespaces` when None: a reader that holds addresses alone
+    asks for those that hold a copy address (`withheld_for`). Never raises: stamps that
+    cannot be read leave out every copy address of the namespaces they were read for, and
+    the request is noted `copy_stamps_unread`; withhold cards that cannot be read follow
+    `_native`'s rule and note `source_withhold_unread`."""
     tagged, unread_native = await _native(org, namespaces, ch)
     # The org is kept only for a native part to bind: two answers with none compare equal.
     native = Withheld(
         org=org if tagged or unread_native else "", tagged=tagged, unread_native=unread_native
     )
+    stamped = list(namespaces) if copies is None else [ns for ns in namespaces if ns in copies]
+    if not stamped:
+        return native
     try:
-        found = await stamps(org, namespaces, ch=ch)
+        found = await stamps(org, stamped, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread freshness withholds, it must not fail the read
         log.warning(
             "copy stamps unread for org %s; its copy addresses are withheld: %s",
@@ -562,7 +583,7 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
             error_summary(e),
         )
         degradations.partial("knowledge", "copy_stamps_unread")
-        unread = frozenset(ns for ns in namespaces if not is_reserved_name(ns))
+        unread = frozenset(ns for ns in stamped if not is_reserved_name(ns))
         return replace(native, unread=unread)
     bound = bound_seconds()
     max_age = int(settings.knowledge_source_worker_copy_max_age_seconds)
@@ -621,17 +642,30 @@ async def kept(
     return [uri for uri in asked if not held.hides_address(namespace, uri, tags=tags.get(uri, ()))]
 
 
+async def withheld_for(org: str, pairs: Collection[tuple[str, str]], *, ch: Any = None) -> Withheld:
+    """`withheld` for a reader that holds the (namespace, address) `pairs` alone: the
+    native withhold of each of their namespaces, and the stamps of only those that hold a
+    copy address among them, so a list with none reads no stamps and notes nothing of
+    them."""
+    return await withheld(
+        org,
+        sorted({namespace for namespace, _ in pairs}),
+        copies={namespace for namespace, uri in pairs if is_copy_address(uri)},
+        ch=ch,
+    )
+
+
 async def kept_at(
     org: str, pairs: Iterable[tuple[str, str]], *, strict: bool = False, ch: Any = None
 ) -> list[tuple[str, str]]:
     """`pairs`, each the (namespace, address) a read checks, in order, without those a
-    read leaves out: one `withheld` read for their namespaces, then one `kept` call for
-    each namespace's addresses."""
+    read leaves out: one `withheld_for` read for them, then one `kept` call for each
+    namespace's addresses."""
     asked = list(pairs)
     by_namespace: dict[str, list[str]] = {}
     for namespace, uri in asked:
         by_namespace.setdefault(namespace, []).append(uri)
-    held = await withheld(org, sorted(by_namespace), ch=ch)
+    held = await withheld_for(org, asked, ch=ch)
     served = {
         (namespace, uri)
         for namespace, uris in by_namespace.items()
@@ -666,10 +700,19 @@ async def hidden(org: str, namespace: str, source_uri: str, *, ch: Any = None) -
 
 
 async def served(
-    org: str, namespace: str, source_uris: Iterable[str], *, ch: Any = None
+    org: str,
+    namespace: str,
+    source_uris: Iterable[str],
+    *,
+    strict: bool = False,
+    ch: Any = None,
 ) -> list[str]:
     """`source_uris` in order, without the addresses a read of the namespace leaves
     out: a read that takes its addresses from here answers those as addresses that
-    hold nothing. What is withheld is read once for the list (`kept`)."""
-    held = await withheld(org, [namespace], ch=ch)
-    return await kept(held, org, namespace, list(source_uris), ch=ch)
+    hold nothing. What is withheld is read once for the list (`withheld_for`, then
+    `kept`, which `strict` is passed to), and not at all for no address."""
+    uris = list(source_uris)
+    if not uris:
+        return []
+    held = await withheld_for(org, [(namespace, uri) for uri in uris], ch=ch)
+    return await kept(held, org, namespace, uris, strict=strict, ch=ch)

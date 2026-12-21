@@ -159,19 +159,16 @@ TermsField = Annotated[
     ),
 ]
 
-# The words the field, the docs and the contract dialog state of an active withhold.
-WITHHOLD_COST: Final = (
-    "While this source's deletion clock is past its bound, its documents are left out of "
-    "every read, and searches of its namespace scan instead of reading the vector index, "
-    "which costs more CPU for each search."
-)
 DeletionLagActionField = Annotated[
     DeletionAction | None,
     Field(
         description="Namespace admins only: what reads do once the source's deletion clock "
         "is past its bound: flag shows the clock behind, withhold leaves the source's "
-        f"documents out. {WITHHOLD_COST} A mirrored source or a worker copy always "
-        "withholds, so flag is refused for it; null keeps the stored action.",
+        "documents out. While this source's deletion clock is past its bound, its documents "
+        "are left out of every read, and searches of its namespace scan instead of reading "
+        "the vector index, which costs more CPU for each search. A mirrored source or a "
+        "worker copy always withholds, so flag is refused for it; null keeps the stored "
+        "action.",
     ),
 ]
 

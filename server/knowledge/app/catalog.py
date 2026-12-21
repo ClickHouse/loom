@@ -425,7 +425,7 @@ def _judged_clocks(
     """The clocks of the source's newest clocks row, each state judged at `now` under the
     card's deletion `action` (`catalog_stats.judged`); None without a row this build
     reads."""
-    found = catalog_stats.clocks_from_body(stats.body) if stats else None
+    found = modes.clocks_from_body(stats.body) if stats else None
     return catalog_stats.judged(src, found, now, deletion_action=action) if found else None
 
 

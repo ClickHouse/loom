@@ -316,11 +316,13 @@ operation.
   a source's details → Access → **Explain access**; with
   `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
   `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
-  ([explaining access](../architecture/access-lists.md#explaining-access)). A copy that
+  ([explaining access](../architecture/access-lists.md#explaining-access)). An item that
   reads leave out admits nobody and answers `copy_withheld`: its source's connection went
   unverified past the bound
   ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
-  or a switch to `access: mirrored` left it in the namespace until it is retired.
+  a switch to `access: mirrored` left it in the namespace until it is retired, or its
+  source is set to withhold and its deletion clock is past its bound
+  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)).
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,

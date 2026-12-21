@@ -544,10 +544,10 @@ class _Run:
             if other[0] not in shown:
                 continue
             where = addresses.get(other, "")
-            named = f"`{other[0]}` › {where}" if where else f"`{other[0]}`"
+            section = f"`{other[0]}` › {where}" if where else f"`{other[0]}`"
             if cosine is None:
-                return f"the same text as {named}"
-            return f"near-identical to {named} (cosine {cosine:.2f})"
+                return f"the same text as {section}"
+            return f"near-identical to {section} (cosine {cosine:.2f})"
         return "near-identical to a section of a document not named here"
 
     async def over_budget_rows(self, after: Key | None) -> list[parses.OverBudgetRow]:
@@ -879,13 +879,13 @@ async def _page(
     never splits a group. A report that asks for no samples serves no cursor: the next
     page starts where it did."""
     ahead = [p for p in result.places if after is None or p.key > after]
-    named: list[Place] = []
+    listable: list[Place] = []
     if sample_limit and ahead:
         shown = set(await run.named(list(dict.fromkeys(p.source_uri for p in ahead))))
-        named = [p for p in ahead if p.source_uri in shown]
+        listable = [p for p in ahead if p.source_uri in shown]
     whole_groups = code == "near_duplicate_sections"
-    listed, next_key = rules.page(named, limit=sample_limit, whole_groups=whole_groups)
-    if sample_limit and next_key is None and len(listed) == len(named):
+    listed, next_key = rules.page(listable, limit=sample_limit, whole_groups=whole_groups)
+    if sample_limit and next_key is None and len(listed) == len(listable):
         next_key = result.resume
     version = CHECKS[code].contract.version
     cursor = None if next_key is None else rules.encode_cursor(code, version, next_key)

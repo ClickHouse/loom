@@ -33,7 +33,8 @@ def _modules(*words: str) -> Iterator[tuple[str, ast.Module]]:
 def _functions_of(tree: ast.Module) -> dict[int, str]:
     """{id of a node: the name of the innermost function that holds it}."""
     found: dict[int, str] = {}
-    # ast.walk is breadth first: an inner function is named after its outer one.
+    # ast.walk is breadth first: an inner function, visited after its outer one, names its
+    # own nodes.
     for scope in ast.walk(tree):
         if isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
             found.update((id(n), scope.name) for n in ast.walk(scope))

@@ -474,12 +474,12 @@ async def test_a_copy_address_is_hidden_exactly_when_its_source_is_withheld() ->
 
 async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
     """Fails when `served` keeps a withheld copy or drops another address, reads the
-    stamps more than once for a list, or asks a store that cannot be read once for each
-    address of the list."""
+    stamps more than once for a list or at all for a list with no copy address, or asks
+    a store that cannot be read once for each address of the list."""
     plain = ["ledgers/ballast.md", "ledgers/keel.md"]
     idle = _store([], [])
     assert await copy_freshness.served(ORG, "team", plain, ch=idle) == plain
-    assert _reads(idle) == (1, 0) and not idle.statements("FROM loom.documents")
+    assert _reads(idle) == (0, 0) and not idle.statements("FROM loom.documents")
 
     ch = _store(
         [
@@ -502,9 +502,10 @@ async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
 
 
 async def test_kept_at_reads_the_withheld_sources_of_every_namespace_once() -> None:
-    """Fails when the pairs' namespaces are read in more than one statement, when a pair
-    is reordered or a served one dropped, or when unread stamps raise without `strict`,
-    are answered with it for a copy address, or fail a list that holds none."""
+    """Fails when the pairs' namespaces are read in more than one statement, or the
+    stamps of a namespace that holds no copy address among them are read, when a pair is
+    reordered or a served one dropped, or when unread stamps raise without `strict`, are
+    answered with it for a copy address, or fail a list that holds none."""
     plain = [("docs", "ledgers/ballast.md"), ("wiki", "ledgers/keel.md")]
     ch = _store(
         [_source("docs", "stale", ONE, timedelta(days=30))],
@@ -512,7 +513,7 @@ async def test_kept_at_reads_the_withheld_sources_of_every_namespace_once() -> N
     )
     copies = [("docs", assigned_source.assigned_uri(ONE, "page")), ("team", plain[0][1])]
     assert await copy_freshness.kept_at(ORG, [*copies, *plain], ch=ch) == [copies[1], *plain]
-    assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs", "team", "wiki"]]
+    assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs"]]
 
     def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         raise ConnectionError("store down")

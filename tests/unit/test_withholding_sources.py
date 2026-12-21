@@ -15,16 +15,20 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import ch
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import catalog_stats, copy_freshness
 from server.knowledge.app.copy_freshness import Withheld
+from server.knowledge.domain import modes
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.observability import degradations
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.withhold_cards
@@ -36,14 +40,17 @@ WIKI, NOTES = "s-wiki", "s-notes"
 
 
 def _source(name: str, source_id: str, namespace: str = NS, **more: Any) -> KnowledgeSource:
-    return KnowledgeSource(ORG, namespace, name, "confluence", source_id, **more)
+    return KnowledgeSource(ORG, namespace, name, "recording", source_id, **more)
 
 
 def _clocks(age_s: float, bound_s: int = 7_200) -> tuple[datetime, str]:
-    """A clocks row written now whose deletion time is `age_s` old."""
-    at = (NOW - timedelta(seconds=age_s)).isoformat()
-    deletion = {"at": at, "bound_s": bound_s, "state": "current"}
-    return NOW, json.dumps({"clocks": {"deletion": deletion}})
+    """A clocks row written now, as the refresh writes it, whose deletion time is `age_s`
+    old."""
+    other = modes.Clock(None, 3_600, "not_applicable")
+    deletion = modes.Clock(NOW - timedelta(seconds=age_s), bound_s, "current")
+    clocks = modes.Clocks(other, other, other, deletion)
+    body = catalog_stats.clocks_body(clocks, incident_at=None, items=None, counts=None)
+    return NOW, json.dumps(body)
 
 
 class World:
@@ -238,6 +245,28 @@ async def test_a_kept_answer_is_read_again_after_its_fresh_window(
     world.clock.advance(0.5)
     await world.withheld()
     assert len(world.ch.statements(CARDS)) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_card_read_takes_no_repository_set_and_no_flag_card(tmp_path: Path) -> None:
+    """The card statement as ClickHouse runs it: a repository set's card (keyed
+    `repo:<repository>`, with no source id) and a `flag` card are not returned, nor a card
+    of a namespace not asked."""
+    local = KeptCH(tmp_path, ddl("knowledge_source_cards"))
+    for namespace, key, source_id, action in (
+        (NS, "wiki", WIKI, "withhold"),
+        (NS, "repo:handbook", "", "withhold"),
+        (NS, "notes", NOTES, "flag"),
+        ("elsewhere", "wiki", WIKI, "withhold"),
+    ):
+        await local.execute(
+            "INSERT INTO loom.knowledge_source_cards"
+            " (org, namespace, card_key, source_id, deletion_lag_action, version)"
+            " VALUES ({org:String}, {ns:String}, {key:String}, {id:String}, {action:String}, 1)",
+            {"org": ORG, "ns": namespace, "key": key, "id": source_id, "action": action},
+        )
+    found = await catalog_store.withholding_cards(ORG, [NS, OTHER], limit=10, ch=local)
+    assert found == [(NS, "wiki", WIKI)]
 
 
 async def test_a_reserved_name_is_answered_without_a_read(world: World) -> None:

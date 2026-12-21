@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Final, Literal, get_args
 
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.source_contract import (
@@ -277,6 +277,26 @@ class Clocks:
     deletion: Clock
 
 
+_CLOCK_NAMES: Final[tuple[ClockName, ...]] = get_args(ClockName)
+
+
+def clocks_from_body(body: str) -> Clocks | None:
+    """The clocks a clocks row's body holds (`catalog_stats.clocks_body` writes it); None
+    for a body this build cannot read."""
+    try:
+        raw = json.loads(body)["clocks"]
+        return Clocks(
+            **{
+                name: Clock(
+                    parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
+                )
+                for name in _CLOCK_NAMES
+            }
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)  # ClickHouse reads naive UTC
 
@@ -317,23 +337,10 @@ def deletion_incident(at: datetime | None, bound_s: int, now: datetime) -> bool:
     return not _within(at, 2 * bound_s, now)
 
 
-# not a setting: four governance cadences of 900 s. A clocks row older than this and than
-# its deletion bound says nothing of the deletion clock now: a bound changed since it was
-# written is trusted that long at most.
-CLOCKS_KNOWN_MIN_S = 3_600
-
-
-def _deletion_of(body: str | None) -> tuple[datetime | None, int] | None:
-    """The deletion clock's time and bound a clocks row's body holds; None for a body this
-    build cannot read."""
-    try:
-        clock: Any = json.loads(body or "")["clocks"]["deletion"]
-        bound_s = clock["bound_s"]
-    except (ValueError, TypeError, KeyError):
-        return None
-    if type(bound_s) is not int:
-        return None
-    return parse_iso_aware(clock.get("at")), bound_s
+# not a setting: four governance cadences (4 x catalog_stats.REFRESH_AFTER_S). A clocks row
+# older than this and than its deletion bound says nothing of the deletion clock now: a
+# bound changed since it was written is trusted that long at most.
+CLOCKS_KNOWN_MIN_S: Final = 3_600
 
 
 def native_withheld(body: str | None, computed_at: datetime | None, now: datetime) -> bool:
@@ -345,16 +352,16 @@ def native_withheld(body: str | None, computed_at: datetime | None, now: datetim
     was written: the stored time only moves forward, so a row within its bound serves the
     source until the bound passes, however late the next refresh. A body this build
     cannot read is no row."""
-    deletion = _deletion_of(body)
-    if deletion is None or computed_at is None:
+    clocks = clocks_from_body(body or "")
+    if clocks is None or computed_at is None:
         return True
-    at, bound_s = deletion
-    if (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, bound_s):
+    deletion = clocks.deletion
+    if (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, deletion.bound_s):
         return True
     state = clock_state(
         "deletion",
-        at,
-        bound_s,
+        deletion.at,
+        deletion.bound_s,
         now,
         applies=True,
         deletion_action="withhold",

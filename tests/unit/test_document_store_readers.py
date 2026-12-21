@@ -665,6 +665,7 @@ _BOUND = frozenset(
         "server.knowledge.app.copy_freshness.kept_at",
         "server.knowledge.app.copy_freshness.served",
         "server.knowledge.app.copy_freshness.withheld",
+        "server.knowledge.app.copy_freshness.withheld_for",
     }
 )
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)

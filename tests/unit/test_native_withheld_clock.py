@@ -4,8 +4,8 @@ of reads now, decided at each read from its newest clocks row.
 A defect these fail on: a source with no clocks row, or no deletion time, served; a row
 within its bound withheld because a refresh ran late; a row past its bound served because
 it was not refreshed; a row too old to say anything of the clock served; a body this build
-cannot read served; and the state the row was written with trusted over its time and
-bound.
+cannot read served; the state the row was written with trusted over its time and bound;
+and the unknown floor out of step with the refresh's cadence.
 """
 
 from __future__ import annotations
@@ -16,16 +16,32 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.app import catalog_stats
+from server.knowledge.domain import modes
 from server.knowledge.domain.modes import CLOCKS_KNOWN_MIN_S, native_withheld
 
 WRITTEN = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
 BOUND = 7_200
 
 
-def _body(at: datetime | None, bound_s: Any = BOUND, state: str = "current") -> str:
-    """A clocks row's body whose deletion clock has time `at` and bound `bound_s`."""
-    deletion = {"at": at.isoformat() if at else None, "bound_s": bound_s, "state": state}
-    return json.dumps({"clocks": {"deletion": deletion}})
+def _body(at: datetime | None, bound_s: int = BOUND, state: modes.ClockState = "current") -> str:
+    """A clocks row's body as the refresh writes it, whose deletion clock has time `at`
+    and bound `bound_s`."""
+    other = modes.Clock(None, 3_600, "not_applicable")
+    clocks = modes.Clocks(other, other, other, modes.Clock(at, bound_s, state))
+    body = catalog_stats.clocks_body(clocks, incident_at=None, items=None, counts=None)
+    return json.dumps(body)
+
+
+def _deletion_bound(bound_s: Any) -> str:
+    """`_body(WRITTEN)` with its deletion bound replaced by `bound_s`."""
+    body = json.loads(_body(WRITTEN))
+    body["clocks"]["deletion"]["bound_s"] = bound_s
+    return json.dumps(body)
+
+
+def test_the_unknown_floor_is_four_refresh_cadences() -> None:
+    assert CLOCKS_KNOWN_MIN_S == 4 * catalog_stats.REFRESH_AFTER_S
 
 
 def test_no_row_and_no_deletion_time_are_withheld() -> None:
@@ -64,9 +80,9 @@ def test_a_row_older_than_the_floor_and_its_bound_says_the_clock_is_unknown() ->
         "",
         "[]",
         json.dumps({"clocks": {}}),
-        json.dumps({"clocks": {"deletion": {"at": WRITTEN.isoformat()}}}),
-        _body(WRITTEN, bound_s="7200"),
-        _body(WRITTEN, bound_s=7_200.5),
+        json.dumps({"clocks": {"deletion": {"at": WRITTEN.isoformat(), "bound_s": BOUND}}}),
+        _deletion_bound(None),
+        _deletion_bound("soon"),
     ],
 )
 def test_a_body_this_build_cannot_read_is_no_row(body: str) -> None:

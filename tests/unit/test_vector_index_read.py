@@ -894,9 +894,9 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
 ) -> None:
     """Fails when a namespace that holds a withheld source, or whose stamps or withhold
     cards could not be read, is read through its index: the term would cut the graph's
-    page short, so the
-    scan ranks it under the term, the reason is `filtered`, no read of the index is
-    counted as failed, and a namespace beside it with nothing withheld keeps its index."""
+    page short, so the scan ranks it under the term, the reason is `filtered`, no read of
+    the index is counted as failed, and a namespace beside it with nothing withheld keeps
+    its index."""
     from server.knowledge.app import copy_freshness
 
     left_out = copy_freshness.Withheld(**held)

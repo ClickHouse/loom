@@ -364,13 +364,13 @@ complete turn, else the last sync; deletion reads the last full listing; a worke
 source's both read its last verified turn. Permissions applies to a mirrored source
 alone, discoverability to none yet. Mirrored and worker copies always withhold on the
 deletion clock. A source shown to every reader of its namespace follows its admin's
-deletion action, `flag` unless set, and with no full listing within twice its bound is an `ops.incidents` incident of kind
-`source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
-from when it was added, so a new one raises none before its first listing could
-complete. The clocks row keeps from when the source raises it, and `ops.incidents`
-compares that time with its own, so the incident starts on time between refreshes. A
-removed source, or a source of a deactivated namespace, raises none: no pass refreshes
-it, and its last clocks row stays until the table's TTL.
+deletion action, `flag` unless set, and with no full listing within twice its bound is
+an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a
+source with no full listing yet is judged from when it was added, so a new one raises
+none before its first listing could complete. The clocks row keeps from when the source
+raises it, and `ops.incidents` compares that time with its own, so the incident starts
+on time between refreshes. A removed source, or a source of a deactivated namespace,
+raises none: no pass refreshes it, and its last clocks row stays until the table's TTL.
 
 ### The withhold action
 

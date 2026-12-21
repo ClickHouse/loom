@@ -62,7 +62,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
         return {}
     # The legs left out what was withheld; a hit withheld since they ranked the page is
     # taken off it.
-    held = await copy_freshness.withheld(org, sorted({stored_at(h)[0] for h in hits}))
+    held = await copy_freshness.withheld_for(org, [stored_at(h) for h in hits])
     hits[:] = [h for h in hits if not held.hides_address(*stored_at(h), tags=h.tags)]
     rows = await documents.page_documents(org, [stored_at(h) for h in hits])
     found = {(r["namespace"], r["source_uri"]): r for r in rows}

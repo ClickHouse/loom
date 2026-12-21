@@ -3378,10 +3378,10 @@ and its admission of the access lists a catalogue count is kept by
 stored copies, the reads of a namespace's withhold cards, their sources and clocks, and of
 the tags of the addresses a read holds while a native source is withheld, every statement
 a task sends once it has built the term that leaves a withheld native source out
-(`copy_freshness.Withheld.sql`, until the worker's next pass), the idempotency replay
-read, the keyed revision lookup of a memory update resend, the read of the instance
-transfers' org index a reconcile after a Postgres restore ends a transfer by and the
-repository registry's reads of whether a namespace is a repository's, which the
+(`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
+idempotency replay read, the keyed revision lookup of a memory update resend, the read of
+the instance transfers' org index a reconcile after a Postgres restore ends a transfer by
+and the repository registry's reads of whether a namespace is a repository's, which the
 authorization gate asks before platform or org admin authority covers a namespace and
 the vocabulary reconcile pass asks under a retired repository's lease before it deletes
 the repository's ref rows (`tests/unit/test_ch_decision_settings.py`, where a new

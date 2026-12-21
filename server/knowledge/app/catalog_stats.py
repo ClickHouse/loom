@@ -219,7 +219,7 @@ def clocks_of(
     *,
     listed_at: datetime | None,
     now: datetime,
-    deletion_action: modes.DeletionAction = "flag",
+    deletion_action: modes.DeletionAction,
 ) -> modes.Clocks:
     """The four clocks: content from the last complete turn (else the last sync, a
     worker's last verified turn); permissions, for a mirrored source, from its mirror's
@@ -258,7 +258,7 @@ def _clock(
     *,
     applies: bool,
     withhold: bool,
-    action: modes.DeletionAction = "flag",
+    action: modes.DeletionAction,
 ) -> modes.Clock:
     """One clock judged at `now`: its time when it applies, its bound and its state, the
     deletion clock withheld past its bound when the copies always withhold (`withhold`) or
@@ -283,7 +283,7 @@ def judged(
     clocks: modes.Clocks,
     now: datetime,
     *,
-    deletion_action: modes.DeletionAction = "flag",
+    deletion_action: modes.DeletionAction,
 ) -> modes.Clocks:
     """The clocks a clocks row holds, each state judged again at `now` from its time and
     bound and the card's `deletion_action`, so a state never outlives the refresh that
@@ -309,7 +309,8 @@ def judged(
 def content_clock(at: datetime | None, bound_s: int, now: datetime) -> modes.Clock:
     """A content clock judged at `now`: it applies to every source, and past its bound it
     reads behind, whoever holds the copies."""
-    return _clock("content", at, bound_s, now, applies=True, withhold=False)
+    # The action judges the deletion clock alone.
+    return _clock("content", at, bound_s, now, applies=True, withhold=False, action="flag")
 
 
 def content_state(at: datetime | None, content: modes.Clock, now: datetime) -> modes.ClockState:
@@ -511,24 +512,6 @@ def clocks_body(
             else None
         ),
     }
-
-
-def clocks_from_body(body: str) -> modes.Clocks | None:
-    """The clocks a clocks row's body holds; None for a body this build cannot read."""
-    raw = json_object(body).get("clocks")
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        return modes.Clocks(
-            **{
-                name: modes.Clock(
-                    parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
-                )
-                for name in CLOCKS
-            }
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 def digest(rows: Sequence[Mapping[str, Any]]) -> str:
