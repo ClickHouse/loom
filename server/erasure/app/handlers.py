@@ -78,7 +78,11 @@ from server.erasure.domain.receipts import (
     codes_only,
     reached_stamp,
 )
-from server.erasure.domain.scope_sentences import UNATTRIBUTED_CLAUSE
+from server.erasure.domain.scope_sentences import (
+    SCOPE_SENTENCES,
+    UNATTRIBUTED_CLAUSE,
+    requester_view,
+)
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
@@ -327,6 +331,7 @@ async def _request_speaker(
     # Before prepare, which loses model_fields_set and stores the scope without the keys.
     ignored = [*_removed_purge(input), *names_ignored_keys(input.scope_value)]
     reach = await speaker_saga.authorize(input, auth)
+    detail = speaker_saga.registered_detail(auth, reach)
     await require_speaker_rollout()
     # Before the request's read: a failed registration hands back what that read found.
     started_s = int(time.time())
@@ -339,7 +344,7 @@ async def _request_speaker(
         decisions_reach=reach,
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
-    erasure_id = await _run_for_report(input, report, started_s)
+    erasure_id = await _run_for_report(input, report, started_s, detail)
     with ch.sequential_reads():
         row = await erasure_ledger.fetch_request_status(erasure_id)
     return ErasureRequestOutput(
@@ -352,17 +357,17 @@ async def _request_speaker(
 
 
 async def _run_for_report(
-    input: ErasureRequestInput, report: dict[str, Any] | None, started_s: int
+    input: ErasureRequestInput, report: dict[str, Any] | None, started_s: int, detail: str
 ) -> str:
-    """Register and start the saga; a removal request it answers is taken for it first,
-    under the saga's id, and handed back as it was read after `started_s` when the
-    registration fails."""
+    """Register and start the saga with its first `detail`; a removal request it answers
+    is taken for it first, under the saga's id, and handed back as it was read after
+    `started_s` when the registration fails."""
     if report is None:
-        return await run_erasure_detached(input)
+        return await run_erasure_detached(input, detail=detail)
     erasure_id = str(uuid.uuid4())
     await removal_requests.take_for_erasure(report, erasure_id)
     try:
-        return await run_erasure_detached(input, erasure_id=erasure_id)
+        return await run_erasure_detached(input, erasure_id=erasure_id, detail=detail)
     except Exception:
         await removal_requests.release_for_erasure(report, erasure_id, started_s)
         raise
@@ -1063,7 +1068,8 @@ def _set_speaker_receipt(
     upstream ids matched, the listed documents the request left out, its mirror lines (a
     count for a platform admin only), the source kinds whose upstream keeps an original,
     the copies no erasure reaches, and the fixed words for what it leaves inside a unit
-    another author is credited with."""
+    another author is credited with and for what it covered, worded for the kind of view
+    its requester confirmed it from (`scope_sentences.requester_view`), whoever reads it."""
     try:
         detail = json.loads(str(row.get("detail") or "")) if row.get("detail") else {}
     except ValueError:
@@ -1092,6 +1098,8 @@ def _set_speaker_receipt(
     out.upstream_holders = [str(k) for k in detail.get("upstream_holders") or ()]
     out.held_outside = list(HELD_OUTSIDE)
     out.unattributed = UNATTRIBUTED_CLAUSE
+    reach = scope.decisions_reach if scope else "scope"
+    out.scope_sentence = SCOPE_SENTENCES[requester_view(reach, detail.get("view"))]
 
 
 def _set_speaker_counts(

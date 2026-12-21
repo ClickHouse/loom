@@ -244,7 +244,11 @@ def entry_of(
         retitled=frozenset(address_sha256(u) for u, c in titles.items() if c == "retitle"),
         selected=dict(selected or {}),
         kept_titles=frozenset(address_sha256(u) for u, c in titles.items() if c == "keep"),
-        decision_reach=("*",) if scope.decisions_reach == "org" else scope.namespaces,
+        decision_reach=(
+            ("*",)
+            if scope.decisions_reach == "org"
+            else (*scope.namespaces, *scope.included_mirrors)
+        ),
         include_naming_decisions=scope.include_naming_decisions,
         state="active",
     )
@@ -575,6 +579,9 @@ class World:
         async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
             return {ns: m for ns, m in w.live_mirrors.items() if ns in namespaces}
 
+        async def home_of(org: str, namespace: str) -> str:
+            return next((ns for ns, m in w.live_mirrors.items() if m == namespace), namespace)
+
         async def logins_of(
             org: str, namespaces: Sequence[str], uid_hashes: Any, **kw: Any
         ) -> list[str]:
@@ -733,6 +740,7 @@ class World:
         monkeypatch.setattr(speaker_documents, "retained_copies", retained_copies)
         monkeypatch.setattr(speaker_documents, "source_kinds", source_kinds)
         monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
+        monkeypatch.setattr(mirrors, "home_of", home_of)
         monkeypatch.setattr(speaker_code_rows, "logins_of", logins_of)
         monkeypatch.setattr(speaker_code_rows, "strip_text_rows", strip_text_rows)
         monkeypatch.setattr(speaker_code_rows, "count_code_rows", count_code_rows)

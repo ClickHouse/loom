@@ -34,6 +34,7 @@ from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import PERSON_SOURCES_MIGRATION
 from server.erasure.store import speaker_items
+from server.knowledge.app import speaker_documents
 from server.knowledge.app.speaker_documents import LoadedDoc
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, NS, ORG, PREVIEW_ID, SHIP, World
@@ -212,12 +213,21 @@ async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) 
     assert e.value.extra.get("documents") == [{"namespace": NS, "source_uri": PLANNING}]
 
 
+# Fails when the confirmation reads the copies below a head: they decide only whether the
+# saga purges them, never whether the confirmation refuses.
 @pytest.mark.parametrize("held", [False, True], ids=["no-copy", "a-copy-holds-it"])
-async def test_a_passage_the_source_removed_refuses_nothing(world: World, held: bool) -> None:
+async def test_a_passage_the_source_removed_refuses_nothing(
+    world: World, held: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     d = _previewed(world)
     _removed(world)
     if held:
         world.copies[(NS, PLANNING)] = [d.text]
+
+    async def no_copy_read(*a: object, **kw: object) -> None:
+        raise AssertionError("the confirmation read the copies below a head")
+
+    monkeypatch.setattr(speaker_documents, "retained_copies", no_copy_read)
     assert await _answer(_body(world)) == "accepted"
 
 

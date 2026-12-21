@@ -16,6 +16,7 @@ from server.knowledge.app import document_state, speaker_documents
 from server.knowledge.app.document_state import HeadFacts
 
 URI = "gdrive://acme/files/f1"
+MIRROR = "acl-0123456789abcdef0123abcd"
 
 
 def _facts(metadata: dict[str, Any], *, deleted: bool = False) -> HeadFacts:
@@ -83,26 +84,31 @@ async def test_unreadable_entries_fail_a_meeting(
         await speaker_saga.after_mined("o", "eng", URI)
 
 
-async def _world(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> tuple[Any, Any]:
-    """A held (or unheld) meeting quoting Ana, whose entry keeps her out of `sw.NS`."""
+async def _world(
+    monkeypatch: pytest.MonkeyPatch, *, held: bool, ns: str = "eng"
+) -> tuple[Any, Any]:
+    """A held (or unheld) meeting of `ns` quoting Ana, whose entry keeps her out of `sw.NS`
+    and of its mirror MIRROR, which the erasure included."""
     from server.knowledge.app import suppression
     from tests.unit import speaker_world as sw
 
     world = sw.World().install(monkeypatch)
-    meeting = sw.meeting(URI, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    world.live_mirrors = {sw.NS: MIRROR}
+    meeting = sw.meeting(URI, [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)], ns=ns)
     world.add(meeting)
     if held:
-        world.holds[(sw.NS, URI)] = (7,)
-    decision = sw.decision("k1", URI)
+        world.holds[(ns, URI)] = (7,)
+    decision = sw.decision("k1", URI, ns=ns)
     world.quoting[URI] = [decision]
     world.stored_keys.add(decision.key)
-    se = sw.entry_of(sw.stored(sw.request()))
+    se = sw.entry_of(sw.stored(sw.request(mirrors={MIRROR: "include"})))
 
-    async def suppressor(org: str, ns: str) -> Any:
-        return suppression.Suppressor.of(org, [se])
+    # Only the scope's namespace holds an entry.
+    async def suppressor(org: str, at: str) -> Any:
+        return suppression.Suppressor.of(org, [se] if at == sw.NS else [])
 
-    async def entry(org: str, ns: str, entry_id: str) -> Any:
-        return se if entry_id == se.entry_id else None
+    async def entry(org: str, at: str, entry_id: str) -> Any:
+        return se if (at, entry_id) == (sw.NS, se.entry_id) else None
 
     async def head_facts(org: str, ns: str, uris: list[str]) -> dict[str, HeadFacts]:
         return {URI: _facts({"ingested_format": "transcript"})}
@@ -159,3 +165,16 @@ async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(
     world, _se = await _world(monkeypatch, held=False)
     assert await speaker_saga.after_mined("o", "eng", URI) == 0
     assert world.waits == [] and world.purged_keys == []
+
+
+# Fails when a mirror's mined decisions are matched against its own entries, which it
+# never holds: a held copy's quoting decision would stay.
+async def test_a_held_copy_in_a_mirror_is_matched_by_the_entry_of_the_namespace_it_mirrors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, se = await _world(monkeypatch, held=True, ns=MIRROR)
+    [decision] = world.quoting[URI]
+    assert await speaker_saga.after_mined("o", MIRROR, URI) == 1
+    [wait] = world.waits
+    assert (wait["namespace"], wait["suppression_entry"]) == (MIRROR, se.entry_id)
+    assert world.purged_keys == [[decision.key]]

@@ -13350,9 +13350,14 @@ in ClickHouse as before.
      scope with either key, and N's `loom erasure-re-verify --resume` finishes it; it
      finishes any other scope as its own. A rollback below 325 while a saga whose
      confirmation accepted a removed passage runs lets N-1 finish it without purging that
-     passage's copies, and N-1's census counts none of them: preview and erase the person
-     again once N serves alone. N-1's `erasure.status` and `erasure.list` read a scope
-     with either key as unreadable and show it to an org-wide admin only. A preview record
+     passage's copies, and N-1's census counts none of them; after any rollback below
+     325, N-1's release runner looks for a held mirror copy's entry in the mirror, finds
+     none and ends its wait with the copy left: preview and erase the person again once
+     N serves alone. N's entries name the included mirrors in their decision reach, which
+     N-1 reads as namespace names, and N's ledger detail records the requester's kind of
+     view (`view`), which N's receipt words its scope sentence by and N-1 keeps as it
+     reads it. N-1's `erasure.status` and `erasure.list` read a scope with either key as
+     unreadable and show it to an org-wide admin only. A preview record
      N-1 wrote holds no turn identity and no `by_turn`, so N reads a passage gone from its
      document as changed and answers 409 `preview_stale`; N-1 ignores both keys of a
      record N wrote. N's receipt fields are new optional fields of `erasure.status`, and
@@ -13360,8 +13365,9 @@ in ClickHouse as before.
      Before a rollback below migration 296, no active entry may hold `uid_sha256`: a build
      before it would sync the person's comments back
      ([rollback check](../operations/upgrades.md#rolling-back-below-the-keep-out-of-upstream-ids)).
-     `tests/unit/test_speaker_prepare_refusals.py` checks the gate; the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_speaker_prepare_refusals.py` checks the gate, and the mixed-version
+     gate checks that N refuses a request by an upstream id beside N-1 and writes no
+     entry (`person_sources_wait_for_the_fleet`).
 
 ## What checks them
 
@@ -13455,6 +13461,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   serves a read by the read-only bot's token the base build issues and refuses its write,
   a part that is printed and not judged beside a base build that reads no bot flags
   (`flagged_bots_wait_for_the_fleet`, rule 600; skipped where the base build has the
+  gate);
+- while a base build without the person sources gate serves, this build refuses a
+  person erasure whose scope names an upstream id with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and writes no keep-out entry
+  (`person_sources_wait_for_the_fleet`, rule 601; skipped where the base build has the
   gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

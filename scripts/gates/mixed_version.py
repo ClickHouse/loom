@@ -79,6 +79,9 @@ Then it writes from each build and reads from the other, and checks:
   grants-only bot's code read and grant with a 403, and N serves a read by the token N-1
   issues the read-only bot and refuses its write (that part skipped where N-1 reads no bot
   flags; all of it where N-1 carries the gate migration);
+- while N-1 serves, N refuses a person erasure whose scope names an upstream id with a
+  503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, and writes no keep-out
+  entry (skipped where N-1 carries the person sources gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -739,6 +742,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
+        self.person_sources_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -2085,6 +2089,50 @@ class Scenario:
                 "knowledge.source.remove",
                 {**scope, "name": "gate-lists", "confirm": "gate-lists"},
             )
+
+    def person_sources_wait_for_the_fleet(self) -> None:
+        """N refuses a person erasure whose scope names an upstream id, 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry, while N-1 serves: a build before the
+        person sources gate reads no upstream id in a stored scope and has no code-row
+        step, so it would resume the saga and leave the person's change-history rows. The
+        refusal comes before the saga is registered: no keep-out entry of the org holds a
+        hash. The request is the one a preview of the namespace by email builds, with the
+        upstream id added. A base build that carries the gate migration is no such
+        replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_person_erasure_sources_gate.sql")):
+            print("  skip  person erasure by upstream id: N-1 reads a person's upstream ids")
+            return
+        ns = self.ident["namespace"]
+        email = "person@example.com"
+        preview = {"org": self.org, "namespaces": [ns], "identifiers": {"emails": [email]}}
+        answer = self.call("N", "erasure.speaker_preview", preview)
+        scope = {
+            "preview_id": answer.get("preview_id"),
+            "namespaces": [ns],
+            "identifiers": {"emails": [email], "upstream_ids": ["github:gate-person"]},
+        }
+        body = {
+            "org": self.org,
+            "scope_type": "speaker",
+            "scope_value": json.dumps(scope, separators=(",", ":")),
+            "requester": "ops@example.com",
+            "preview_sha256": answer.get("preview_sha256"),
+        }
+        status, detail = self.answer("N", "erasure.request", body)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N refuses a person erasure by upstream id while N-1 serves {refused}",
+        )
+        entries = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.speaker_suppressions WHERE org = {org:String}",
+            {"org": self.org},
+        )
+        self.check(
+            entries == "0", f"N writes no keep-out entry for the refused erasure ({entries})"
+        )
 
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""

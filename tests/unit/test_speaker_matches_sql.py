@@ -567,7 +567,43 @@ def _s9(total: int) -> dict[str, tuple[list[str], bool]]:
 
 def test_s9_reads_the_copies_below_each_head_within_the_characters_it_carries() -> None:
     """A head's own row is no copy, and every row of an address with no head is. Past
-    `total` characters, in address order, a row comes with no text and the read of its
-    address says it stopped short."""
+    `total` characters, in address order, an address comes with no text and the read of
+    it says it stopped short."""
     assert _s9(100) == {"chat://a": (["a" * 10], False), "chat://b": (["c" * 10], False)}
     assert _s9(15) == {"chat://a": (["a" * 10], False), "chat://b": ([""], True)}
+
+
+def _chunk(uri: str, version: int, content: str, model: str = "m1") -> str:
+    return (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        f"embedding_model, doc_version, embedding) SELECT 'acme', 'eng', '{uri}', 0, "
+        f"{content!r}, '{model}', {version}, arrayWithConstant(3072, toBFloat16(0))"
+    )
+
+
+def test_s9_reads_each_chunk_below_the_head_and_holds_a_row_to_its_cap() -> None:
+    """A chunk of a version below the head is a copy under every embedding model, the
+    head's own chunk is not, a row longer than `cap` is cut there, and an address read to
+    `per` rows says it stopped short."""
+    ch = LocalCH(
+        ddl("documents"),
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _revision("chat://a", 1, "a" * 150),
+        _revision("chat://a", 2, "b" * 10),
+        _chunk("chat://a", 1, "c" * 10),
+        _chunk("chat://a", 1, "d" * 10, model="m2"),
+        _chunk("chat://a", 2, "e" * 10),
+    )
+
+    def read(per: int) -> tuple[list[str], bool]:
+        floors = {"chat://a": (2, 2)}
+        found = asyncio.run(
+            sm.retained_text("acme", "eng", floors, per=per, cap=100, total=1_000, ch=ch)
+        )
+        texts, partial = found["chat://a"]
+        return sorted(texts), partial
+
+    assert read(64) == (["a" * 100, "c" * 10, "d" * 10], True)
+    texts, partial = read(2)
+    assert len(texts) == 2 and partial

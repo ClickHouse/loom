@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1449,6 +1450,73 @@ def test_n_waits_for_health_to_name_the_rolled_back_build(
     monkeypatch.setattr(mixed_version.httpx, "get", health)
     assert case.run() == []
     assert len(reads) >= 4 and reads[-1] - reads[0] <= mixed_version.SETTLE_S
+
+
+_PERSON_ROLLOUT = (503, {"code": "OVERLOADED", "retry_after_s": 30, "reason": "rollout_incomplete"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "refusal", "entries", "failures"),
+    [
+        pytest.param((), _PERSON_ROLLOUT, "0", 0, id="refused-beside-n-1"),
+        pytest.param((), (200, {}), "1", 2, id="accepted-beside-n-1"),
+        pytest.param(
+            (), (503, {**_PERSON_ROLLOUT[1], "reason": "busy"}), "0", 1, id="another-reason"
+        ),
+        pytest.param((), _PERSON_ROLLOUT, "1", 1, id="an-entry-written"),
+        pytest.param(("325_person_erasure_sources_gate.sql",), (200, {}), "1", 0, id="base-gated"),
+    ],
+)
+def test_n_refuses_a_person_erasure_by_upstream_id_while_n_1_serves(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    refusal: tuple[int, dict[str, object]],
+    entries: str,
+    failures: int,
+) -> None:
+    """Fails when N accepts a person erasure whose scope names an upstream id beside a
+    replica of a base build without the gate migration, refuses it otherwise than 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, or writes a keep-out entry.
+    The request is built from N's preview of the namespace, the upstream id added; nothing
+    is asked beside a base build that carries the gate."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    steps: list[str] = []
+    preview = {"preview_id": "8f2c3a1e-0000-4000-8000-000000000001", "preview_sha256": "ab" * 32}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "erasure.speaker_preview")
+        assert body["namespaces"] == ["mixed"]
+        steps.append(op)
+        return preview
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op) == ("N", "erasure.request")
+        scope = json.loads(str(body["scope_value"]))
+        assert scope["preview_id"] == preview["preview_id"]
+        assert scope["identifiers"]["upstream_ids"] == ["github:gate-person"]
+        assert body["preview_sha256"] == preview["preview_sha256"]
+        steps.append(op)
+        return refusal
+
+    def sql(_port: int, query: str, params: dict[str, str]) -> str:
+        assert "loom.speaker_suppressions" in query and params == {"org": "org"}
+        steps.append("entries")
+        return entries
+
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 0
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.person_sources_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert steps == ([] if carried else ["erasure.speaker_preview", "erasure.request", "entries"])
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:

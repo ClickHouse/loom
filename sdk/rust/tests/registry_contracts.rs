@@ -9617,6 +9617,11 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:unattributed"
     );
+    assert_eq!(
+        encoded["scope_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:scope_sentence"
+    );
 }
 #[test]
 fn erasure_export() {

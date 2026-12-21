@@ -1406,8 +1406,8 @@ author's turn: the receipt counts it as already removed when no stored version h
 and the erasure purges every version of its document when one still does. A passage of the
 person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
 or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
-each changed document: preview again, which keeps your choices. A reply or an edit by
-someone else never refuses. A request that names an account or a mirror line, or that
+each changed document: preview again, which keeps your choices. A reply, or a change to
+another author's message, comment or block, never refuses. A request that names an account or a mirror line, or that
 accepts a passage removed since the preview, answers 503 `OVERLOADED`, reason
 `rollout_incomplete`, while a Loom server still runs the release before, and erases
 nothing: try again in a minute. A request with no `preview_id`, built by a dashboard tab
@@ -1425,13 +1425,16 @@ matched, as its hash with its kind and step (`matched_ids`); one line per mirror
 (`mirror_lines`); the source kinds whose upstream system keeps its own original
 (`upstream_holders`); the copies Loom holds no record of, which no erasure reaches
 (`held_outside`: a table source owner's raw copy, answers the chat app posted, Ask AI
-conversations a browser keeps, results callers kept); and a fixed sentence, the same on
-every receipt: what the erasure leaves inside a message, comment or block the source
-credits to another author, the code-host and tracker kinds named as "edits by others not
-checked" (`unattributed`).
+conversations a browser keeps, results callers kept); and two fixed sentences: what the
+erasure leaves inside a message, comment or block the source credits to another author,
+the code-host and tracker kinds named as "edits by others not checked" (`unattributed`),
+the same on every receipt, and what it covered, worded for the kind of view its
+requester confirmed it from, a namespace admin's, an org admin's or a platform admin's,
+the same on every receipt of that kind whoever reads it (`scope_sentence`).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
-is released, and the release erases them; `waiting_on_holds` counts its turns. Decisions
+is released, and the release erases them, a copy in an included mirror too;
+`waiting_on_holds` counts its turns. Decisions
 are not held: those that quote the person go at once, even from a held document.
 
 **Answer one person's erasure request.**

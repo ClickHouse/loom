@@ -1073,6 +1073,7 @@ describe("ErasuresPanel", () => {
         upstream_holders: ["github"],
         held_outside: ["owner_raw_copy", "caller_kept_results"],
         unattributed: "The person's words inside a message are not erased.",
+        scope_sentence: "This erasure covers the namespaces its preview searched.",
       });
       expect(
         within(dialog).getByText("2 erased from older versions · 1 already removed everywhere · 3 left out"),
@@ -1087,6 +1088,7 @@ describe("ErasuresPanel", () => {
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByText("The person's words inside a message are not erased.")).toBeInTheDocument();
+      expect(within(dialog).getByText("This erasure covers the namespaces its preview searched.")).toBeInTheDocument();
     });
 
     it("takes a namespace admin from a speaker erasure's Details to the words it keeps out", async () => {

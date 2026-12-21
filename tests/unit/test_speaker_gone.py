@@ -161,6 +161,23 @@ def test_a_passage_whose_words_moved_into_another_authors_turn_is_moved() -> Non
     assert _found(before, mention, sm.Copies()) == ["already_removed"]
 
 
+# Fails when whether a passage is stale depends on a copy below the head, which the
+# confirmation does not read.
+def test_the_head_alone_says_whether_a_passage_is_stale() -> None:
+    before = _map(
+        "chat", "slack_thread", [Said(1, OTHER, at=T0), Said(0, WORDS, at=T0 + timedelta(1))]
+    )
+    [passage] = _passages(*before)
+    quoted = _now(*_map("chat", "slack_thread", [Said(1, f"{OTHER} and {WORDS}", at=T0)]))
+    dropped = _now(*_map("chat", "slack_thread", [Said(1, OTHER, at=T0)]))
+    assert sm.on_head(passage, _now(*before)) == "kept"
+    assert sm.on_head(passage, quoted) == "moved"
+    # Gone from the head, or no head at all: the copies decide, and neither is stale.
+    assert sm.on_head(passage, dropped) is None and sm.on_head(passage, None) is None
+    for copies in (sm.Copies(), sm.Copies(partial=True)):
+        assert sm.gone(passage, dropped, copies) not in sm.STALE
+
+
 def test_a_copy_the_read_did_not_reach_reports_erased() -> None:
     before = _map("chat", "slack_thread", [Said(0, WORDS, at=T0)])
     dropped = _map("chat", "slack_thread", [Said(1, OTHER, at=T0 + timedelta(1))])

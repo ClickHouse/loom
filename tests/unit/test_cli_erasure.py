@@ -1095,6 +1095,7 @@ def test_status_prints_the_person_receipt_and_its_fixed_words(
                 "upstream_holders": ["github", "recording"],
                 "held_outside": ["owner_raw_copy", "caller_kept_results"],
                 "unattributed": "Words in another author's comment are not erased.",
+                "scope_sentence": "This erasure covers the namespaces its preview searched.",
             },
         )
     )
@@ -1112,6 +1113,7 @@ def test_status_prints_the_person_receipt_and_its_fixed_words(
         "Not reached, as Loom holds no record of them: a table source owner's raw copy, "
         "results callers kept",
         "Words in another author's comment are not erased.",
+        "This erasure covers the namespaces its preview searched.",
         "Left behind: nothing",
     ]
     assert "a" * 64 not in "\n".join(lines)

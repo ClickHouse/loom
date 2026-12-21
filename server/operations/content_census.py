@@ -346,6 +346,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.erasure.api.erasure:ErasureStatusOutput.reference": "id",
     "server.erasure.api.erasure:ErasureStatusOutput.requester": "id",
     "server.erasure.api.erasure:ErasureStatusOutput.residue": "count",
+    "server.erasure.api.erasure:ErasureStatusOutput.scope_sentence": "server_text",
     "server.erasure.api.erasure:ErasureStatusOutput.scope_value": "id",
     "server.erasure.api.erasure:ErasureStatusOutput.unattributed": "server_text",
     "server.erasure.api.erasure:ErasureStatusOutput.upstream_holders": "enum",

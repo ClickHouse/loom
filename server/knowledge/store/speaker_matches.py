@@ -568,31 +568,52 @@ async def matching_by_hash(
 # revision below `revs` (no FINAL: an unmerged older row is a copy until the merge) and
 # each chunk of a version below `vers`, the head's `loom.documents` version. An address
 # with no head floors at the top, so every row of it counts. At most `per` rows an
-# address, each cut at `cap` characters, and `total` characters in all, in address order:
-# a row past `total` comes with no text. `cut` says the text went on.
-RETAINED_TEXT = """SELECT source_uri, if(carried <= {total:UInt64}, piece, '') AS kept,
-       piece_cut OR carried > {total:UInt64} AS cut
-FROM (
-    SELECT source_uri, piece, piece_cut,
-           sum(lengthUTF8(piece)) OVER (ORDER BY source_uri ROWS UNBOUNDED PRECEDING) AS carried
+# address, each cut at `cap` characters. `sized` keys those rows and adds up their byte
+# lengths, each capped at `cap`, in address order from `content.size`, reading no text;
+# only the rows within `total` are read, so one read holds at most `total` characters
+# whatever the addresses hold.
+# Past `total`, an address answers one row with no text. `cut` says the text went on.
+_ADDRESSES = "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+RETAINED_TEXT = f"""WITH sized AS (
+    SELECT source_uri, kind, model, a, b,
+           sum(least(size, {{cap:UInt32}})) OVER (
+               ORDER BY source_uri, kind, model, a, b ROWS UNBOUNDED PRECEDING) AS carried
     FROM (
-        SELECT source_uri, substringUTF8(text, 1, {cap:UInt32}) AS piece,
-               lengthUTF8(text) > {cap:UInt32} AS piece_cut
-        FROM (
-            SELECT source_uri, content AS text FROM loom.documents
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND source_uri IN {uris:Array(String)}
-              AND revision < transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)},
+        SELECT source_uri, kind, model, a, b, size FROM (
+            SELECT source_uri, 0 AS kind, '' AS model, revision AS a, version AS b,
+                   length(content) AS size
+            FROM loom.documents
+            WHERE {_ADDRESSES}
+              AND revision < transform(source_uri, {{uris:Array(String)}}, {{revs:Array(UInt64)}},
                                        toUInt64(0))
             UNION ALL
-            SELECT source_uri, content AS text FROM loom.chunks
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND source_uri IN {uris:Array(String)}
-              AND doc_version < transform(source_uri, {uris:Array(String)}, {vers:Array(UInt64)},
-                                          toUInt64(0))
+            SELECT source_uri, 1 AS kind, toString(embedding_model) AS model, doc_version AS a,
+                   toUInt64(chunk_idx) AS b, length(content) AS size
+            FROM loom.chunks
+            WHERE {_ADDRESSES}
+              AND doc_version < transform(source_uri, {{uris:Array(String)}},
+                                          {{vers:Array(UInt64)}}, toUInt64(0))
         )
-        LIMIT {per:UInt32} BY source_uri
+        ORDER BY source_uri, kind, model, a, b
+        LIMIT {{per:UInt32}} BY source_uri
     )
+)
+SELECT source_uri, kept, cut FROM (
+    SELECT source_uri, substringUTF8(content, 1, {{cap:UInt32}}) AS kept,
+           lengthUTF8(content) > {{cap:UInt32}} AS cut
+    FROM loom.documents
+    WHERE {_ADDRESSES} AND (source_uri, revision, version) IN (
+        SELECT source_uri, a, b FROM sized WHERE kind = 0 AND carried <= {{total:UInt64}})
+    UNION ALL
+    SELECT source_uri, substringUTF8(content, 1, {{cap:UInt32}}) AS kept,
+           lengthUTF8(content) > {{cap:UInt32}} AS cut
+    FROM loom.chunks
+    WHERE {_ADDRESSES}
+      AND (source_uri, toString(embedding_model), doc_version, toUInt64(chunk_idx)) IN (
+        SELECT source_uri, model, a, b FROM sized WHERE kind = 1 AND carried <= {{total:UInt64}})
+    UNION ALL
+    SELECT source_uri, '' AS kept, true AS cut FROM sized
+    WHERE carried > {{total:UInt64}} LIMIT 1 BY source_uri
 )"""
 _TOP = 2**64 - 1
 
@@ -608,7 +629,7 @@ async def retained_text(
     ch: _CHClient | None = None,
 ) -> dict[str, tuple[list[str], bool]]:
     """S9: address -> (the texts its rows below the head hold, whether the read stopped
-    short: `per` rows read, a text cut at `cap` or a row past `total` characters read),
+    short: `per` rows read, a text cut at `cap` or a row past `total` bytes left unread),
     for each address of `floors` (address -> the head's (revision, version), None for an
     address with no head). An address no row holds is absent."""
     if not floors:

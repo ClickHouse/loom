@@ -6177,6 +6177,7 @@ export interface ErasureStatusOutput {
   upstream_holders?: string[] | null;
   held_outside?: string[] | null;
   unattributed?: string | null;
+  scope_sentence?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {

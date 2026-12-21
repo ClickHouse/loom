@@ -1000,6 +1000,34 @@ async def test_a_person_with_no_login_strips_no_code_row(world: World) -> None:
     assert sm.CODE_HOST_KIND not in run.detail.get("upstream_holders", [])
 
 
+# Fails when a late or read-back decision outside a namespace admin's reach is dropped
+# without a count: it stays, quoting the person, and the receipt must say so.
+async def test_late_and_read_back_decisions_outside_the_reach_are_counted_not_purged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    late_here, late_there = (NS, "extractor", "-", "-", "late"), ("ops", "x", "-", "-", "l2")
+    back_here, back_there = (NS, "extractor", "-", "-", "back"), ("sales", "x", "-", "-", "b2")
+    world.late[NS] = [late_here, late_there]
+    world.logins = ("octo-ana",)
+    cited: list[list[str]] = []
+
+    async def authored_changes(org: str, ns: str, logins: Any, **kw: Any) -> list[int]:
+        return [41] if kw["after"] == 0 else []
+
+    async def read_back(org: str, ns: str, uris: list[str]) -> list[Any]:
+        cited.append(uris)
+        return [back_here, back_there]
+
+    monkeypatch.setattr(speaker_saga.person_rows, "citation_repositories", lambda org: {NS: "a/b"})
+    monkeypatch.setattr(speaker_saga.speaker_code_rows, "authored_changes", authored_changes)
+    monkeypatch.setattr(speaker_saga.speaker_decisions, "read_back", read_back)
+    run = _run(world, upstream_ids=[LOGIN])
+    await _recorded_planning(run)
+    await speaker_saga.step_decisions(run)
+    assert world.decisions() == {late_here, back_here} and len(cited) == 1
+    assert run.counts["decisions_outside_scope"] == 2
+
+
 def test_a_decision_in_an_included_mirror_is_in_a_namespace_admins_reach() -> None:
     scope = sw.run_of(
         sw.stored(sw.request(mirrors={MIRROR: "include", OTHER_MIRROR: "leave"}))
@@ -1025,3 +1053,35 @@ async def test_an_included_mirror_line_is_erased_and_a_left_one_untouched(
     assert run.counts["documents_rewritten"] == 1
     assert run.detail.get("mirror_lines") == ({MIRROR: 1} if choice == "include" else None)
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when a held copy in an included mirror waits on an entry of the mirror, which holds
+# none: its release finds no entry and marks the wait done with the person's turns left.
+async def test_a_held_copy_in_an_included_mirror_is_erased_once_its_hold_is_released(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    world.holds[(MIRROR, PLANNING)] = (7,)
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID, mirrors={MIRROR: "include"}))
+    run = sw.run_of(scope)
+    await _all_steps(run)
+    home = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+    [wait] = world.waits
+    assert (wait["namespace"], wait["suppression_entry"]) == (MIRROR, home)
+    assert world.entries[(NS, home)]["decision_reach"] == (NS, MIRROR)
+    assert SHIP in world.head(PLANNING, ns=MIRROR).text
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if (ns, entry_id) == (NS, home) else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(MIRROR, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    await speaker_saga.erase_released(
+        sw.ORG, MIRROR, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+    )
+    assert SHIP not in world.head(PLANNING, ns=MIRROR).text
+    assert DEMO in world.head(PLANNING, ns=MIRROR).text

@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 
 from server.code.domain.author_text import TEXT_COLUMNS
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_counted
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
@@ -63,7 +63,8 @@ async def logins_of(
     """The authors of `namespaces`' code rows whose upstream id hashes to one of
     `uid_hashes`, lower-cased and sorted: `prefix` is what precedes a login in the hashed
     string (`person_hash.hash_prefix(org, "uid")` and the code host's kind). A stored scope
-    keeps hashes only, so the logins are found again from the rows that name them."""
+    keeps hashes only, so the logins are found again from the rows that name them. A
+    decision statement: the logins decide what the erasure strips and its census counts."""
     if not uid_hashes or not namespaces:
         return []
     legs = " UNION DISTINCT ".join(
@@ -74,6 +75,7 @@ async def logins_of(
         " WHERE lower(hex(SHA256(concat({p:String}, trimBoth(author))))) IN {uids:Array(String)}"
         " ORDER BY login",
         {"org": org, "ns": list(namespaces), "p": prefix, "uids": sorted(uid_hashes)},
+        settings=decision_settings(),
     )
     return [str(r["login"]) for r in rows]
 
@@ -157,7 +159,8 @@ async def authored_changes(
     ch: _CHClient | None = None,
 ) -> list[int]:
     """The numbers of the changes `logins` authored in `ns`'s history, above `after`, at
-    most `limit`: the changes whose read-back decisions an erasure purges."""
+    most `limit`: the changes whose read-back decisions an erasure purges and whose
+    decision reads it strips. A decision statement."""
     if not logins:
         return []
     rows = await (ch or _default_client()).query_all(
@@ -165,6 +168,7 @@ async def authored_changes(
         " AND pr_number > {after:UInt32}"
         " ORDER BY pr_number LIMIT {lim:UInt32}",
         {"org": org, "one": ns, "logins": sorted(logins), "after": after, "lim": limit},
+        settings=decision_settings(),
     )
     return [int(r["pr_number"]) for r in rows]
 

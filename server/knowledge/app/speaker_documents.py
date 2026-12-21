@@ -668,10 +668,10 @@ async def matching_by_hash(
     return [u for u, _ in found]
 
 
-RETAINED_ROWS = 64  # not a setting: rows below a head one confirmation reads an address
+RETAINED_ROWS = 64  # not a setting: rows below a head the saga's rewrite reads an address
 RETAINED_CHARS = 1_000_000  # not a setting: characters of one such row it reads
-# not a setting: characters one read of a page's copies carries, whatever its addresses hold
-RETAINED_READ_CHARS = 8_000_000
+# not a setting: bytes one read of a page's copies carries, whatever its addresses hold
+RETAINED_READ_BYTES = 8_000_000
 
 
 async def retained_copies(
@@ -680,11 +680,11 @@ async def retained_copies(
     """What each address of `heads` (address -> its head, live or deleted, None for none)
     still holds below its head, as `Copies`: an address no row holds holds none. A read
     that stopped short (RETAINED_ROWS rows, a row past RETAINED_CHARS, the rows past
-    RETAINED_READ_CHARS for the page) is `partial`, which the confirmation reads as a copy
-    that may hold the passage."""
+    RETAINED_READ_BYTES for the page) is `partial`, which `speaker_match.gone` reads as a
+    copy that may hold the passage."""
     floors = {u: (d.row.revision, d.row.version) if d else None for u, d in heads.items()}
     found = await store.retained_text(
-        org, ns, floors, per=RETAINED_ROWS, cap=RETAINED_CHARS, total=RETAINED_READ_CHARS
+        org, ns, floors, per=RETAINED_ROWS, cap=RETAINED_CHARS, total=RETAINED_READ_BYTES
     )
     out = dict.fromkeys(heads, Copies())
     for uri, (texts, partial) in found.items():

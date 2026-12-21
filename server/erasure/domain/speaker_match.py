@@ -655,22 +655,32 @@ def item_now(org: str, turn_map: TurnMap, text: str, m: DocMatch) -> ItemNow:
     return ItemNow(mine, frozenset(hashes), quote_run_hashes(org, quote_runs(others)))
 
 
+def on_head(passage: Passage, now: ItemNow | None) -> Gone | None:
+    """What the item's head (`now`, None when it has none) alone says of a passage the
+    preview listed: `kept` while the person's turn holds it unchanged, `changed` when the
+    person's turn of its identity holds other words (or it has no identity), `moved` when
+    another author's turn holds one of its runs; None when the head holds none of it, so
+    the copies below decide (`gone`). Whether the passage is stale (`STALE`) needs no copy."""
+    if now is None:
+        return None
+    if passage.turn_sha256 in now.hashes:
+        return "kept"
+    if not passage.identity or passage.identity in now.mine:
+        return "changed"
+    if passage.runs & now.other_runs:
+        return "moved"
+    return None
+
+
 def gone(passage: Passage, now: ItemNow | None, copies: Copies) -> Gone:
-    """Whether a passage the preview listed is still in its item (`now`, None when the
-    item has no head), and when it is not, where its words are: `changed` when the
-    person's turn of its identity holds other words (or it has no identity), `moved`
-    when another author's turn holds one of its runs, `erased` when a retained revision
-    or the restorable head still holds one (a passage too short for a run: when any copy
-    holds text) or a copy was not read, else `already_removed`. Decided by the passage's
-    identity and its recorded runs, never by a revision number or by who made the
-    change."""
-    if now is not None:
-        if passage.turn_sha256 in now.hashes:
-            return "kept"
-        if not passage.identity or passage.identity in now.mine:
-            return "changed"
-        if passage.runs & now.other_runs:
-            return "moved"
+    """Whether a passage the preview listed is still in its item, and when it is not,
+    where its words are: as `on_head` says, else `erased` when a retained revision or the
+    restorable head still holds one of its runs (a passage too short for a run: when any
+    copy holds text) or a copy was not read, else `already_removed`. Decided by the
+    passage's identity and its recorded runs, never by a revision number or by who made
+    the change."""
+    if (found := on_head(passage, now)) is not None:
+        return found
     held = bool(passage.runs & copies.runs) if passage.runs else copies.any
     return "erased" if held or copies.partial else "already_removed"
 
@@ -938,6 +948,7 @@ __all__ = [
     "match_turn_map",
     "mention_count",
     "names_person",
+    "on_head",
     "passage_identity",
     "passages_of",
     "preview_namespace_sha256",

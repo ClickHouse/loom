@@ -1,10 +1,11 @@
 """A person erasure's receipt on `erasure.status`: the upstream ids matched, the listed
 documents left out, each mirror line with its count for a platform admin only, the
 upstream systems that keep their originals, the copies no erasure reaches, and fixed words
-whose bytes are the same on every receipt.
+whose bytes depend on the requester's kind of view alone.
 
-A defect these fail on: a mirror's count shown to an admin who may not see the mirror, and
-a receipt whose words differ by what the person holds.
+A defect these fail on: a mirror's count shown to an admin who may not see the mirror, a
+receipt whose words differ by what the person holds or by who reads it, and a namespace
+admin's erasure worded as an org-wide one.
 """
 
 from __future__ import annotations
@@ -16,9 +17,9 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.erasure.api.erasure import ErasureStatusOutput
-from server.erasure.app import handlers
+from server.erasure.app import handlers, speaker_saga
 from server.erasure.domain.receipts import HELD_OUTSIDE
-from server.erasure.domain.scope_sentences import UNATTRIBUTED_CLAUSE
+from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE
 from server.operations.base import Role
 from tests.unit import speaker_world as sw
 
@@ -80,8 +81,36 @@ def test_a_mirror_lines_count_is_for_a_platform_admin_only() -> None:
     assert platform.mirror_lines[0].count == 3
 
 
+@pytest.mark.parametrize(
+    ("reach", "requester", "view"),
+    [
+        ("scope", Role.ADMIN, "namespace_admin"),
+        ("org", Role.ORG_ADMIN, "org_admin"),
+        ("org", Role.PLATFORM_ADMIN, "platform_admin"),
+        ("org", None, "platform_admin"),  # auth off
+    ],
+)
+def test_the_scope_sentence_follows_the_requesters_view_whoever_reads_it(
+    reach: Any, requester: Role | None, view: str
+) -> None:
+    by = None if requester is None else _auth(requester)
+    detail = json.loads(speaker_saga.registered_detail(by, reach))
+    assert detail["counts"] and detail["view"] == view
+    for reader in (None, _auth(Role.ADMIN), _auth(Role.ORG_ADMIN), _auth(Role.PLATFORM_ADMIN)):
+        out = _receipt(_row(reach, detail=detail), reader)
+        assert out.scope_sentence == SCOPE_SENTENCES[view]  # type: ignore[index]
+
+
+def test_an_org_wide_erasure_whose_detail_records_no_view_reads_as_an_org_admins() -> None:
+    assert _receipt(_row("org"), None).scope_sentence == SCOPE_SENTENCES["org_admin"]
+
+
 @pytest.mark.parametrize("reach", ["scope", "org"])
 def test_the_fixed_words_are_the_same_whatever_the_person_holds(reach: Any) -> None:
     full, empty = _receipt(_row(reach), None), _receipt(_row(reach, detail={}), None)
     assert (empty.matched_ids, empty.upstream_holders) == ([], [])
-    assert (full.held_outside, full.unattributed) == (empty.held_outside, empty.unattributed)
+    assert (full.held_outside, full.unattributed, full.scope_sentence) == (
+        empty.held_outside,
+        empty.unattributed,
+        empty.scope_sentence,
+    )

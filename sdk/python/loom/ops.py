@@ -16970,6 +16970,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     upstream_holders: NotRequired[Optional[list[str]]]
     held_outside: NotRequired[Optional[list[str]]]
     unattributed: NotRequired[Optional[str]]
+    scope_sentence: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):

@@ -58,6 +58,7 @@ from server.erasure.domain.person_hash import (
     person_hash,
     text_names_person,
 )
+from server.erasure.domain.scope_sentences import View
 from server.erasure.domain.scopes import (
     PERSON_SOURCES_MIGRATION,
     DecisionReach,
@@ -447,6 +448,21 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
     return "org" if authz.org_wide_admin(auth, org) else "scope"
 
 
+def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
+    """The ledger row's first detail: fresh counts, and the kind of view the requester
+    confirms from, which the receipt's scope sentence follows whoever reads it
+    (`scope_sentences.requester_view`). A detail key an older build keeps as it reads it,
+    where a key of the stored scope would make it unreadable there."""
+    view: View = (
+        "namespace_admin"
+        if reach != "org"
+        else "platform_admin"
+        if auth is None or authz.is_platform_admin(auth)
+        else "org_admin"
+    )
+    return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
+
+
 def _stored_requester(org: str, requester: str, scope: SpeakerScope) -> str:
     """The requester as stored: the person's own email or Slack id stored as its hash."""
     for kind, values in (("email", scope.emails), ("slack_id", scope.slack_user_ids)):
@@ -608,10 +624,10 @@ async def _narrowed(
     person's left; the selected ones a passage of the person the preview showed is stale
     in; the selected ones a passage of the person is gone from and none is stale in). A
     passage still in its document is kept; one gone from it is judged by
-    `speaker_match.gone` against the document's head (live, else deleted) and the copies
-    below it: stale when the person's turn there holds other words or its words moved
-    into another author's turn. A passage the source removed refuses nothing, whether a
-    copy still holds it (the saga purges the copies) or none does."""
+    `speaker_match.on_head` against the document's head (live, else deleted): stale when
+    the person's turn there holds other words or its words moved into another author's
+    turn. A passage the source removed refuses nothing, whether a copy still holds it (the
+    saga purges the copies) or none does, so the confirmation reads no copy."""
     out: dict[str, tuple[str, ...]] = {uri: () for uri, (names, _t) in choices.items() if not names}
     stale: list[str] = []
     removed: list[str] = []
@@ -634,31 +650,27 @@ async def _narrowed(
             if (m_sel.turn_ids, m_sel.participants) != (m_all.turn_ids, m_all.participants):
                 out[uri] = tuple(names)
         if absent:
-            changed = await _stale_passages(org, preview_id, ns, absent, loaded)
+            changed = await _stale_passages(org, preview_id, ns, absent)
             stale += changed
             removed += sorted(set(absent) - set(changed))
     return out, stale, removed
 
 
 async def _stale_passages(
-    org: str,
-    preview_id: str,
-    ns: str,
-    absent: Mapping[str, sm.ItemNow | None],
-    loaded: Mapping[str, LoadedDoc],
+    org: str, preview_id: str, ns: str, absent: Mapping[str, sm.ItemNow | None]
 ) -> list[str]:
     """The documents of `absent` (address -> its head's `ItemNow`, None for no head) that
-    hold a stale passage, judged from the preview record's turns and runs."""
+    hold a stale passage, judged from the preview record's turns and runs against the
+    head alone: the saga reads the copies below it (`_record_gone`)."""
     uris = sorted(absent)
     docs = await speaker_items.preview_values(org, preview_id, speaker_items.PREVIEW_DOC, ns, uris)
     runs = await speaker_items.preview_values(org, preview_id, speaker_items.PREVIEW_RUNS, ns, uris)
-    copies = await speaker_documents.retained_copies(org, ns, {u: loaded.get(u) for u in uris})
     stale: list[str] = []
     for uri in uris:
         passages = sm.passages_of(
             json.loads(docs.get(uri) or "{}"), json.loads(runs.get(uri) or "{}")
         )
-        if any(sm.gone(p, absent[uri], copies[uri]) in sm.STALE for p in passages):
+        if any(sm.on_head(p, absent[uri]) in sm.STALE for p in passages):
             stale.append(uri)
     return stale
 
@@ -783,7 +795,12 @@ async def step_suppress(run: SpeakerRun) -> int:
             selected={
                 address_sha256(u): tuple(h) for u, h in run.scope.narrowed.get(ns, {}).items()
             },
-            decision_reach=("*",) if run.scope.decisions_reach == "org" else run.scope.namespaces,
+            # As `in_reach`: the release of a held copy in an included mirror reads it.
+            decision_reach=(
+                ("*",)
+                if run.scope.decisions_reach == "org"
+                else (*run.scope.namespaces, *run.scope.included_mirrors)
+            ),
             include_naming_decisions=run.scope.include_naming_decisions,
             retitle_later=run.scope.retitle_later,
             counts=_identifier_counts(run.scope),
@@ -1064,25 +1081,28 @@ def _since(run: SpeakerRun) -> datetime:
 
 async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
     """Each in-reach decision of `ns`'s documents that quotes the person (names them too,
-    when asked) recorded, a page at a time, and those mined late from a recorded document;
-    answers the found keys outside the reach, which stay."""
+    when asked) recorded, a page at a time, then those mined late from a recorded document
+    and those read back from the changes the person authored; answers the keys of all
+    three outside the reach, which stay and the receipt counts."""
     sel = await run.selection(ns)
     outside: set[MemoryKey] = set()
+
+    async def record(keys: Collection[MemoryKey]) -> None:
+        mine = {k for k in keys if in_reach(run.scope, k)}
+        outside.update(set(keys) - mine)
+        await run.record([decision_item(k) for k in sorted(mine)])
+
     for deleted in (False, True):
         load = speaker_documents.load_deleted if deleted else speaker_documents.load_current
         async for page in candidate_pages(run, ns, deleted=deleted):
             found = await _found_for_page(run, ns, sel, await load(run.org, ns, page))
-            keys = {f.key for f in found if _wanted(f, run.scope.include_naming_decisions)}
-            outside |= {k for k in keys if not in_reach(run.scope, k)}
-            await run.record([decision_item(k) for k in sorted(keys - outside)])
+            await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
     async for rows in run.recorded("document", ns):
-        late = await speaker_decisions.late_edges(
-            run.org, ns, _revisions(_by_key(rows)), _since(run)
+        await record(
+            await speaker_decisions.late_edges(run.org, ns, _revisions(_by_key(rows)), _since(run))
         )
-        await run.record([decision_item(k) for k in sorted(set(late)) if in_reach(run.scope, k)])
     if not run.mirror(ns):
-        read_back = await _read_back(run, ns)
-        await run.record([decision_item(k) for k in read_back if in_reach(run.scope, k)])
+        await record(await _read_back(run, ns))
     return outside
 
 
@@ -1155,9 +1175,13 @@ async def _hold_waits(
     turns: Mapping[str, int],
     source_names: Mapping[str, str] | None = None,
 ) -> None:
+    """The held documents of a page listed, and a wait row each that names the entry the
+    release erases them by: in an included mirror, which holds no entry, that of the
+    namespace it mirrors."""
     if not held:
         return
     await run.record([("held", ns, u, "") for u in sorted(held)])
+    home = await mirrors.home_of(run.org, ns) if run.mirror(ns) else ns
     await hold_waits.record_waits(
         run.org,
         ns,
@@ -1165,7 +1189,7 @@ async def _hold_waits(
         "speaker",
         dict(held),
         reference=run.reference,
-        suppression_entry=speaker_entries.entry_id_of(run.erasure_id, ns),
+        suppression_entry=speaker_entries.entry_id_of(run.erasure_id, home),
         turns=dict(turns),
         source_names=dict(source_names or {}),
         reopen_done=True,
@@ -1766,9 +1790,9 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     """What the saga left, per census key, held documents skipped: turns, participants
     and titles still in a head, versions below a rewritten head, restorable deleted
     documents, late or recorded decisions still stored, rule notes still naming the
-    person, receipts, ledger rows and spend rollup rows still naming them. Decision
-    statements: a short count passes an erasure with rows live. Every list is read a page
-    at a time."""
+    person, receipts, ledger rows and spend rollup rows still naming them, and code rows
+    of the person's logins, read again, that still hold text. Decision statements: a short
+    count passes an erasure with rows live. Every list is read a page at a time."""
     with decision_reads():
         return await _speaker_residue(run)
 
@@ -1799,6 +1823,9 @@ async def _unrecorded(run: SpeakerRun, ns: str, kind: str, page: Sequence[str]) 
 
 async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     out: dict[str, int] = {}
+    # Read again here, under the census's decision settings: a login a step's read missed
+    # would be missed by its count too.
+    run.code_logins = None
     for ns in run.namespaces:
         sel = await run.selection(ns)
         # A decision mined from documents on two pages is one residue row.
@@ -1961,12 +1988,13 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     written on the document's wait row first, and the keys that row names already, which
     an earlier purge left unconfirmed and no read finds again, are purged with them.
     SpeakerPurgeIncomplete when a key is still unconfirmed: the mining try fails, and the
-    next one, or the release, purges the row's keys again. 0, with one keyed read, in a
-    namespace with no entry; 0 for a head that is absent, deleted or no meeting or chat,
-    also when the entries cannot be read (SuppressionUnreadable only for a meeting or
-    chat)."""
+    next one, or the release, purges the row's keys again. A mirror's documents are kept
+    out by the entries of the namespace it mirrors. 0, with one keyed read, in a namespace
+    with no entry; 0 for a head that is absent, deleted or no meeting or chat, also when
+    the entries cannot be read (SuppressionUnreadable only for a meeting or chat)."""
+    home = await mirrors.home_of(org, namespace)
     try:
-        sup = await suppression.suppressor(org, namespace)
+        sup = await suppression.suppressor(org, home)
     except suppression.SuppressionUnreadable:
         if not await _discussion_head(org, namespace, source_uri):
             return 0
@@ -1994,7 +2022,7 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
         if not hold_ids:
             return 0
-        se = await speaker_entries.entry(org, namespace, hit.entry_id)
+        se = await speaker_entries.entry(org, home, hit.entry_id)
         if se is not None:
             found.append((se, await _in_reach(org, namespace, d, m, se), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
@@ -2101,7 +2129,8 @@ async def _erase_released(
     entry_id = str(rows[0].get("suppression_entry") or "") if rows else ""
     if not entry_id:
         return
-    se = await speaker_entries.entry(org, namespace, entry_id)
+    # A mirror holds no entry: its copies are erased by the namespace's it mirrors.
+    se = await speaker_entries.entry(org, await mirrors.home_of(org, namespace), entry_id)
     if se is None:
         # A namespace erasure removed the entry with the namespace's documents. The keys
         # the rows name may lie in other namespaces of the entry's reach: they still go.

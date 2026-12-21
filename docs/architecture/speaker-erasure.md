@@ -260,6 +260,7 @@ only with emails); the others run per namespace that may hold the person:
 | S5        | The titles naming a suggested label.                                                                                                                                    |
 | S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                                                    |
 | S8        | The member ids the chat maps store beside one of the person's emails on one participant, each map at its latest revision naming one, 100 rows a namespace and one more. |
+| S9        | The saga's: the rows and chunks below each head of a page of addresses, sized from `content.size` first, the text read only for the rows within the page's bound.       |
 
 The change-history reads are in `server/code/store/index/pr_history.py`: `rows_by_author`
 and `authors_by_namespace` bind the logins and the namespaces and read each table's live
@@ -410,9 +411,10 @@ some, an edit of a document the record does not list, or a `preview_sha256` that
 the hash of the record with this selection answers `VALIDATION_FAILED` `preview_mismatch`,
 as does a `mirrors` code that is not the live mirror of one of the namespaces. Each
 previewed passage of the person in a selected document is then judged against the
-document's head (live, else deleted) and the copies below it (`speaker_match.gone`, by the
-passage's identity and its recorded runs, never by a revision number or by who made the
-change):
+document's head (live, else deleted) alone (`speaker_match.on_head`, by the passage's
+identity and its recorded runs, never by a revision number or by who made the change). A
+passage the head no longer holds refuses nothing, so the confirmation reads no copy; the
+saga's rewrite judges it against the copies below the head (`speaker_match.gone`):
 
 | Finding           | When                                                                                                                      | Answer                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -423,10 +425,11 @@ change):
 | `already_removed` | The passage is gone and no copy holds a run of it.                                                                        | Refuses nothing; the receipt counts it.                     |
 
 A passage shorter than a run counts as held where any copy holds text. The read below a
-head takes at most 64 rows an address, 1,000,000 characters a row and 8,000,000 characters
-for a page of 20 addresses (S9); a read that stopped short counts as held. A change to
-other people's turns, a reply or another author's edit, never refuses: the document is
-erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
+head (S9) takes at most 64 rows an address and 1,000,000 characters a row, and adds up the
+rows' lengths from `content.size` before it reads any text, so it reads the text of a page
+of 20 addresses only up to 8,000,000 bytes; a read that stopped short counts as held. A
+change to other people's turns, a reply or another author's edit, never refuses: the
+document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
 each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who
 is the person as `person:<hash>`. A request that names an upstream id or a mirror line, or
 that accepts a passage its source removed (`erased` or `already_removed`), then waits
@@ -448,8 +451,8 @@ holds no email.
 
 | Step                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), then waits for every sync turn that read the entries before they existed: it reads each source's turn lease holder and waits until that holder's turn ends, for at most the longest sync pass plus the lease's TTL.                                                                                                                                                                                                                                                                                                                                                       |
-| `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure, the decisions mined from the included mirrors' copies, and the decisions read back from the descriptions of the changes the person's logins authored, which `speaker.code_rows` strips. The cached answers of those namespaces go with them. A key the purge does not confirm within its wait leaves the step to run again over the recorded keys.                                                                                                                                                     |
+| `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), its decision reach the namespaces named and the mirrors included, or every namespace for an org admin's erasure, then waits for every sync turn that read the entries before they existed: it reads each source's turn lease holder and waits until that holder's turn ends, for at most the longest sync pass plus the lease's TTL.                                                                                                                                                                                                                                      |
+| `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure, the decisions mined from the included mirrors' copies, and the decisions read back from the descriptions of the changes the person's logins authored, which `speaker.code_rows` strips. A decision found, mined late or read back outside the reach stays, and the receipt counts it (`decisions_outside_scope`). The cached answers of those namespaces go with them. A key the purge does not confirm within its wait leaves the step to run again over the recorded keys.                           |
 | `speaker.rewrite`        | Rewrites each found document's head without the person's turns, participants and the titles that name them, through the knowledge write funnel (`handle_knowledge_upsert` with no expected revision, refused when the document was written since the version read); removes deleted documents for good; retitles the `document` exclusion rule notes that name them. Each mirror the request includes is read the same way, by strong matches alone, since a preview lists nothing there. Each listed document whose head no longer holds a selected turn of the person, or that has no head, is recorded `already_removed` when no copy holds a passage of the person the preview showed, else `erased`. |
 | `speaker.code_rows`      | Writes each of the code plane's rows by the person's code-host logins in the scope's namespaces again without its text, under a newer version with every other column kept, then deletes every version that still holds text (`speaker_code_rows.strip_text_rows`): a change's title, description excerpt and lexemes, a review comment's body, an issue's title, and a read-back row's title, body and claimed blocks. A read-back row names no author, so its rows are those of the changes the logins authored, read 1,000 numbers at a time. The logins are found again from the rows whose author hashes to a stored upstream id. Run again, it finds nothing left.                                  |
 | `speaker.receipts`       | Deletes the read receipts in both stores and scrubs the ledger rows that name the person as the person read for or the audience by an identifier that is no Loom user id and name no Loom user id in any role, and deletes the person's hourly spend rollup rows: in the scope's namespaces and every mirror they have had ([read receipts](read-receipts.md#erasure)). Its spellings are the person's `unmapped:<id>` values and addresses found in those rows, less each address that names a Loom principal; a check that cannot be read fails the step before any statement. It records nothing: each run reads the rows again.                                                                       |
@@ -574,7 +577,8 @@ document is stored, its subject the entry, the erasure, the document's address h
 turns and comments kept out (and, for a change-history row, its `kind`), the source id
 and the reason `excluded: person`, never the person; a mirrored source's lands in its
 mirror. Decisions mined from a held document that quote the person are purged as soon as
-they are mined (`speaker_saga.after_mined`): memory is not held. Their keys are written
+they are mined (`speaker_saga.after_mined`, which reads a mirror's entries from the
+namespace it mirrors): memory is not held. Their keys are written
 on the document's wait row first. A key that purge leaves unconfirmed fails the mining
 try: each later try purges the keys the row names with those it finds, and so does the
 release.
@@ -723,8 +727,11 @@ the person only attends, or only a title names them, writes its wait row too, wi
 turn counted. A sync write reads the holds of where its document lives, a mirrored
 source's in its mirror: from its gate, or once per turn for a turn the gate does not
 serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
-without turns a hold may keep. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
-`speaker_saga.erase_released`) reads the entry and, for each document no other hold
+without turns a hold may keep. A held copy in an included mirror, which holds no entry,
+waits on the entry of the namespace it mirrors, and that entry's decision reach names the
+included mirrors as the saga's does. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
+`speaker_saga.erase_released`) reads the entry, a mirror's from the namespace it mirrors
+(`mirrors.home_of`), and, for each document no other hold
 keeps, purges the decisions that quote the person, rewrites the head, removes a deleted
 one for good and purges the versions below. The keys of the decisions it finds are
 written on the wait row (`decision_keys`) before the purge, which deletes their heads
@@ -835,10 +842,11 @@ N-1's own steps, skipping those completed, and never reads a step name it lacks:
 closed on a scope with either key, which N's `loom erasure-re-verify --resume` finishes,
 and finishes any other as its own, where `speaker.code_rows` has no login to strip by. A
 rollback below 325 while a saga whose confirmation accepted a removed passage runs lets
-N-1 finish it without purging that passage's copies, which N-1's census does not count:
-preview and erase the person again once every replica runs N. `speaker.suppress` also
-checks migration 296, which 325 implies, before it writes `uid_sha256`. The confirmation's
-stale check reads each `preview_doc` turn's `id` and the `preview_runs` row's `by_turn`; a
+N-1 finish it without purging that passage's copies, which N-1's census does not count,
+and after any rollback below 325 N-1's release runner finds no entry for a held copy in
+an included mirror and ends its wait with the copy left: preview and erase the person
+again once every replica runs N. `speaker.suppress` also checks migration 296, which 325
+implies, before it writes `uid_sha256`. The confirmation's stale check reads each `preview_doc` turn's `id` and the `preview_runs` row's `by_turn`; a
 record an earlier build wrote holds neither, so a passage of it gone from its document
 reads as changed, and the confirmation answers 409 `preview_stale`: preview again. After a
 rollback below the build that runs migration 296, an entry's upstream ids keep nothing
