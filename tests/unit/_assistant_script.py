@@ -123,7 +123,7 @@ def run_answer(
     monkeypatch: pytest.MonkeyPatch,
     question: str,
     *,
-    turns: Sequence[Turn | str] = (),
+    turns: Sequence[Turn | str] | None = None,
     agent_model: model.AgentModel | None = None,
     tools_answer: ToolAnswer = _no_results,
     live: bool = False,
@@ -134,7 +134,7 @@ def run_answer(
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, or
-    `agent_model`, given instead, answers its requests, each tool call is answered by
+    `agent_model`, given instead of them, answers its requests, each tool call is answered by
     `tools_answer` behind the MCP transport's own bounds, and `overrides` are settings.
     The spend gate admits every call. With `clock`, the answer's loop runs on it
     (`idle_time`): a turn's stall and the answer's deadline move that clock alone. With
@@ -142,8 +142,8 @@ def run_answer(
     route of `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and `ticket` the
     admitted answer's (one of its own by default). Returns the answer and the events a
     client reads, decoded, a failure ending them as the route's error event."""
-    if agent_model is not None and turns:
-        raise TypeError("run_answer takes turns or agent_model, not both")
+    if (turns is None) == (agent_model is None):
+        raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -162,7 +162,7 @@ def run_answer(
     async def affordable(*_: Any) -> None:
         return None
 
-    scripted = agent_model if agent_model is not None else ScriptedModel(turns)
+    scripted = agent_model if turns is None else ScriptedModel(turns)
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
     monkeypatch.setattr(tools, "_app", _mcp(tools_answer))
