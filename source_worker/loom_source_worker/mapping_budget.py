@@ -76,6 +76,8 @@ _RESULT_KEYS: Final = frozenset(
 # at a line feed or a carriage return, as GraphQL's lexer ends it.
 _GRAPHQL_INERT: Final = re.compile(r'"""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\r\n]*')
 _GRAPHQL_TOKEN: Final = re.compile(r"[{}]|[_A-Za-z][_0-9A-Za-z]*")
+# A key a key path writes after a dot; any other is written in brackets.
+_PLAIN_KEY: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 class MappingRefused(ValueError):
@@ -105,7 +107,12 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-def _key_path(where: str, key: str) -> str:
+def key_path(where: str, key: str) -> str:
+    """The key path of `key` inside `where`, which is empty at the root: `where.key`,
+    or `where['key']` for a key that is no plain name, so a key that holds a dot or a
+    space reads as one key."""
+    if not _PLAIN_KEY.fullmatch(key):
+        return f"{where}[{key!r}]"
     return f"{where}.{key}" if where else key
 
 
@@ -153,7 +160,7 @@ def _walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
     yield where, value
     if isinstance(value, dict):
         for key, inner in value.items():
-            yield from _walk(inner, _key_path(where, key))
+            yield from _walk(inner, key_path(where, key))
     elif isinstance(value, list):
         for n, inner in enumerate(value):
             yield from _walk(inner, f"{where}[{n}]")
@@ -178,7 +185,7 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         if isinstance(owner, dict):
             for key, value in owner.items():
                 if key.endswith("_path"):
-                    yield f"{where}.{key}", value
+                    yield key_path(where, key), value
             tombstone = owner.get("tombstone")
             if isinstance(tombstone, dict) and "path" in tombstone:
                 yield f"{where}.tombstone.path", tombstone["path"]
@@ -189,7 +196,7 @@ def _written_twice(document: dict[str, Any]) -> None:
     written last, so the operator deletes the earlier one."""
     for where, value in _walk(document, ""):
         if isinstance(value, _Twice):
-            raise ValueError(f"a key written twice at {_key_path(where, value.key)}")
+            raise ValueError(f"a key written twice at {key_path(where, value.key)}")
 
 
 def _version(document: dict[str, Any], v2_keys: Iterable[str]) -> None:

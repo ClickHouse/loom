@@ -3235,10 +3235,9 @@ type CodeRenamePlanOutput struct {
 
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Branch    string  `json:"branch"`
-	Base      *string `json:"base,omitempty"`
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Branch    string `json:"branch"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -7468,6 +7467,7 @@ type ErasureSpeakerPreviewOutput struct {
 	AsOf                string                    `json:"as_of"`
 	Truncated           *bool                     `json:"truncated,omitempty"`
 	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
+	SearchForms         *[]string                 `json:"search_forms,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
@@ -12592,6 +12592,51 @@ type ListingDecision struct {
 	Retired       int64  `json:"retired"`
 }
 
+// LiveCallIn is a model used by Loom operations.
+type LiveCallIn struct {
+	ID     Optional[string]            `json:"id,omitempty"`
+	Op     string                      `json:"op"`
+	Params *map[string]json.RawMessage `json:"params,omitempty"`
+	Fields Optional[[]string]          `json:"fields,omitempty"`
+}
+
+// LiveCallResult is a model used by Loom operations.
+type LiveCallResult struct {
+	ID               string                                 `json:"id"`
+	Op               string                                 `json:"op"`
+	Source           Optional[LiveCallSource]               `json:"source,omitempty"`
+	Status           string                                 `json:"status"`
+	Reason           Optional[string]                       `json:"reason,omitempty"`
+	RetryAfterS      Optional[float64]                      `json:"retry_after_s,omitempty"`
+	Columns          Optional[[][2]string]                  `json:"columns,omitempty"`
+	Rows             Optional[[]map[string]json.RawMessage] `json:"rows,omitempty"`
+	RowCount         *int64                                 `json:"row_count,omitempty"`
+	RowsTotal        Optional[int64]                        `json:"rows_total,omitempty"`
+	RowsTotalAtLeast Optional[int64]                        `json:"rows_total_at_least,omitempty"`
+	Truncated        *bool                                  `json:"truncated,omitempty"`
+	AsOf             Optional[string]                       `json:"as_of,omitempty"`
+	Stats            Optional[LiveCallStats]                `json:"stats,omitempty"`
+	OperationDigest  Optional[string]                       `json:"operation_digest,omitempty"`
+	Rewrite          Optional[map[string]json.RawMessage]   `json:"rewrite,omitempty"`
+}
+
+// LiveCallSource is a model used by Loom operations.
+type LiveCallSource struct {
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Engine         string  `json:"engine"`
+	CredentialMode string  `json:"credential_mode"`
+	Mode           *string `json:"mode,omitempty"`
+}
+
+// LiveCallStats is a model used by Loom operations.
+type LiveCallStats struct {
+	ElapsedMs     int64           `json:"elapsed_ms"`
+	UpstreamCalls int64           `json:"upstream_calls"`
+	RowsRead      Optional[int64] `json:"rows_read,omitempty"`
+	BytesRead     Optional[int64] `json:"bytes_read,omitempty"`
+}
+
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem struct {
 	Item      int64   `json:"item"`
@@ -12665,6 +12710,31 @@ type LiveParamIn struct {
 	Pair        Optional[string]  `json:"pair,omitempty"`
 	Narrows     *bool             `json:"narrows,omitempty"`
 	Description *string           `json:"description,omitempty"`
+}
+
+// LiveQueryInput is the request to live.query.
+type LiveQueryInput struct {
+	ReplyChars Optional[int64]   `json:"reply_chars,omitempty"`
+	Org        string            `json:"org"`
+	Calls      []LiveCallIn      `json:"calls"`
+	DeadlineMs Optional[int64]   `json:"deadline_ms,omitempty"`
+	MaxAgeS    Optional[float64] `json:"max_age_s,omitempty"`
+}
+
+// LiveQueryOutput is the response from live.query.
+type LiveQueryOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	RequestID             string             `json:"request_id"`
+	Calls                 []LiveCallResult   `json:"calls"`
 }
 
 // LiveSearchHit is a model used by Loom operations.
@@ -16883,6 +16953,12 @@ type NameMember struct {
 	Hidden *bool  `json:"hidden,omitempty"`
 }
 
+// NamespaceAccessibleEntry is a model used by Loom operations.
+type NamespaceAccessibleEntry struct {
+	Namespace string `json:"namespace"`
+	Role      string `json:"role"`
+}
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding struct {
 	Kind            string                        `json:"kind"`
@@ -17278,6 +17354,21 @@ type NamespaceLeaveOutput struct {
 	LeftAt      Optional[string]   `json:"left_at,omitempty"`
 }
 
+// NamespaceListAccessibleInput is the request to namespace.list_accessible.
+type NamespaceListAccessibleInput struct {
+	Org string `json:"org"`
+}
+
+// NamespaceListAccessibleOutput is the response from namespace.list_accessible.
+type NamespaceListAccessibleOutput struct {
+	IgnoredArgs  *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                      `json:"mirrored,omitempty"`
+	Degraded     *[]string                  `json:"degraded,omitempty"`
+	Rows         []NamespaceAccessibleEntry `json:"rows"`
+	WildcardRole Optional[string]           `json:"wildcard_role,omitempty"`
+}
+
 // NamespaceListCategoriesInput is the request to namespace.list_categories.
 type NamespaceListCategoriesInput struct {
 	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
@@ -17330,6 +17421,7 @@ type NamespaceListOntologyInput struct {
 	Kind       Optional[string] `json:"kind,omitempty"`
 	Status     Optional[string] `json:"status,omitempty"`
 	Origin     Optional[string] `json:"origin,omitempty"`
+	Names      *[]string        `json:"names,omitempty"`
 }
 
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
@@ -17458,6 +17550,9 @@ type NamespaceRegisterOntologyInput struct {
 	Kind           string                          `json:"kind"`
 	Name           string                          `json:"name"`
 	Description    *string                         `json:"description,omitempty"`
+	UsageNotes     Optional[string]                `json:"usage_notes,omitempty"`
+	CodeRefs       Optional[[]string]              `json:"code_refs,omitempty"`
+	Transitive     Optional[bool]                  `json:"transitive,omitempty"`
 	Status         *string                         `json:"status,omitempty"`
 	Cardinality    *string                         `json:"cardinality,omitempty"`
 	Inverse        Optional[string]                `json:"inverse,omitempty"`
@@ -17915,21 +18010,27 @@ type ObserveRecordOutput struct {
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry struct {
-	Kind           string               `json:"kind"`
-	Name           string               `json:"name"`
-	Status         string               `json:"status"`
-	Description    string               `json:"description"`
-	Cardinality    *string              `json:"cardinality,omitempty"`
-	CreatedBy      string               `json:"created_by"`
-	UpdatedAt      string               `json:"updated_at"`
-	Inverse        *string              `json:"inverse,omitempty"`
-	Direction      *string              `json:"direction,omitempty"`
-	AuthorityClass *string              `json:"authority_class,omitempty"`
-	FromTypes      *[]string            `json:"from_types,omitempty"`
-	ToTypes        *[]string            `json:"to_types,omitempty"`
-	Attributes     *[]RelationAttribute `json:"attributes,omitempty"`
-	Aliases        *[]string            `json:"aliases,omitempty"`
-	Origin         *string              `json:"origin,omitempty"`
+	Kind             string               `json:"kind"`
+	Name             string               `json:"name"`
+	Status           string               `json:"status"`
+	Description      string               `json:"description"`
+	Cardinality      *string              `json:"cardinality,omitempty"`
+	CreatedBy        string               `json:"created_by"`
+	UpdatedAt        string               `json:"updated_at"`
+	Inverse          *string              `json:"inverse,omitempty"`
+	Direction        *string              `json:"direction,omitempty"`
+	AuthorityClass   *string              `json:"authority_class,omitempty"`
+	FromTypes        *[]string            `json:"from_types,omitempty"`
+	ToTypes          *[]string            `json:"to_types,omitempty"`
+	Attributes       *[]RelationAttribute `json:"attributes,omitempty"`
+	Aliases          *[]string            `json:"aliases,omitempty"`
+	Origin           *string              `json:"origin,omitempty"`
+	UsageNotes       *string              `json:"usage_notes,omitempty"`
+	CodeRefs         *[]string            `json:"code_refs,omitempty"`
+	CodeRefsDeclared *[]string            `json:"code_refs_declared,omitempty"`
+	CodeRefsHidden   *int64               `json:"code_refs_hidden,omitempty"`
+	Transitive       *bool                `json:"transitive,omitempty"`
+	Rejected         *bool                `json:"rejected,omitempty"`
 }
 
 // OpCapability is a model used by Loom operations.
@@ -22481,6 +22582,14 @@ type SourceWithoutReader struct {
 	Kind      string `json:"kind"`
 }
 
+// SpeakerCodeRow is a model used by Loom operations.
+type SpeakerCodeRow struct {
+	Repository string           `json:"repository"`
+	Number     int64            `json:"number"`
+	RowKind    string           `json:"row_kind"`
+	Time       Optional[string] `json:"time,omitempty"`
+}
+
 // SpeakerHeld is a model used by Loom operations.
 type SpeakerHeld struct {
 	SourceURI string   `json:"source_uri"`
@@ -22489,9 +22598,29 @@ type SpeakerHeld struct {
 
 // SpeakerIdentifiersInput is a model used by Loom operations.
 type SpeakerIdentifiersInput struct {
-	Emails       *[]string `json:"emails,omitempty"`
-	SlackUserIds *[]string `json:"slack_user_ids,omitempty"`
-	SpeakerNames *[]string `json:"speaker_names,omitempty"`
+	Emails              *[]string `json:"emails,omitempty"`
+	SlackUserIds        *[]string `json:"slack_user_ids,omitempty"`
+	SpeakerNames        *[]string `json:"speaker_names,omitempty"`
+	UpstreamIds         *[]string `json:"upstream_ids,omitempty"`
+	LeftOutSlackUserIds *[]string `json:"left_out_slack_user_ids,omitempty"`
+}
+
+// SpeakerMatchedID is a model used by Loom operations.
+type SpeakerMatchedID struct {
+	Kind          string    `json:"kind"`
+	ID            string    `json:"id"`
+	IDSHA256      string    `json:"id_sha256"`
+	Step          string    `json:"step"`
+	DisplayNames  *[]string `json:"display_names,omitempty"`
+	CurrentName   *string   `json:"current_name,omitempty"`
+	NoDisplayName *bool     `json:"no_display_name,omitempty"`
+}
+
+// SpeakerMirrorLine is a model used by Loom operations.
+type SpeakerMirrorLine struct {
+	Code    string          `json:"code"`
+	Sources []string        `json:"sources"`
+	Count   Optional[int64] `json:"count,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.
@@ -22526,6 +22655,7 @@ type SpeakerPreviewDocument struct {
 	HoldIds         *[]string        `json:"hold_ids,omitempty"`
 	Deleted         *bool            `json:"deleted,omitempty"`
 	DeletedAt       Optional[string] `json:"deleted_at,omitempty"`
+	Role            *string          `json:"role,omitempty"`
 }
 
 // SpeakerPreviewNamespace is a model used by Loom operations.
@@ -22543,6 +22673,10 @@ type SpeakerPreviewNamespace struct {
 	DecisionsOutsideScope *int64                   `json:"decisions_outside_scope,omitempty"`
 	Mentions              int64                    `json:"mentions"`
 	Changes               []string                 `json:"changes"`
+	MatchedIds            *[]SpeakerMatchedID      `json:"matched_ids,omitempty"`
+	CodeRows              *[]SpeakerCodeRow        `json:"code_rows,omitempty"`
+	CodeRowsMore          *int64                   `json:"code_rows_more,omitempty"`
+	Mirrors               *[]SpeakerMirrorLine     `json:"mirrors,omitempty"`
 }
 
 // SpeakerQuotingDecision is a model used by Loom operations.

@@ -294,7 +294,6 @@ def test_a_header_and_a_path_are_read_once_per_round_until_written(
 _PATH_PARAM_REVIEWED = {
     "chunks_full_by_ids": "WHERE (org, namespace, embedding_model, path, chunk_id) IN …",
     "types_for_paths": "delegates to functions_for_paths(paths)",
-    "seed_copy_table": "reads the base's rows, and writes the empty branch the build fills",
     "live_contracts_for_path": "delegates to live_contracts_for_paths([path])",
     "first_owner_of_paths": "ownership table, never written by the ingest",
     "gh_prs_matching": "GitHub PR tables, never written by the ingest",

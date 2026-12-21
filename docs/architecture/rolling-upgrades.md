@@ -184,16 +184,6 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
-   The build-from-a-base state is one control-state document per namespace
-   (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`), N's. A published branch's
-   chunk-id seed stays in its document as long as the namespace lives. The first boot
-   under the Postgres authority copies the documents, revisions included, before it serves
-   (`boot.MODE_STEPS`, `control_state_copied`).
-   The feature ships in the first release after 1.4: the full stop from 1.4 puts no
-   earlier build beside it ([upgrades](../operations/upgrades.md#the-full-stop-from-14)),
-   and no earlier upstream build wrote the document. An N-1 worker that ingested into such a
-   branch would compute its chunk ids under the branch's own name and replace the copied ones.
-   The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -6603,8 +6593,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these steps, in this order: `control_state_copied`,
-     which copies the control-state documents and keeps the KeeperMap's (rule 4),
+     the start runs them first. N names these steps, in this order:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
@@ -12472,6 +12461,145 @@ in ClickHouse as before.
      mixed-version gate (`put_dates_across`) that N-1 serves a put carrying both fields
      and names them in `ignored_args`, that N then holds the copy at that revision, and
      that N stores both with the next one.
+
+581. **A person preview's upstream ids, change history and mirror lines** (no migration,
+     no stored form; wire change): N's `erasure.speaker_preview` takes
+     `identifiers.upstream_ids` and `identifiers.left_out_slack_user_ids`, which N's SDK,
+     CLI and dashboard send only when set. N-1's identifiers refuse a key they do not
+     know, so N-1 answers a preview that sets either 422 `VALIDATION_FAILED`: preview
+     without them, or wait for the rollout. N answers `matched_ids`, `code_rows`,
+     `code_rows_more`, `mirrors`, `search_forms` and each document's `role`; N-1 answers
+     none of them, and N's dashboard, CLI and SDK builder read their absence as no
+     account matched, no change-history row and no mirror line. Every block the chat
+     member ids key lists in `resolved` each chat member id found from an email, by email,
+     with an empty `workspace` for an id only a stored map holds beside it. N-1's request
+     builders read only `resolved`, so a request they build from N's answer still names
+     every id a listed document was matched by. N-1's dashboard and CLI print the
+     `resolved` lines of every block, so each line repeats once per chat block, and a line
+     with an empty workspace reads "in the Slack workspace ." on the dashboard and ends in
+     "()" in the CLI. N answers no unchecked reason `mirrored_source` (a mirror is a
+     `mirrors` line) and answers `directory_unreadable`, `no_author_ids` and
+     `edits_unattributed`. The Rust SDK's `SpeakerUncheckedReason` is closed: N's crate
+     fails to parse an N-1 answer that carries `mirrored_source`, and N-1's crate one that
+     carries a reason N added, so upgrade Rust clients together with the server; the
+     Python, TypeScript, Go and Ruby clients read a reason as a string. N reads and writes
+     a participant's `edits_unattributed` key in `discussion_turns.participants` only when
+     set, which no map builder sets yet, and N-1 ignores it. The confirmation and the
+     preview record are unchanged, and nothing else is stored, so a rollback leaves
+     nothing behind. `tests/unit/test_speaker_preview.py`,
+     `test_speaker_preview_ids.py`, `test_speaker_preview_added_kinds.py` and
+     `test_speaker_resolution_chain.py` check N's side; the mixed-version gate does not
+     check this rule ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
+
+582. **An ontology entry's vocabulary fields** (`315_ontology_vocabulary.sql`;
+     `vocabulary.VOCABULARY_MIGRATION`): the migration adds `usage_notes`, `code_refs`,
+     `transitive` and `ever_accepted` to `loom.namespace_ontology`. N-1 rewrites a row
+     without them, which resets the first three to their defaults and `ever_accepted` to
+     1, so N stores `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases`
+     only once `machines.fleet_at` says every live replica runs the migration: until then
+     `namespace.register_ontology` with any of them answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing. A register
+     that sends none of them is served as before. N-1 names the three fields in
+     `ignored_args` and stores the rest of the call, and refuses an entity type's
+     `aliases` with 422 `relation_fields_on_kind`; it ignores the list's `names` filter
+     and answers every entry. The SDKs raise `NotAppliedError` for each
+     (`APPLIED_FIELDS`), and `loom ontology` prints the not-applied line, or "this
+     server cannot store an entity type's aliases yet", and exits 1. So no row holds a
+     vocabulary value while N-1 serves. N writes `ever_accepted` from the deploy on; a
+     row N-1 writes reads 1, so a pending entry it rewrote and that is then retired
+     restores as accepted, as every entry did before. A rollback leaves the columns: N-1
+     reads none of them, and its next register of an entry resets them.
+     `tests/unit/test_namespace_ontology.py` checks the gate; the mixed-version gate
+     checks that N-1 names the three fields and the list's `names` in `ignored_args` and
+     stores none of them, that it refuses an entity type's `aliases` with a 422, and that
+     N refuses each of the four with a 503, a 30-second retry and reason
+     `rollout_incomplete` while N-1 serves (`vocabulary_fields_across`).
+
+583. **A registry entry's mirror and checkout are named for its org** (no migration, no
+     stored form): N keeps the mirror of an entry of the code registry (one added with
+     `code.repo.add` or `code.repo.add_branch`) at `<name>_<digest>.git` under
+     `LOOM_CODE_REPOS_ROOT`, the digest of the entry's org and the registry key of its
+     repository, and its compiler-tier checkout at `checkout-<namespace>_<digest>`, the
+     digest of its org and namespace. N-1, the build before this rule, keeps its own
+     names for both, and an operator entry keeps the directories its configuration
+     names on both builds. No name N derives is a name N-1 derives for a row
+     `code.repo.add` or `code.repo.add_branch` wrote: N's names hold one underscore,
+     before the digest, and N-1's hold an underscore only doubled. The names are derived
+     at each read and stored nowhere. A workers pod places an entry by its mirror's
+     directory, so while pods of both builds run, a registry entry can be run by a pod
+     of each, each run taking the entry's lease without waiting (rule 6), or by neither
+     until the pods of N-1 are replaced, when it is indexed again. Each host of N
+     clones the registry mirrors it keeps under N's names, at its warm-up, at a read or
+     at the ingest pass: a history read of the entry answers
+     `no_git_mirror: cloning <entry>` on a host until its clone ends, and a compiler
+     tier makes its checkout again at its next pass. What the remote still serves is
+     cloned again; a merge of the ledger that the remote no longer serves is not, and a
+     history read of that pull request answers without it (`loom doctor` reports
+     `code_mirror_unpinned_merges`). Under the Postgres authority a workers pod renews
+     its place in the entry shards once its warm-up has cloned its share under N's
+     names; where that outlasts `LOOM_CODE_SHARD_GRACE_S`, its entries move to the
+     other pods, which clone them, until it joins again. The host's sweep then removes
+     the directories under N-1's names once they are ten minutes old, with their lock
+     files. The warm-up clones before the first sweep, so until then a host needs room
+     for a second copy of every such mirror and of every compiler-tier checkout of such
+     an entry, with its build output. A host that runs no sweep
+     (`LOOM_CODE_MIRROR_FETCH_INTERVAL_S=0`, `LOOM_GIT_HISTORY=none`,
+     `LOOM_CODE_INTEL_ENABLED` off or `LOOM_CODE_SELF_SERVICE_ENABLED` off) keeps N-1's
+     directories until an operator removes them, and a host whose sweep removes nothing
+     (it reports a configuration error of its repository entries,
+     `loom.code.repos_config_errors`, or cannot read the registry or a row of it) keeps
+     them until that ends. Two processes of the two builds on one
+     `LOOM_CODE_REPOS_ROOT` each sweep the other's directories at every round and each
+     clones again: a read, a fetch or a compiler-tier pass of the other build that
+     meets a removed directory fails and is retried, until one build stops. N's sweep
+     leaves a mirror no entry names while its clone lock, its fetch lock or its gc lock
+     is held, and removes it holding the three; it removes a checkout under no lock.
+     N-1's sweep leaves a mirror only while its clone lock is held. So N-1's sweep can
+     remove a mirror or a checkout while a job of N writes in it, and N's sweep a
+     checkout while a tier's build of N-1 writes in it. Such a job can leave a part of
+     the directory under its name, which the build that names it takes as it stands:
+     reads and fetches of that mirror fail, and the tier refuses the tree, until an
+     operator removes the directory. So stop the processes of the other build at once:
+     after `./redeploy.sh --rollback` of a
+     [zero-downtime pair](../operations/deployment.md#zero-downtime-pair), the colour it
+     leaves running. After a rollback N-1 clones under its own names again and its
+     sweep removes N's, with the same room until that sweep.
+     `tests/unit/test_code_repo_self_service.py`, `tests/unit/test_mirrors.py` and
+     `tests/unit/test_tier_checkout.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+584. **`code.repo.add_branch` adds a branch of an entry whose remote is a path on the
+     server** (no migration, no stored form, no wire field): on N the op reads the
+     repository of an operator entry whose remote is a path or a `file:///<path>` URL
+     with `git ls-remote`, the remote named as the clone and the fetch name it, and
+     registers the branch: a `loom.code_repos` row whose `git_remote` is the entry's
+     path as the entry writes it. N-1 parses every remote as a URL first. That parse
+     reads some relative paths as a GitHub `owner/name`
+     ([the answer's provider](../features/code-index/repositories.md#self-service-repositories)),
+     such as `mirrors/widgets`, `mirrors/widgets.git` and `mirrors/widgets/`. For such
+     a path N-1 starts the read on the path as written, where N names it absolute and
+     with the clone's `--upload-pack`, and registers the same row when that read
+     succeeds. For every other path it answers `REMOTE_REFUSED` before any job: an
+     absolute path, a `file` URL, and a relative path that is no such pair, such as
+     `widgets.git`, `./widgets.git`, `../widgets`, `checkout/.git`, `~/widgets` and
+     `srv/mirrors/widgets`. So while both serve, the answer depends on the replica
+     that serves the call, and a call N-1 refused registers the branch when a replica
+     of N serves it. The row is one N-1 reads as N does: a registry entry with a local
+     remote, which both builds clone and fetch under one rule
+     (`compiler_tier.unsandboxed_skip`), so a worker of either build indexes the
+     branch. An entry whose remote N's registry cannot hold
+     ([which](../features/code-index/repositories.md#self-service-repositories)) takes
+     no branch on either build, `REMOTE_REFUSED` before any job: N's sentences name
+     the entry and say to ask the operator, N-1's are the ones an add gives for a URL
+     its caller named. Every other remote is read alike on both builds. No fleet gate
+     and no migration. After a rollback the rows stay valid and indexed, and N-1
+     answers the next branch of such an entry as it did before.
+     `tests/unit/test_code_remote_spec.py` checks which URLs hold a credential and
+     which `file` URLs the registry holds,
+     `tests/unit/test_code_repo_remote_branches.py` and
+     `tests/unit/test_code_repo_self_service.py` check N's side, and
+     `tests/unit/test_repo_job_sandbox_hostile.py` the read inside the sandbox; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -38,10 +38,6 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 `code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
 `code_refresh:<org>/<namespace>`.
 
-On either store a build from a base (`seed.build_step`) holds `code_seed:<org>/<namespace>`,
-within the ingest pass's lease where that pass holds one, and the copy takes the branch's
-and the base's `scip_entry:` inside it. None of them is waited for.
-
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
 """
@@ -102,21 +98,15 @@ class EntryLockLost(Exception):
 
 
 def lease_lost() -> bool:
-    """A lease of the enclosing fenced blocks was lost (False outside one). A copy holds
-    two, the branch's and the base's; checking only the inner one would write under a
-    lease the pass had already lost."""
-    return any(not lease.held for lease in _held())
+    """The enclosing fenced block's lease was lost (False outside one)."""
+    lease = _current.get()
+    return lease is not None and not lease.held
 
 
 def current_holder() -> str:
-    """The holder of the innermost enclosing fenced block's lease ('' outside one)."""
-    stack = _held()
-    return stack[-1].holder if stack else ""
-
-
-def _held() -> tuple[leases.Lease, ...]:
-    """The leases of the fenced blocks this task is in, outermost first."""
-    return _current.get()
+    """The holder of the enclosing fenced block's lease ('' outside one)."""
+    lease = _current.get()
+    return lease.holder if lease is not None else ""
 
 
 def check_held() -> None:
@@ -161,10 +151,9 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
         raise
 
 
-# The leases of the fenced blocks the current task is in, outermost first: a copy takes
-# the branch's and the base's.
-_current: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
-    "loom_entry_leases", default=()
+# The lease of the fenced block the current task is in (`fenced`).
+_current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
+    "loom_entry_lease", default=None
 )
 
 
@@ -195,7 +184,7 @@ def fenced(lease: leases.Lease | None) -> Iterator[None]:
     if lease is None:
         yield
         return
-    token = _current.set((*_current.get(), lease))
+    token = _current.set(lease)
     fence = write_fence.set(check_held)
     try:
         yield
@@ -207,7 +196,7 @@ def fenced(lease: leases.Lease | None) -> Iterator[None]:
 
 
 # The entry leases the running pass holds, by (org, namespace) (`fencing`).
-_held_leases: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
+_held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
     contextvars.ContextVar("loom_held_entry_leases", default=None)
 )
 
@@ -216,16 +205,16 @@ _held_leases: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | No
 def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
     """Run the block with `entry_fenced` fencing each entry `held` names by its lease: for
     a pass that holds the leases of many entries and runs their units in turn."""
-    token = _held_leases.set(held)
+    token = _held.set(held)
     try:
         yield
     finally:
-        _held_leases.reset(token)
+        _held.reset(token)
 
 
 def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[None]:
     """`fenced` by the entry's lease the enclosing `fencing` holds; nothing without one."""
-    held = _held_leases.get()
+    held = _held.get()
     return fenced(held.get((org, namespace)) if held else None)
 
 

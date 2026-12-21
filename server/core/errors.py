@@ -75,7 +75,12 @@ class ValidationError(LoomServerError):
     `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
-    `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
+    `relation_unreadable`, with the `field` at fault for a relation field;
+    `transitive_on_kind`, `aliases_on_attribute`, `description_too_long`, `code_refs_max`,
+    `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
+    `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
+    `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
     written. The assistant answers it with `reason` `question_too_long` for a question
     over 20,000 characters.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
@@ -108,6 +113,9 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `live.query` answers it with `reason` `limit_exceeded`, `setting`
+    `live_query_max_calls` and `limit` for a request with more calls than that setting
+    allows; nothing was run.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -448,8 +456,9 @@ class SessionProtectionRequiredError(LoomServerError):
 
 class IdentityIncompleteError(LoomServerError):
     """A scoped token was presented without org+namespace in the request
-    body. NOT a permissions failure — the token may be perfectly
-    authorized; the request just didn't say for which namespace. Distinct
+    body, or a call without a token named a namespace but no org on a server
+    that is not single-user. NOT a permissions failure — the caller may be
+    authorized; the request did not say where. Distinct
     from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
     the real fix is 'put org/namespace in the body'."""
 

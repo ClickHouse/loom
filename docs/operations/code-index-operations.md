@@ -358,7 +358,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
   copies), but a workers pod in Postgres mode only its shard's
   ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
-  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  user. Network: a host with an empty disk makes one full clone per indexed repository,
+  and per org for a repository added with `code.repo.add`; keep
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
@@ -1352,8 +1353,9 @@ removes untracked and ignored files, so that checkout must hold nothing else: no
 working clone, and not the tree an operator passes to the upload harness. The worker
 takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
 names as the jvm tier's, or one at a path Loom derives for the entry:
-`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it or under
-`LOOM_CODE_REPOS_ROOT`, or `<base checkout>.jvm`. It refuses any other tree with kind
+`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it,
+`checkout-<namespace>_<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
+org and namespace), or `<base checkout>.jvm`. It refuses any other tree with kind
 `permission` before git or Loom touches it, so a clone kept beside those paths stays as it
 was, its `.git` and packs included; the fix names the setting to change. It marks every
 checkout it takes, and repacks only those. The build's output, roughly the size of the
@@ -2023,7 +2025,8 @@ Otherwise:
   ports a job connects to. The ingest pass note and `workers.status` name the skip; the
   entry resumes once the sandbox is available;
 - self-registered repositories on a local path keep the parser tier and the static
-  compiler tiers but get no build-based tier (C/C++);
+  compiler tiers but get no build-based tier
+  ([which tiers](../features/code-index/repositories.md#self-service-repositories));
 - adding a repository or a branch from the page is refused with `SANDBOX_UNAVAILABLE`.
 
 **Self-registered repositories without the sandbox.**
@@ -2126,9 +2129,10 @@ An operator entry names it in `LOOM_CODE_REPOS_JSON`; an entry with a malformed 
 skipped. `code.repo.add` and `code.repo.remote_branches` take it from a platform admin
 only: the caller `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` asks for, with or without
 that setting. A branch added with `code.repo.add_branch` inherits it, and adding one to
-such an index takes a platform admin too. Branches of one repository share a mirror: the
-ingest pass fetches them in one negotiation only where remote, token and identity are
-the same, and each host's own fetch round fetches the mirror as its first entry.
+such an index takes a platform admin too. Branches of one repository share a mirror,
+within one org for a repository added with `code.repo.add`: the ingest pass fetches them
+in one negotiation only where remote, token and identity are the same, and each host's
+own fetch round fetches the mirror as its first entry.
 
 **Repositories added with `code.repo.add`.** The proxy is used where repository jobs
 run as plain processes, and there `code.repo.remote_branches`, `code.repo.add` and
@@ -2313,22 +2317,8 @@ and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` fo
 namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
-registry row records a namespace for vector reuse (`base_namespace`, its `embed_reuse_from`).
-With an explicit `base` that is the base; without one it is the namespace the branch was added
-from, even when the worker then copies the rows from another sibling. A branch whose row
-records no base namespace embeds every chunk. The
-worker builds such a branch from an indexed branch of the repository (`base`, or the one
-whose files differ least): it copies the rows of the files whose content is the same and
-indexes the rest with the reconcile. `code.repos` shows `built_from` and the phase in
-`stage_detail` while it runs, and the branch answers from what it has so far, as in any first
-index. A base qualifies when it has a `git_head`, the same path prefixes and exclusion rules,
-no first index under way and no second edge pass owed by a backfill; it need not be caught up.
-With `LOOM_CODE_RECONCILE_ENABLED` or `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` off every branch is
-built in full. A branch added without a `base`
-whose nearest one differs in more than `LOOM_CODE_SEED_MAX_DIFFERING_SHARE` (0.10) of the
-files the two hold between them is built in full; a named `base` is used whatever the
-distance. `0` builds every branch in full, with a named `base` too, and `1` builds from the
-nearest whatever the distance.
+registry row records the namespace it was added from (`base_namespace`), which is its
+`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
 
 ## Repairs
 

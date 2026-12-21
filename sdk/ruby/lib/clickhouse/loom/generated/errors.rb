@@ -195,26 +195,6 @@ module ClickHouse
       CODE = "BAD_TIME"
     end
 
-    # `BASE_NOT_READY`: Server code
-    class BaseNotReady < Error
-      CODE = "BASE_NOT_READY"
-    end
-
-    # `BASE_OTHER_REPOSITORY`: Server code
-    class BaseOtherRepository < Error
-      CODE = "BASE_OTHER_REPOSITORY"
-    end
-
-    # `BASE_STRICTER`: Server code
-    class BaseStricter < Error
-      CODE = "BASE_STRICTER"
-    end
-
-    # `BASE_UNKNOWN`: Server code
-    class BaseUnknown < Error
-      CODE = "BASE_UNKNOWN"
-    end
-
     # `BLACKLISTED`: Server code
     class Blacklisted < Error
       CODE = "BLACKLISTED"
@@ -575,7 +555,7 @@ module ClickHouse
       CODE = "IDEMPOTENT_TAKEN_OVER"
     end
 
-    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body.
+    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body, or a call without a token named a namespace but no org on a server that is not single-user.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
     end
@@ -1490,10 +1470,6 @@ module ClickHouse
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
       "BAD_TIME" => BadTime,
-      "BASE_NOT_READY" => BaseNotReady,
-      "BASE_OTHER_REPOSITORY" => BaseOtherRepository,
-      "BASE_STRICTER" => BaseStricter,
-      "BASE_UNKNOWN" => BaseUnknown,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,

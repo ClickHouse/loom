@@ -796,6 +796,33 @@ handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` 
 any such principal of the org, and the other three take an admin of every namespace of
 the source.
 
+A branch that `code.repo.add_branch` registers takes the remote of the entry it is added
+from, and an operator entry's remote can be a path on the server. The caller names a
+branch and no path: the path is the one the operator configured, and the registered row
+holds it. Before the row is written the op reads the repository at that path with
+`git ls-remote`, as a repository job: inside the sandbox the path is mounted read-only
+and the job has no network. A host without the sandbox refuses the op, unless
+`LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` admits it, which leaves the op to platform
+admins: the read is then a plain process, as the entry's own clone and fetches are
+there, on the repository the operator configured. The row is a registry entry with a
+local remote, so on a host without the sandbox the workers clone, fetch and index it as
+plain processes too, and a history read on a serving host whose mirror is missing or
+behind clones or fetches it the same way, unless `LOOM_CODE_SANDBOX_REQUIRED` is set
+([which tiers it keeps](../features/code-index/repositories.md#self-service-repositories)).
+
+The path is shown wherever the URL of a network remote is. The admin who added the
+branch reads it as the answer's `remote`. Every viewer of the branch's namespace reads
+it in what `code.index_status` and `code.repos` return for the branch, among them the
+`repo_remote` state of `code.index_status`, the detail of the `cloning` stage and, after
+a clone or a fetch that failed, the error of the `fetch` tier's health record, where
+only credentials are masked. Viewers of the operator entry's namespace read the same
+path for the entry in those places, so a branch shows it to the viewers of one more
+namespace.
+
+A branch's row and its answer copy the entry's remote as written, so an operator entry
+whose remote the registry cannot hold takes no branch
+([which remotes, and what the call answers](../features/code-index/repositories.md#self-service-repositories)).
+
 ### Row-scoped operations
 
 An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist
@@ -974,6 +1001,23 @@ binding `http_call` and `mcp_call` make around each call, so every MCP call reco
 `mcp` whatever its `client_channel` states (the field is hidden from MCP tools), a call
 outside any request records `worker`, and only an HTTP call's stated `dashboard`, `cli`,
 `cli_unattended` or `http` is recorded as sent.
+
+### Team vocabulary code refs
+
+An ontology entry's code refs point into repositories, and the readers of a namespace
+need not read every repository its admins do. `namespace.list_ontology` names only the
+refs in repositories the caller can read (`readable_repository` per repository, the
+code namespace's viewer grant) and counts the others in `code_refs_hidden`. A grant that
+could not be read, or a repository registry that could not be read, counts the ref as
+hidden. A register resolves each sent ref against a repository the caller can read, and
+appends the stored refs the caller cannot read to what it stores, so a write neither
+names nor drops them. A refusal names no repository the caller cannot read: an
+unreadable repository answers `ref_repository_unknown` with the words of an unknown one,
+and a ref that names no repository lists only the namespace's repositories the caller
+can read. A ref refusal quotes what the ref sent, which the call ledger's copy of the
+message removes, so a remote's credential typed into a ref stays out of the ledger. The
+audit records a digest of the refs, never a path
+([team vocabulary](team-vocabulary.md#isolation)).
 
 ### Session reach
 
@@ -2484,9 +2528,15 @@ in-use read above, less the rows a read or a run leaves and open erasures, which
 namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
 by rows or by a live grant, stays readable, writable and erasable, and a saved default that
 names it stays the default. A name that fits reads nothing more; a registered one is read
-once per process, and a refusal is kept for 30 seconds. A write with auth off or with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one
-by an op of a plane `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing
-and is not judged.
+once per process, and a refusal is kept for 30 seconds. A write without a token on a
+single-user server is registered and judged as a signed-in first write is, with the single
+user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
+server, and the single user is granted admin, as `namespace.register` grants it for a name
+it creates (the gate already admits every call without a token there); its namespace is
+never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a
+token on a server with sign-in off and another identity provider, a write with
+`LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one by an op of a plane
+`LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing and is not judged.
 
 On a free name, the first write's row names a person as owner, or nobody
 (`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that

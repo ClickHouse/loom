@@ -696,13 +696,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    new build out and start again once the holder has ended: `helm rollback` on the
    chart, or on the pair
    `docker stop -t 75 loom-<new colour> loom-<new colour>-workers`, since `redeploy.sh`
-   did not swap and the new colour's containers restart and retry until stopped. The
-   four `waited too long for a lock` lines before that error are retries: a boot whose
-   wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot waits until
-   Postgres has ended the stopped boot's session (its dead-client checks,
-   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left
-   and builds it again. The old pods keep serving meanwhile.
+   did not swap and the new colour's containers restart and retry until stopped. The four
+   `canceling statement due to lock timeout; trying again` lines before that error are
+   retries: a boot whose wait clears on a later try is a normal boot. A concurrent build
+   waits without a limit and logs nothing until the startup probe stops the pod; the next
+   boot waits until Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left and
+   builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.

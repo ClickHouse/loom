@@ -72,6 +72,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
+    # A server a release behind stores the entry without its vocabulary fields and names
+    # them in `ignored_args`.
+    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    # A server a release behind answers every entry, unfiltered, and names `names` in
+    # `ignored_args`.
+    "namespace.list_ontology": {"names": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
     # stores no `discover_org_wide` and names it in `ignored_args`.
     "knowledge.source.add": {

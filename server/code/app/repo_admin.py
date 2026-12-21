@@ -14,7 +14,6 @@ taken, an org past its quota.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -49,17 +48,20 @@ from server.code.api.models_repos import (
     CodeRepoSetSourceOutput,
 )
 from server.code.app import pr_decisions_state
-from server.code.app.branch_base import seed_bases
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
-from server.code.app.index import seed
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
-from server.code.domain.index.remote import repo_key
+from server.code.domain.index.remote import (
+    CredentialInUrl,
+    parse_remote,
+    repo_key,
+    require_local_file_url,
+)
 from server.code.domain.index.repos import registry_repos
 from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
@@ -129,10 +131,11 @@ async def _require_sandbox() -> None:
     own build code, and its clone talks to a host they chose: both need the
     repository-job sandbox (code/app/index/sandbox.py), so without it the add
     is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits it instead: the
-    entry's git jobs then run as plain processes and it gets no compiler tier
-    (`compiler_tier.unsandboxed_skip`). The first call probes (runs a job), so
-    off the event loop, with the setting on too: the remote job that follows
-    asks the same probe on the loop."""
+    entry's git jobs then run as plain processes, and `compiler_tier.unsandboxed_skip`
+    says which tiers it gets: none with a network remote, and over a path on the
+    server (a branch of an operator entry) the ones that run no build of the
+    repository. The first call probes (runs a job), so off the event loop, with the
+    setting on too: the remote job that follows asks the same probe on the loop."""
     from server.code.app.index.sandbox import sandbox_available
 
     if not await asyncio.to_thread(sandbox_available):
@@ -157,6 +160,38 @@ def _require_reachable(git_remote: str) -> None:
 
     if refusal := remote_refusal(git_remote):
         raise ValidationError(refusal, code="REMOTE_REFUSED")
+
+
+def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
+    """The last check before the remote job: a branch's row and its answer would copy
+    the remote of the entry it is added from as written, so it is one the registry can
+    hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
+    `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
+    names the entry, whose admin named no URL, says whom to ask and shows nothing of the
+    URL or of the parse's words; user info that can be a credential has its own
+    sentence."""
+    from server.code.app.index.gitrepo import is_local_remote
+
+    try:
+        if git_remote.startswith("file://"):
+            require_local_file_url(git_remote)
+        elif not is_local_remote(git_remote):
+            parse_remote(git_remote)
+    except CredentialInUrl:
+        raise ValidationError(
+            f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
+            "holds user info that can be a credential, which a branch would store and show; "
+            "ask the operator to take it out of the URL (an HTTPS token goes in the entry's "
+            "github_token)",
+            code="REMOTE_REFUSED",
+        ) from None
+    except ValueError:
+        raise ValidationError(
+            f"{quoted_name(namespace)} takes no branch: the remote of the operator's entry "
+            "is one code.repo.add does not take, which a branch would copy; ask the operator "
+            "to rewrite it as a path on the server or as a remote code.repo.add takes",
+            code="REMOTE_REFUSED",
+        ) from None
 
 
 def _require_same_org(org: str) -> None:
@@ -219,8 +254,6 @@ async def _register(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
-    bases: list[str] | None = None,
-    base_named: bool = False,
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
@@ -246,11 +279,6 @@ async def _register(
         if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
             classification = "restricted"
             join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
-        # The offer goes in this claim, past the last existence check and before the row
-        # is visible: two adds of one name would otherwise both write it, and the loser
-        # would move the winner's seed cursor before failing. The worker reads the row and
-        # the cursor in one pass, so the offer is written first either way.
-        await seed.offer(org, namespace, bases or [], named=base_named)
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -1077,21 +1105,6 @@ async def _finish_retirement(
     )
 
 
-async def _offered_bases(
-    input: CodeRepoAddBranchInput, src: Any, namespace: str, branch: str, *, restricted: bool
-) -> tuple[str, list[str]]:
-    """The named `base` of an add, and the bases the new branch may be built from
-    (`branch_base.seed_bases`): the entry it is added from, under its own namespace and
-    branch, no stricter than the branch will be."""
-    base = input.base.strip()
-    bases = await seed_bases(
-        dataclasses.replace(src, namespace=namespace, git_branch=branch),
-        base,
-        restricted=restricted or src.classification == "restricted",
-    )
-    return base, bases
-
-
 async def _remove_mirror(cfg: Any) -> bool:
     """Remove a retired entry's mirror when no listed entry uses it, after its erasure is
     registered."""
@@ -1145,7 +1158,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    _require_reachable(src.git_remote or reg.remote_for(src.repo))
+    _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -1189,7 +1202,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
-    base, bases = await _offered_bases(input, src, namespace, branch, restricted=restricted)
+    _require_remote_a_row_holds(input.namespace, remote)
     try:
         head = await reg.remote_has_branch(
             src.repo,
@@ -1201,14 +1214,13 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await _require_repo_room(input.org)  # again, after the remote call
-    # Before the row is visible: the worker may read the registry and the branch's seed
-    # cursor in one pass, and an entry with no offer starts its first index in full.
     out = await _register(
         org=input.org,
         namespace=namespace,
         repo=src.repo,
         git_remote=src.git_remote,
-        provider=reg.normalize_remote(src.git_remote)[2],
+        # The one the entry's index status gives: normalize_remote raises for most paths.
+        provider=src.provider,
         branch=branch,
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
@@ -1216,9 +1228,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         **inherited_rules(src),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
-        base_namespace=base or src.namespace,
-        bases=bases,
-        base_named=bool(base),
+        base_namespace=src.namespace,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

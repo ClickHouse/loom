@@ -10,8 +10,8 @@ nothing of its health, so it frees the probe.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Final, Literal
+from collections.abc import Mapping, Sequence
+from typing import Any, Final, Literal
 
 from server.core.read_envelope import LEG_REASONS
 
@@ -150,3 +150,127 @@ def metric_reason(reason: str | None) -> str:
     if reason is None:
         return ""
     return reason if reason in LEG_REASONS or reason in REFUSAL_REASONS else "other"
+
+
+# ---- the fixed sentences of a live call's refusals: each names the live source by its
+# registered name and never holds upstream text, so a person reads `rewrite.text` and an
+# agent the keys beside it.
+
+REACH_UNVERIFIED: Final = "Loom could not verify your access to this live source right now; retry."
+BREAKER_OPEN: Final = (
+    "Live source {name} is paused after repeated upstream failures; "
+    "retry after {retry_after_s:.0f} s."
+)
+REGISTRATION_REFUSED: Final = (
+    "Live source {name} is not serving: its checks did not pass, are out of date, or its "
+    "spec is not approved. A namespace admin sees why in the Live tab under Library → "
+    "Sources."
+)
+TIME_FORMATS: Final = (
+    "Times are now, now-1h (s, m, h, d or w) or an ISO 8601 time with Z or an offset."
+)
+# The same for an address that names nothing and one in a namespace the caller cannot read.
+UNKNOWN_OPERATION: Final = "No operation {op} that you can read."
+# The suggested addresses, in rank order.
+CLOSE_MATCHES: Final = " Close matches: {ops}."
+# Suggestions come from the first registrations by namespace and name; the rest are counted.
+NOT_SEARCHED: Final = " {n} more live sources you can read were not searched for close matches."
+_JSON_VALUE: Final = " Send it as a JSON number or boolean, not as a string."
+# The longest parameter name and identifier a sentence repeats.
+_NAME_CHARS: Final = 64
+_IDENTIFIER_CHARS: Final = 128
+
+
+def upstream_error_text(name: str, cls: str, identifier: str | None) -> str:
+    """The sentence of an `upstream_error`: its class, and the identifier it concerns when
+    that matched one the live source declares (never the target's text)."""
+    on = f" on {identifier[:_IDENTIFIER_CHARS]}" if identifier else ""
+    return f"Live source {name} answered an error: {cls}{on}."
+
+
+def _number(value: float) -> str:
+    """A bound as a caller sends it: a whole one without a fraction or an exponent, any
+    other in full."""
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _range(schema: Mapping[str, Any]) -> str:
+    low, high = schema.get("min"), schema.get("max")
+    if low is not None and high is not None:
+        return f" from {_number(low)} to {_number(high)}"
+    if low is not None:
+        return f" of at least {_number(low)}"
+    if high is not None:
+        return f" of at most {_number(high)}"
+    return ""
+
+
+def _strings(schema: Mapping[str, Any], each: str = "") -> str:
+    out = f" of at most {schema['max_length']} characters{each}" if schema.get("max_length") else ""
+    if schema.get("pattern"):
+        out += f" matching {schema['pattern']}"
+    return out
+
+
+def kind_text(schema: Mapping[str, Any]) -> str:
+    """What a parameter takes, in words, from its declaration (`spec.schema_of`)."""
+    match schema["type"]:
+        case "string":
+            return f"a string{_strings(schema)}"
+        case "int":
+            return f"an integer{_range(schema)}"
+        case "float":
+            return f"a number{_range(schema)}"
+        case "bool":
+            return "true or false"
+        case "datetime":
+            return "a time"
+        case "duration":
+            return f"a duration in seconds or as <n>s, m, h or d{_range(schema)}"
+        case "enum":
+            return f"one of {', '.join(schema['values'])}"
+        case "array_string":
+            return f"a list of strings{_strings(schema, ' each')}"
+        case "array_int":
+            return "a list of integers"
+    return str(schema["type"])
+
+
+def param_invalid_text(
+    param: str, schema: Mapping[str, Any] | None, value: Any, names: Sequence[str]
+) -> str:
+    """The sentence of a `param_invalid` refusal of `param`: a name the operation does
+    not declare (`schema` None, naming the ones it takes from `names`), a required one
+    left out (`value` None), or a value that does not fit. A time adds the formats it
+    takes, and a number or boolean sent as a string says to send a JSON value."""
+    shown = param[:_NAME_CHARS]
+    if schema is None:
+        takes = ", ".join(names) if names else "no parameters"
+        return f"{shown} is not a parameter of this operation; it takes {takes}."
+    kind = kind_text(schema)
+    if value is None:
+        text = f"Parameter {shown} is required; it takes {kind}."
+    else:
+        text = f"Parameter {shown} takes {kind}; the value sent does not fit."
+    if schema["type"] == "datetime":
+        text += f" {TIME_FORMATS}"
+    elif schema["type"] in ("int", "float", "bool") and isinstance(value, str):
+        text += _JSON_VALUE
+    return text
+
+
+def range_text(param: str) -> str:
+    """The sentence of a `required_filter_missing` refusal: a time range wider than the
+    operation or its live source reads at once, named by its start."""
+    return (
+        f"The time range that starts at {param[:_NAME_CHARS]} is wider than this operation "
+        "reads at once; narrow it."
+    )
+
+
+def field_invalid_text(field: str, columns: Sequence[str]) -> str:
+    """The sentence of a `param_invalid` refusal of `fields`: a name that is no column of
+    the operation, and the columns it answers."""
+    return (
+        f"{field[:_NAME_CHARS]} is not a column of this operation; it answers {', '.join(columns)}."
+    )

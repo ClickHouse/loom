@@ -3176,7 +3176,7 @@ key only when the store names it:
 
 They are `source_*` keys, so on a synced document they stay the sync's. On a meeting or a
 chat, the author stays only while their turns or their participant entry do: when a
-[person's erasure](memory/retention-and-erasure.md#a-persons-words-in-meetings-and-chats)
+[person's erasure](memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)
 or a chat source's retention takes them out of the text, `source_author` goes with them;
 a hold keeps them.
 

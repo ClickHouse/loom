@@ -101,7 +101,7 @@ Erase the rows about a user or namespace (the audit trail is kept).
 
 ## `erasure.speaker_preview`
 
-Preview one person's words in the meetings and chats of one or more namespaces: the documents and turns that match, what could not be checked, names the person may appear under, titles that name them…
+Preview one person's words and items across the sources of one or more namespaces: the meeting, chat and issue documents and turns that match, each upstream id matched with the step that found it, a…
 
 `POST /v1/erasure.speaker_preview` · MCP `loom_erasure_speaker_preview` · role `writer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
 
@@ -109,8 +109,8 @@ Preview one person's words in the meetings and chats of one or more namespaces: 
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. |
-| `identifiers` | `SpeakerIdentifiersInput` | required | The person to look for: at least one email, Slack member id or name, at most 20 of each. |
+| `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings, chats or the person's change history (org admin) and lists the rest in unchecked_namespaces. |
+| `identifiers` | `SpeakerIdentifiersInput` | required | The person to look for: at least one email, Slack member id, name or upstream id, at most 20 of each kind. |
 | `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. |
 | `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. |
 | `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. |
@@ -120,10 +120,11 @@ Preview one person's words in the meetings and chats of one or more namespaces: 
 | `namespaces` | `list[SpeakerPreviewNamespace]` |  |
 | `preview_id` | `str` | The preview record's id: the erasure request names it, with only the edits of the selection; a request for a record more than 89 days old answers preview_stale. |
 | `preview_sha256` | `str` |  |
-| `leads_with_unchecked` | `bool` | nothing matched and something could not be checked |
+| `leads_with_unchecked` | `bool` | Nothing matched and something could not be checked: an unchecked line, a namespace left unsearched, or a mirror line whose count the caller may not see. |
 | `as_of` | `datetime` |  |
 | `truncated` | `bool` | more matches than listed, or namespaces left unchecked |
-| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, or past the 500 namespaces of ["*"]. |
+| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more documents waiting for delivery to ClickHouse than one read… |
+| `search_forms` | `list[str]` | Every form a text may name the person by, each once: what an identifier search reads. |
 
 ## `erasure.status`
 

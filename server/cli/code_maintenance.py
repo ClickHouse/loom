@@ -119,10 +119,6 @@ async def _reconcile(args: argparse.Namespace) -> int:
     else:
         await connect_declared(get_client(), org_free=reads("reads"))
     repo = CodeRepo()
-    if args.heal:
-        from server.code.app.index import id_seed
-
-        await id_seed.confirm(cfg.org, cfg.namespace)
     if not args.no_fetch:
         await gitrepo.fetch(
             cfg.git_dir,

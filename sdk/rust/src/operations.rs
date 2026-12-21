@@ -3554,6 +3554,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.approve", &request, options).await
     }
+    /// Call `live.query`.
+    pub async fn live_query(
+        &self,
+        request: crate::LiveQueryInput,
+    ) -> Result<crate::LiveQueryOutput, crate::Error> {
+        self.live_query_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.query` with per-request options and metadata.
+    pub async fn live_query_with_options(
+        &self,
+        request: crate::LiveQueryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveQueryOutput>, crate::CallFailure> {
+        self.call("live.query", &request, options).await
+    }
     /// Call `help.search`.
     pub async fn help_search(
         &self,
@@ -5083,6 +5101,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::NamespaceListMineOutput>, crate::CallFailure> {
         self.call("namespace.list_mine", &request, options).await
+    }
+    /// Call `namespace.list_accessible`.
+    pub async fn namespace_list_accessible(
+        &self,
+        request: crate::NamespaceListAccessibleInput,
+    ) -> Result<crate::NamespaceListAccessibleOutput, crate::Error> {
+        self.namespace_list_accessible_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.list_accessible` with per-request options and metadata.
+    pub async fn namespace_list_accessible_with_options(
+        &self,
+        request: crate::NamespaceListAccessibleInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceListAccessibleOutput>, crate::CallFailure> {
+        self.call("namespace.list_accessible", &request, options)
+            .await
     }
     /// Call `namespace.mark_seen`.
     pub async fn namespace_mark_seen(

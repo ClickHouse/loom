@@ -153,38 +153,49 @@ def lock_wait_ms(deadlock_timeout_ms: int) -> int:
     return max(1, min(LOCK_WAIT_MS, deadlock_timeout_ms // 2))
 
 
-def role_access_sql(role: str, version_num: int) -> list[str]:
+def role_access_sql(role: str, version_num: int, targets: Sequence[str]) -> list[str]:
     """The role's bounds, its USAGE on schema loom and its SELECT on the three views. The
-    revokes take back only what the owner of schema loom and of its relations granted, grant
-    options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
-    or a superuser as the owner, and leaves every other grantor's grant. CASCADE also takes
-    each grant made through an option the owner gave the role: without it Postgres refuses
-    the revoke."""
+    revokes run on schema loom and on `targets` (`TABLE loom.x`, `SEQUENCE loom.s`), as
+    `revoke_targets` reads them. They take back only what the owner of schema loom and of
+    its relations granted, grant options and a relation's columns too: Postgres runs a
+    revoke by the owner, a member of it or a superuser as the owner, and leaves every other
+    grantor's grant. CASCADE also takes each grant made through an option the owner gave
+    the role: without it Postgres refuses the revoke."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
         f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'",
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
-        f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role} CASCADE",
-        f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role} CASCADE",
+        *(f"REVOKE ALL ON {target} FROM {role} CASCADE" for target in targets),
         f"REVOKE ALL ON SCHEMA loom FROM {role} CASCADE",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
 
 
-def role_spec_sql(role: str, limit: int, version_num: int) -> list[str]:
+def role_spec_sql(role: str, limit: int, version_num: int, targets: Sequence[str]) -> list[str]:
     """What a role Loom owns holds, whatever it held before: its connection limit and
     `role_access_sql`. Sent under the advisory lock."""
-    return [f"ALTER ROLE {role} CONNECTION LIMIT {limit}", *role_access_sql(role, version_num)]
+    return [
+        f"ALTER ROLE {role} CONNECTION LIMIT {limit}",
+        *role_access_sql(role, version_num, targets),
+    ]
 
 
-def admin_role_sql(role: str, limit: int, version_num: int, *, exists: bool) -> list[str]:
+def admin_role_sql(
+    role: str, limit: int, version_num: int, targets: Sequence[str], *, exists: bool
+) -> list[str]:
     """What an admin runs when Loom's own role may not set the role up: make it, or give
     the one that `exists` a password and set it as `role_spec_sql` does."""
     if exists:
-        return [password_role_sql(role, "<password>"), *role_spec_sql(role, limit, version_num)]
-    return [create_role_sql(role, "<password>", limit), *role_access_sql(role, version_num)]
+        return [
+            password_role_sql(role, "<password>"),
+            *role_spec_sql(role, limit, version_num, targets),
+        ]
+    return [
+        create_role_sql(role, "<password>", limit),
+        *role_access_sql(role, version_num, targets),
+    ]
 
 
 def create_role_sql(role: str, verifier: str, limit: int) -> str:
@@ -325,8 +336,8 @@ def setup_problem(
     """Why Loom's Postgres role `member` may not set the role up as `loom migrate` does, and
     the grants an admin runs so that it may, or '' for each. A superuser may. A role with
     CREATEROLE may create the role, and alter it only with the ADMIN option on it, which
-    Postgres gives such a role on the roles it creates. Postgres refuses its revokes in
-    schema loom on a relation it neither owns nor holds a privilege on (`unreachable`)."""
+    Postgres gives such a role on the roles it creates. Postgres refuses its revokes on a
+    relation they name that it neither owns nor holds a privilege on (`unreachable`)."""
     if superuser:
         return "", ""
     if not createrole:

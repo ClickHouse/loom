@@ -1004,6 +1004,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "live.query": ("sdk_method",),
     "live.source.add": ("sdk_method",),
     "live.source.approve": ("sdk_method",),
     "live.source.check": ("sdk_method",),
@@ -1445,6 +1446,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.list_accessible": ("sdk_method",),
     "namespace.list_categories": (
         "sdk_method",
         "dashboard",

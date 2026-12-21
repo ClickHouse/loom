@@ -68,6 +68,12 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and registers an entry with no relation field
   (skipped where N-1 declares the field);
+- an ontology entry's `usage_notes`, `code_refs` and `transitive` sent to
+  `namespace.register_ontology` on N-1 are named in `ignored_args` and not stored, an
+  entity type's `aliases` is refused with a 422 `relation_fields_on_kind`, and the list's
+  `names` is named in `ignored_args`; while N-1 serves, N refuses each of the four with a
+  503, a 30-second retry and reason `rollout_incomplete` (skipped where N-1 declares
+  the fields);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores; while such a base build serves, N refuses a `namespace.register`
@@ -656,6 +662,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
+        self.vocabulary_fields_across()
         self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -1765,6 +1772,56 @@ class Scenario:
             self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
             "N registers an entry with no relation field while N-1 serves",
         )
+
+    def vocabulary_fields_across(self) -> None:
+        """An ontology entry's vocabulary fields. N-1 does not know them: it names the three
+        register fields and the list's `names` in `ignored_args` and stores the rest of the
+        call, and refuses an entity type's `aliases` as a relation field on another kind.
+        N-1 would rewrite a row without them, so while it serves N refuses each with a
+        503, a 30-second retry and reason `rollout_incomplete`. Skipped where N-1's models
+        declare the fields: it then stores them as N does."""
+        models = self.builds["N-1"].tree / "server" / "identity" / "api"
+        models /= "models_namespace_catalog.py"
+        if models.is_file() and "usage_notes:" in models.read_text():
+            print("  skip  vocabulary fields on N-1: N-1 declares them")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        verb = {**scope, "kind": "relation_verb", "name": "depends_on"}
+        fields = {"usage_notes": "Build order only.", "code_refs": [], "transitive": True}
+        old = self.call("N-1", "namespace.register_ontology", {**verb, **fields})
+        self.check(
+            set(fields) <= set(old.get("ignored_args") or []),
+            "N-1 names the vocabulary fields it does not know in ignored_args",
+        )
+        old = self.call("N-1", "namespace.list_ontology", {**scope, "names": ["depends_on"]})
+        self.check(
+            "names" in (old.get("ignored_args") or []),
+            "N-1 names the list's names filter in ignored_args",
+        )
+        listed = self.call(
+            "N",
+            "namespace.list_ontology",
+            {**scope, "kind": "relation_verb", "origin": "namespace"},
+        )
+        stored = {e.get("name"): e for e in listed.get("entries") or []}.get("depends_on", {})
+        self.check(
+            (stored.get("usage_notes"), stored.get("transitive")) == ("", False),
+            "N-1 stores the entry without the vocabulary fields",
+        )
+        typed = {**scope, "kind": "entity_type", "name": "account", "aliases": ["client"]}
+        status, detail = self.answer("N-1", "namespace.register_ontology", typed)
+        self.check(
+            (status, detail.get("reason")) == (422, "relation_fields_on_kind"),
+            "N-1 refuses an entity type's aliases with a 422 relation_fields_on_kind",
+        )
+        sends = [(name, {**verb, name: value}) for name, value in fields.items()]
+        for name, body in [*sends, ("an entity type's aliases", typed)]:
+            status, detail = self.answer("N", "namespace.register_ontology", body)
+            self.check(
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                == (503, 30, "rollout_incomplete"),
+                f"N refuses {name} with a 503 and a 30-second retry while N-1 serves",
+            )
 
     def lifecycle_across(self) -> None:
         """An archive on a mixed fleet. N-1 does not know a search's `lifecycle` option

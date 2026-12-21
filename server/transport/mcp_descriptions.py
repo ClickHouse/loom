@@ -517,14 +517,22 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "on facts you know you wrote."
     ),
     "namespace.list_mine": (
-        "List namespaces the caller is a member of (own + granted). The "
-        "default answer to 'what are my workspaces' / 'where can I save "
-        "this'. Each row has an `is_new` flag — true when someone "
+        "List namespaces the caller is a member of (own + granted). "
+        "A scoped token may have less access than these memberships suggest. "
+        "Use namespace.list_accessible to check the token's access. "
+        "Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
         "those as newly shared. `in_sessions` says whether the caller "
         "took the namespace up: a memory namespace's guide and pinned "
         "memories then reach the caller's sessions, and a collection's "
         "documents the coding plugins' file hook."
+    ),
+    "namespace.list_accessible": (
+        "List namespaces the current token can read and its highest role in each. "
+        "To save a memory, look for writer or admin access. "
+        "`wildcard_role` gives the default role on standard namespaces covered by "
+        "a wildcard, including those absent from `rows`. Restricted namespaces "
+        "and collections have separate access rules."
     ),
     "namespace.mark_seen": (
         "Record a visit to a namespace, clearing its new mark. The "
@@ -2604,7 +2612,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
+        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
@@ -3117,6 +3126,17 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "meaning, how to read the table correctly (one live row per key, or one row "
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
+)
+TOOL_DESCRIPTIONS["live.query"] = (
+    "Run approved live operations and get current rows from a namespace's live "
+    "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
+    "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
+    "(relative times such as `now-1h` are accepted). Calls in one request run in "
+    "parallel and answer in request order, each with its own `status`. A refused call "
+    "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
+    "close matches you can read, and `param_invalid` names the parameter, its schema "
+    "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
+    "operation and `as_of` with any figure you report."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "

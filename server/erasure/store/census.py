@@ -105,10 +105,6 @@ log = logging.getLogger(__name__)
 # The census key of the scope's objects in the document bucket, and the step that owns them.
 OBJECT_RESIDUE = "objects.document_originals"
 _OBJECT_OWNER = "documents.tombstone"
-# The census key of the seed documents a namespace holds in the control-state table (keyed
-# `seed/<org>:<namespace>`); `code_index.purge` calls `seed_state.forget` for each namespace.
-SEED_DOCUMENTS = "control_state.seed_documents"
-_SEED_OWNER = "code_index.purge"
 # The same for the parts of the scope's compiler-tier uploads kept there.
 PART_RESIDUE = "objects.code_scip_parts"
 _PART_OWNER = "code_index.purge"
@@ -1397,7 +1393,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "last-seen per (subject, namespace): the picker's new flag and the take-up a visit records."
     ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
-    "loom.namespace_ontology": "admin-registered kinds/names for the ontology.",
+    "loom.namespace_ontology": (
+        "admin-registered kinds/names for the ontology, with the usage notes and code refs "
+        "an admin declared."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."
@@ -1615,10 +1614,7 @@ def scope_predicate(table: str, scope_type: str) -> str | None:
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
     ClickHouse tables, then the Postgres authority's (`pg:`)."""
-    out = [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census(scope_type)]
-    if scope_type == "namespace":
-        out.append(SEED_DOCUMENTS)
-    return out
+    return [*(s.table for s in _CENSUS if s.counted_in(scope_type)), *_pg_census(scope_type)]
 
 
 # Census tables a namespace lookup leaves out: each row sits beside rows the lookup reads
@@ -1662,8 +1658,6 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
             out.setdefault(step, []).append(s.table)
     for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
-    if scope_type == "namespace":
-        out.setdefault(_SEED_OWNER, []).append(SEED_DOCUMENTS)
     return {k: tuple(v) for k, v in out.items()}
 
 
@@ -1706,21 +1700,6 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     return reopen | {
         step for step, tables in step_owners(scope_type).items() if any(t in hot for t in tables)
     }
-
-
-async def seed_documents_residue(
-    org: str, scope_value: str | Sequence[str], *, ch: _CHClient | None = None
-) -> int:
-    """The seed documents of `org`'s namespaces in the scope, whatever the authority."""
-    from server.code.domain.index.seed_document import org_prefix, split_key
-    from server.core import control_state as cs
-
-    names = {str(n) for n in ([scope_value] if isinstance(scope_value, str) else scope_value)}
-    n = 0
-    for state in cs.stores(ch):
-        docs = await state.read_prefix(org_prefix(org))
-        n += sum(1 for doc in docs if split_key(doc.key)[1] in names)
-    return n
 
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
@@ -1779,8 +1758,6 @@ async def residue_census(
             out.update(
                 await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
             )
-        if scope_type == "namespace":
-            out[SEED_DOCUMENTS] = await seed_documents_residue(org, scope_value, ch=ch)
     return out
 
 
@@ -2041,10 +2018,6 @@ async def evidence_census(
             out.update(await bucket_residue(org, scope_value))
         except Exception as e:  # noqa: BLE001 — as above
             errors["bucket"] = e
-        try:
-            out[SEED_DOCUMENTS] = await seed_documents_residue(org, scope_value, ch=ch)
-        except Exception as e:  # noqa: BLE001 — as above
-            errors["seed_documents"] = e
     return out, errors
 
 

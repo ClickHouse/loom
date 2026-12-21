@@ -119,14 +119,16 @@ def _no_search_scope_state() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
-    legs in flight, a result cache, whose weight bound follows the process's memory
-    share, and the upstream calls identical legs share per process, and writes audit
-    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    legs in flight, a result cache and a bound on the result bytes it holds, both of
+    which follow the process's memory share, and the upstream calls identical legs share
+    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
+    test starts with none, and the rows go nowhere unless the test captures
     `broker._emit` itself. A shared call runs on after the legs that waited for it end,
     and the tests share one event loop: one left running is cancelled, so a later test
     neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
+    from server.live.app.engines import clickhouse
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -137,6 +139,9 @@ def _no_live_broker_state() -> Iterator[None]:
         broker._CACHE.clear()
         broker._CACHE.maxweight = 0
         broker.memory_share.cache_clear()
+        broker.result_bytes_per_process.cache_clear()
+        broker._RESULTS = broker._ResultBytes()
+        clickhouse._CLIENTS = clickhouse._Clients()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
@@ -1387,29 +1392,6 @@ def _code_registry_read() -> Iterator[None]:
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
     repos._registry_loaded = before
-
-
-@pytest.fixture(autouse=True)
-def _no_seeds_remembered() -> Iterator[None]:
-    """A process remembers the chunk-id seed of each namespace it read (`id_seed`); each
-    test starts and ends with none."""
-    from server.code.app.index import id_seed
-
-    id_seed.reset()
-    yield
-    id_seed.reset()
-
-
-@pytest.fixture(autouse=True)
-def seed_control(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The control state a build from a base keeps its documents in, in memory: the real
-    contract (`mutate`, compare-and-set on `rev`) over a store that is not connected. A test
-    holds a namespace's document with `seed_control.seed(org, ns, phase=...)`."""
-    from tests.unit.ctl_fake import FakeControlState
-
-    fake = FakeControlState()
-    monkeypatch.setattr("server.core.control_state.control_state", lambda ch=None: fake)
-    yield fake
 
 
 @pytest.fixture(autouse=True)

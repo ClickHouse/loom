@@ -532,12 +532,6 @@ def _run_claims_copied(ch: Any, unfinished: Unfinished) -> Step:
     return run_claims_boot.mode_step(ch, unfinished)
 
 
-def _control_state_copied(ch: Any, unfinished: Unfinished) -> Step:
-    from server.core import control_state_boot
-
-    return control_state_boot.mode_step(ch)
-
-
 def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import uploads_boot
 
@@ -959,8 +953,6 @@ def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
 # delete already masked (such as the step's own), reads or writes once the step passed (the
 # Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
-    # The control-state documents; the KeeperMap rows stay.
-    "control_state_copied": _control_state_copied,
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,

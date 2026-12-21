@@ -283,9 +283,6 @@ async def _erase_one(record: Deletion) -> bool:
         record.final_sums = await store.meter_totals(org)
     await drop_instance_transfers(org, org)
     await org_scope.delete_objects(org)
-    from server.code.app.index import seed_state
-
-    await seed_state.forget_org(org)
     names = await store.org_namespaces(org)
     if names:
         for backend in backends.all_backends():
@@ -454,9 +451,6 @@ async def _count(work: _Pass) -> None:
         for table in tables:
             for org, n in (await org_scope.count_orgs(table, orgs)).items():
                 left[org][table] = n
-    from server.code.app.index import seed_state
-    from server.erasure.store.census import SEED_DOCUMENTS
-
     # A pass reading a replica the delete had not reached may have copied some back.
     try:
         copy = await authority_copy.marker()
@@ -475,8 +469,6 @@ async def _count(work: _Pass) -> None:
         found.update(await org_scope.object_residue(record.org))
         if parts := await org_scope.part_residue(record.org):
             found[object_store.scip_org_prefix(record.org)] = parts
-        if seeds := await seed_state.count_org(record.org):
-            found[SEED_DOCUMENTS] = seeds
         if not found:
             record.step, record.cursor = CLOSE, None
         else:

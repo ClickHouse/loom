@@ -269,7 +269,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, a call without one acts as the single user, and so does the dashboard. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. An op call without one acts as the single user under the single-user identity provider, which auth off infers; under another, it names its org. identity_provider=single-user forces auth off regardless."
         },
         "background_workers": {
           "default": "auto",
@@ -1980,7 +1980,7 @@
         "code_repos_root": {
           "default": "var/code_repos/self",
           "type": "string",
-          "description": "Where the code ingest worker clones a self-service entry's bare mirror (one per GitHub repository, shared by its branches)."
+          "description": "Where the code ingest worker clones a self-service entry's bare mirror (one per repository of an org, shared by its branches) and keeps its compiler-tier checkout (one per entry)."
         },
         "code_repos_shared_gid": {
           "anyOf": [
@@ -2684,13 +2684,6 @@
           "type": "integer",
           "description": "With a vector_model set and this > 0, the second model's top-N ids are rescored by exact cosine on the served vectors. 0 = its own distances rank. Per-request CodeSearchInput.vector_shortlist."
         },
-        "code_seed_max_differing_share": {
-          "default": 0.1,
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "type": "number",
-          "description": "The most files that may differ, as a share of the files a new branch and its nearest indexed branch hold between them, for the branch to be built from that branch instead of in full. The copy of the base's rows is cheap, seconds whatever the distance; what grows with it is the re-extract of the files that depend on the differing ones, which past about a tenth of the files costs as much as the full build. A base named when the branch is added is used whatever the distance. 0 builds every branch in full, a named base too; 1 builds from the nearest whatever the distance."
-        },
         "code_self_service_enabled": {
           "default": true,
           "type": "boolean",
@@ -2699,7 +2692,7 @@
         "code_self_service_git_unsandboxed": {
           "default": false,
           "type": "boolean",
-          "description": "True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. Refused at load without code_self_service_platform_admin_only, where a request can carry no principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False: such an entry needs the sandbox."
+          "description": "True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. It also lets that host add a branch of an operator entry whose remote is a path on the server; what such a branch runs there, under either value, is in \"Without the sandbox\" in code-index-operations.md. Refused at load without code_self_service_platform_admin_only, where a request can carry no principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False: an entry with a network remote needs the sandbox, and so does adding any entry."
         },
         "code_self_service_max_repos": {
           "default": 20,
@@ -4917,6 +4910,27 @@
           "type": "string",
           "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
         },
+        "live_query_deadline_max_s": {
+          "default": 120.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Most seconds a live.query request may wait; a longer deadline_ms is lowered to this and named in applied. At most 600, the shipped proxy's read timeout, which is also the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK timeout raised."
+        },
+        "live_query_deadline_s": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds a live.query request waits for its calls when it names no deadline_ms. At most live_query_deadline_max_s."
+        },
+        "live_query_max_calls": {
+          "default": 16,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most calls one live.query request may hold; more is refused with 422 naming this setting. At most 256, the wire bound of calls."
+        },
         "live_registration_check_enabled": {
           "default": true,
           "type": "boolean",
@@ -4933,6 +4947,12 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due."
+        },
+        "live_result_max_bytes": {
+          "default": 67108864,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Most bytes of row JSON Loom reads for one live call; reading stops there and the call reads cut_off: bytes. A call also stops at its process's bound on the live rows it holds, a 32nd of the process's memory share."
         },
         "live_sources_max_per_namespace": {
           "default": 50,
@@ -7067,7 +7087,7 @@
         "namespace_autoregister_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER. A first write into a new name of another alphabet than lowercase letters, digits and hyphens, with no rows stored under it, answers 422; with this off, a write registers nothing, so that refusal does not apply."
+          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org; on a single-user server, a write without a token names the single user, granted admin), `kind = 'bench'` under a bench prefix for a token's write (never without one), `retention_days = 0` (never a TTL). No ALTER. A first write into a new name of another alphabet than lowercase letters, digits and hyphens, with no rows stored under it, answers 422; with this off, a write registers nothing, so that refusal does not apply."
         },
         "namespace_autoregister_skip_prefixes": {
           "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
@@ -7077,7 +7097,7 @@
         "namespace_bench_prefixes": {
           "default": "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-",
           "type": "string",
-          "description": "Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` by `namespace.register` (when no kind is given) and auto-register, and scanned by `namespaces-gc`."
+          "description": "Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` by `namespace.register` (when no kind is given) and a token's first write, and scanned by `namespaces-gc`."
         },
         "namespace_gc_batch": {
           "default": 200,

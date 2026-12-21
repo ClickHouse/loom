@@ -39,7 +39,6 @@ from server.code.app.index.pass_budget import (
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
-from server.code.domain.index.state import STAGE_KEY
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import governance_journal, leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
@@ -420,22 +419,12 @@ async def _run_leg(
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """The first index is built a slice per pass with a cursor; the slice's
     rounds stop starting at the budget."""
-    from server.code.app.index import seed
     from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
 
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
     with git_text_source(plan.cfg.git_dir, plan.head):
-        progress = await seed.build_step(
-            plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
-        )
-        if progress is None:
-            # The plan was taken before a build published the branch: no first index is owed.
-            if await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head"):
-                return
-            progress = await index_slice(
-                plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
-            )
+        progress = await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))
@@ -567,12 +556,10 @@ async def _run_repo(
     later legs need, or None when nothing more is owed this pass."""
     import os
 
-    from server.code.app.index import gitrepo, id_seed, seed, seed_state
+    from server.code.app.index import gitrepo
     from server.code.store.index import CodeRepo
 
     org, ns = cfg.org, cfg.namespace
-    # before anything of the pass writes a chunk
-    seeded = await id_seed.confirm(org, ns)
     git_dir = cfg.git_dir
     # Provider spans (llm.code_describe, embed.*) created below read this to
     # carry loom.org/namespace/operation — without it they would be nameless
@@ -618,7 +605,7 @@ async def _run_repo(
     await _publish_clone_head(repo, org, ns, head, cfg.git_branch)
     # Each watermark is counted against the tip just fetched, and again in `_post_steps`.
     await tier_lags.publish(repo, cfg, head)
-    state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY, STAGE_KEY])
+    state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY])
     watermark = state.get("git_head", "")
     result.head = head
     plan = RepoPass(
@@ -630,20 +617,6 @@ async def _run_repo(
         walk=bool(watermark),
         documents=bool(state.get(REPO_DOCUMENTS_KEY)),
     )
-    if seeded.get("phase") in seed_state.RUNNING and watermark != seeded.get("head") and watermark:
-        # The watermark moved while the build ran (`code.reindex`): the build is no longer the
-        # branch's first index, and every pass would skip the bootstrap leg.
-        await seed._give_up(repo, cfg, "the watermark moved during the build")
-        plan.bootstrap, plan.walk = True, False
-        return plan
-    if seeded.get("phase") in seed_state.RUNNING and watermark == seeded.get("head"):
-        # A build from a base stopped after the watermark of its first index. Its end follows
-        # the end of that index, which the stage says: until then the bootstrap leg finishes
-        # it again (`seed.build_step`), before any commit of the branch and before the walk.
-        if state.get(STAGE_KEY) not in ("ready", "embedding"):
-            plan.bootstrap, plan.walk = True, False
-            return plan
-        await seed_state.complete(org, ns, built_from=str(seeded.get("base") or ""))
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a
@@ -961,7 +934,6 @@ async def _drain_dependents(
     found: Any,
     result: CodeIngestResult,
     budget: PassBudget | None,
-    files: int | None = None,
 ) -> tuple[Any, int]:
     """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
     heal budget, ahead of its heal (`found`, the reconcile's measure; None outside a
@@ -971,7 +943,7 @@ async def _drain_dependents(
     that could take the whole budget would hold the next heals at zero for as many
     reconciles as the queue is long. Returns the drain (None when dependents are off)
     and the budget left for the heal, backfill and tombstones."""
-    heal_budget = int(settings.code_reconcile_heal_per_pass) if files is None else files
+    heal_budget = int(settings.code_reconcile_heal_per_pass)
     if not settings.code_ingest_dependents_enabled:
         return None, heal_budget
     from server.code.app.index.reconcile import drain_dependents_pending
@@ -1002,12 +974,12 @@ async def _backfill_missing(
     budget: PassBudget | None,
     *,
     left: int,
-    embedder: Any,
 ) -> tuple[Any, dict[str, str], dict[str, str]]:
     """A path in scope the index has no row for (the prefix list widened, or the walk
     never reached it) is ingested at head inside what is `left` of the heal budget.
     Returns the heal, the paths ingest refused, and the refusals to keep."""
     from server.code.app.index.reconcile import backfill_missing
+    from server.embedding.embedder import get_embedder
 
     backfilled, refused = await backfill_missing(
         repo,
@@ -1015,7 +987,7 @@ async def _backfill_missing(
         head,
         found.missing,
         limit=max(0, left),
-        embedder=embedder,
+        embedder=get_embedder(),
         stop_after=budget.stop_after if budget is not None else None,
     )
     kept = dict(list({**unindexable, **refused}.items())[-_UNINDEXABLE_KEPT:])
@@ -1058,16 +1030,6 @@ def _owed_after_backfill(
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
 
-def _embedder_for(first_index: bool) -> Any:
-    """The embedder a heal embeds with: by the rules of a first index (none for the fake
-    provider and while the breaker is open, so the chunks are stored as stubs), else the
-    configured one."""
-    from server.code.app.index.bootstrap import bootstrap_embedder
-    from server.embedding.embedder import get_embedder
-
-    return bootstrap_embedder() if first_index else get_embedder()
-
-
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -1075,19 +1037,13 @@ async def _maybe_reconcile(
     result: CodeIngestResult,
     *,
     budget: PassBudget | None = None,
-    files: int | None = None,
-    files_only: bool = False,
-    first_index: bool = False,
 ) -> None:
     """Once per `code_reconcile_interval_seconds` per namespace: measure the
     paths whose chunks predate their last change and heal a bounded batch.
     The count lands in code_index_state (key `reconcile`, value = stale
     count, detail = JSON) so the `loom.code.entries_with_stale_files` gauge
     reads it without re-running git. Failures are logged, never fatal to the
-    pass. A build from a base (`seed._repair`) runs it now, over `files` paths instead of
-    `code_reconcile_heal_per_pass`; `files_only` leaves the queued and the owed dependents
-    for a later call, and `first_index` embeds by the rules of a first index
-    (`bootstrap.bootstrap_embedder`)."""
+    pass."""
     import json
 
     if not settings.code_reconcile_enabled:
@@ -1100,9 +1056,7 @@ async def _maybe_reconcile(
             detail = json.loads(str(last.get("detail") or "{}"))
         except ValueError:
             detail = {}
-        if files is None and (
-            time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds
-        ):
+        if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import (
@@ -1111,8 +1065,8 @@ async def _maybe_reconcile(
             owe_dependents,
             resolve_owed_dependents,
         )
+        from server.embedding.embedder import get_embedder
 
-        embedder = _embedder_for(first_index)
         prior = detail.get("unindexable") or {}
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
@@ -1125,11 +1079,7 @@ async def _maybe_reconcile(
             in_scope=await _scope_of(cfg, head),
             unindexable=prior,
         )
-        drained, heal_budget = (
-            (None, files)
-            if files_only and files is not None
-            else await _drain_dependents(repo, cfg, head, found, result, budget, files)
-        )
+        drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
@@ -1139,7 +1089,7 @@ async def _maybe_reconcile(
                 cfg,
                 head,
                 found.stale[:heal_budget],
-                embedder=embedder,
+                embedder=get_embedder(),
                 stop_after=budget.stop_after if budget is not None else None,
             )
             result.files_done += int(getattr(healed, "attempted", healed.files) or 0)
@@ -1153,7 +1103,7 @@ async def _maybe_reconcile(
         left = heal_budget - (healed.files if healed else 0)
         await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
         backfilled, refused, kept = await _backfill_missing(
-            repo, cfg, head, found, prior, budget, left=left, embedder=embedder
+            repo, cfg, head, found, prior, budget, left=left
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk
@@ -1166,7 +1116,7 @@ async def _maybe_reconcile(
             repo,
             cfg,
             head,
-            {} if files_only else owed,
+            owed,
             result=result,
             stop_after=budget.stop_after if budget is not None else None,
         )

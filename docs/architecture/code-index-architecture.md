@@ -22,10 +22,12 @@ is in [code index operations](../operations/code-index-operations.md).
 A code namespace is one repository branch at one commit. It has `kind='code'` in
 `loom.namespaces` (`code/app/index/registry.py`, `ensure_registered`), holds no
 memories, and keys every `code_*` row by `(org, namespace)`. Loom keeps one bare git
-mirror per repository, a cache of the remote recorded in ClickHouse: `code_ingest` clones
-a missing one (or `loom code init` does, ahead of time) and fetches it on every pass.
+mirror per repository, and per org for a repository added with `code.repo.add`, a cache
+of the remote recorded in ClickHouse: `code_ingest` clones a missing one (or
+`loom code init` does, ahead of time) and fetches it on every pass.
 `server/code/app/index/gitrepo.py` shells out to `git`; it has no working tree and writes
-nothing except `fetch`. Branches of one repository share the mirror.
+nothing except `fetch`. Branches of one repository share the mirror, within one org for
+a repository added with `code.repo.add`.
 
 CLI backfills resolve sibling imports and re-exports from the mirror at the pinned
 backfill commit, including their edge reconciliation pass. Search chunks can carry
@@ -167,15 +169,22 @@ can read.
 Every serving process can answer a history read (blame, bisect, citations, PR
 overlays, commit coverage), so every host keeps its own bare mirrors
 (`code/app/index/mirrors.py`). A mirror is a cache of its remote: ClickHouse names the
-remote, and any host can rebuild the mirror from it.
+remote, and any host can rebuild the mirror from it. For a repository added with
+`code.repo.add`, the mirror's directory is named for the org and the repository's registry
+key (`<name>_<digest>.git`, `<name>` the key's last path part in lower-case letters,
+digits and hyphens, cut to 40 characters) and the compiler-tier checkout's for the org and
+the namespace (`checkout-<namespace>_<digest>`), each digest the first 32 hex characters of
+the SHA-256 of the JSON list of the two, written without spaces and ASCII-escaped; an
+operator entry keeps the directories its configuration names.
 
 - **Warm-up.** At boot each process clones the mirrors of the indexed entries it lacks,
   `LOOM_CODE_MIRROR_WARMUP_CONCURRENCY` at a time, each after a random wait of up to
   30 s, so N replicas starting together do not all clone from GitHub at once. Clones
   run in the background: readiness does not wait for them.
 - **The cost of a new disk.** A host with an empty `LOOM_CODE_REPOS_ROOT` makes a full
-  bare clone of every indexed repository (several GB for a large one) before its
-  history reads answer. Warm-up stays on by default because a new replica must build
+  bare clone of every indexed repository (several GB for a large one), one per org for a
+  repository added with `code.repo.add`, before its history reads answer. Warm-up stays
+  on by default because a new replica must build
   its caches without an operator; put `LOOM_CODE_REPOS_ROOT` on a volume that outlives
   a rollout to pay it once per volume, not once per pod. The clones are full, not
   `--filter=blob:none`: a partial clone fetches each missing blob from the remote while
@@ -226,8 +235,9 @@ remote, and any host can rebuild the mirror from it.
   a read's) holds the mirror's `.fetch-lock`; the pass's fetch also counts as the host's
   round for the interval. The same loop runs `git gc --no-prune` when due and sweeps
   `LOOM_CODE_REPOS_ROOT`: mirrors, `checkout-*` trees and mirror lock files no active
-  entry names (restricted entries included) and half-done clones. It sweeps nothing
-  when the registry cannot be read.
+  entry names (restricted entries included) and half-done clones. It leaves a mirror
+  while a clone, a fetch or a gc holds one of its locks, and sweeps nothing when the
+  registry cannot be read.
 - **Sandbox.** A host without the repository-job sandbox clones or fetches a
   self-registered entry with a network remote only where
   `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` is set, on the read path as in the worker
@@ -437,12 +447,9 @@ Python search responses omit a prefixed class docstring when the skeleton alread
 Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
 Kotlin, Swift, PHP and Scala cut on their symbol spans (`lane_units.span_chunks`: one chunk
 per method for Ruby, C#, Kotlin, Swift, PHP and Scala, and one per C#, Kotlin, Swift, PHP or
-Scala type that holds no method). A chunk id is `uuid5("loom://code/{seed}/{path}#{scope}@{sha16}")`.
+Scala type that holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
 It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
-skips it without a lookup. Identical chunks in one file get an ordinal suffix. The seed is
-the namespace's own name, unless the namespace was built from a base: it then keeps the
-base's seed (`chunk_id_seed` of its seed document, `code/app/index/id_seed.py`), so the
-chunk rows it copied keep their ids.
+skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -702,60 +709,6 @@ source, both namespaces share one restriction and one visibility, and every cite
 file hashes the same in the branch; a copy is then stored in the branch. A branch added from
 the Repositories page takes the namespace it was added from as its vector source
 (`code_repos.base_namespace`) and never reads that namespace's cached answers.
-
-### A branch built from its base
-
-`code.repo.add_branch` builds the new branch from an indexed branch of the same repository
-instead of from every file (`code/app/index/seed.py`). A named `base` must index the same
-repository, be readable by the caller and be no stricter than the new branch, or the
-call refuses (`code/app/branch_base.py`). Without one, the build takes the readable,
-no-stricter branch whose files differ least from the new branch's head. A base
-qualifies when it has a `git_head`, the same path prefixes and exclusion rules, no
-first index under way and no backfill that still owes its second edge pass. It need not be
-caught up: a repository under continuous commit ingest always has dependents queued, and
-every image that moves the extractor puts each index through a stamp migration, so the copy
-also hands the branch what the base owes (the dependents queue, the dependents steps owed, the
-extractor stamps with the migration's cursor). When none qualifies, or the nearest differs in
-more than `code_seed_max_differing_share` (a tenth by default) of the files the two hold
-between them, the branch is built in full and the seed document records why. The limit is the
-automatic choice's: a named `base` is used whatever the distance, unless the setting is 0,
-which builds every branch in full.
-
-The build is a first step before the ingest pass's own code:
-
-1. Copy, under the branch's and the base's entry locks: the rows of the files whose content is
-   the same at the branch's head, in every table a file's ingest writes
-   (`code/store/index/seed_copy.py`), server-side, with the namespace, the `version` and the
-   `indexed_commit` rewritten. Nothing of any other file enters the branch, nor a file whose
-   chunks or symbols the base wrote past its manifest row (a heal that stopped), and a sibling
-   another Loom instance indexes is no base. The base's `git_head` and its newest row version
-   are read before and after; when either moved, the copy is tombstoned and taken again. A copied row is what an ingest of the file at that head
-   writes. Edges, declined sites and caller guards depend on the names other files hold, so a
-   file with an edge to what the branch does not hold yet comes without them and is queued
-   (`dependents_pending`). The symbols the base held for the files left out are recorded as
-   owed (`dependents_owed`), as a reconcile records them before it changes a file.
-2. Repair: the reconcile of the ingest pass (`ingest_pass._maybe_reconcile`), pass after pass
-   without its interval, until it owes nothing. It indexes the files the branch lacks, then
-   runs the dependents step for what the base owed. The branch is ready when what it owes is
-   recorded as done; the dependents queue need not be empty. What is left in it drains in
-   the reconcile of the ingest pass after the first index, as it does after any first
-   index. A repair that cannot go on gives the branch the full build: a tree that cannot be
-   listed, or a call that made what the branch owes no smaller.
-3. Finish: the end of a first index (`bootstrap._finish`).
-
-The branch is built at the head it had when the base was chosen; a commit that arrives
-meanwhile is walked afterwards. While it is built it is as any branch in its first index: stage
-`indexing`, no `git_head`, and a read answers from the rows it has so far, with freshness
-`unknown`. When the head leaves the clone or the dependents queue overflows, the copy is discarded and the branch takes the full build. Compiler tiers are not
-copied: a branch built from a base runs them in full.
-
-The build's state is one document per namespace in the control-state store
-(`seed/<org>:<namespace>`, each part percent-encoded, `code/app/index/seed_state.py`): the
-phase, the base, the head and the chunk-id seed. The add creates it, every step is a
-compare-and-set on its `rev`, and a step that died is repeated from the phase it names. A call runs under the
-branch's `code_seed:<org>/<namespace>` lease (`entry_lock.pass_lease`) and takes on at most
-`code_bootstrap_files_per_pass` files, as a slice of a first index. The document keeps the
-chunk-id seed as long as the namespace lives; its erasure deletes it.
 
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
@@ -2622,6 +2575,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 - [Code index overview](../features/code-index/overview.md) (languages and tiers),
   [freshness](../features/code-index/freshness.md),
   [history and PRs](../features/code-index/history-and-prs.md).
+- [Repositories with several branches](repository-branches.md) (shared chunk storage, the trunk and repository memories).
 - [Code index operations](../operations/code-index-operations.md).
 - [Adding language support](../development/adding-language-support.md).
 - [ClickHouse](clickhouse.md), [operations reference](../reference/operations.md#code).

@@ -73,11 +73,12 @@ schema version, the format asked for, each block's type, a unique id and a paren
 block share its keys and per-chunk work stays linear), locator spans that are ranges, coverage counts within their
 total, strings that are valid Unicode, numbers that are JSON (no `NaN` or `Infinity`; signed 64-bit integers (-2^63 to
 2^63-1), other numbers within a double), each table's shape (a unique id, at most 16,384 typed columns named in at most
-500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), and
-nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of a value nested
-deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and losses, and an
-artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server addresses the
-artifact by the SHA-256 of its own serialization, not the service's bytes.
+500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), each
+block's hidden-text mark (exactly a `reason` from the contract's twelve and a `place` of at most 200 characters, never
+on a heading), and nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of
+a value nested deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and
+losses, and an artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server
+addresses the artifact by the SHA-256 of its own serialization, not the service's bytes.
 
 **Isolation in the reference extractor.** Every `/v1` call carries `Authorization: Bearer <token>`; the service
 refuses to start without a token of at least 16 characters. Each extraction runs in a child process, and on Linux,
@@ -636,6 +637,24 @@ recognized without a hint. A job wants 2 cores; its model process needs 6 GiB of
 an FFmpeg of audio decoders and demuxers only, configured without GPL parts, and its model files, about 700 MB, under
 `/models`, owned by root and read-only to the service ([`extractor/README.md`](../../extractor/README.md#the-transcriber)).
 
+**The remote backend.** With `LOOM_EXTRACTOR_STT_BACKEND=openai_compatible` the model process finds the speech regions
+and clusters the speakers as above and recognizes nothing. The service's own process, never a child, posts each region
+to `<LOOM_EXTRACTOR_STT_REMOTE_URL>/audio/transcriptions`, four at a time, as WAV of at most 30 s with the model, word
+and segment timestamps, temperature 0, the primary subtag of the call's language (`pt` for `pt-BR`) unless it is
+`auto`, and its vocabulary joined by commas as the prompt. A piece under 250 ms, such as the pad a cut leaves alone,
+holds less speech than voice activity keeps and is not sent. So the endpoint receives speech regions, never the media
+file, its name or the caller's other options. The client follows no redirect and takes no proxy or CA setting from its
+environment, and reads the bearer token from `LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE` at each job, so a rotated file
+needs no restart. A 429, a 5xx, a timeout or a failed connection is tried again after 1 s and then 4 s, or after the
+`Retry-After` it names, up to 30 s; any other status, an answer over 1 MiB, 20,000 characters or 5,000 words or
+segments, a timed word over 200 characters, a time more than 1 s past its region's end, or a job's answers over
+200,000 words in all (the model process's bound) fails the job as `503 remote_unavailable`. Words are rebased to the recording and held inside their region. An answer with segments and
+no word times gives untimed words, a run of more than 200 characters with no space (Japanese, Chinese or Thai) cut into
+words of 200, and the startup check then declares no `word_times`; the endpoint's words carry no confidence, so
+`word_confidence` is never declared. The image's qualification record measures the local models only, so the remote
+backend declares a format only with `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE`, a record of the endpoint's model
+(`parser_version` `1+cpu+openai_compatible+<model>`).
+
 ## Hidden text
 
 An original can hold text its reader never sees: a Word run set vanished, an element styled `display:none`, PDF text
@@ -1047,19 +1066,19 @@ transient fault puts the job back to `pending` with `retrying` until `LOOM_KNOWL
 fails it `retries_exhausted`. The cases are
 `tests/unit/test_knowledge_ingest.py::test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serving`.
 
-| Fault                                                                                           | Job ends                                   |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| Extractor unreachable                                                                           | retried, then `failed` `retries_exhausted` |
-| Extractor slower than `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`                                       | retried, then `failed` `retries_exhausted` |
-| Extractor answers compressed (any `Content-Encoding`)                                           | retried, then `failed` `retries_exhausted` |
-| Extractor refuses the source past its own time limit                                            | `failed` `timeout`                         |
-| No extractor configured, or the service has no parser for it                                    | `failed` `format_unavailable`              |
-| Artifact over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                      | `failed` `resource_limit`                  |
-| Artifact not JSON, out of contract, a block under a missing parent, a locator past the original | `failed` `invalid_artifact`                |
-| Object store fails the original's read or the artifact's write                                  | retried, then `failed` `retries_exhausted` |
-| Embedder down or past its deadline                                                              | retried, then `failed` `retries_exhausted` |
-| Embedder defect (any other error)                                                               | `failed` `internal`                        |
-| The store refuses the document row after the chunks                                             | `failed` `internal`                        |
+| Fault                                                                                                                                                                                                                                   | Job ends                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Extractor unreachable                                                                                                                                                                                                                   | retried, then `failed` `retries_exhausted` |
+| Extractor slower than `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`                                                                                                                                                                               | retried, then `failed` `retries_exhausted` |
+| Extractor answers compressed (any `Content-Encoding`)                                                                                                                                                                                   | retried, then `failed` `retries_exhausted` |
+| Extractor refuses the source past its own time limit                                                                                                                                                                                    | `failed` `timeout`                         |
+| No extractor configured, or the service has no parser for it                                                                                                                                                                            | `failed` `format_unavailable`              |
+| Artifact over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                                                                                                                              | `failed` `resource_limit`                  |
+| Artifact not JSON, out of contract, a block under a missing parent, a locator past the original, a block marked with a [screen](../features/knowledge.md#secret-screening) reason (`markup_comment`, `invisible_markup`, `secret_held`) | `failed` `invalid_artifact`                |
+| Object store fails the original's read or the artifact's write                                                                                                                                                                          | retried, then `failed` `retries_exhausted` |
+| Embedder down or past its deadline                                                                                                                                                                                                      | retried, then `failed` `retries_exhausted` |
+| Embedder defect (any other error)                                                                                                                                                                                                       | `failed` `internal`                        |
+| The store refuses the document row after the chunks                                                                                                                                                                                     | `failed` `internal`                        |
 
 An original gone from the store fails `original_gone` (in the same file).
 `tests/integration/test_knowledge_ingest_faults_live.py` runs the extractor down, a block under a missing parent, the

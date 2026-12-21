@@ -333,6 +333,7 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.query",
     "live.source.add",
     "live.source.approve",
     "live.source.check",
@@ -460,6 +461,7 @@ OpName = Literal[
     "namespace.join",
     "namespace.leave",
     "namespace.list",
+    "namespace.list_accessible",
     "namespace.list_categories",
     "namespace.list_mine",
     "namespace.list_ontology",
@@ -903,6 +905,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.query",
     "live.source.add",
     "live.source.approve",
     "live.source.check",
@@ -1030,6 +1033,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.join",
     "namespace.leave",
     "namespace.list",
+    "namespace.list_accessible",
     "namespace.list_categories",
     "namespace.list_mine",
     "namespace.list_ontology",
@@ -4601,6 +4605,19 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "live.query": OpSpec(
+        "live.query",
+        "LiveQueryInput",
+        "LiveQueryBody",
+        "LiveQueryOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+        client_timeout_s=130,
+    ),
     "live.source.add": OpSpec(
         "live.source.add",
         "LiveSourceAddInput",
@@ -6137,6 +6154,18 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "namespace.list_accessible": OpSpec(
+        "namespace.list_accessible",
+        "NamespaceListAccessibleInput",
+        "NamespaceListAccessibleBody",
+        "NamespaceListAccessibleOutput",
+        True,
+        "viewer",
+        "experimental",
+        120,
+        False,
+        True,
+    ),
     "namespace.list_categories": OpSpec(
         "namespace.list_categories",
         "NamespaceListCategoriesInput",
@@ -6217,7 +6246,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "admin",
         "stable",
-        80,
+        250,
         True,
         False,
     ),
@@ -8182,6 +8211,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected_prefixes": "document_rules",
     },
     "namespace.list_mine": {"include_review_counts": ""},
+    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    "namespace.list_ontology": {"names": ""},
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -11688,7 +11719,6 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     branch: Required[str]
-    base: NotRequired[str]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -11697,7 +11727,6 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: Required[str]
-    base: NotRequired[str]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -16307,7 +16336,7 @@ class MemoriesWrittenLeft(TypedDict, total=False):
 
 
 class ErasureSpeakerPreviewInput(TypedDict, total=False):
-    "Preview one person's words in the meetings and chats of one or more namespaces:"
+    "Preview one person's words and items across the sources of one or more namespaces:"
 
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -16324,10 +16353,12 @@ class SpeakerIdentifiersInput(TypedDict, total=False):
     emails: NotRequired[list[str]]
     slack_user_ids: NotRequired[list[str]]
     speaker_names: NotRequired[list[str]]
+    upstream_ids: NotRequired[list[str]]
+    left_out_slack_user_ids: NotRequired[list[str]]
 
 
 class ErasureSpeakerPreviewBody(TypedDict, total=False):
-    "Preview one person's words in the meetings and chats of one or more namespaces:"
+    "Preview one person's words and items across the sources of one or more namespaces:"
 
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -16346,6 +16377,7 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     as_of: Required[str]  # date-time as ISO-8601 text
     truncated: NotRequired[bool]
     unchecked_namespaces: NotRequired[list[str]]
+    search_forms: NotRequired[list[str]]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -16362,6 +16394,10 @@ class SpeakerPreviewNamespace(TypedDict, total=False):
     decisions_outside_scope: NotRequired[int]
     mentions: Required[int]
     changes: Required[list[str]]
+    matched_ids: NotRequired[list["SpeakerMatchedId"]]
+    code_rows: NotRequired[list["SpeakerCodeRow"]]
+    code_rows_more: NotRequired[int]
+    mirrors: NotRequired[list["SpeakerMirrorLine"]]
 
 
 class SpeakerPreviewDocument(TypedDict, total=False):
@@ -16381,6 +16417,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     hold_ids: NotRequired[list[str]]
     deleted: NotRequired[bool]
     deleted_at: NotRequired[Optional[str]]
+    role: NotRequired[Literal["authored", "commented", "spoke", "participant"]]
 
 
 class SpeakerUnchecked(TypedDict, total=False):
@@ -16393,13 +16430,17 @@ class SpeakerUnchecked(TypedDict, total=False):
             "slack_email_scope_missing",
             "slack_unreachable",
             "names_only",
-            "mirrored_source",
+            "directory_unreadable",
+            "no_author_ids",
+            "edits_unattributed",
         ]
     ]
     hint: Required[str]
 
 
 class SpeakerResolved(TypedDict, total=False):
+    "The chat member ids found from one of the person's emails."
+
     email: Required[str]
     workspace: Required[str]
     member_ids: Required[list[str]]
@@ -16443,6 +16484,33 @@ class SpeakerNamingDecision(TypedDict, total=False):
     memory_id: Required[str]
     namespace: Required[str]
     outcome: Required[str]
+
+
+class SpeakerMatchedId(TypedDict, total=False):
+    "One of the person's upstream ids, answered to the requester only and never stored."
+
+    kind: Required[str]
+    id: Required[str]
+    id_sha256: Required[str]
+    step: Required[Literal["email", "slack_id", "supplied"]]
+    display_names: NotRequired[list[str]]
+    current_name: NotRequired[str]
+    no_display_name: NotRequired[bool]
+
+
+class SpeakerCodeRow(TypedDict, total=False):
+    repository: Required[str]
+    number: Required[int]
+    row_kind: Required[Literal["change", "review_comment", "issue", "read_back"]]
+    time: NotRequired[Optional[str]]
+
+
+class SpeakerMirrorLine(TypedDict, total=False):
+    "A mirror that keeps copies of a namespace's per-item sources."
+
+    code: Required[str]
+    sources: Required[list[str]]
+    count: NotRequired[Optional[int]]
 
 
 class ErasureStatusInput(TypedDict, total=False):
@@ -24882,6 +24950,96 @@ class LearningsReviewOutput(TypedDict, total=False):
     report_id: NotRequired[str]
 
 
+class LiveQueryInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    calls: Required[list["LiveCallIn"]]
+    deadline_ms: NotRequired[Optional[int]]
+    max_age_s: NotRequired[Optional[float]]
+
+
+class LiveCallIn(TypedDict, total=False):
+    "One call of an approved operation."
+
+    id: NotRequired[Optional[str]]
+    op: Required[str]
+    params: NotRequired[
+        dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
+    ]
+    fields: NotRequired[Optional[list[str]]]
+
+
+class LiveQueryBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    calls: Required[list["LiveCallIn"]]
+    deadline_ms: NotRequired[Optional[int]]
+    max_age_s: NotRequired[Optional[float]]
+
+
+class LiveQueryOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    request_id: Required[str]
+    calls: Required[list["LiveCallResult"]]
+
+
+class LiveCallResult(TypedDict, total=False):
+    "One call's answer, in the request's order."
+
+    id: Required[str]
+    op: Required[str]
+    source: NotRequired[Optional["LiveCallSource"]]
+    status: Required[
+        Literal[
+            "ok",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "refused",
+            "unavailable",
+            "not_found",
+            "skipped",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    retry_after_s: NotRequired[Optional[float]]
+    columns: NotRequired[Optional[list[tuple[str, str]]]]
+    rows: NotRequired[Optional[list[dict[str, Any]]]]
+    row_count: NotRequired[int]
+    rows_total: NotRequired[Optional[int]]
+    rows_total_at_least: NotRequired[Optional[int]]
+    truncated: NotRequired[bool]
+    as_of: NotRequired[Optional[str]]
+    stats: NotRequired[Optional["LiveCallStats"]]
+    operation_digest: NotRequired[Optional[str]]
+    rewrite: NotRequired[Optional[dict[str, Any]]]
+
+
+class LiveCallSource(TypedDict, total=False):
+    "The live source a call read."
+
+    namespace: Required[str]
+    name: Required[str]
+    engine: Required[str]
+    credential_mode: Required[str]
+    mode: NotRequired[Literal["live"]]
+
+
+class LiveCallStats(TypedDict, total=False):
+    "What a call cost."
+
+    elapsed_ms: Required[int]
+    upstream_calls: Required[int]
+    rows_read: NotRequired[Optional[int]]
+    bytes_read: NotRequired[Optional[int]]
+
+
 class LiveSourceAddInput(TypedDict, total=False):
     "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
@@ -32277,6 +32435,24 @@ class NamespaceEntry(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
 
 
+class NamespaceListAccessibleInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class NamespaceListAccessibleBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class NamespaceListAccessibleOutput(TypedDict, total=False):
+    rows: Required[list["NamespaceAccessibleEntry"]]
+    wildcard_role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+
+
+class NamespaceAccessibleEntry(TypedDict, total=False):
+    namespace: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+
+
 class NamespaceListCategoriesInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -32355,6 +32531,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
+    names: NotRequired[list[str]]
 
 
 class NamespaceListOntologyBody(TypedDict, total=False):
@@ -32364,6 +32541,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
+    names: NotRequired[list[str]]
 
 
 class NamespaceListOntologyOutput(TypedDict, total=False):
@@ -32388,6 +32566,12 @@ class OntologyEntry(TypedDict, total=False):
     attributes: NotRequired[list["RelationAttribute"]]
     aliases: NotRequired[list[str]]
     origin: NotRequired[Literal["seed", "namespace"]]
+    usage_notes: NotRequired[str]
+    code_refs: NotRequired[list[str]]
+    code_refs_declared: NotRequired[list[str]]
+    code_refs_hidden: NotRequired[int]
+    transitive: NotRequired[bool]
+    rejected: NotRequired[bool]
 
 
 class RelationAttribute(TypedDict, total=False):
@@ -32607,6 +32791,9 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
     name: Required[str]
     description: NotRequired[str]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
     inverse: NotRequired[Optional[str]]
@@ -32633,6 +32820,9 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
     name: Required[str]
     description: NotRequired[str]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
     inverse: NotRequired[Optional[str]]

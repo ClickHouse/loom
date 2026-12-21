@@ -20,7 +20,6 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.code.app.index import id_seed
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
@@ -539,10 +538,9 @@ async def _chunk_stage(
     # rows — vector included, a mirrored version must carry every column — are fetched
     # afterwards for just the chunks it rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
-    seed = id_seed.seed_for(org, ns)
     diff = diff_chunks(
         existing,
-        [(c.chunk_id(seed), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        [(c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
         commit_sha,
     )
     to_insert = [chunks[i] for i in diff.new]
@@ -609,7 +607,7 @@ async def _chunk_stage(
             ns,
             embedding_model,
             path,
-            chunk_id=c.chunk_id(seed),
+            chunk_id=c.chunk_id(ns),
             scope=c.scope,
             kind=c.kind,
             start_line=c.start_line,
