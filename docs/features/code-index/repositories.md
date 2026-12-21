@@ -1115,7 +1115,11 @@ the command takes its `repo:<id>` or its code namespace. `code.repos` finds a
 repository
 whose key does not name it by the value its `repo` holds, and an operation that
 resolves a repository takes its `repo:<id>` or its code namespace, and the
-`host/owner/name` of one whose owner holds a `:`.
+`host/owner/name` of one whose owner holds a `:`. The code ref of a vocabulary term is
+the exception: its repository part holds no `:` after its first `/`, not counting the
+`//` of a scheme, so a repository whose owner or name holds a `:` is named there by its
+`repo:<id>` or its code namespace, not by its `host/owner/name`
+([code refs](../team-vocabulary.md#code-refs)).
 The coding-agent plugins send `host/owner/name`, `owner/name`, the `host/name` of a
 remote whose path has one part, or `repo:<id>`. They read the `repo` of a row they are
 answered by its last two parts split at `:` and `/`, so where the `repo` of a repository
