@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, machines, namespace_rows, revocation, sso_links
+from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
     account_change,
     bot_change,
@@ -612,26 +612,14 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
-        # No input sets a flag yet (server/auth/bot_flags.py).
-        "read_only": False,
-        "grants_only": False,
-        "grants_only_max_role": "",
-        "acting_for": "",
-        "require_audience": False,
-        "delegation": "",
-        "public_client": False,
-        "client_id_url": "",
-        "redirect_uris": [],
-        "reads_as": [],
-        "audience_groups": [],
+        # No input sets a flag.
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
     }
 
 
 def _refuse_dropping_flags(existing: machines.Machine) -> None:
     """Refuse to replace a bot whose row carries a flag or an attribute: this build
     cannot set one, so the replace would drop it and serve the bot wider."""
-    from server.auth import bot_flags
-
     flags = bot_flags.from_row(existing)
     if flags.any_set():
         named = sorted(flags.attributes() | set(flags.unknown))

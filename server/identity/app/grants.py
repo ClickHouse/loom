@@ -795,7 +795,9 @@ async def _write_revoke(
 
 async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutput:
     """Approve or reject a pending grant. No-op if it doesn't exist."""
-    enforce_principal_target(input.namespace, input.subject)
+    if input.decision == "approve" or input.subject.strip().lower() != PUBLIC:
+        # A reject writes no grant, so it clears a pending request under `public` too.
+        enforce_principal_target(input.namespace, input.subject)
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
     if out.decision == "approve" and out.role == "admin":

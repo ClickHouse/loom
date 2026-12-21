@@ -61,9 +61,9 @@ Then it writes from each build and reads from the other, and checks:
   `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
   carries the document bound's gate migration);
 - N reports `bot_flags: pending`; a bot N-1 registers is listed by N with every flag at
-  its default and an empty label, and N replaces it, as N refuses a replace only over a
-  row that carries a flag (the bot part noted, not judged, beside a base build that
-  registers no such bot);
+  its default and an empty label, the token each build issues it is served by the other,
+  and N replaces it, as N refuses a replace only over a row that carries a flag (the bot
+  part noted, not judged, beside a base build that registers no such bot);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -1666,10 +1666,11 @@ class Scenario:
             base.start()
 
     def bot_rows_across(self) -> None:
-        """A bot N-1 registers reads on N as an unflagged bot, and N replaces it, as it
-        refuses to replace only a bot whose row carries a flag; N reports bot flags
-        `pending`, since it enforces only `grants_only`. A base build that registers no
-        such bot is noted, not judged."""
+        """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
+        it is served by the other, as an unflagged bot's token carries no flag claim, and
+        N replaces it, as it refuses to replace only a bot whose row carries a flag; N
+        reports bot flags `pending`, since it enforces only `grants_only`. A base build
+        that registers no such bot is noted, not judged."""
         caps = self.call("N", "ops.capabilities", {})
         self.check(caps.get("bot_flags") == "pending", "N reports bot flags pending")
         operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
@@ -1681,7 +1682,7 @@ class Scenario:
             "generate_key": True,
         }
         try:
-            self.call("N-1", "admin/bots.create", bot, operator)
+            created = self.call("N-1", "admin/bots.create", bot, operator)
         except AssertionError as refusal:
             print(f"  note  N-1 registers no such bot ({str(refusal).partition(chr(10))[0][:200]})")
             return
@@ -1695,9 +1696,35 @@ class Scenario:
             and row.get("label") == ""
         )
         self.check(bool(row) and unflagged, "N reads N-1's bot as unflagged")
+        read = {**self.ident, "memory_key": f"gate-bot-{uuid.uuid4().hex[:8]}"}
+        for issuer, server in (("N", "N-1"), ("N-1", "N")):
+            token = self.bot_token(issuer, name, created["private_key_pem"])
+            served = self.call(server, "memory.get", read, token)
+            self.check(bool(served), f"{server} serves the bot's token {issuer} issues")
         replaced = self.call("N", "admin/bots.create", {**bot, "replace": True}, operator)
         self.check(bool(replaced), "N replaces N-1's unflagged bot")
         self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def bot_token(self, build: str, name: str, key_pem: str) -> str:
+        """The token `build` issues bot `name` for a client assertion signed with its
+        key."""
+        import jwt
+
+        url = self.builds[build].url
+        meta = httpx.get(f"{url}/.well-known/oauth-authorization-server", timeout=CALL_TIMEOUT_S)
+        now = int(time.time())
+        claims = {"iss": name, "sub": name, "aud": meta.json()["token_endpoint"], "iat": now}
+        claims |= {"exp": now + 120, "jti": uuid.uuid4().hex}
+        form = {
+            "grant_type": "client_credentials",
+            "client_id": name,
+            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            "client_assertion": jwt.encode(claims, key_pem.encode(), algorithm="ES256"),
+        }
+        r = httpx.post(f"{url}/oauth/token", data=form, timeout=CALL_TIMEOUT_S)
+        if r.status_code != 200:
+            raise AssertionError(f"{build} /oauth/token: {r.status_code} {r.text[:400]}")
+        return str(r.json()["access_token"])
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

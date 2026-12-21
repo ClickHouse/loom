@@ -66,7 +66,25 @@ _ASSERTION_MAX_S = 300  # an assertion is made for one request, not kept
 _LEEWAY_S = 30
 
 
-class Machine(TypedDict):
+class FlagColumns(TypedDict):
+    """A bot's flags and attributes as its row holds them (server/auth/bot_flags.py), each
+    "no flag" by default: the narrowing flags its tokens carry, and the attributes only
+    its row holds."""
+
+    read_only: bool
+    grants_only: bool
+    grants_only_max_role: str  # '' reads as viewer
+    acting_for: str  # '' reads as attribution
+    require_audience: bool
+    delegation: str
+    public_client: bool
+    client_id_url: str
+    redirect_uris: list[str]
+    reads_as: list[str]
+    audience_groups: list[str]
+
+
+class Machine(FlagColumns):
     name: str
     org: str
     ns_roles: list[tuple[str, str]]
@@ -88,19 +106,6 @@ class Machine(TypedDict):
     # Its tokens carry the platform_admin role, which spans every org; such a
     # bot names no namespace and tells no agents apart (`account_admin.bot_from`).
     platform_admin: bool
-    # Its flags and attributes (server/auth/bot_flags.py), each "no flag" by default: the
-    # narrowing flags its tokens carry, and the attributes only its row holds.
-    read_only: bool
-    grants_only: bool
-    grants_only_max_role: str  # '' reads as viewer
-    acting_for: str  # '' reads as attribution
-    require_audience: bool
-    delegation: str
-    public_client: bool
-    client_id_url: str
-    redirect_uris: list[str]
-    reads_as: list[str]
-    audience_groups: list[str]
 
 
 async def platform_admin_tokens_ready(ch: Any) -> bool:

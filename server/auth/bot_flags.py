@@ -26,6 +26,7 @@ from server.operations.base import Role
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
+    from server.auth.machines import FlagColumns
     from server.operations.base import Operation
 
 CLAIM: Final = "bot_flags"
@@ -124,6 +125,25 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
     )
 
 
+def to_row(flags: BotFlags) -> FlagColumns:
+    """The row columns of `flags`, `from_row`'s inverse: what a writer of the bot's row
+    stores, each default in the word the column's default spells."""
+    max_role = flags.grants_only_max_role
+    return {
+        "read_only": flags.read_only,
+        "grants_only": flags.grants_only,
+        "grants_only_max_role": "" if max_role is Role.VIEWER else max_role.name.lower(),
+        "acting_for": "" if flags.acting_for == "attribution" else flags.acting_for,
+        "require_audience": flags.require_audience,
+        "delegation": flags.delegation,
+        "public_client": flags.public_client,
+        "client_id_url": flags.client_id_url,
+        "redirect_uris": list(flags.redirect_uris),
+        "reads_as": list(flags.reads_as),
+        "audience_groups": list(flags.audience_groups),
+    }
+
+
 def to_claim(flags: BotFlags) -> dict[str, Any] | None:
     """The `bot_flags` claim of a bot's token: the narrowing flags set, and `true` under
     each name this build cannot read, so the token is refused rather than served wider.
@@ -176,6 +196,12 @@ def check_enforced(auth: AuthorizationClaims) -> None:
         raise BotFlagsPending(names)
 
 
+def refuses(auth: AuthorizationClaims) -> bool:
+    """Whether the gate refuses every op `auth` calls, without reading anything for it: a
+    grants-only bot's (`refusal` words it)."""
+    return auth.bot_flags.grants_only
+
+
 def refusal(
     auth: AuthorizationClaims, op: Operation, org: str, namespace: str | None
 ) -> BotFlagRefusal | None:
@@ -183,7 +209,7 @@ def refusal(
     gate gives a namespace that does not exist, with no reason, join hint or next step
     that would tell the two apart; any other op 403 `grants_only`. None for every other
     token."""
-    if not auth.bot_flags.grants_only:
+    if not refuses(auth):
         return None
     if op.returns_content:
         message = (

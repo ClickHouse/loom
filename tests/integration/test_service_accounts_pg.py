@@ -22,6 +22,7 @@ import jwt
 import pytest
 
 from server.auth import (
+    bot_flags,
     machines,
     pg_machines,
     pg_service_accounts,
@@ -151,25 +152,12 @@ def _bot(org: str, name: str, **row: Any) -> dict[str, Any]:
         "max_agents": 1000,
         "platform_admin": 0,
         "max_access_token_s": 3600,
-        **_NO_FLAGS,
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
         **row,
     }
 
 
-# A bot's flag columns at their defaults (server/auth/bot_flags.py), and every one set.
-_NO_FLAGS: dict[str, Any] = {
-    "read_only": False,
-    "grants_only": False,
-    "grants_only_max_role": "",
-    "acting_for": "",
-    "require_audience": False,
-    "delegation": "",
-    "public_client": False,
-    "client_id_url": "",
-    "redirect_uris": [],
-    "reads_as": [],
-    "audience_groups": [],
-}
+# A bot's flag columns with every one set (server/auth/bot_flags.py).
 _EVERY_FLAG: dict[str, Any] = {
     "read_only": True,
     "grants_only": True,
@@ -490,8 +478,6 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
     """Fails when a flag saved under the Postgres authority reads back unset on any read
     path, or is dropped by a writer that reads the bot before it saves it: the bot would
     then be served wider."""
-    from server.auth import bot_flags
-
     org = unique_org("bot-flags")
     name = f"bot-{uuid.uuid4().hex[:8]}"
     bot = _machine(_bot(org, name, ns_roles=[("triage", "writer"), ("docs", "viewer")]))
@@ -525,7 +511,6 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
 
 async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
     """A flagged ClickHouse row reads back flagged once the upgrade's step copied it."""
-    from server.auth import bot_flags
     from server.operations.base import Role
 
     org = unique_org("bot-flag-copy")

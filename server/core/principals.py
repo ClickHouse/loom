@@ -154,7 +154,13 @@ def revocation_refusal(subject: str) -> str | None:
     if "\x00" in subject:  # the prefixed keys are an operator cutoff's and SCIM's
         return "a subject may not contain a NUL character"
     stripped = subject.strip()  # as `subject_revocation.record` keys it
-    if is_reserved_subject(stripped) and not org_of_end_user_revocation(stripped):
+    # `public` is reserved for writes alone: the tokens of an account an older build gave
+    # that handle stay revocable by it, as `account_address_refusal` keeps its address.
+    if (
+        is_reserved_subject(stripped)
+        and not org_of_end_user_revocation(stripped)
+        and stripped.lower() != PUBLIC
+    ):
         # No token's sub is a bare principal, and an end user's key is built from
         # a lowercase id under a named org: any other spelling cuts off no one.
         return (

@@ -354,31 +354,31 @@ async def bots_list(info: Admin) -> dict[str, Any]:
     rows = await machines.listed()
     # The registry read has no limit, so no page is cut before the orgs are decided.
     readable = set(await admitted_orgs(info, (r["org"] for r in rows)))
-    rows = [r for r in rows if r["org"] in readable]
+    return {"bots": [_listed_bot(r) for r in rows if r["org"] in readable]}
+
+
+def _listed_bot(r: dict[str, Any]) -> dict[str, Any]:
+    """One bot of `bots.list`, from its registry row."""
+    flags = bot_flags.from_row(r)
     return {
-        "bots": [
-            {
-                "name": r["name"],
-                "org": r["org"],
-                "active": bool(r["active"]),
-                "namespace_roles": [f"{ns}={role}" for ns, role in r["ns_roles"]],
-                "key": bool(r["has_key"]),
-                "issuer": r["issuer"],
-                "audience": r["audience"],
-                "claims": dict(r["claims"]),
-                "agent_claim": r["agent_claim"],
-                "jwks_uri": r["jwks_uri"],
-                "max_token_s": int(r["max_token_s"]),
-                "max_agents": int(r["max_agents"]),
-                "max_access_token_s": int(r["max_access_token_s"]),
-                "platform_admin": bool(r.get("platform_admin", 0)),
-                "flags": bot_flags.flags_out(flags, row=True),
-                "label": bot_flags.label(flags),
-                "redirect_uris": list(flags.redirect_uris),
-                "updated_by": r["updated_by"],
-            }
-            for r, flags in ((r, bot_flags.from_row(r)) for r in rows)
-        ]
+        "name": r["name"],
+        "org": r["org"],
+        "active": bool(r["active"]),
+        "namespace_roles": [f"{ns}={role}" for ns, role in r["ns_roles"]],
+        "key": bool(r["has_key"]),
+        "issuer": r["issuer"],
+        "audience": r["audience"],
+        "claims": dict(r["claims"]),
+        "agent_claim": r["agent_claim"],
+        "jwks_uri": r["jwks_uri"],
+        "max_token_s": int(r["max_token_s"]),
+        "max_agents": int(r["max_agents"]),
+        "max_access_token_s": int(r["max_access_token_s"]),
+        "platform_admin": bool(r.get("platform_admin", 0)),
+        "flags": bot_flags.flags_out(flags, row=True),
+        "label": bot_flags.label(flags),
+        "redirect_uris": list(flags.redirect_uris),
+        "updated_by": r["updated_by"],
     }
 
 

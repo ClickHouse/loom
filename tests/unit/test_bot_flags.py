@@ -88,6 +88,31 @@ def test_each_flag_reads_the_same_from_its_row_and_its_token(
     assert flags.any_set()
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        NO_FLAGS,
+        *(flags for flags, _, _ in _EACH),
+        BotFlags(
+            delegation="consented",
+            public_client=True,
+            client_id_url="https://bot.example.com/client.json",
+            redirect_uris=("https://bot.example.com/back",),
+            reads_as=("support",),
+            audience_groups=("ops",),
+        ),
+    ],
+)
+def test_the_row_a_writer_stores_reads_back_as_the_same_flags(flags: BotFlags) -> None:
+    """Fails when a writer of a bot's row stores a flag in words its readers do not read
+    back, or leaves out a column the stores write."""
+    from server.auth import pg_machines
+
+    row = bot_flags.to_row(flags)
+    assert set(row) == set(pg_machines.FLAG_COLUMNS)
+    assert bot_flags.from_row(row) == flags
+
+
 def test_a_false_in_a_claim_reads_as_unset() -> None:
     claim = {"read_only": False, "grants_only": False, "require_audience": False}
     assert bot_flags.from_claim(claim) == NO_FLAGS
@@ -164,8 +189,12 @@ def test_a_grants_only_read_is_refused_as_a_namespace_that_does_not_exist(op: st
     auth = _bot(BotFlags(grants_only=True))
     refused = bot_flags.refusal(auth, operation, "acme", "team")
     assert isinstance(refused, BotFlagRefusal)
-    # The gate's words for `team` had it no repository entry, grant row or memory.
-    assert str(refused) == authz._unnamed_message(auth, operation.required_role, "acme", "team")
+    # The gate's words for `nope`, which does not exist and which the claim does not name,
+    # though the claim holds `team` at admin.
+    missing = authz._scoped_refusal(
+        auth, operation.required_role, "acme", "nope", None, cap=None, member_write=False
+    )
+    assert str(refused) == str(missing).replace("nope", "team")
     assert refused.reason == refused.ledger_refusal == "grants_only_read"
     assert bot_flags.said_reason(refused) is None
     unnamed = bot_flags.refusal(auth, operation, "acme", None)
@@ -184,7 +213,9 @@ def test_a_grants_only_bots_other_op_is_refused_with_its_reason(op: str) -> None
 
 
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
+    assert bot_flags.refuses(_bot(BotFlags(grants_only=True)))
     for flags in (NO_FLAGS, BotFlags(reads_as=("support",)), BotFlags(read_only=True)):
+        assert not bot_flags.refuses(_bot(flags))
         for op in ("code.search", "grants.create"):
             assert bot_flags.refusal(_bot(flags), OPERATIONS_BY_NAME[op], "acme", "team") is None
     assert bot_flags.said_reason(PermissionError("no")) is None
@@ -284,29 +315,19 @@ async def test_an_unread_row_refuses(rows: _Rows) -> None:
     assert (await bot_flags.for_subject("acme", "triage")).reads_as == ("support",)
 
 
-async def test_the_tenancy_check_answers_another_orgs_call_first(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_call_into_another_org_gets_the_tenancy_refusal() -> None:
     """Fails when a grants-only bot's call into another org is answered by its flags rather
-    than by the tenancy check that runs before them."""
+    than by the tenancy check: its read would be answered as a missing namespace of an org
+    the token cannot act in."""
     from server.transport import gates
 
-    reached: list[str] = []
-
-    async def another_org(org: str | None, auth: Any) -> None:
-        raise PermissionError("the token is for another org")
-
-    def flags_gate(*_: Any, **__: Any) -> None:
-        reached.append("bot_flags")
-
-    monkeypatch.setattr(gates.tenancy, "acted_for_and_held", another_org)
-    monkeypatch.setattr(gates, "bot_flags_gate", flags_gate)
     target = gates.Target("globex", "team", "team", "team")
-    with pytest.raises(PermissionError, match="another org"):
+    with pytest.raises(PermissionError) as refused:
         await gates.authorize(
             OPERATIONS_BY_NAME["code.search"],
             _bot(BotFlags(grants_only=True)),
             target,
             transport="http",
         )
-    assert reached == []
+    assert not isinstance(refused.value, BotFlagRefusal)
+    assert "token is for another org" in str(refused.value)

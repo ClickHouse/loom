@@ -206,7 +206,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
             flags = bot_flags.label(bot_flags.from_row(r))
-            shown = " + ".join(proofs) + limit + f"  {flags}" * bool(flags)
+            shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

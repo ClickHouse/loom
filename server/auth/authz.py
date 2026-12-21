@@ -364,7 +364,7 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     for email in {s.lower() for s in spellings if "@" in s}:
         if await _scim_deactivated(email, acting_org):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
-    if bot:
+    if bot:  # a test of its own: after `bot and`, mypy types the memo's answer as a str
         if await remembered(("bot", bot), _bot_ended):
             raise ActedForRefused(_ACTED_FOR_NO_BOT)
 
@@ -734,13 +734,13 @@ def _unnamed_message(
     role refusal (`_scoped_refusal`), else the uncovered claim's (`_claims_refusal`), with
     no join hint. The restricted gate, and `_claims_refusal` on a closed repository, refuse
     a token whose claim does not cover its namespace in them, so for that token the message
-    does not tell the two apart."""
+    does not tell the two apart. The words are those of a name the claim does not hold even
+    where it does (a grants-only bot's read, `bot_flags.refusal`), so they never say what
+    the claim holds there."""
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
-        return str(
-            _scoped_refusal(auth, required_role, org, namespace, None, cap=None, member_write=False)
-        )
+        return _scoped_words(required_role, org, namespace, None)
     return _uncovered_message(auth, org, namespace)
 
 
@@ -1379,11 +1379,16 @@ def _scoped_refusal(
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
         return _write_claim_refusal(required_role, org, namespace, cap, member_repo=member_repo)
-    # A grant never lifts a scoped token above its own role, and nor does a join, so the
-    # refusal offers neither. A token minted anew is capped at the subject's grant there,
-    # which a token that does not name the namespace never reads.
+    return PermissionError(_scoped_words(required_role, org, namespace, own))
+
+
+def _scoped_words(required_role: Role, org: str, namespace: str, own: Role | None) -> str:
+    """A scoped token's refusal where its own role there, `own` (None: none), is below the
+    op's. A grant never lifts a scoped token above its own role, and nor does a join, so
+    the refusal offers neither. A token minted anew is capped at the subject's grant there,
+    which a token that does not name the namespace never reads."""
     capped = " (capped at any grant its subject holds there)" if own is None else ""
-    return PermissionError(
+    return (
         f"scoped token: {required_role.name} required on {quoted_scope(org, namespace)}; "
         f"token grants {own.name if own else 'no access'} there. To hold it: a token minted with "
         f"{required_role.name} on that namespace{capped}; a grant does not raise a scoped "

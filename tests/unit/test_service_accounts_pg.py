@@ -27,6 +27,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import (
+    bot_flags,
     machines,
     pg_machines,
     pg_revocation,
@@ -139,18 +140,7 @@ def _bot(**row: Any) -> machines.Machine:
         "max_agents": 1000,
         "max_access_token_s": 3600,
         "platform_admin": False,
-        # Its flags, each "no flag" (server/auth/bot_flags.py).
-        "read_only": False,
-        "grants_only": False,
-        "grants_only_max_role": "",
-        "acting_for": "",
-        "require_audience": False,
-        "delegation": "",
-        "public_client": False,
-        "client_id_url": "",
-        "redirect_uris": [],
-        "reads_as": [],
-        "audience_groups": [],
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
         **row,
     }
     return bot  # type: ignore[return-value]

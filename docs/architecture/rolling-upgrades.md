@@ -12811,6 +12811,7 @@ in ClickHouse as before.
      reconcile pass repairs what N-1 changed meanwhile.
      `tests/unit/test_ontology_refs_reconcile.py` checks the gate and the repair; the
      mixed-version gate does not check this rule.
+
 589. **A worker field profile** (`fields` in a read mapping, a resource profile's `read`
      and a table profile; the counts `fields_dropped`, `redactions_domain`,
      `redactions_mask`, `redactions_drop`, `profile_refused` and `over_cap_moved` and

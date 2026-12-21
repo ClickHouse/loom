@@ -45,9 +45,10 @@ without the header. A server that predates them returns neither.
 the same name. A bot's token (an `sa:` subject) gets `flags` too, the flags the token
 carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
 `grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
-`require_audience` and `unknown`, the names this server cannot read. A bot token with a flag
-this server does not enforce is answered 503 `AUTH_UNAVAILABLE` with
-`reason: bot_flags_pending` and `Retry-After: 30`, here and on every route.
+`require_audience` and `unknown`. A bot token with a flag this server does not enforce, or
+a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
+`reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
+always empty in a whoami answer.
 
 ### Health and keys
 

@@ -586,7 +586,7 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
-    if op is not None and bot_flags.refusal(auth, op, target_org, req_ns) is not None:
+    if op is not None and bot_flags.refuses(auth):
         # A grants-only bot's call, which the op gate refuses whatever it names: no
         # namespace is read for it, so a namespace that exists is answered as one that
         # does not.

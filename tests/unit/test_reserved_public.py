@@ -6,6 +6,7 @@ person's grant, tied to their verified email as on every other path."""
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -16,8 +17,12 @@ from server.auth.jwt import mint_token
 from server.core import principals
 from server.core.errors import ValidationError
 from server.identity.api.models import NamespaceRegisterInput
-from server.identity.api.models_grants import GrantsCreateInput
-from server.identity.app import grants
+from server.identity.api.models_grants import (
+    GrantsApproveInput,
+    GrantsApproveOutput,
+    GrantsCreateInput,
+)
+from server.identity.app import grants, invites
 from server.identity.app import namespace as registry
 from server.identity.store import grants as grants_repo
 
@@ -94,6 +99,68 @@ def test_a_store_of_a_grant_to_it_writes_no_row(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(_Past):
         asyncio.run(grants.store_grant(grant, public_grant=True))
     assert seen == [{"subject": "public", "public_grant": True}]
+
+
+@pytest.mark.parametrize("to", ["public", " Public "])
+def test_no_invitation_names_it(to: str) -> None:
+    """Fails when an invitation to `public` is refused without the reason every other
+    write under it answers."""
+    with pytest.raises(ValidationError) as e:
+        invites._person(to)
+    _refused(e)
+
+
+async def test_a_request_under_it_is_rejected_but_never_approved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pending request under `public` cannot be rejected, though a reject
+    writes no grant, or when one is approved into a grant."""
+    decided: list[str] = []
+
+    @asynccontextmanager
+    async def held(*_: Any) -> Any:
+        yield
+
+    async def decide(input: GrantsApproveInput) -> GrantsApproveOutput:
+        decided.append(input.decision)
+        return GrantsApproveOutput(
+            subject=input.subject,
+            namespace=input.namespace,
+            decision=input.decision,
+            decided_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+
+    monkeypatch.setattr(grants, "grant_change", held)
+    monkeypatch.setattr(grants, "_decide_request", decide)
+    request = GrantsApproveInput(org="acme", namespace="team", subject="public")
+    with pytest.raises(ValidationError) as e:
+        await grants.handle_grants_approve(request)
+    _refused(e)
+    await grants.handle_grants_approve(request.model_copy(update={"decision": "reject"}))
+    assert decided == ["reject"]
+
+
+def test_an_older_account_named_public_stays_revocable_by_it() -> None:
+    """Fails when an admin can no longer revoke the subject of an account an older build
+    gave the handle `public`, whose tokens a replica of that build still serves."""
+    for subject in ("public", " Public"):
+        assert principals.revocation_refusal(subject) is None
+    assert principals.revocation_refusal("everyone") is not None
+
+
+def test_no_admin_row_under_it_is_copied_to_another_branch() -> None:
+    """Fails when the maintainers' sync copies an older account's admin row under `public`
+    to a repository's other branches: a grant written under the reserved subject."""
+    from server.code.app.index import maintainers
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = [
+        maintainers._row("acme", "code-main", subject, granted_by="ops", now=now)
+        for subject in ("public", "alice")
+    ]
+    branches = ["code-main", "code-next"]
+    planned = maintainers._plan_mirrors("acme", rows, branches, ["code-next"], branches)
+    assert [(r["namespace"], r["subject"]) for r in planned] == [("code-next", "alice")]
 
 
 def test_no_sign_up_takes_it_as_a_name() -> None:
