@@ -1116,7 +1116,9 @@ such a repository by a `--repo` of its `host/owner/name` or of its remote, and i
 checkout of it, where the entry's `repo` states the host, as that of an entry
 `code.repo.add` stores for a remote that is not on github.com does
 (`git.example/acme:team/api`); where the entry's `repo` is that `owner/name` alone,
-the command takes its `repo:<id>` or its code namespace. `code.repos` finds a
+the command takes its `repo:<id>` or its code namespace. Asked by an `owner/name`
+whose name holds a `:`, the command keeps the rows whose `repo` reads as that
+`owner/name`, so it names that repository or none. `code.repos` finds a
 repository
 whose key does not name it by the value its `repo` holds, and an operation that
 resolves a repository takes its `repo:<id>` or its code namespace, and the

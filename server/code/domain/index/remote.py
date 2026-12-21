@@ -160,10 +160,13 @@ def _host_key(host: str) -> str:
 
 def repo_key(repo: str, git_remote: str) -> str:
     """One key per repository, for telling whether two entries index the same one, and
-    for nothing else: clones, mirrors and provider calls use `parse_remote`. The remote
-    decides when it is a URL or `user@host:path` with a host; a local path or `file://`
-    mirror leaves the entry's `repo` to decide (a bare `owner/name` is GitHub unless its
-    first segment holds a dot, which makes it the host).
+    for nothing else: clones, mirrors and provider calls use `parse_remote`. The one
+    exception is the directory of a registry entry's mirror, which is named from the key
+    (`git_dir_for` in server/code/app/index/repo_registry.py), so a change of its result
+    renames the mirror. The remote decides when it is a URL or `user@host:path` with a
+    host; a local path or `file://` mirror leaves the entry's `repo` to decide (a bare
+    `owner/name` is GitHub unless its first segment holds a dot, which makes it the
+    host).
     The host is lower-cased and IDNA-folded, its trailing dot, default port (any port on
     github.com, gitlab.com and bitbucket.org) and aliases dropped; the path is
     percent-decoded, its dot segments and empty parts folded, its leading and trailing
