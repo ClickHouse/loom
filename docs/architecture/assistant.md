@@ -440,16 +440,17 @@ changes it. It keeps the secrets out of what is logged instead:
   every table by design. So the key's two padded forms, the only places the key enters
   the HMAC, are written in the policy as `decrypt(encrypt(pad, key), key)` (AES-256-ECB),
   which ClickHouse evaluates to the pad and prints as `decrypt('aes-256-ecb', '[HIDDEN]')`
-  in an error message and in `SHOW CREATE ROW POLICY`. The HMAC is the same, so a
-  build N-1, which wrote the pads in clear, signs statements these policies accept.
+  in an error message, in `SHOW CREATE ROW POLICY` and, from ClickHouse 26.12, in
+  `system.row_policies`. The HMAC is the same, so a build N-1, which wrote the pads in
+  clear, signs statements these policies accept.
 
 The key is in ClickHouse's own access storage (on disk, or in Keeper when access is
 replicated), in a backup of the access entities, in the distributed DDL queue of a
-cluster that writes access `ON CLUSTER`, in `system.row_policies`, which shows the
-policy's arguments in full, and in any server log line other than the statement line
-the cut shortens. All of these are read only by whoever administers the ClickHouse host,
-who can read every row anyway, and by Loom's own user where it has `SHOW ROW POLICIES`;
-that user can already open the sealed row.
+cluster that writes access `ON CLUSTER`, in `system.row_policies` up to ClickHouse 26.11,
+which shows the policy's arguments in full there, and in any server log line other than
+the statement line the cut shortens. All of these are read only by whoever administers
+the ClickHouse host, who can read every row anyway, and by Loom's own user where it has
+`SHOW ROW POLICIES`; that user can already open the sealed row.
 
 **Why the model receives no ClickHouse credentials.** A ClickHouse login in the agent would
 read every org, skip the request ledger and the exposure records, and keep no link to

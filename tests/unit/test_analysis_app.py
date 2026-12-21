@@ -1171,7 +1171,7 @@ def test_a_drawn_password_has_every_character_class() -> None:
         assert re.search(character_class, password), character_class
 
 
-def test_the_stored_row_opens_to_the_secrets_a_draw_loaded(
+def test_the_policies_hold_the_key_the_stored_row_opens_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The log checks read the scope key from the row, so it must be the key the policies hold.
@@ -1186,8 +1186,13 @@ def test_the_stored_row_opens_to_the_secrets_a_draw_loaded(
     monkeypatch.setattr(app, "_loaded", None)
     monkeypatch.setattr(app.store, "store_secrets", store_secrets)
     monkeypatch.setattr(app.store, "sealed_secrets", sealed_secrets)
+    monkeypatch.setattr(app.store, "target_database", lambda: "`loom`")
     asyncio.run(app.load_secrets(may_draw=True))
-    assert app.opened_secrets(rows[0]) == app._secrets()
+    opened = app.opened_secrets(rows[0])
+    assert opened is not None
+    written = app.entity_statements()
+    for policy in boundary.scope_policies_sql("`loom`", NAMES, opened[0]).values():
+        assert policy in written
     for unopened in (None, "", "not-a-sealed-value"):
         assert app.opened_secrets(unopened) is None
 

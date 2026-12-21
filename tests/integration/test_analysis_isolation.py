@@ -519,7 +519,8 @@ def test_a_statement_during_a_policy_rewrite_reads_the_right_rows(
     own rows and no other org's."""
     import threading
 
-    policies = [_policy(ch_client, prefix, t.name) for t in boundary.policy_tables()]
+    scoped = _scope_policies(ch_client, prefix)
+    policies = [scoped[t.name] for t in boundary.policy_tables()]
     done = threading.Event()
     rewrites: list[int] = []
     failures: list[BaseException] = []
@@ -716,15 +717,10 @@ def _scope_filter(ch_client, table: str) -> str:
     ).result_rows[0][0]
 
 
-def _policy(ch_client, prefix: str, table: str) -> str:
-    """The analyst's scope policy on `table` as a CREATE statement under the stored
-    key, as `boundary.entity_sql` writes it: a policy table's live rows, the canary
-    whole."""
-    condition = boundary.policy_filter(boundary.SettingNames(prefix), _stored_key(ch_client))
-    live = {t.name: t.live for t in boundary.policy_tables()}
-    using = f"({live[table]}) AND {condition}" if table in live else condition
-    analyst = f"`{boundary.ANALYST_USER}`"
-    return boundary.policy_sql("loom", boundary.POLICY_NAME, table, using, analyst)
+def _scope_policies(ch_client, prefix: str) -> dict[str, str]:
+    """The analyst's scope policies by table, as Loom writes them under the stored key."""
+    names = boundary.SettingNames(prefix)
+    return boundary.scope_policies_sql("loom", names, _stored_key(ch_client))
 
 
 def test_an_extra_grant_is_revoked_by_the_probe(
@@ -754,7 +750,7 @@ def test_a_dropped_policy_reads_nothing_and_is_written_again(
     its own read with."""
     hidden = _rows_hidden_without_a_policy(ch_client, seed.nonce)
 
-    statement = _policy(ch_client, prefix, table)
+    statement = _scope_policies(ch_client, prefix)[table]
     ch_client.command(f"DROP ROW POLICY `{boundary.POLICY_NAME}` ON loom.{table}")
     try:
         sql = (
@@ -786,7 +782,7 @@ def test_a_dropped_policy_reads_nothing_and_is_written_again(
 def test_a_canary_under_another_key_is_written_again(
     control_plane_url: str, seed: _Seed, ch_client, prefix: str
 ) -> None:
-    statement = _policy(ch_client, prefix, boundary.CANARY_TABLE)
+    statement = _scope_policies(ch_client, prefix)[boundary.CANARY_TABLE]
     written = _scope_filter(ch_client, boundary.CANARY_TABLE)
     # `AND 1` tells the two policies apart where system.row_policies prints neither key.
     other_key = boundary.policy_sql(

@@ -103,9 +103,7 @@ VIEW_COLUMNS = (
     ("each_row", "date_diff", "dateDiff('day', ts, now())", "Int"),
 )
 
-# Where this setting is on, ClickHouse's default from 26.12, `multiIf` over string
-# constants returns `LowCardinality(String)`. The comparison ignores the wrapper, so the
-# finding is the one `MEASURED` names on either build.
+# ClickHouse's default from 26.12; multiIf over string constants then reads LowCardinality(String).
 LOW_CARDINALITY_IFS = "optimize_if_transform_const_strings_to_lowcardinality"
 
 _REFUSED = {"a": "not_granted", "b": "not_granted"}
@@ -366,8 +364,7 @@ async def test_view_column_types_under_the_family_comparison(
     measurement: _Measurement, ch_client: Any
 ) -> None:
     """Fails when a computed column's live type or finding, or the count of columns
-    that read `type_changed`, differs from `MEASURED`; where `LOW_CARDINALITY_IFS` is
-    on, `multi_if` reads `LowCardinality(String)`."""
+    that read `type_changed`, differs from `MEASURED`."""
     source = measurement.source
     source.table(
         "src", "n UInt32, i Int32, f Float32, d Decimal(18, 2), s String, ts DateTime, flag UInt8"
