@@ -197,8 +197,10 @@ most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (
 slices, unions and scripts are refused, so reading a path evaluates nothing the upstream
 wrote. A JSON path reaches nothing through an absent member or `null`, and a member of
 another type where the path goes on refuses with `protocol`. `[*]` reads every member of
-an array, as `$.labels[*].name` reads the names of an issue's labels as its tags; a path
-that reads one value holds no `[*]`.
+an array, as `$.labels[*].name` reads the names of an issue's labels as its tags. Only
+the paths that read a list of strings, `tags_path`, `access_emails_path`,
+`access_groups_path` and `access_domains_path`, may hold it; the budget refuses `[*]` in
+every other path, since each reads one value.
 
 The mapped reader of this release runs the dates and authors, `date_format`, `lag_s`,
 the `text/plain` and `text/markdown` media types, JSON paths, the revision a moved link
@@ -207,22 +209,24 @@ feature a mapping uses: `http` (an HTTP call of the fetch, the listing or a live
 operation), `follow_ups`, `levels`, `pagination`, `tombstone`, `error_states`,
 `expired_cursor`, `pacing` and `text/html`. A host leaves such a mapping out with a
 warning that names its file and those features, so no claim names its digest and its
-source waits as one with no worker does; the reader and the host backend refuse it as
-well, so no document is read in part. A file the budget or the format refuses stops the
-host's run, and the error names the file.
+source waits as one with no worker does; the mapped reader refuses it as well, so no
+document is read in part. A file the budget or the format refuses stops the host's
+run, and the error names the file.
 
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
 `loom-source-sync qualify --offline --mapping FILE` builds the same subject over the
-recording alone, before a host loads the file. For a file it cannot qualify it exits 2
-and prints why:
+recording alone, before a host loads the file. A file that loads and holds no
+`conformance` block, as every version 1 file does, claims no word: the command exits 0
+and prints `spec <digest>  the mapping loads, and holds no conformance block to qualify`
+(with `--json`, `{"conformance": null, "spec_digest": "<digest>"}`), and a host loads
+the file. For a file it cannot qualify it exits 2 and prints why:
 
 - `mapping refused by the <rule> rule at <key path>`: the complexity budget refuses the
   file, and a host's run stops on it;
 - `the mapping is refused: <reason>`: the format refuses the file, and a host's run
-  stops on it;
-- `this worker does not run <features>`: a host leaves the file out;
-- `the mapping loads, and holds no conformance block to qualify`: a host loads the file.
+  stops on it; a key written twice is `a key written twice at <key path>`;
+- `this worker does not run <features>`: a host leaves the file out.
 
 `--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden
 run of a live operation fills its parameters into the call's `{"$param": name}`
@@ -240,19 +244,20 @@ the rules in this order and raises `MappingRefused` at the first one the file br
 message names the rule and the key path and never a value, since a file may hold a token
 pasted by mistake.
 
-| Rule              | Refuses                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `size`            | A file over 65,536 bytes, in either version                                                                                                                                                                                                                                                                                                                                                |
-| `version`         | A version 1 file that holds a key, a JSON path or a placeholder version 2 added                                                                                                                                                                                                                                                                                                            |
-| `expressions`     | A path outside the JSON path subset; template syntax (`{{`, `${`, `#{` or `<%`) in a call; a `$` key that is not a placeholder the call may name; a `link_template` without exactly one `{id}`; a `link_pattern` its rules refuse; a parameter schema other than an object of at most 16 bounded properties, or a result schema with a keyword that evaluates, such as `pattern` or `$ref` |
-| `read_only`       | A `POST` without `read_post`, a `graphql` call with no query, or a GraphQL document that defines a `mutation` or a `subscription`                                                                                                                                                                                                                                                          |
-| `pinned_tools`    | A tool without `definition_sha256`                                                                                                                                                                                                                                                                                                                                                         |
-| `follow_up_count` | More than 16 follow-ups                                                                                                                                                                                                                                                                                                                                                                    |
-| `follow_up_hops`  | A follow-up whose `$from` names a call other than `fetch` or `listing`                                                                                                                                                                                                                                                                                                                     |
-| `listing_levels`  | More than three listing levels: the listing and two `levels`                                                                                                                                                                                                                                                                                                                               |
+| Rule              | Refuses                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `size`            | A file over 65,536 bytes, in either version                                                                                                                                                                                                                                                                                                                                                                                           |
+| `version`         | A version 1 file that holds a key, a JSON path or a placeholder version 2 added                                                                                                                                                                                                                                                                                                                                                       |
+| `expressions`     | A path outside the JSON path subset, or a `[*]` in a path that reads one value; template syntax (`{{`, `${`, `#{` or `<%`) in a call; a `$` key that is not a placeholder the call may name; a `link_template` without exactly one `{id}`; a `link_pattern` its rules refuse; a parameter schema other than an object of at most 16 bounded properties, or a result schema with a keyword that evaluates, such as `pattern` or `$ref` |
+| `read_only`       | A `POST` without `read_post`, a `graphql` call with no query, or a GraphQL document that defines a `mutation` or a `subscription`                                                                                                                                                                                                                                                                                                     |
+| `pinned_tools`    | A tool without `definition_sha256`                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `follow_up_count` | More than 16 follow-ups                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `follow_up_hops`  | A follow-up whose `$from` names a call other than `fetch` or `listing`                                                                                                                                                                                                                                                                                                                                                                |
+| `listing_levels`  | More than three listing levels: the listing and two `levels`                                                                                                                                                                                                                                                                                                                                                                          |
 
 A version 1 file is held only to `size`, `version` and unique keys, and the rules after
-`version` hold a version 2 file only. A key written twice is refused as invalid input.
+`version` hold a version 2 file only. A key written twice is refused right after `size`,
+as `a key written twice at <key path>`, such as `a key written twice at fetch.arguments.q`.
 The GraphQL rule reads the keyword of each operation the document defines at its top
 level, after it drops strings, block strings and comments, a comment ending at a line
 feed or a carriage return: `query { items(filter: "mutation") { id } }` is a read. This
@@ -278,6 +283,7 @@ a file like these, which is otherwise a valid version 2 mapping, with the text b
 | `size`            | 66,560 bytes                                                                                                                               | `mapping refused by the size rule at $`                                                  |
 | `version`         | `"version": 1` and `"list": {"created_path": ["created"], ...}`                                                                            | `mapping refused by the version rule at list.created_path`                               |
 | `expressions`     | `"list": {"id_path": "$..id", ...}`                                                                                                        | `mapping refused by the expressions rule at list.id_path`                                |
+| `expressions`     | `"list": {"id_path": "$.ids[*]", ...}`                                                                                                     | `mapping refused by the expressions rule at list.id_path`                                |
 | `expressions`     | `"fetch": {"arguments": {"q": "{{doc}}"}, ...}`                                                                                            | `mapping refused by the expressions rule at fetch.arguments.q`                           |
 | `read_only`       | `"list": {"http": {"method": "POST", "path": ["graphql"], ...}}` with no `read_post`                                                       | `mapping refused by the read_only rule at list.http.method`                              |
 | `pinned_tools`    | `"fetch": {"follow_ups": [{"name": "comments", "call": {"tool": "get-comments", "arguments": {"page": {"$value": "document_id"}}}}], ...}` | `mapping refused by the pinned_tools rule at fetch.follow_ups[0].call.definition_sha256` |

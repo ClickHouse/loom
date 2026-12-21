@@ -4,7 +4,7 @@ before its model is built, so what a spec makes the worker do stays declared and
 `check` applies the rules in a fixed order and raises `MappingRefused` at the first
 breach. Its message names the rule and the key path, never a value: a spec is operator
 input and may hold a token pasted by mistake. A version 1 mapping is held only to the
-size rule and to the keys version 1 has (`version`).
+size rule, to keys written once and to the keys version 1 has (`version`).
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from collections.abc import Iterable, Iterator
 from typing import Any, Final, Literal
 
 from . import jsonpath, link_pattern
-from ._startup import unique_pairs
 
 # not settings: the complexity budget is the mapping format's contract
 MAX_SPEC_BYTES: Final = 65_536
@@ -35,6 +34,11 @@ Rule = Literal[
 
 # The placeholders of version 1.
 _V1_PLACEHOLDERS: Final = frozenset({"document_id", "cursor", "since", "scope"})
+# The path keys that read a list of strings, through `[*]` or not; every other path
+# reads one value and holds no `[*]`.
+_MANY_VALUED: Final = frozenset(
+    {"tags_path", "access_emails_path", "access_groups_path", "access_domains_path"}
+)
 # The calls a follow-up's `$from` may name: a follow-up is one hop from them.
 _ONE_HOP: Final = frozenset({"fetch", "listing"})
 _TEMPLATE_MARKS: Final = ("{{", "${", "#{", "<%")
@@ -83,6 +87,28 @@ class MappingRefused(ValueError):
         self.rule, self.where = rule, where
 
 
+class _Twice(dict[str, Any]):
+    """A JSON object that writes `key` twice."""
+
+    def __init__(self, pairs: list[tuple[str, Any]], key: str) -> None:
+        super().__init__(pairs)
+        self.key = key
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object's pairs as a dict, marked with the first key it writes twice."""
+    seen: set[str] = set()
+    for name, _ in pairs:
+        if name in seen:
+            return _Twice(pairs, name)
+        seen.add(name)
+    return dict(pairs)
+
+
+def _key_path(where: str, key: str) -> str:
+    return f"{where}.{key}" if where else key
+
+
 def _at(document: Any, *keys: str) -> Any:
     """The value at `keys`, or None where the document holds no object."""
     for key in keys:
@@ -123,11 +149,11 @@ def _templates(call: dict[str, Any], where: str) -> Iterator[tuple[str, Any]]:
 
 
 def _walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
-    """Every value inside `value`, with its key path."""
+    """Every value inside `value`, with its key path; `where` is empty at the root."""
     yield where, value
     if isinstance(value, dict):
         for key, inner in value.items():
-            yield from _walk(inner, f"{where}.{key}")
+            yield from _walk(inner, _key_path(where, key))
     elif isinstance(value, list):
         for n, inner in enumerate(value):
             yield from _walk(inner, f"{where}[{n}]")
@@ -156,6 +182,14 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
             tombstone = owner.get("tombstone")
             if isinstance(tombstone, dict) and "path" in tombstone:
                 yield f"{where}.tombstone.path", tombstone["path"]
+
+
+def _written_twice(document: dict[str, Any]) -> None:
+    """Refuse a key written twice, naming its key path: an older build read the copy
+    written last, so the operator deletes the earlier one."""
+    for where, value in _walk(document, ""):
+        if isinstance(value, _Twice):
+            raise ValueError(f"a key written twice at {_key_path(where, value.key)}")
 
 
 def _version(document: dict[str, Any], v2_keys: Iterable[str]) -> None:
@@ -263,16 +297,18 @@ def _result_breach(schema: Any) -> bool:
 
 
 def _expressions(document: dict[str, Any]) -> None:
-    """No expression anywhere: each path is a JSON path of the subset, a template
-    holds no template syntax and only the placeholders its call may name, a link
-    template or pattern holds one `{id}` as its rules say, and a schema stays in its
-    subset."""
+    """No expression anywhere: each path is a JSON path of the subset, with `[*]` only
+    where a list of strings is read, a template holds no template syntax and only the
+    placeholders its call may name, a link template or pattern holds one `{id}` as its
+    rules say, and a schema stays in its subset."""
     for where, value in _paths(document):
         if isinstance(value, str):
             try:
-                jsonpath.parse(value)
+                segments = jsonpath.parse(value)
             except ValueError:
                 raise MappingRefused("expressions", where) from None
+            if jsonpath.Star in segments and where.rpartition(".")[2] not in _MANY_VALUED:
+                raise MappingRefused("expressions", where)
     for where, kind, call in _calls(document):
         for key, template in _templates(call, where):
             for inner, value in _walk(template, key):
@@ -360,13 +396,14 @@ def check(raw: bytes, v2_keys: Iterable[str]) -> None:
     `size`, then `version` against `v2_keys`, the keys version 2 added, then for a
     version 2 mapping `expressions`, `read_only`, `pinned_tools`, `follow_up_count`,
     `follow_up_hops` and `listing_levels`. A document that is no JSON object is left to
-    the model, which refuses it; a key written twice is refused here."""
+    the model, which refuses it; a key written twice is refused here, at its key path."""
     if len(raw) > MAX_SPEC_BYTES:
         raise MappingRefused("size", "$")
     try:
-        document = json.loads(raw, object_pairs_hook=unique_pairs)
+        document = json.loads(raw, object_pairs_hook=_object)
         if not isinstance(document, dict):
             return
+        _written_twice(document)
         _version(document, v2_keys)
         if document.get("version") == 2:
             for rule in (_expressions, _read_only, _pinned, _follow_ups, _levels):

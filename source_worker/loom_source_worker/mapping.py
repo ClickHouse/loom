@@ -500,9 +500,10 @@ class Mapping(_Model):
         return self
 
 
-# Every key version 2 added, as a dotted path from the mapping's root, with its default.
-# A version 1 mapping holds none of them (the budget's `version` rule), and `digest`
-# hashes one only when its value is not its default.
+# Every key version 2 added, as a dotted path from the mapping's root, with its default;
+# `name[]` stands for each entry of a list. A version 1 mapping holds none of them (the
+# budget's `version` rule), and `digest` hashes one only when its value is not its
+# default.
 V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
     {
         "fetch.http": None,
@@ -548,16 +549,21 @@ def load(raw: bytes) -> Mapping:
     return Mapping.model_validate_json(raw)
 
 
-def _drop_default(dumped: dict[str, Any], dotted: str, default: Any) -> None:
-    """Drop the key at `dotted` when it holds `default`, compared as JSON."""
-    *parents, key = dotted.split(".")
-    node: Any = dumped
-    for parent in parents:
-        node = node.get(parent)
-        if not isinstance(node, dict):
-            return
-    if key in node and node[key] == default:
-        del node[key]
+def _drop_default(node: Any, dotted: str, default: Any) -> None:
+    """Drop the key at `dotted` when it holds `default`, compared as JSON. A part
+    `name[]` steps into each entry of the list at `name`, so a key of a list entry
+    (`live_ops[].deadline_s`) is dropped from every entry that holds its default."""
+    if not isinstance(node, dict):
+        return
+    head, _, rest = dotted.partition(".")
+    if not rest:
+        if head in node and node[head] == default:
+            del node[head]
+        return
+    inner = node.get(head.removesuffix("[]"))
+    entries = inner if head.endswith("[]") and isinstance(inner, list) else [inner]
+    for entry in entries:
+        _drop_default(entry, rest, default)
 
 
 def digest(mapping: Mapping) -> str:

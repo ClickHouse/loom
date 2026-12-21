@@ -12,10 +12,12 @@ assignment names, which a reader that serves only the namespaces and items its p
 lists checks (the `table` reader). A recording whose manifest names its own `scope` is
 read as that item. A read mapping is qualified on its recording alone, since its live
 stage runs on its host's turn; one the complexity budget or the format refuses prints
-the reason a host's run stops on it, and one with no block says that it loads. It
-reads no settings file, calls no Loom op and prints no fixture or upstream text: a
-reason is a code. Exit 0 when every claimed word is proven, 1 when one failed, 2 for a
-usage error, a spec that cannot be read or one with no `conformance` block.
+the reason a host's run stops on it, and one with no block prints its digest and that
+it loads. It reads no settings file, calls no Loom op and prints no fixture or upstream
+text: a reason is a code. Exit 0 when every claimed word is proven, a mapping with no
+block included, since it claims none; 1 when one failed; 2 for a usage error, a spec
+that cannot be read or is refused, a profile with no `conformance` block, or a mapping
+with a feature this worker does not run.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 from .._startup import read_file
 from ..host_backend import READER, HostBackend
@@ -43,9 +45,12 @@ PROG = "loom-source-sync qualify"
 _DESCRIPTION = (
     "Prove the capability words a spec's conformance block claims: --offline on its "
     "recorded fixtures, --live on them and then against its upstream. Exit 0 when every "
-    "claimed word is proven, 1 when one failed, 2 for a usage error or a spec with no "
-    "conformance block."
+    "claimed word is proven (a read mapping with no conformance block claims none), 1 when "
+    "one failed, 2 for a usage error, a spec that cannot be qualified here, or a profile "
+    "with no conformance block."
 )
+# What a read mapping that loads with no `conformance` block prints after its digest.
+_LOADS = "the mapping loads, and holds no conformance block to qualify"
 
 
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -68,6 +73,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
     parser.add_argument("--item", default="", metavar="ID", help="the item the source lists")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     parser.set_defaults(run=run)
+
+
+class _Unclaimed(NamedTuple):
+    """A read mapping that loads and holds no `conformance` block: it claims no word."""
+
+    spec_digest: str
 
 
 def _usage(message: str) -> int:
@@ -142,17 +153,18 @@ async def _offline(*_: object) -> NoReturn:
     raise ReaderError("tool_not_allowed")
 
 
-async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | str:
-    """The offline report of the mapping, or why it cannot be qualified. A host backend
-    that holds the mapping and allows no connection builds the subject a host's turn
-    qualifies, so only the recording is read."""
+async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | _Unclaimed | str:
+    """The offline report of the mapping, its digest when it claims no word, or why it
+    cannot be qualified. A host backend that holds the mapping and allows no connection
+    builds the subject a host's turn qualifies, so only the recording is read."""
     try:
         mapping = _read_mapping(args.mapping)
     except MappingRefused as e:
         return str(e)
     except ValueError as e:
         # The reason a host's run stops on the file. It echoes no value: the format's
-        # errors hide their input, and a key written twice or bad JSON names none.
+        # errors hide their input, a key written twice is named by its key path, and
+        # bad JSON names none.
         return f"the mapping is refused: {e}"
     except OSError:
         return "the mapping cannot be read"
@@ -168,7 +180,7 @@ async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | str:
     )
     subject = backend.qualification_plan(_binding(args, READER, spec_digest))
     if subject is None:
-        return "the mapping loads, and holds no conformance block to qualify"
+        return _Unclaimed(spec_digest)
     return await _report(subject, "offline")
 
 
@@ -190,5 +202,11 @@ def run(args: argparse.Namespace) -> int:
         return _usage("name the spec: --profile FILE or --mapping FILE")
     if isinstance(result, str):
         return _usage(result)
+    if isinstance(result, _Unclaimed):
+        if args.json:
+            print(json.dumps({"conformance": None, "spec_digest": result.spec_digest}))
+        else:
+            print(f"spec {result.spec_digest}  {_LOADS}")
+        return 0
     _printed(result, args.json)
     return 0 if result.declared_proven() else 1

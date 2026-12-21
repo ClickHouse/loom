@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loom_source_worker.mapping import V2_DEFAULTS, Mapping, digest, load
+from loom_source_worker.mapping import V2_DEFAULTS, Mapping, _drop_default, digest, load
 from loom_source_worker.mapping_budget import MappingRefused
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example" / "mapping.json"
@@ -248,3 +248,16 @@ def test_the_digest_is_one_for_every_spelling() -> None:
     # Version 2 is another mapping than version 1 with the same keys.
     same = json.loads(_EXAMPLE.read_text())
     assert digest(_load({**same, "version": 2})) != digest(_load(same))
+
+
+def test_a_default_is_dropped_from_each_list_entry_that_holds_it() -> None:
+    """Fails when a `name[]` part does not step into every entry of its list, so a
+    defaulted key a later build adds to a list entry would move the digest of every
+    version 2 mapping that has such entries."""
+    dumped: dict[str, Any] = {
+        "list": {"levels": [{"page_size": 100}, {"page_size": 50}, {}]},
+        "live_ops": None,
+    }
+    _drop_default(dumped, "list.levels[].page_size", 100)
+    _drop_default(dumped, "live_ops[].deadline_s", 10)
+    assert dumped == {"list": {"levels": [{}, {"page_size": 50}, {}]}, "live_ops": None}

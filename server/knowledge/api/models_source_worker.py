@@ -33,7 +33,7 @@ from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_contract import WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
-from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS
+from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
     MAX_PAYLOAD_CHARS,
     MAX_TAG_CHARS,
@@ -648,13 +648,13 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     )
     modified_at: str = Field(
         "",
-        max_length=40,
+        max_length=MAX_DATE_CHARS,
         description="When the host last changed the document, ISO 8601 with an offset; "
         "'' for unknown, and not stored when before 1970 or from 2100 on.",
     )
     created_at: str = Field(
         "",
-        max_length=40,
+        max_length=MAX_DATE_CHARS,
         description="When the host created the document, ISO 8601 with an offset; '' for "
         "unknown, and not stored at the epoch instant, before 1970 or from 2100 on.",
     )

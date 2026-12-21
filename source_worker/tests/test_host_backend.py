@@ -597,11 +597,14 @@ def test_a_mapping_with_a_feature_this_build_does_not_run_is_left_out(
     assert line == "mapping comments.json is left out: this worker does not run follow_ups"
 
 
-async def test_a_bound_mapping_this_build_does_not_run_is_mapping_changed() -> None:
+async def test_a_bound_mapping_this_build_does_not_run_is_refused_before_any_call() -> None:
+    """Fails when a backend given a mapping that `load_mappings` leaves out reads it in
+    part instead of refusing it before any call of the host."""
     host = _Host(_Assigned())
     raw = _follow_up(_raw())
     backend = _holding(host, load(json.dumps(raw).encode()))
-    assert await _code(backend.bind(_binding(raw))) == "mapping_changed"
+    with pytest.raises(ValueError, match="^the mapped reader does not run follow_ups$"):
+        await backend.bind(_binding(raw))
     assert host.received == []
 
 

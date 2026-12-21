@@ -16,7 +16,6 @@ from typing import Any
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .mapping import Mapping
-from .mapping_read import unsupported
 from .readers.mcp_mapped import MappedOperation, MappedReader
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader, ToolCaller, ToolDefinition, ToolResult
@@ -78,8 +77,9 @@ class _Connection:
 
 class HostBackend:
     """`SyncBackend` beside an account host. `mappings` are the read mappings the host
-    holds, by digest; `allowed_refs` the connections it allowed for indexing;
-    `home_namespace` the one namespace whose sources this worker syncs."""
+    holds, by digest, each one this build runs (`host.load_mappings` leaves out the
+    rest, and the mapped reader refuses them); `allowed_refs` the connections it allowed
+    for indexing; `home_namespace` the one namespace whose sources this worker syncs."""
 
     def __init__(
         self,
@@ -109,8 +109,7 @@ class HostBackend:
         connection = self._connection(binding)
         mapping = self._mappings.get(binding.profile_digest)
         listed = {"listed": True, "selected": False}.get(binding.selection)
-        # A mapping that holds a feature this build does not run is never read in part.
-        if mapping is None or listed is None or unsupported(mapping):
+        if mapping is None or listed is None:
             raise ReaderError("mapping_changed")
         listing = mapping.listing
         # A listed source needs the mapping's listing, and a selected one a mapping
@@ -137,10 +136,9 @@ class HostBackend:
         recording's tools, the reader bound to the container item the recording lists;
         live, the reader `bind` answers and operations that call the bound connection.
         A host's turn runs on a person's connection, so its credential mode is
-        `connected`. None for a mapping with no `conformance` block, or one this build
-        does not run."""
+        `connected`. None for a mapping with no `conformance` block."""
         mapping = self._mappings.get(binding.profile_digest)
-        if mapping is None or mapping.conformance is None or unsupported(mapping):
+        if mapping is None or mapping.conformance is None:
             return None
         listed = mapping.listing is not None
 

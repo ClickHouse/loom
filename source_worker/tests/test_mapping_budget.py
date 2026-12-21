@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from loom_source_worker.mapping import load
 from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused
-from test_mapping_v2 import v2
+from test_mapping_v2 import _LIVE_OP, json_fetch, v2
 
 # A value planted in every mapping below: no refusal may echo it.
 _CANARY = "cnry-41b9"
@@ -125,6 +125,16 @@ _CASES: dict[str, tuple[Callable[[dict[str, Any]], None], str, str]] = {
     "recursion": (_set("list.id_path", "$..id"), "expressions", "list.id_path"),
     "a filter": (_set("list.items_path", "$.items[?(@.open)]"), "expressions", "list.items_path"),
     "a slice": (_set("list.title_path", "$.a[0:2]"), "expressions", "list.title_path"),
+    "a star where one value is read": (
+        _set("list.id_path", "$.ids[*]"),
+        "expressions",
+        "list.id_path",
+    ),
+    "a star in a live operation's result path": (
+        _set("live_ops", [{**_LIVE_OP, "result_path": "$.pages[*].title"}]),
+        "expressions",
+        "live_ops[0].result_path",
+    ),
     "a template": (
         _set("fetch.arguments.q", "{{" + _CANARY + "}}"),
         "expressions",
@@ -223,6 +233,19 @@ def test_a_query_that_only_names_a_mutation_is_a_read(query: str) -> None:
     assert load(json.dumps(raw).encode()).listing is not None
 
 
+def test_a_star_loads_where_a_list_of_strings_is_read() -> None:
+    """Fails when `[*]` is refused in the tags path or an access list's path, which read
+    a list of strings."""
+    raw = json_fetch(_planted())
+    raw["fetch"].update(
+        tags_path="$.labels[*].name",
+        access_emails_path="$.share[*].email",
+        access_groups_path="$.share[*].group",
+        access_domains_path="$.domains[*]",
+    )
+    assert load(json.dumps(raw).encode()).fetch.tags_path == "$.labels[*].name"
+
+
 def test_the_first_rule_broken_is_the_one_named() -> None:
     raw = _planted()
     _two_hops(raw)
@@ -252,10 +275,30 @@ def test_a_version_1_mapping_is_held_to_version_1_alone() -> None:
         assert (refused.value.rule, refused.value.where) == ("version", where)
 
 
-def test_a_key_written_twice_and_a_deep_file_are_refused() -> None:
-    text = json.dumps(_planted())
-    with pytest.raises(ValueError, match="duplicate"):
-        load(('{"version": 2, ' + text[1:]).encode())
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_key_written_twice_is_refused_at_its_key_path(version: int) -> None:
+    """Fails when a mapping that writes a key twice loads, in either version, or when
+    the refusal does not name the key's path or echoes a value of the file."""
+    raw = _planted()
+    if version == 1:
+        _version_1(raw)
+        del raw["list"]["created_path"]
+    text = json.dumps(raw)
+    load(text.encode())
+    filtered = f'"filter": "{_CANARY}"'
+    for twice, where in (
+        (f'{{"version": {version}, ' + text[1:], "version"),
+        (text.replace(filtered, f'"filter": 1, {filtered}'), "list.arguments.data.filter"),
+        ('{"x": [{"a": 1}, {"b": 2, "b": "' + _CANARY + '"}]}', "x[1].b"),
+    ):
+        with pytest.raises(ValueError) as refused:
+            load(twice.encode())
+        assert not isinstance(refused.value, MappingRefused)
+        assert str(refused.value) == f"a key written twice at {where}"
+        assert _CANARY not in str(refused.value)
+
+
+def test_a_deep_file_is_refused() -> None:
     nested = '{"version": 2, "x": ' + "[" * 20_000 + "]" * 20_000 + "}"
     with pytest.raises(ValueError) as too_deep:
         load(nested.encode())

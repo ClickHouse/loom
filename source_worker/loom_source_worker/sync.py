@@ -95,7 +95,7 @@ _ID_CHARS = 2048
 # A text over this many bytes is sent as one gzip member.
 GZIP_ABOVE_BYTES = 64 * 1024
 # The put op's bounds on a title and a link, in characters, on a time and on an author.
-_TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS, _AUTHOR_CHARS = 4096, 2048, 40, 512
+_TITLE_CHARS, _LINK_CHARS, _TIME_CHARS, _AUTHOR_CHARS = 4096, 2048, 40, 512
 # How often a line about a claim that got no turn is logged again.
 _CLAIM_LOG_EVERY_S = 86_400
 # The word of a claim answer's `server_features` that says a put takes `access` and
@@ -1055,12 +1055,12 @@ def _upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> d
         # A value over the op's bound is left out: the op would refuse the document.
         "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
         "mime_type": document.mime_type,
-        "modified_at": document.modified_at if len(document.modified_at) <= _MODIFIED_CHARS else "",
+        "modified_at": document.modified_at if len(document.modified_at) <= _TIME_CHARS else "",
         "tags": list(document.tags),
         "payload": payload,
         "payload_encoding": encoding,
     }
-    if with_dates and document.created_at and len(document.created_at) <= _MODIFIED_CHARS:
+    if with_dates and document.created_at and len(document.created_at) <= _TIME_CHARS:
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
         arguments["source_author"] = document.author[:_AUTHOR_CHARS]
