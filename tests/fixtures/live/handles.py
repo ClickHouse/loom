@@ -133,6 +133,7 @@ class MemoryHandles:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> MemoryHandles:
         monkeypatch.setattr(handles_store, "insert_pages", self.insert_pages)
         monkeypatch.setattr(handles_store, "pages", self.pages)
+        monkeypatch.setattr(handles_store, "page_rows", self.page_rows)
         monkeypatch.setattr(handles_store, "head", self.head)
         monkeypatch.setattr(handles_store, "org_bytes", self.org_bytes)
 
@@ -148,29 +149,38 @@ class MemoryHandles:
         self.inserted.append(token)
         self.rows.extend(dict(r) for r in rows)
 
+    def _owned(self, org: str, handle_id: str, principal: str) -> list[dict[str, Any]]:
+        now = self.now()
+        return sorted(
+            (
+                r
+                for r in self.rows
+                if r["org"] == org
+                and r["handle_id"] == handle_id
+                and r["principal"] == principal
+                and r["expires_at"] > now
+            ),
+            key=lambda r: r["page"],
+        )
+
     async def pages(
         self, org: str, handle_id: str, principal: str, offset: int, end: int
     ) -> list[dict[str, Any]]:
-        now = self.now()
         out = []
-        for r in self.rows:
-            if (
-                r["org"] != org
-                or r["handle_id"] != handle_id
-                or r["principal"] != principal
-                or r["expires_at"] <= now
-            ):
-                continue
+        for r in self._owned(org, handle_id, principal):
             within = r["first_row"] < end and r["first_row"] + r["row_count"] > offset
             if r["page"] == 0 or within:
-                out.append(
-                    {
-                        **r,
-                        "page_columns": r["columns"] if r["page"] == 0 else "",
-                        "page_rows": r["rows"] if within else "",
-                    }
-                )
-        return sorted(out, key=lambda r: r["page"])[: end - offset + 1]
+                listed = {k: v for k, v in r.items() if k != "rows"}
+                listed["page_columns"] = r["columns"] if r["page"] == 0 else ""
+                listed["in_window"] = within
+                out.append(listed)
+        return out[: end - offset + 1]
+
+    async def page_rows(
+        self, org: str, handle_id: str, principal: str, pages: Sequence[int]
+    ) -> list[str]:
+        wanted = set(pages)
+        return [r["rows"] for r in self._owned(org, handle_id, principal) if r["page"] in wanted]
 
     async def head(self, org: str, handle_id: str, grace_s: int) -> dict[str, Any] | None:
         since = self.now() - timedelta(seconds=grace_s)

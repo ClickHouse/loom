@@ -4,8 +4,8 @@ Every read here decides what a caller is served, so each is a decision statement
 page read never serves a row past its expiry: only `head` reads an expired handle's first
 page, within the grace the TTL keeps it, for the call that makes it again. A handle's
 pages are read right after the request that stored them, often on another replica of the
-pool, so `pages` and `head` read with sequential consistency, as `ch.own_write_reads`
-explains.
+pool, so `pages`, `page_rows` and `head` read with sequential consistency, as
+`ch.own_write_reads` explains.
 """
 
 from __future__ import annotations
@@ -18,20 +18,32 @@ from server.core.repo_base import _CHClient, _default_client
 
 TABLE: Final = "loom.live_handles"
 
-# Page 0 is read for its header whatever the window; its rows only when the window holds
-# them, and the columns from it alone. Only the principal that stored the handle reads a
-# row, so another caller's id loads nothing. Each page holds at least one row, so the
-# window's rows span at most `end - offset` pages, and page 0 is one more.
+# Only the principal that stored the handle reads a row, so another caller's id loads
+# nothing, and no read serves a row past its expiry.
+_OWNED: Final = (
+    "org = {org:String} AND handle_id = {id:String} AND principal = {principal:String}"
+    " AND expires_at > now64(3)"
+)
+# Page 0 is read for its header whatever the window, the columns from it alone, and no
+# page's rows: a reader asks the process for a page's bytes before it reads them
+# (`_ROWS`). Each page holds at least one row, so the window's rows span at most
+# `end - offset` pages, and page 0 is one more.
 _IN_WINDOW: Final = "first_row < {end:UInt64} AND first_row + row_count > {offset:UInt64}"
 _PAGES: Final = f"""
 SELECT namespace, page, principal, audience, op_address,
-       if(page = 0, columns, '') AS page_columns, if({_IN_WINDOW}, rows, '') AS page_rows,
+       if(page = 0, columns, '') AS page_columns, ({_IN_WINDOW}) AS in_window,
        first_row, row_count, bytes, rows_total, total_exact, expires_at
 FROM {TABLE}
-WHERE org = {{org:String}} AND handle_id = {{id:String}} AND principal = {{principal:String}}
-  AND expires_at > now64(3) AND (page = 0 OR ({_IN_WINDOW}))
+WHERE {_OWNED} AND (page = 0 OR ({_IN_WINDOW}))
 ORDER BY page
 LIMIT {{pages:UInt32}}
+"""
+
+_ROWS: Final = f"""
+SELECT rows
+FROM {TABLE}
+WHERE {_OWNED} AND page IN {{pages:Array(UInt32)}}
+ORDER BY page
 """
 
 _HEAD: Final = f"""
@@ -71,8 +83,8 @@ async def pages(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Page 0 and the unexpired pages holding rows `[offset, end)` of a handle `principal`
-    stored, in page order: `page_columns` on page 0 alone, and `page_rows` on the pages
-    holding the window alone."""
+    stored, in page order and without their rows: `page_columns` on page 0 alone, and
+    `in_window` set on the pages holding the window."""
     with sequential_reads(), decision_reads():
         return await (ch or _default_client()).query_all(
             _PAGES,
@@ -85,6 +97,24 @@ async def pages(
                 "pages": end - offset + 1,
             },
         )
+
+
+async def page_rows(
+    org: str,
+    handle_id: str,
+    principal: str,
+    pages: Sequence[int],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The row JSON of `pages` of a handle `principal` stored, in page order; a page
+    expired or erased since it was listed is missing."""
+    with sequential_reads(), decision_reads():
+        got = await (ch or _default_client()).query_all(
+            _ROWS,
+            params={"org": org, "id": handle_id, "principal": principal, "pages": list(pages)},
+        )
+    return [str(r["rows"]) for r in got]
 
 
 async def head(

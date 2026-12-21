@@ -92,9 +92,9 @@ class LiveQueryInput(ReplyChars):
     # Read a page of an earlier call's stored result, as its cut's next names it, instead
     # of running calls.
     handle: _HandleId | None = None
-    # The page's first row in the stored result; with handle only.
+    # The page's first row in the stored result, 0 when unset; with handle only.
     offset: int = Field(default=0, ge=0, le=OFFSET_WIRE_MAX)
-    # The page's rows at most; with handle only.
+    # The page's rows at most, 1000 when unset; with handle only.
     limit: int = Field(default=PAGE_LIMIT_DEFAULT, ge=1, le=PAGE_LIMIT_MAX)
     # How the page's rows are written, as a call's format; with handle only.
     format: Format = "objects"

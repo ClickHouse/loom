@@ -181,10 +181,11 @@ handler returns; the reply the transport then serializes from them is not counte
 it ends, and each leg that answers with its rows then counts their bytes under its own
 lease, past the bound, since the rows exist. A call that finds the bound held reads
 `skipped: budget` when it kept no row, and `cut_off: bytes` with the rows it kept
-otherwise. A page read of a [handle](#reply-shares-and-handles) reserves each stored
-page's bytes under its request's lease before it decodes the page: a window the bound
-cuts short answers the rows granted with `cut.reason: cap` and the next offset, and one
-it grants no page of answers `skipped: budget`.
+otherwise. A page read of a [handle](#reply-shares-and-handles) lists the window's
+pages without their rows, reserves each page's bytes under its request's lease, and then
+reads the rows of only the pages granted: a window the bound cuts short answers the rows
+granted with `cut.reason: cap` and the next offset, and one it grants no page of answers
+`skipped: budget`.
 
 ## Reply shares and handles
 
@@ -216,20 +217,21 @@ The id is `lh_<expiry in base 36>_<32 random hex>`, so an expired id is recognis
 without a read and answers alike whether or not its rows exist; only the caller that made
 it, still admitted, gets the call that makes the result again, from page 0, read up to
 900 s past the expiry, the margin the table's TTL keeps. Every page read filters
-`expires_at > now64(3)` and reads page 0 for its header, its rows only when the window
-holds them, with sequential consistency: a `next` often reaches another replica than the
-one that took the insert of its pages. TTL drops a part whole once every row in it is
-900 s past its expiry; a partition holds one hour of expiries and takes such a drop at
-most every 900 s (the table's `merge_with_ttl_timeout`, 4 hours by default), so a row is
-gone within 75 minutes of that.
+`expires_at > now64(3)`, lists page 0 for its header beside the window's pages, and reads
+rows only of the window's pages, with sequential consistency: a `next` often reaches
+another replica than the one that took the insert of its pages. TTL drops a part whole
+once every row in it is 900 s past its expiry; a partition holds one hour of expiries and
+takes such a drop at most every 900 s (the table's `merge_with_ttl_timeout`, 4 hours by
+default), so a row is gone within 75 minutes of that.
 
 A read the byte bound stopped stores a handle with `rows_total_at_least`, and the last
 page of it answers `truncated` with no `cut`. The rows of each organization's unexpired
 handles are bounded by `live_handle_max_bytes_per_org`. The cut calls of a request are
 stored in one insert, after one read of the org's bytes that then counts each call stored
-before the next; a call past the bound, and every call before every replica runs the
-table's migration, is not stored and answers no `next`. A failed store drops the `next`
-and records a degradation, never the reply.
+before the next, and a call that a later trim cuts is stored in one more; a call past
+the bound, and every call before every replica runs the table's migration, is not
+stored and answers no `next`. A failed store drops the `next` and records a
+degradation, never the reply.
 
 ## Shared calls
 

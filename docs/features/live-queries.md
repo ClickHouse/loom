@@ -208,12 +208,13 @@ needs fewer characters than `objects`, so more rows fit a reply.
 hex of the JSON array `[op, params_digest, columns, rows_sha256]`, where `columns` is the
 list of `[name, type]` pairs and `rows_sha256` the sha256 hex of each row, as the JSON
 array of its values in column order followed by a newline, in order. JSON here is
-Python's `json.dumps` with its default separators (`", "` and `": "`). Anyone holding
-every row of an `objects` or `table` reply and the pages of its handle, a table's
-constants put back, recomputes it, so a chart or a citation that names the digest shows
-rows that were not altered. A `csv` reply carries the same digest, but its rows cannot
-recompute it: csv writes `null` and `""` alike, and a number as its text. To check a
-digest from a `csv` call, page its handle as `objects`.
+Python's `json.dumps` with its defaults: the separators `", "` and `": "`, and every
+non-ASCII character escaped as `\uXXXX`. Anyone holding every row of an `objects` or
+`table` reply and the pages of its handle, a table's constants put back, recomputes it,
+so a chart or a citation that names the digest shows rows that were not altered. A
+`csv` reply carries the same digest, but its rows cannot recompute it: csv writes `null`
+and `""` alike, and a number as its text. To check a digest from a `csv` call, page its
+handle as `objects`.
 
 ## What the source sees
 

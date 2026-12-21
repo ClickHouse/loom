@@ -20,8 +20,8 @@ Run approved live operations and get current rows from a namespace's live source
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `calls` | `list[LiveCallIn] \| None` | `None` | The calls, run in parallel; at most live_query_max_calls. |
 | `handle` | `str \| None` | `None` | Read a page of an earlier call's stored result, as its cut's next names it, instead of running calls. |
-| `offset` | `int` | `0` | The page's first row in the stored result; with handle only. |
-| `limit` | `int` | `1000` | The page's rows at most; with handle only. |
+| `offset` | `int` | `0` | The page's first row in the stored result, 0 when unset; with handle only. |
+| `limit` | `int` | `1000` | The page's rows at most, 1000 when unset; with handle only. |
 | `format` | `Literal['objects', 'table', 'csv']` | `'objects'` | How the page's rows are written, as a call's format; with handle only. |
 | `handle_ttl_s` | `int \| None` | `None` | Seconds a result this request stores stays readable, with calls only; live_handle_ttl_s when unset, and never longer. |
 | `deadline_ms` | `int \| None` | `None` | Most milliseconds the request waits for its calls, with calls only; live_query_deadline_s when unset, and at most live_query_deadline_max_s. |

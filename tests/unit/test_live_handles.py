@@ -76,7 +76,7 @@ def _result(
     columns: Any = _COLUMNS,
 ) -> HandleRows:
     return HandleRows(
-        pages={namespace: rows} if not isinstance(rows, dict) else rows,
+        rows_by_namespace={namespace: rows} if not isinstance(rows, dict) else rows,
         columns=columns,
         origin=HandleOrigin(
             source_id="src-team-events",
@@ -272,12 +272,31 @@ async def test_the_caller_that_stored_a_handle_pages_it_in_order(held: MemoryHan
     assert got == rows
 
 
-async def test_a_read_decodes_only_the_pages_the_process_grants(held: MemoryHandles) -> None:
+async def test_a_read_loads_the_rows_of_only_the_pages_the_process_grants(
+    held: MemoryHandles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window's pages are listed without their rows; each page's bytes are asked of
+    the process first, and only the rows of the pages it grants are read."""
     who = _reach()
     ref = await _store(_rows(9000, 400), who=who)
     assert ref is not None
     pages = held.of(ref.handle_id)
     asked: list[int] = []
+    loaded: list[list[int]] = []
+    listed = held.pages
+    rows_of = held.page_rows
+
+    async def listing(*args: Any) -> list[dict[str, Any]]:
+        got = await listed(*args)
+        assert all("rows" not in p for p in got)
+        return got
+
+    async def loading(org: str, handle_id: str, principal: str, numbers: Any) -> list[str]:
+        loaded.append(list(numbers))
+        return await rows_of(org, handle_id, principal, numbers)
+
+    monkeypatch.setattr(handles_store, "pages", listing)
+    monkeypatch.setattr(handles_store, "page_rows", loading)
 
     def first_only(n: int) -> bool:
         asked.append(n)
@@ -286,12 +305,15 @@ async def test_a_read_decodes_only_the_pages_the_process_grants(held: MemoryHand
     page = await _read(ref.handle_id, who, limit=5000, reserve=first_only)
     assert isinstance(page, HandlePageRead)
     assert asked == [pages[0]["bytes"], pages[1]["bytes"]]
+    assert loaded == [[0]]
     assert len(page.rows) == pages[0]["row_count"] < 5000
     assert page.more and page.held_back
 
+    loaded.clear()
     refused = await _read(ref.handle_id, who, reserve=lambda n: False)
     assert isinstance(refused, HandlePageRead)
     assert refused.rows == () and refused.more and refused.held_back
+    assert loaded == []
 
     # A window the granted pages fill is not held back: the page refused past it held
     # only the row that says more follow.
@@ -300,6 +322,31 @@ async def test_a_read_decodes_only_the_pages_the_process_grants(held: MemoryHand
     assert isinstance(full, HandlePageRead)
     assert asked == [pages[0]["bytes"], pages[1]["bytes"]]
     assert len(full.rows) == pages[0]["row_count"] and full.more and not full.held_back
+
+
+async def test_rows_gone_after_their_pages_were_listed_answer_as_the_handle_now_is(
+    held: MemoryHandles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows erased between the listing and the row read answer as an unknown handle;
+    rows that expired in between answer as an expired one."""
+    who = _reach()
+    ref = await _store(_rows(3), who=who)
+    assert ref is not None
+
+    async def erased(*args: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(handles_store, "page_rows", erased)
+    assert await _read(ref.handle_id, who) == HandleMissing()
+
+    async def expired(*args: Any) -> list[str]:
+        held.skew = timedelta(seconds=901)
+        return []
+
+    monkeypatch.setattr(handles_store, "page_rows", expired)
+    got = await _read(ref.handle_id, who)
+    assert isinstance(got, HandleExpired)
+    assert got.call == {"op": "team/events/daily", "params": {}}
 
 
 async def test_another_principal_reads_as_an_unknown_handle(held: MemoryHandles) -> None:
@@ -421,12 +468,16 @@ async def test_an_id_past_any_time_reads_as_unknown(held: MemoryHandles) -> None
 
 
 def test_every_page_read_filters_expired_rows() -> None:
-    assert "expires_at > now64(3)" in handles_store._PAGES
-    # Page 0 is read for its header: its rows only when the window holds them.
-    assert f"if({handles_store._IN_WINDOW}, rows, '') AS page_rows" in handles_store._PAGES
-    # Another caller's id loads no row, and the window carries its own bound.
-    assert "principal = {principal:String}" in handles_store._PAGES
+    for sql in (handles_store._PAGES, handles_store._ROWS):
+        assert "expires_at > now64(3)" in sql
+        # Another caller's id loads no row.
+        assert "principal = {principal:String}" in sql
+    # The listing reads no page's rows, and the window carries its own bound.
+    listed = handles_store._PAGES.split("FROM", 1)[0]
+    assert re.search(r"\brows\b", listed) is None
+    assert f"({handles_store._IN_WINDOW}) AS in_window" in listed
     assert "LIMIT {pages:UInt32}" in handles_store._PAGES
+    assert "page IN {pages:Array(UInt32)}" in handles_store._ROWS
     assert "expires_at > now64(3)" in handles_store._ORG_BYTES
     assert "expires_at > now64(3) - toIntervalSecond({grace_s:UInt32})" in handles_store._HEAD
 
@@ -444,9 +495,10 @@ async def test_a_handle_is_read_with_sequential_consistency() -> None:
             return []
 
     await handles_store.pages("acme", _UNKNOWN, "p" * 64, 0, 11, ch=Recorder())  # type: ignore[arg-type]
+    await handles_store.page_rows("acme", _UNKNOWN, "p" * 64, [0], ch=Recorder())  # type: ignore[arg-type]
     await handles_store.head("acme", _UNKNOWN, 900, ch=Recorder())  # type: ignore[arg-type]
-    assert [s.get("select_sequential_consistency") for s in sent] == [1, 1]
-    assert [s.get("use_query_condition_cache") for s in sent] == [0, 0]
+    assert [s.get("select_sequential_consistency") for s in sent] == [1, 1, 1]
+    assert [s.get("use_query_condition_cache") for s in sent] == [0, 0, 0]
 
 
 def test_the_handles_migration_exists() -> None:

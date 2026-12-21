@@ -146,7 +146,7 @@ class HandleRows:
     the rows' measured JSON lengths in order (`ResultTable.sizes`), whose rows are already
     normalised; without them each row is normalised and measured as it is stored."""
 
-    pages: Mapping[str, Sequence[Sequence[Any] | Mapping[str, Any]]] = field(repr=False)
+    rows_by_namespace: Mapping[str, Sequence[Sequence[Any] | Mapping[str, Any]]] = field(repr=False)
     columns: Sequence[str | tuple[str, str]]
     origin: HandleOrigin = _NO_ORIGIN
     # Every row of the result, or the proven lower bound when not `total_exact`; the rows
@@ -244,7 +244,7 @@ async def _prepared(
     """A result's (name, type) columns, its rows as JSON values in column order beside
     their namespace, and each row's JSON length."""
     typed = [(c, "String") if isinstance(c, str) else (str(c[0]), str(c[1])) for c in r.columns]
-    given = [(ns, row) for ns, rows in r.pages.items() for row in rows]
+    given = [(ns, row) for ns, rows in r.rows_by_namespace.items() for row in rows]
     if r.sizes is not None:
         return typed, cast(list[tuple[str, Sequence[JsonValue]]], given), list(r.sizes)
     held, sizes = await asyncio.to_thread(_measured, given, [n for n, _ in typed])
@@ -310,8 +310,8 @@ async def read(
     the caller that stored it, still admitted. Another principal set, or a page whose
     namespace or operation audience the caller is now outside, answers `HandleMissing`,
     exactly as an unknown id; a reach that cannot be verified raises `OverloadedError`.
-    `reserve(n)` asks the process for the `n` bytes of a stored page before it is decoded
-    (`broker.reserve_result_bytes`); the first page it refuses ends the window."""
+    `reserve(n)` asks the process for the `n` bytes of a stored page before its rows are
+    read (`broker.reserve_result_bytes`); the first page it refuses ends the window."""
     m = _ID.fullmatch(handle_id)
     if m is None:
         return HandleMissing()
@@ -320,16 +320,7 @@ async def read(
     except (OverflowError, ValueError, OSError):
         return HandleMissing()  # past any time Loom names: no id it made
     if expired_at <= utc_now():
-        head = await handles_store.head(org, handle_id, EXPIRY_GRACE_S)
-        call = None
-        if (
-            head is not None
-            and head["call"]
-            and head["principal"] == reach.principal
-            and await _admitted(reach, head["namespace"], head["audience"]) is True
-        ):
-            call = json.loads(head["call"])
-        return HandleExpired(expired_at, call)
+        return await _expired(org, handle_id, reach, expired_at)
     # One row past the window says whether more are stored.
     stored = await handles_store.pages(org, handle_id, reach.principal, offset, offset + limit + 1)
     if not stored or stored[0]["page"] != 0:
@@ -347,13 +338,42 @@ async def read(
             )
         if not admitted:
             return HandleMissing()
-    window = [p for p in stored if p["page_rows"]]
+    window = [p for p in stored if p["in_window"]]
     granted = 0
     while granted < len(window) and reserve(int(window[granted]["bytes"])):
         granted += 1
+    held = window[:granted]
+    texts: list[str] = []
+    if held:
+        texts = await handles_store.page_rows(
+            org, handle_id, reach.principal, [int(p["page"]) for p in held]
+        )
+    if len(texts) != len(held):
+        # Expired or erased since its pages were listed.
+        if expired_at <= utc_now():
+            return await _expired(org, handle_id, reach, expired_at)
+        return HandleMissing()
+    held_rows = [(int(p["first_row"]), text) for p, text in zip(held, texts, strict=True)]
     return await asyncio.to_thread(
-        _window, stored[0], window[:granted], offset, limit, granted < len(window)
+        _window, stored[0], held_rows, offset, limit, granted < len(window)
     )
+
+
+async def _expired(
+    org: str, handle_id: str, reach: LiveReach, expired_at: datetime
+) -> HandleExpired:
+    """An expired handle, with the call that made it only for the caller that stored it,
+    still admitted, while page 0 is kept."""
+    head = await handles_store.head(org, handle_id, EXPIRY_GRACE_S)
+    call = None
+    if (
+        head is not None
+        and head["call"]
+        and head["principal"] == reach.principal
+        and await _admitted(reach, head["namespace"], head["audience"]) is True
+    ):
+        call = json.loads(head["call"])
+    return HandleExpired(expired_at, call)
 
 
 async def _admitted(reach: LiveReach, namespace: str, audience: str) -> bool | None:
@@ -368,18 +388,18 @@ async def _admitted(reach: LiveReach, namespace: str, audience: str) -> bool | N
 
 def _window(
     head: Mapping[str, Any],
-    pages: Sequence[Mapping[str, Any]],
+    pages: Sequence[tuple[int, str]],
     offset: int,
     limit: int,
     refused: bool,
 ) -> HandlePageRead:
-    """The rows of `pages` from `offset`, at most `limit`, under the header of page 0,
-    `head`, and whether more follow; `refused`: the pages past these were not decoded."""
+    """The rows from `offset` of `pages`, each its first row and its row JSON, at most
+    `limit`, under the header of page 0, `head`, and whether more follow; `refused`: the
+    pages past these were not read."""
     end = offset + limit + 1
     rows: list[tuple[JsonValue, ...]] = []
-    for page in pages:
-        first = int(page["first_row"])
-        held = json.loads(page["page_rows"])
+    for first, text in pages:
+        held = json.loads(text)
         rows.extend(tuple(r) for r in held[max(0, offset - first) : end - first])
     kept = tuple(rows[:limit])
     return HandlePageRead(

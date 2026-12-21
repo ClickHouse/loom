@@ -608,7 +608,7 @@ async def _store_handles(
         assert d.origin is not None
         results.append(
             HandleRows(
-                pages={d.namespace: d.table.rows},
+                rows_by_namespace={d.namespace: d.table.rows},
                 columns=d.table.columns,
                 origin=d.origin,
                 rows_total=d.table.total,
