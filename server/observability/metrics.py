@@ -148,6 +148,7 @@ _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
 _live_cache: Any = None
 _live_check_failures: Any = None
+_live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
@@ -1110,7 +1111,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies, _live_cancels
+    global _live_verifies, _live_cancels, _live_handle_refusals
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1179,6 +1180,17 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Live statements Loom killed at their deadline, by whether the source confirmed"
             " the kill"
+        ),
+        unit="1",
+    )
+    # A rising count of `org_bytes` says an org pages large results more than
+    # live_handle_max_bytes_per_org holds; `fleet` counts only during a rolling upgrade.
+    _live_handle_refusals = meter.create_counter(
+        name="loom.live.handle_refusals",
+        description=(
+            "Live results cut to a reply budget whose rest was not stored, by reason: the org"
+            " holds live_handle_max_bytes_per_org (org_bytes), or not every server runs this"
+            " version yet (fleet)"
         ),
         unit="1",
     )
@@ -2001,6 +2013,16 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         return
     try:
         _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_live_handle_refusal(*, reason: str) -> None:
+    """One tick of `loom.live.handle_refusals`: `org_bytes` or `fleet`. Never raises."""
+    if _live_handle_refusals is None:
+        return
+    try:
+        _live_handle_refusals.add(1, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

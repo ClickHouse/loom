@@ -698,6 +698,18 @@ type CodePathGuardsInput = wire.CodePathGuardsInput
 // CodePathGuardsOutput is the response from code.path_guards.
 type CodePathGuardsOutput = wire.CodePathGuardsOutput
 
+// CodePathsIngestInput is the request to code.paths_ingest.
+type CodePathsIngestInput = wire.CodePathsIngestInput
+
+// CodePathsIngestOutput is the response from code.paths_ingest.
+type CodePathsIngestOutput = wire.CodePathsIngestOutput
+
+// CodePathsStatusInput is the request to code.paths_status.
+type CodePathsStatusInput = wire.CodePathsStatusInput
+
+// CodePathsStatusOutput is the response from code.paths_status.
+type CodePathsStatusOutput = wire.CodePathsStatusOutput
+
 // CodePrCheckInput is the request to code.pr_check.
 type CodePrCheckInput = wire.CodePrCheckInput
 
@@ -2684,6 +2696,12 @@ type KnowledgeSourceKindOptions = wire.KnowledgeSourceKindOptions
 // KnowledgeSourceListInput is the request to knowledge.source.list.
 type KnowledgeSourceListInput = wire.KnowledgeSourceListInput
 
+// KnowledgeSourceListOrgInput is the request to knowledge.source.list_org.
+type KnowledgeSourceListOrgInput = wire.KnowledgeSourceListOrgInput
+
+// KnowledgeSourceListOrgOutput is the response from knowledge.source.list_org.
+type KnowledgeSourceListOrgOutput = wire.KnowledgeSourceListOrgOutput
+
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput = wire.KnowledgeSourceListOutput
 
@@ -3068,6 +3086,9 @@ type LiveCheckItem = wire.LiveCheckItem
 // LiveColumnIn is a model used by Loom operations.
 type LiveColumnIn = wire.LiveColumnIn
 
+// LiveHandleRef is a model used by Loom operations.
+type LiveHandleRef = wire.LiveHandleRef
+
 // LiveHeaderChange is a model used by Loom operations.
 type LiveHeaderChange = wire.LiveHeaderChange
 
@@ -3088,6 +3109,9 @@ type LiveQueryInput = wire.LiveQueryInput
 
 // LiveQueryOutput is the response from live.query.
 type LiveQueryOutput = wire.LiveQueryOutput
+
+// LiveReceipt is a model used by Loom operations.
+type LiveReceipt = wire.LiveReceipt
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -4382,6 +4406,9 @@ type OrgListInput = wire.OrgListInput
 // OrgListOutput is the response from org.list.
 type OrgListOutput = wire.OrgListOutput
 
+// OrgLiveRow is a model used by Loom operations.
+type OrgLiveRow = wire.OrgLiveRow
+
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput = wire.OrgModelCallsInput
 
@@ -4417,6 +4444,9 @@ type OrgSetRetentionInput = wire.OrgSetRetentionInput
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = wire.OrgSetRetentionOutput
+
+// OrgSourceRow is a model used by Loom operations.
+type OrgSourceRow = wire.OrgSourceRow
 
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection = wire.OrgSsoConnection
@@ -4492,6 +4522,9 @@ type PartOut = wire.PartOut
 
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
+
+// PathsHeader is a model used by Loom operations.
+type PathsHeader = wire.PathsHeader
 
 // PendingChange is a model used by Loom operations.
 type PendingChange = wire.PendingChange
@@ -5449,6 +5482,12 @@ type SourceDecisions = wire.SourceDecisions
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
+
+// SourceListOrgInput is a model used by Loom operations.
+type SourceListOrgInput = wire.SourceListOrgInput
+
+// SourceListOrgOutput is a model used by Loom operations.
+type SourceListOrgOutput = wire.SourceListOrgOutput
 
 // SourceNote is a model used by Loom operations.
 type SourceNote = wire.SourceNote
@@ -7283,6 +7322,36 @@ func (s CodeService) PathGuards(ctx context.Context, in CodePathGuardsInput) (*C
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodePathGuardsOutput](s.client, ctx, "code.path_guards", in)
+}
+
+// PathsIngest calls code.paths_ingest.
+func (s CodeService) PathsIngest(ctx context.Context, in CodePathsIngestInput) (*CodePathsIngestOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodePathsIngestOutput](s.client, ctx, "code.paths_ingest", in)
+}
+
+// PathsStatus calls code.paths_status.
+// Use WithInput to supply additional request fields.
+func (s CodeService) PathsStatus(ctx context.Context, opts ...Option[CodePathsStatusInput]) (*CodePathsStatusOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodePathsStatusOutput](s.client, ctx, "code.paths_status", in)
 }
 
 // PrCheck calls code.pr_check.
@@ -9820,6 +9889,16 @@ func (s KnowledgeService) SourceList(ctx context.Context, opts ...Option[Knowled
 	return callOperation[KnowledgeSourceListOutput](s.client, ctx, "knowledge.source.list", in)
 }
 
+// SourceListOrg calls knowledge.source.list_org.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceListOrg(ctx context.Context, opts ...Option[KnowledgeSourceListOrgInput]) (*KnowledgeSourceListOrgOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceListOrgOutput](s.client, ctx, "knowledge.source.list_org", in)
+}
+
 // SourceLive calls knowledge.source.live.
 func (s KnowledgeService) SourceLive(ctx context.Context, in KnowledgeSourceLiveInput) (*KnowledgeSourceLiveOutput, error) {
 	if in.Namespace == "" {
@@ -10356,7 +10435,9 @@ func (s LearningsService) Review(ctx context.Context, in LearningsReviewInput) (
 }
 
 // Query calls live.query.
-func (s LiveService) Query(ctx context.Context, in LiveQueryInput) (*LiveQueryOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s LiveService) Query(ctx context.Context, opts ...Option[LiveQueryInput]) (*LiveQueryOutput, error) {
+	in := applyOptions(opts)
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
 	}
@@ -14309,6 +14390,8 @@ var operationPolicies = map[string]operationPolicy{
 	"code.outcome":                           {idempotent: true, readOnly: false, replays: true},
 	"code.outline":                           {idempotent: true, readOnly: true, replays: true},
 	"code.path_guards":                       {idempotent: true, readOnly: true, replays: true},
+	"code.paths_ingest":                      {idempotent: true, readOnly: false, replays: true},
+	"code.paths_status":                      {idempotent: true, readOnly: true, replays: true},
 	"code.pr_check":                          {idempotent: true, readOnly: true, replays: true},
 	"code.read":                              {idempotent: true, readOnly: true, replays: true},
 	"code.recent_commits":                    {idempotent: true, readOnly: true, replays: true},
@@ -14499,6 +14582,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.import_archive":        {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.inspect":               {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.list":                  {idempotent: true, readOnly: true, replays: true},
+	"knowledge.source.list_org":              {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false, replays: false},
@@ -14939,7 +15023,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}},
-	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"reply_chars", ""}},
+	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}},
 	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},

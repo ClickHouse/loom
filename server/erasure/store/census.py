@@ -41,6 +41,7 @@ from server.erasure.store.predicates import (
     DOCUMENT_PERSON,
     DRAFT_PERSON,
     EDGE_NS_EQ,
+    HANDLE_CALLER_UP_TO,
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
@@ -213,6 +214,8 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
+    "loom.code_paths_batches",
+    "loom.code_paths_parts",
     "loom.code_pr_decision_reads",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
@@ -659,6 +662,16 @@ _CENSUS: tuple[Substrate, ...] = (
         HOOK_CALLER_UP_TO,
         "code_search_trace.delete",
         "code_search_trace.delete",
+    ),
+    # The stored pages of live results cut to their reply budget: upstream rows and the
+    # call that made them. In the user scope those filed under the user id or stored with
+    # the user's token, up to the second the erasure was recorded in; the TTL drops the
+    # rest, a whole part at a time, within 90 minutes of their expiry.
+    Substrate(
+        "loom.live_handles",
+        HANDLE_CALLER_UP_TO,
+        "live_handles.delete",
+        "live_handles.delete",
     ),
     Substrate("loom.events", UID, "events.delete", "events.delete"),
     Substrate("loom.memory_drops", None, "memory_drops.delete", None),
