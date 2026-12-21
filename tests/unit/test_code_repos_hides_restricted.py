@@ -118,8 +118,9 @@ async def test_same_org_viewer_sees_both_as_request_only(plane) -> None:
 
 @pytest.mark.asyncio
 async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane) -> None:
-    """`documents` is serialized on every row of a projected answer. A request-only row
-    holds none: a caller who cannot read the repository learns nothing of its option."""
+    """`documents` and `pr_decisions` are serialized on every row of a projected answer.
+    A request-only row holds neither: a caller who cannot read the repository learns
+    nothing of its options."""
     from server.code.api.models_repos import CodeReposInput
 
     set_current_auth(
@@ -140,6 +141,7 @@ async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane)
             "groups": [],
             "default_branch": "",
             "documents": None,
+            "pr_decisions": None,
         }
         for ns in ("code-clickhouse", "code-example-private")
     ]
@@ -520,6 +522,7 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
         tmp_path,
         ddl("namespaces"),
         ddl("sso_links"),
+        ddl("person_aliases"),
         ddl("namespace_grants"),
         "INSERT INTO loom.namespaces (org, namespace, kind, join_policy, active, created_at,"
         f" updated_at) VALUES ('{ORG}', '{ns_name}', 'code', 'open', 1, now(), now())",

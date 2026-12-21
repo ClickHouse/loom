@@ -49,10 +49,15 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.memory.domain import pr_block
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
-# Raised by one each time what a parse yields changes, so stored records re-parse.
-PARSE_VERSION = 6
+# Raised by one each time what a parse yields changes, so stored records re-parse. 7: a
+# parse writes the decisions pairs in fm_links; a build writes 7 only once every replica
+# reads them (`parse_version_for`).
+PARSE_VERSION = 7
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
+# The first version whose parses write the decisions pairs: the version before it yields
+# the same for a frontmatter that names no decision.
+DECISIONS_SINCE_PARSE_VERSION = 7
 EXPLICIT_ANCHORS_MAX = 500  # not a setting: bounds one document's declarations and its write
 PREFIXLESS_GLOBS_MAX = 8  # not a setting: each prefix-less glob scans a repository's paths
 AUTOMATIC_PER_SECTION_MAX = 16  # not a setting: automatic anchors one section keeps
@@ -69,8 +74,10 @@ INLINE_AUTO_OFF = re.compile(r"^[ \t]{0,3}<!--[ \t]*loom:auto-anchors[ \t]+off[ 
 _TOKEN = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 _REPO_TAG = re.compile(r"repo:[0-9a-f]{10}")
 # A repository reference as `--repo` takes it: an id, a remote URL, host/owner/name,
-# owner/name or a code namespace. Anything else is no reference at all.
-_REPO_REF = re.compile(r"[\w.@:/+~-]{1,256}")
+# owner/name or a code namespace. Anything else is no reference at all. A `%` is a
+# character of one: a reference whose part holds a percent-encoded `@`, `?` or `#`
+# names no id by itself and is resolved by name, as one with an `@` in a part is.
+_REPO_REF = re.compile(r"[\w.@:/+~%-]{1,256}")
 _QUOTES = ('"', "'", "`")
 # A setup block's first line: the start marker, alone or with a note after a space.
 _SETUP_START_LINE = re.compile(rf"{re.escape(SETUP_START)}(?:[ \t][^\n]*)?-->")
@@ -85,7 +92,7 @@ WarningCode = Literal[
     "repository_unknown",
     "symbol_unresolved",
 ]
-ScopeVia = Literal["none", "trunk", "tag", "frontmatter", "default"]
+ScopeVia = Literal["none", "trunk", "tag", "frontmatter", "default", "placed"]
 # the switch that turned a document's automatic anchors off, by level
 AutoOffBy = Literal["repository", "excluded_path", "namespace", "document", "frontmatter"]
 
@@ -128,9 +135,10 @@ class Declared:
 class RepoScope:
     repo_ids: tuple[str, ...]
     via: ScopeVia
-    # the reference as written when via is frontmatter (the `loom-repo:` value) or default
-    # (the namespace's `document_repo`): it names the repository to a reader who cannot
-    # read it
+    # how a reader who cannot read the repository is told of it: the `loom-repo:` value
+    # as written when via is frontmatter; when via is default, the name the administrator
+    # used for the namespace's `document_repo`, when the code registry holds that name
+    # for the repository, else ''
     ref: str = ""
 
 
@@ -274,13 +282,18 @@ def repository_scope(
     frontmatter_repo_id: str,
     document_repo: str = "",
     document_repo_ref: str = "",
+    placed: bool = False,
 ) -> RepoScope:
     """The repositories a document's names live in; the first level that applies wins:
     the trunk the document is a file of, its `repo:` tags (all of them), its `loom-repo:`
     value, its namespace's `document_repo`. `frontmatter_repo_id` is the id the app
     resolved the `loom-repo:` value to ('' none). A well-formed value applies resolved or
     not, so a name the registry lacks and a repository the writer cannot read answer
-    alike, and neither falls through to the default."""
+    alike, and neither falls through to the default. A repository's own document written
+    into a collection (`placed`) has none: the code-linked features stay with the
+    repository's code namespace."""
+    if placed:
+        return RepoScope((), "placed")
     if trunk_repo:
         return RepoScope((trunk_repo,), "trunk")
     if ids := sorted({t.removeprefix("repo:") for t in tags if _REPO_TAG.fullmatch(t)}):
@@ -299,10 +312,41 @@ def capped_scope(scope: RepoScope) -> RepoScope:
     return RepoScope(scope.repo_ids[:SCOPE_REPOS_MAX], scope.via, scope.ref)
 
 
-def names_decisions(properties: Mapping[str, str], properties_skipped: Sequence[str]) -> bool:
-    """Whether a frontmatter read at this parse version has a `decisions` key: kept as a
-    property, or skipped as one (`"decisions: not a single value"` for a list)."""
-    return FM_KEY in properties or any(s.startswith(f"{FM_KEY}:") for s in properties_skipped)
+def parse_version_for(links_open: bool) -> int:
+    """The version a parse writes: PARSE_VERSION once the decision links gate is open,
+    the one before the decisions pairs while it is closed (its parse writes none)."""
+    return PARSE_VERSION if links_open else DECISIONS_SINCE_PARSE_VERSION - 1
+
+
+def parse_current(parse_version: int, *, names_decisions: bool, links_open: bool) -> bool:
+    """Whether a stored record's parse yields what a parse now would. A record of the
+    version before the decisions pairs whose frontmatter names no decision yields what
+    the next version yields (no pairs and no edges, or, for a frontmatter not read, the
+    pairs of the record before it), so it stays current while that is the newest: only
+    the records naming decisions re-parse when the gate opens, not every document of the
+    deployment."""
+    if parse_version >= parse_version_for(links_open):
+        return True
+    return (
+        parse_version == DECISIONS_SINCE_PARSE_VERSION - 1
+        and PARSE_VERSION == DECISIONS_SINCE_PARSE_VERSION
+        and not names_decisions
+    )
+
+
+def names_decisions(
+    properties: Mapping[str, str], properties_skipped: Sequence[str], *, decision_warnings: bool
+) -> bool:
+    """Whether a version-6 record's frontmatter has a `decisions` key: kept as a property
+    or skipped as one (`"decisions: not a single value"` for a list), as the build before
+    this one read it, or naming entries this build warned about (`decision_warnings`: the
+    record holds a `decisions` link warning, as one written while the gate was closed
+    does)."""
+    return (
+        decision_warnings
+        or FM_KEY in properties
+        or any(s.startswith(f"{FM_KEY}:") for s in properties_skipped)
+    )
 
 
 def frontmatter_unread(warnings: Sequence[AnchorWarning]) -> bool:
@@ -553,6 +597,7 @@ def parse_document(
     previous_sections: Sequence[DocSection],
     previous_text: str = "",
     hidden: Sequence[tuple[int, int]] = (),
+    placed: bool = False,
 ) -> ParsedDocument:
     """The sections (keys carried from `previous_sections`), the repository scope, the
     explicit anchors, the automatic candidates and the text warnings of one revision.
@@ -561,7 +606,8 @@ def parse_document(
     the passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were
     cut apart at. Headings, markers and names are read with them blanked, so hidden text
     opens no section and declares or anchors nothing; bodies and their hashes come from
-    `text`."""
+    `text`. `placed`: a repository's own document written into a collection, whose
+    names are no anchors (`repository_scope`)."""
     seen = blank_ranges(text, hidden)  # `text` itself when nothing is hidden
     sections = keyed(source_uri, text, previous_sections, previous_text=previous_text, shape=seen)
     fm = frontmatter
@@ -572,6 +618,7 @@ def parse_document(
         frontmatter_repo_id=frontmatter_repo_id,
         document_repo=rules.document_repo,
         document_repo_ref=rules.document_repo_ref,
+        placed=placed,
     )
     decl = _Declarations(sections)
     decl.frontmatter(fm)

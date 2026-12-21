@@ -5,6 +5,7 @@ import {
   isAuthDisabled,
   listCodeRepos,
   listKnowledge,
+  setCodePrDecisions,
   setCodeRepoDocuments,
   storedToken,
   type CodeRepoDocuments,
@@ -13,6 +14,7 @@ import {
 } from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
+import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { buildCards } from "../lib/repositoryCard";
 import { useStore } from "../lib/state";
@@ -38,6 +40,7 @@ vi.mock("../api", async (importOriginal) => {
     storedToken: vi.fn(() => null),
     listKnowledge: vi.fn(async () => ({ rows: [], next_cursor: null })),
     setCodeRepoDocuments: vi.fn(),
+    setCodePrDecisions: vi.fn(),
   };
 });
 // The Documents panel's read of what was checked of the repository: none here.
@@ -48,6 +51,10 @@ vi.mock("../api/livingDocs", async (importOriginal) => ({
 vi.mock("../components/ConfirmDialog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/ConfirmDialog")>()),
   confirmAction: vi.fn(async () => true),
+}));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/knowledgeSources")>();
@@ -1131,6 +1138,97 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     expect(screen.queryByText(/8443/)).toBeNull();
   });
 
+  const switches = {
+    namespace: "code-clickhouse",
+    offers: true,
+    effects: { offers: "loom pr decisions prints a decisions block to paste into PR descriptions." },
+    undecided: 2,
+    set_at: "2026-09-16T17:00:00.000Z",
+  };
+  // When the save in `mountSwitches` stored the switch.
+  const SAVED_AT = "2026-09-16T17:27:00.000Z";
+
+  it("settings shows decisions group only with pr_decisions", async () => {
+    const user = userEvent.setup();
+    // The server sends `pr_decisions` only on the rows of a trunk the caller maintains.
+    const { code, rerender, record } = mount([branch({ my_status: "member", my_role: "admin" })], []);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByRole("group", { name: "Decisions and pull requests" })).toBeNull();
+
+    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", pr_decisions: switches })], []);
+    rerender(<RepositoryCard card={card} busy={null} code={code} record={record} defaultOpen />);
+    const group = screen.getByRole("group", { name: "Decisions and pull requests" });
+    expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
+    expect(within(group).getByRole("link", { name: "Review" })).toBeInTheDocument();
+  });
+
+  it("pr_decisions alone opens Settings: an admin by its token's claim holds no grant", async () => {
+    const user = userEvent.setup();
+    mount([branch({ my_role: "", pr_decisions: switches })], []);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const group = screen.getByRole("group", { name: "Decisions and pull requests" });
+    expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
+    expect(screen.queryByRole("button", { name: "Access" })).toBeNull();
+  });
+
+  /** A maintainer's card after a save turned the switch off at `SAVED_AT`, with the row still
+   *  saying on, and `reread`, the page's next read of the repositories. */
+  async function mountSwitches(user: ReturnType<typeof userEvent.setup>) {
+    const rows = (offers: boolean, set_at: string) => [
+      branch({ my_status: "member", my_role: "admin", pr_decisions: { ...switches, offers, set_at } }),
+    ];
+    const out = mount(rows(true, switches.set_at), []);
+    const reread = (offers: boolean, set_at: string) => {
+      const [card] = buildCards(rows(offers, set_at), []);
+      out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
+    };
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const toggle = () =>
+      within(screen.getByRole("group", { name: "Decisions and pull requests" })).getByRole("switch", {
+        name: "Decisions blocks in PR descriptions",
+      });
+    vi.mocked(setCodePrDecisions).mockResolvedValueOnce({
+      org: "dev",
+      namespace: "code-clickhouse",
+      offers: false,
+      previous_offers: true,
+      effects: switches.effects,
+      set_at: SAVED_AT,
+    });
+    await user.click(toggle());
+    await waitFor(() => expect(out.code.onDocumentsChanged).toHaveBeenCalledOnce());
+    return { ...out, reread, toggle };
+  }
+
+  it("a folded card opens again on the switch a save stored", async () => {
+    const user = userEvent.setup();
+    // The row keeps saying on: the listing serves the switch from a cached status.
+    const { toggle } = await mountSwitches(user);
+    const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
+    await user.click(fold);
+    expect(screen.queryByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeNull();
+    await user.click(fold);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(toggle()).not.toBeChecked();
+  });
+
+  it("a row older than a switch save does not undo it", async () => {
+    const user = userEvent.setup();
+    const { reread, toggle } = await mountSwitches(user);
+    // One process answers with the saved switch; another still serves the status it cached.
+    reread(false, SAVED_AT);
+    reread(true, switches.set_at);
+    expect(toggle()).not.toBeChecked();
+  });
+
+  it("a row set after a switch save shows another writer's switch", async () => {
+    const user = userEvent.setup();
+    const { reread, toggle } = await mountSwitches(user);
+    // Another maintainer turned the switch back on after this save.
+    reread(true, "2026-09-16T17:30:00.000Z");
+    expect(toggle()).toBeChecked();
+  });
+
   it("a failing schema reads as such, and its admin gets a link to the Trackers list", async () => {
     const user = userEvent.setup();
     const bad = source({
@@ -1362,6 +1460,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
   afterEach(() => {
     vi.mocked(setCodeRepoDocuments).mockReset();
     vi.mocked(confirmAction).mockReset().mockResolvedValue(true);
+    vi.mocked(toast).mockClear();
   });
 
   function mountWith(documents: CodeRepoDocuments | undefined, my_role: "viewer" | "admin" = "admin") {
@@ -1435,20 +1534,26 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(await within(section()).findByLabelText("Paths")).toHaveValue("docs/**/*.md\nREADME.md");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("brings its Markdown files over as documents"),
+      "ok",
+    );
     expect(within(section()).getByText("The next ingest pass brings the files over.")).toBeInTheDocument();
     expect(await screen.findByRole("region", { name: "Documents" })).toBeInTheDocument();
   });
 
   // A server that serves the anchor options takes them with the save; one that ignores a
-  // field it was sent says so rather than reading as saved.
+  // field it was sent says so rather than reading as saved: the fields it stored are saved
+  // and the card is told, and the ignored one stays as edited.
   it("saves the anchor options a server serves and says which one it ignored", async () => {
     const user = userEvent.setup();
     const anchored = { ...ON, auto_anchors: true, auto_anchor_exclude: [], body_marks: "demote" as const };
+    // It turned Automatic anchors off and kept the excluded paths it held.
     vi.mocked(setCodeRepoDocuments).mockResolvedValue({
-      ...stored({ auto_anchors: false, auto_anchor_exclude: ["docs/archive/**"], body_marks: "demote" }),
+      ...stored({ auto_anchors: false, auto_anchor_exclude: [], body_marks: "demote" }),
       ignored_args: ["auto_anchor_exclude"],
     });
-    const { section } = mountWith(anchored);
+    const { section, code } = mountWith(anchored);
     const auto = within(section()).getByRole("switch", { name: "Automatic anchors" });
     expect(auto).toBeChecked();
     await user.click(auto);
@@ -1463,9 +1568,14 @@ describe("RepositoryCard — Markdown files as documents", () => {
       auto_anchor_exclude: ["docs/archive/**"],
       body_marks: "demote",
     });
-    expect(await within(section()).findByRole("alert")).toHaveTextContent(
-      "auto_anchor_exclude was not saved: this server does not support it.",
+    expect(await within(section()).findByRole("status")).toHaveTextContent(
+      "Not applied by this server: Excluded paths. Try again after the upgrade.",
     );
+    expect(toast).not.toHaveBeenCalled();
+    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(within(section()).getByRole("switch", { name: "Automatic anchors" })).not.toBeChecked();
+    expect(within(section()).getByLabelText("Excluded paths")).toHaveValue(" docs/archive/** \n");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
   it("sends no anchor option to a server that serves none", async () => {
@@ -1506,7 +1616,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     ).toBeInTheDocument();
   });
 
-  // `code.repo.set_documents` refuses a repository whose remote names no host, owner and name.
+  // `code.repo.set_documents` refuses a repository whose entry names no host, owner and name.
   it("offers no turn-on for a repository whose files would have no address", () => {
     const { section } = mountWith({ ...OFF, ...SERVED, repo_id: "" });
     expect(within(section()).queryByText(EFFECTS)).toBeNull();
@@ -1927,6 +2037,7 @@ describe("RepositoryCard — sources", () => {
       "Sync now",
       "Push notifications",
       "Rotate credential",
+      "Rate…",
       "Privacy and retention…",
       "Retire",
     ]);

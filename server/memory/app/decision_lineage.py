@@ -122,13 +122,15 @@ def fresh_edge(
 
 
 def differs(stored: LineageEdge, fresh: LineageEdge) -> bool:
-    """A live edge of the row says other than what the extractor just mined."""
-    return (stored.section, stored.doc_revision, stored.quotes, stored.source_name) != (
-        fresh.section,
-        fresh.doc_revision,
-        fresh.quotes,
-        fresh.source_name,
-    )
+    """A live edge of the row says other than what the extractor just mined; its check
+    flags too, so a re-mine gives an edge written before flags were found its flags."""
+    return (
+        stored.section,
+        stored.doc_revision,
+        stored.quotes,
+        stored.source_name,
+        stored.check_flags,
+    ) != (fresh.section, fresh.doc_revision, fresh.quotes, fresh.source_name, fresh.check_flags)
 
 
 def edge_wanted(stored: LineageEdge | None, row: MemoryRow, fresh: LineageEdge) -> bool:
@@ -185,13 +187,17 @@ async def record_mined(
 
 
 def frozen_by(
-    row: MemoryRow, edge: LineageEdge | None, *, content_author: str, outcome_tag: bool = True
+    row: MemoryRow,
+    edge: LineageEdge | None,
+    *,
+    content_author: str | None,
+    outcome_tag: bool = True,
 ) -> str:
     """Why the row stays when its document leaves (`lineage.frozen_reason`), or ''. An
     edge naming another row is an earlier incarnation's and reads as none. With
     `outcome_tag` False the row's outcome tag is not read, so the later reasons are: for
-    a caller that reads the outcome from the decision's record. Never called for an
-    author that was not read."""
+    a caller that reads the outcome from the decision's record. `content_author` None:
+    the author was not found, so every reason but "edited" is judged."""
     kept_by = edge.kept_by if edge is not None and edge.memory_id == row.memory_id else ""
     tags = row.tags if outcome_tag else [t for t in row.tags if t != OUTCOME_KNOWN_TAG]
     return frozen_reason(

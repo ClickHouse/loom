@@ -37,9 +37,11 @@ import httpx
 import pytest
 from loom import cli_curator
 
+from server.core import pg
 from server.memory.app.curator_opinions import hash_prefix
 from server.memory.domain import curator as codes
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.store import pg_learnings
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.session_runs import (
@@ -50,9 +52,10 @@ from server.tasks.domain.session_runs import (
     pass_run_id,
     request_run_id,
 )
+from tests.integration import _in_process, _knowledge_reports
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration.test_curator_draft_candidate import _seed
+from tests.integration.test_curator_draft_candidate import _seed_async
 
 pytestmark = pytest.mark.asyncio
 
@@ -88,6 +91,7 @@ NO_REPORTS: dict[str, Any] = {
     "missing": 0,
     "incorrect": 0,
     "outdated": 0,
+    "remove": 0,
     "oldest_at": None,
     "documents": [],
     "not_listed": 0,
@@ -978,47 +982,48 @@ async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
     space: _Namespace, ch_client: Any
 ) -> None:
     """Fails when a document the namespace holds, deleted or not, is not listed with its
-    open reports, or when the address of a mirrored copy or of a document the namespace
-    never held is in the answer or is not counted as not listed."""
+    open `incorrect` and `outdated` reports, or when the address of a mirrored copy or of a
+    document the namespace never held is in the answer or is not counted as not listed, or
+    when an open removal request is not counted apart from them."""
     held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
     await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
     copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
     filed = datetime.now(UTC).replace(tzinfo=None)
-    ch_client.insert(
-        "loom.knowledge_reports",
-        [
-            [space.org, space.ns, report_id, 1, kind, "open", "document", address, at_copy]
-            + ["The steps changed.", reporter, filed + timedelta(seconds=n)]
+    await _knowledge_reports.insert(
+        ch_client,
+        *(
+            {
+                "org": space.org,
+                "namespace": space.ns,
+                "report_id": report_id,
+                "version": 1,
+                "kind": kind,
+                "state": "open",
+                "target_kind": "document",
+                "target_key": address,
+                "target_copy": at_copy,
+                "problem": "The steps changed.",
+                "reporter": reporter,
+                "created_at": filed + timedelta(seconds=n),
+            }
             for n, (report_id, kind, address, at_copy, reporter) in enumerate(
                 [
                     ("rep-own-1", "outdated", held, "", "human:ann"),
                     ("rep-own-2", "incorrect", held, "", "human:bea"),
                     ("rep-gone", "incorrect", never_held, "", "human:ann"),
                     ("rep-copy", "incorrect", mirrored, copy, "human:ann"),
+                    ("rep-remove", "remove", held, "", "human:cy"),
                 ]
             )
-        ],
-        column_names=[
-            "org",
-            "namespace",
-            "report_id",
-            "version",
-            "kind",
-            "state",
-            "target_kind",
-            "target_key",
-            "target_copy",
-            "problem",
-            "reporter",
-            "created_at",
-        ],
+        ),
     )
     for _ in range(2):
         flagged = (await space.status("flagged"))["flagged"]
         assert flagged["items"] == []
         reports = flagged["reports"]
         assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
-        assert (reports["incorrect"], reports["outdated"], reports["not_listed"]) == (3, 1, 2)
+        counts = {k: reports[k] for k in ("incorrect", "outdated", "remove", "not_listed")}
+        assert counts == {"incorrect": 3, "outdated": 1, "remove": 1, "not_listed": 2}
         served = str(flagged)
         assert not [
             kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
@@ -1367,9 +1372,9 @@ async def _drafts_read(space: _Namespace, want: tuple[int, int, int]) -> dict[st
     return await eventually(counted, max_wait=120.0, description=f"draft decisions {want}")
 
 
-def _draft(ch: Any, space: _Namespace, name: str) -> str:
+async def _draft(ch: Any, space: _Namespace, name: str) -> str:
     """One pending draft of the namespace, with a key and a text of its own."""
-    return _seed(
+    return await _seed_async(
         ch,
         space.org,
         space.ns,
@@ -1393,7 +1398,7 @@ async def test_one_accepted_one_rejected_and_one_rewritten_draft_read_1_1_and_1(
         ("opened", {"decision": "reject", "reason": "The handbook says otherwise."}),
         ("worn", {"decision": "rewrite", "value": REWRITE}),
     ):
-        done = await _review(space, alice, _draft(ch_client, space, name), **body)
+        done = await _review(space, alice, await _draft(ch_client, space, name), **body)
         assert done.status_code == 200, done.text
 
     answer = await _drafts_read(space, (1, 1, 1))
@@ -1415,12 +1420,12 @@ async def test_a_typed_reason_that_begins_rewritten_counts_as_rejected(
     as a rewrite, or when a reason that begins with the marker a rewrite stores is
     accepted by the review and changes a count."""
     alice = _person(space, "alice")
-    typed = _draft(ch_client, space, "boxed")
+    typed = await _draft(ch_client, space, "boxed")
     done = await _review(space, alice, typed, decision="reject", reason="rewritten by hand")
     assert done.status_code == 200, done.text
     assert (await _drafts_read(space, (0, 1, 0)))["drafts"]["open"] == 0
 
-    forged = _draft(ch_client, space, "opened")
+    forged = await _draft(ch_client, space, "opened")
     refused = await _review(
         space, alice, forged, decision="reject", reason=f"rewritten:{uuid.uuid4()}"
     )
@@ -1439,6 +1444,10 @@ _FACT_VERSION = (
     "SELECT max(version) FROM loom.memory_versions "
     "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
 )
+_PG_FACT_VERSION = (
+    "SELECT max(version) FROM loom.memory_journal "
+    "WHERE org = $1 AND namespace = $2 AND memory_id = $3"
+)
 
 
 async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
@@ -1447,7 +1456,7 @@ async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
     """Fails when a rewritten draft whose reason a redaction of its fact blanked still
     reads as rewritten, or leaves the counts: without its reason it names no fact."""
     alice = _person(space, "alice")
-    cid = _draft(ch_client, space, "boxed")
+    cid = await _draft(ch_client, space, "boxed")
     done = await _review(space, alice, cid, decision="rewrite", value=REWRITE)
     assert done.status_code == 200, done.text
     memory_id = done.json()["memory_id"]
@@ -1455,9 +1464,14 @@ async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
 
     # A redaction names a version that is no longer the live head.
     scope = {"org": space.org, "ns": space.ns}
-    ((version,),) = ch_client.query(
-        _FACT_VERSION, parameters={**scope, "id": memory_id}
-    ).result_rows
+    if pg.enabled():
+        async with _in_process.stores():
+            version = await pg.fetchval(_PG_FACT_VERSION, space.org, space.ns, uuid.UUID(memory_id))
+        assert version is not None
+    else:
+        ((version,),) = ch_client.query(
+            _FACT_VERSION, parameters={**scope, "id": memory_id}
+        ).result_rows
     await space.call(
         "memory.delete", {"agent": PASS_AGENT, "memory_key": "curator/gap/boxed"}, token=alice
     )
@@ -1470,7 +1484,13 @@ async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
 
     # The scrub is a mutation the redaction does not wait for.
     await _drafts_read(space, (0, 1, 0))
-    ((reason,),) = ch_client.query(_DRAFT_REASON, parameters={**scope, "cid": cid}).result_rows
+    if pg.enabled():
+        async with _in_process.stores():
+            candidate = await pg_learnings.find_candidate(space.org, space.ns, cid)
+        assert candidate is not None
+        reason = candidate["decision_reason"]
+    else:
+        ((reason,),) = ch_client.query(_DRAFT_REASON, parameters={**scope, "cid": cid}).result_rows
     assert reason == ""
 
 
@@ -1539,7 +1559,13 @@ async def test_a_namespace_of_5_000_candidates_counts_only_curator_drafts(
         _decided_candidate(space, _CANDIDATES + n, CURATOR_DRAFT_KIND, status, reason)
         for n, (status, reason) in enumerate(decided)
     ]
-    ch_client.insert("loom.learnings_queue", rows, column_names=_DECIDED_COLUMNS)
+    if pg.enabled():
+        async with _in_process.stores():
+            async with pg.transaction() as conn:
+                for row in rows:
+                    await pg_learnings.upsert(conn, dict(zip(_DECIDED_COLUMNS, row, strict=True)))
+    else:
+        ch_client.insert("loom.learnings_queue", rows, column_names=_DECIDED_COLUMNS)
 
     took = []
     for _ in range(_TIMED_CALLS):

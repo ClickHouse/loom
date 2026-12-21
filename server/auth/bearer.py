@@ -7,22 +7,31 @@ cannot read, refused like a bad token.
 
 The op endpoint (`server.transport.http`) and the routes outside the
 registry (`/v1/me/*`, `/v1/admin/*`, the task-watch stream) answer a bad
-token the same way: 401 AUTH_INVALID, and 503 AUTH_UNAVAILABLE with
-Retry-After while the revocation list has not loaded yet — a 401 then would
-tell the client to discard a good token. Every refusal here is counted in
-`loom.auth.refusals`: the op ledger has no row for it (a `/v1/me/*` route
-writes its own `me.*` row) and the SLI rollup none at all.
+token the same way: 401 AUTH_INVALID with the refusal's `reason`, and 503
+AUTH_UNAVAILABLE with Retry-After while the revocation list has not loaded
+yet — a 401 then would tell the client to discard a good token — or while this
+server cannot enforce the bot's flags (`bot_flags_pending`). Every
+refusal here is counted in `loom.auth.refusals` under the same `reason`: the
+op ledger has no row for it (a `/v1/me/*` route writes its own `me.*` row)
+and the SLI rollup none at all.
 """
 
 from __future__ import annotations
 
 from fastapi import HTTPException
 
+from server.auth import bot_flags
 from server.auth.context import quota_key_for
 from server.auth.gateway import is_end_user
-from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import (
+    AuthInfo,
+    AuthUnavailable,
+    BotFlagsPending,
+    TokenError,
+    authenticate_token,
+)
 from server.core.ch import set_quota_key
-from server.observability.metrics import record_auth_refusal
+from server.observability.metrics import auth_refusal_reason, record_auth_refusal
 
 
 def bearer_token(authorization: str | None) -> str | None:
@@ -39,14 +48,29 @@ def bearer_token(authorization: str | None) -> str | None:
     return token
 
 
+# What a request with no token is told: the header to send and where a token comes from.
+MISSING_BEARER = (
+    "missing bearer token: send `Authorization: Bearer <token>`; `loom login` signs a "
+    "terminal in, and the dashboard's Settings → Tokens makes a token"
+)
+
+
+def refused_token(error: TokenError | None) -> HTTPException:
+    """The 401 for a refused bearer: its message and the bounded `reason` the refusal
+    is counted under (`missing` for none), never a claim value."""
+    message = MISSING_BEARER if error is None else str(error)
+    reason = auth_refusal_reason(error)
+    return HTTPException(
+        status_code=401,
+        detail={"code": "AUTH_INVALID", "message": message, "reason": reason},
+    )
+
+
 def missing_bearer(*, surface: str = "other") -> HTTPException:
     """The 401 for a request that carries no bearer where one is required,
     counted in `loom.auth.refusals` as `missing`."""
     record_auth_refusal(None, transport="http", surface=surface)
-    return HTTPException(
-        status_code=401,
-        detail={"code": "AUTH_INVALID", "message": "missing bearer token"},
-    )
+    return refused_token(None)
 
 
 async def verify_bearer_header(
@@ -55,20 +79,20 @@ async def verify_bearer_header(
     acts_for_end_users: bool = False,
     fallback_org: str | None = None,
     surface: str = "other",
+    op_gate: bool = False,
 ) -> AuthInfo | None:
     """The principal an `Authorization` header names, None when it carries
     no credential; HTTPException 401 / 503 as `verify_bearer`, and 403 for an
     end-user token unless the route serves end users (`acts_for_end_users`:
     the op endpoint and downloads, which gate every read by grant). `surface`
-    labels the refusals: `op` on a route whose calls write a counted ledger row."""
+    labels the refusals: `op` on a route whose calls write a counted ledger row.
+    `op_gate`: the op endpoint, whose gate answers a grants-only bot per op; every
+    other route refuses it 403 `grants_only`."""
     try:
         token = bearer_token(authorization)
     except TokenError as e:
         record_auth_refusal(e, transport="http", surface=surface)
-        raise HTTPException(
-            status_code=401,
-            detail={"code": "AUTH_INVALID", "message": str(e)},
-        ) from e
+        raise refused_token(e) from e
     info = None
     if token is not None:
         info = (
@@ -78,6 +102,8 @@ async def verify_bearer_header(
         )
     if info is not None and not acts_for_end_users and is_end_user(info):
         raise gateway_refused()
+    if info is not None and not op_gate and bot_flags.refuses(info):
+        raise grants_only_refused(surface=surface)
     return info
 
 
@@ -95,13 +121,38 @@ def gateway_refused() -> HTTPException:
     )
 
 
+def grants_only_refused(*, surface: str = "other") -> HTTPException:
+    """The 403 for a grants-only bot's token on a route outside the op endpoint,
+    counted in `loom.auth.refusals` as `grants_only`."""
+    refused = bot_flags.route_refusal(transport="http", surface=surface)
+    return HTTPException(
+        status_code=403,
+        detail={"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason},
+    )
+
+
+def refused_acting_for(e: PermissionError, *, surface: str = "other") -> HTTPException:
+    """The 403 for an `X-Loom-On-Behalf-Of` the bearer may not send
+    (`gateway.effective_auth`'s refusal, whose fixed text names why), counted in
+    `loom.auth.refusals`."""
+    record_auth_refusal(e, transport="http", surface=surface)
+    return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
+
+
 def auth_unavailable(e: AuthUnavailable) -> HTTPException:
-    """503 AUTH_UNAVAILABLE with Retry-After: the token may be good, try again."""
+    """503 AUTH_UNAVAILABLE with Retry-After: the token may be good, try again. A bot
+    whose flags this server does not enforce is told its reason, `bot_flags_pending`."""
     return HTTPException(
         status_code=503,
-        detail={"code": "AUTH_UNAVAILABLE", "message": str(e)},
-        headers={"Retry-After": "5"},
+        detail={"code": "AUTH_UNAVAILABLE", "message": str(e), **unavailable_reason(e)},
+        headers={"Retry-After": str(e.retry_after_s)},
     )
+
+
+def unavailable_reason(e: AuthUnavailable) -> dict[str, str]:
+    """`{"reason": "bot_flags_pending"}` for a bot whose flags this server does not
+    enforce; none for any other wait (the revocation list, the keyring, provisioning)."""
+    return {"reason": e.reason} if isinstance(e, BotFlagsPending) else {}
 
 
 async def verify_bearer(
@@ -120,9 +171,6 @@ async def verify_bearer(
         record_auth_refusal(e, transport="http", surface=surface)
         if isinstance(e, AuthUnavailable):
             raise auth_unavailable(e) from e
-        raise HTTPException(
-            status_code=401,
-            detail={"code": "AUTH_INVALID", "message": str(e)},
-        ) from e
+        raise refused_token(e) from e
     set_quota_key(quota_key_for(info))
     return info

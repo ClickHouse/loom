@@ -10,7 +10,6 @@ and the error shape botocore raises.
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import threading
 from collections.abc import Callable
@@ -28,84 +27,9 @@ from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWE
 from server.knowledge.store import blobs, pg_documents
 from server.knowledge.workers import blob_gc
 from server.settings import settings
+from tests.unit.s3_fake import BUCKET, Body, FakeS3, client_error
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
-
-
-BUCKET = "originals"
-
-
-def _client_error(code: str) -> Exception:
-    from botocore.exceptions import ClientError
-
-    return ClientError({"Error": {"Code": code}}, "S3")
-
-
-class _Body:
-    def __init__(self, data: bytes) -> None:
-        self.data, self.pos, self.closed = data, 0, False
-
-    def read(self, n: int = -1) -> bytes:
-        end = len(self.data) if n < 0 else self.pos + n
-        out, self.pos = self.data[self.pos : end], min(end, len(self.data))
-        return out
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class FakeS3:
-    """The calls `object_store` makes, over one dict per bucket. Lists page by
-    at most two keys so every listing crosses a page."""
-
-    PAGE = 2
-
-    def __init__(self) -> None:
-        self.objects: dict[tuple[str, str], tuple[bytes, datetime]] = {}
-        self.fail: str = ""  # an operation that raises a server error
-
-    def _check(self, op: str) -> None:
-        if self.fail == op:
-            raise _client_error("InternalError")
-
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes, ChecksumSHA256: str) -> dict:
-        self._check("put")
-        if base64.b64encode(hashlib.sha256(Body).digest()).decode() != ChecksumSHA256:
-            raise _client_error("BadDigest")
-        self.objects[(Bucket, Key)] = (Body, datetime.now(UTC))
-        return {}
-
-    def get_object(self, *, Bucket: str, Key: str) -> dict:
-        self._check("get")
-        if (Bucket, Key) not in self.objects:
-            raise _client_error("NoSuchKey")
-        return {"Body": _Body(self.objects[(Bucket, Key)][0])}
-
-    def list_objects_v2(
-        self, *, Bucket: str, Prefix: str, MaxKeys: int = 1000, StartAfter: str = ""
-    ) -> dict:
-        self._check("list")
-        keys = sorted(
-            k for b, k in self.objects if b == Bucket and k.startswith(Prefix) and k > StartAfter
-        )
-        page = keys[: min(MaxKeys, self.PAGE)]
-        return {
-            "IsTruncated": len(keys) > len(page),
-            "Contents": [{"Key": k, "LastModified": self.objects[(Bucket, k)][1]} for k in page],
-        }
-
-    def delete_objects(self, *, Bucket: str, Delete: dict) -> dict:
-        self._check("delete")
-        for o in Delete["Objects"]:
-            self.objects.pop((Bucket, o["Key"]), None)
-        return {}
-
-    def keys(self) -> list[str]:
-        return sorted(k for _, k in self.objects)
-
-    def age_all(self, seconds: int) -> None:
-        for k, (data, when) in list(self.objects.items()):
-            self.objects[k] = (data, when - timedelta(seconds=seconds))
 
 
 class CatalogCH:
@@ -1068,7 +992,7 @@ def test_a_listing_that_fails_partway_fails_the_user_erasure(s3: FakeS3) -> None
     def second_page_fails(**kw: Any) -> dict:
         calls["n"] += 1
         if calls["n"] == 2:  # the second page of the first prefix, before any delete
-            raise _client_error("SlowDown")
+            raise client_error("SlowDown")
         return real(**kw)
 
     s3.list_objects_v2 = second_page_fails  # type: ignore[method-assign]
@@ -1136,9 +1060,9 @@ def test_a_bucket_failing_on_the_first_read_of_a_streamed_download_is_503(
     sha = asyncio.run(blobs.put("o", "ns", b"abc" * 10, ch=ch))
     monkeypatch.setattr(download_routes, "_BUFFER_MAX_BYTES", 1)
 
-    class _Failing(_Body):
+    class _Failing(Body):
         def read(self, n: int = -1) -> bytes:
-            raise _client_error("InternalError")
+            raise client_error("InternalError")
 
     monkeypatch.setattr(s3, "get_object", lambda **kw: {"Body": _Failing(b"")})
     r = _download(monkeypatch, ch, sha)
@@ -1175,7 +1099,7 @@ def test_a_row_under_a_former_prefix_nested_in_the_current_one_fails_the_erasure
             return {"stored": 1, "elsewhere": 1}
 
     with pytest.raises(RuntimeError, match="outside"):
-        asyncio.run(_erasure_bucket("1", {}, _Ch()))
+        asyncio.run(_erasure_bucket("1", _Ch(), namespaces=["ns"]))
     assert seen["root"] == f"s3://{BUCKET}/loom/"  # the live test runs the layout check itself
 
 
@@ -1439,7 +1363,7 @@ def test_a_recount_the_store_fails_keeps_the_records_and_the_pass_goes_on(
 
     def recount_fails(**kw: Any) -> dict:
         if kw.get("Prefix", "").endswith(f"{shas[1]}/"):
-            raise _client_error("SlowDown")
+            raise client_error("SlowDown")
         return real(**kw)
 
     s3.list_objects_v2 = recount_fails  # type: ignore[method-assign]
@@ -1469,7 +1393,7 @@ def test_an_original_whose_keys_began_on_a_refused_page_keeps_its_records(
     def first_refused(**kw: Any) -> dict:
         calls["n"] += 1
         if calls["n"] == 1:
-            raise _client_error("InternalError")
+            raise client_error("InternalError")
         return real(**kw)
 
     s3.delete_objects = first_refused  # type: ignore[method-assign]
@@ -1530,7 +1454,7 @@ def test_a_catalog_failure_in_the_bucket_walk_lets_the_namespace_walk_run(
     async def namespaces(after: Any, limit: int) -> list[tuple[str, str]]:
         return [] if after != ("", "") else [("o", "a")]
 
-    async def sweep_namespace(org: str, ns: str, min_age_s: int) -> int:
+    async def sweep_namespace(org: str, ns: str, min_age_s: int, *, after: str) -> int:
         walked.append((org, ns))
         return 0
 
@@ -1877,7 +1801,7 @@ async def test_a_stream_call_that_fails_after_its_consumer_went_logs_no_lost_err
         def read(self, n: int = -1) -> bytes:
             reading.set()
             gate.wait(10)
-            raise _client_error("RequestTimeout")
+            raise client_error("RequestTimeout")
 
         def close(self) -> None:
             pass
@@ -2093,7 +2017,10 @@ def test_under_postgres_an_original_another_writers_unpublished_commit_names_sta
     order: list[str] = []
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fetch(sql: str, *args: Any) -> list[dict[str, str]]:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "loom.knowledge_deliveries" not in sql:
+            # The Postgres catalog and upload records, which hold nothing of this scope.
+            return [{"stored": 0, "elsewhere": 0}] if "FILTER" in sql else []
         order.append("postgres")
         sent.append((sql, args))
         return [{"namespace": "ns", "sha": shared}]
@@ -2104,8 +2031,13 @@ def test_under_postgres_an_original_another_writers_unpublished_commit_names_sta
                 order.append("clickhouse")
             return await super().query_all(sql, params, **kw)
 
+    async def execute(sql: str, *args: Any) -> str:
+        assert sql.startswith("DELETE FROM loom.document_catalog")  # the batch's rows
+        return "DELETE 0"
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "execute", execute)
     own = [{"namespace": "ns", "sha": shared}, {"namespace": "ns", "sha": mine}]
     ch = _Ordered(0, own)
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))

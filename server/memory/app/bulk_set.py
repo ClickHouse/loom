@@ -37,11 +37,13 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
+from server.memory.api.models_common import set_next_hint
 from server.memory.app import (
     after_write,
     blacklist_guard,
     capture_review,
     graph_write_marks,
+    kind_status,
     pg_admission,
     restates,
     scan_ceiling,
@@ -87,7 +89,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import set_next, set_peers
+from server.memory.app.set_commit import set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -434,14 +436,12 @@ async def _bulk_namespace_row(input: MemoryBulkSetInput, state: _BulkWriteState)
     """The namespace's conflict row, read once when the call has rows to judge (an append
     judges none), before the embed request: under `append_only` that request carries no
     replaced text (`restates.bulk_retired_texts`). Later steps resolve from it, or read
-    their own when it is None. Under Postgres it is read as the verdicts read their peers,
-    with sequential consistency."""
+    their own when it is None. Under Postgres it is read from the registry's head."""
     if state.memory_rows and not state.strict_append:
         try:
-            with sequential_reads() if pg.enabled() else nullcontext():
-                state.namespace_row = await conflicts_store.namespace_write_row(
-                    input.org, input.namespace, ch=get_client()
-                )
+            state.namespace_row = await conflicts_store.namespace_write_row(
+                input.org, input.namespace, ch=get_client()
+            )
         except Exception as e:  # noqa: BLE001 — each step reads its own instead
             log.warning("bulk_set: namespace write config read failed: %s", e)
 
@@ -553,14 +553,12 @@ def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
     return str(row.get("memory_key") or ""), int(row.get("version") or 0)
 
 
-def _decided_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
-    """The batch's vector rows whose memory row does not read undecided. A vector row
-    holds neither the pin nor the attestation the stage is read from, so its memory row
-    decides."""
-    undecided = {
-        _version_of(r) for r in state.memory_rows if memory_stage.row_stage(r) == "undecided"
-    }
-    return [r for r in state.embedding_rows if _version_of(r) not in undecided]
+def _disputing_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
+    """The batch's vector rows whose memory row disputes something (not undecided, not a
+    distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
+    the attestation nor the trace that decides, so its memory row decides."""
+    exempt = {_version_of(r) for r in state.memory_rows if memory_stage.disputes_nothing(r)}
+    return [r for r in state.embedding_rows if _version_of(r) not in exempt]
 
 
 async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -569,8 +567,8 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     never compare siblings), or when another session of the same subject holds its
     key live (outside `newest_wins`, which retires the older row itself after the
     insert; `keys_held_elsewhere`). Not under `append_only`, never for a row judged
-    alone, whose key is its identity, and never for or against an undecided row, which
-    disputes nothing and is no rule to contradict. Fail-open."""
+    alone, whose key is its identity, and never for or against an undecided row or a
+    distilled event, which disputes nothing and is no rule to contradict. Fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.domain.conflict_resolution import later_close_siblings
     from server.memory.store.conflict_resolver import OWED_MARK
@@ -579,7 +577,7 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
     if not settings.memory_conflict_resolver_enabled or not state.embedding_rows:
         return
     # The same dicts as `state.embedding_rows`, so a mark lands on the row inserted.
-    rows = _decided_vectors(state)
+    rows = _disputing_vectors(state)
     try:
         policy = await _batch_policy(ch, input, state)
         if policy == "append_only":
@@ -597,7 +595,7 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
         judged = [
             r
             for r in state.memory_rows
-            if not judged_alone(r) and memory_stage.row_stage(r) != "undecided"
+            if not judged_alone(r) and not memory_stage.disputes_nothing(r)
         ]
         held = await keys_held_elsewhere(
             org=input.org, namespace=input.namespace, memory_rows=judged, ch=ch
@@ -642,8 +640,9 @@ async def _bulk_intra_batch_pairs(
                     )
                     if id(rows[i]) in kept
                     and id(rows[j]) in kept
-                    # An undecided row disputes nothing: it retires no sibling.
-                    and memory_stage.row_stage(rows[j]) != "undecided"
+                    # An undecided row or a distilled event disputes nothing: it retires
+                    # no sibling.
+                    and not memory_stage.disputes_nothing(rows[j])
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
@@ -692,7 +691,7 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
         )
         if cleared:
             res.conflict_verdict = "clear"
-            res.next = set_next(res.conflict_verdict, res.peers)
+            res.next = set_next_hint(res.conflict_verdict, res.peers)
 
 
 def _answer_conflict(
@@ -700,21 +699,22 @@ def _answer_conflict(
 ) -> None:
     """The entries of `held` (key -> the peers left live) answer `conflict` with those
     peers, not `refines`: each was left live and flagged beside the entry's row, as
-    `memory.set` answers, or, under the review rule, recorded on the proposal alone."""
+    `memory.set` answers, or, under the review rule, recorded on the proposal alone. The
+    `conflicted` list names the key once the flag landed (`state.flagged`), or under the
+    review rule from its conflict mark (`stamp_proposals`)."""
     if not held:
         return
     plan.refined = [k for k in plan.refined if k not in held]
-    plan.conflicted += sorted(set(held) - set(plan.conflicted))
     for res in state.results:
         if res.conflict_verdict == "refines" and res.memory_key in held:
             res.conflict_verdict = "conflict"
             res.peers = set_peers(ConflictResult(verdict="conflict", peers=held[res.memory_key]))
-            res.next = set_next(res.conflict_verdict, res.peers)
+            res.next = set_next_hint(res.conflict_verdict, res.peers)
 
 
 async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
     """Phase 10: the two core writes, the memory rows and their embedding rows. Under
-    Postgres the batch is committed and published through the publication batch, then
+    Postgres the batch is committed and published by the publication lanes, then
     announced. On ClickHouse the memory rows precede the embeddings, and once the
     memory rows are in the batch is announced even when the embedding insert or the tail
     after it fails: a retry of the same values writes nothing and would announce
@@ -770,17 +770,14 @@ async def _land_batch(
     if committed is not None:
         try:
             try:
-                # Waits for its flush: what follows (its projections, the overtaken-edge
-                # check) reads its rows in ClickHouse.
+                # Waits for its publication: what follows (its projections, the
+                # overtaken-edge check) reads its rows in ClickHouse.
                 with traced("pg.publish", wait=True):
-                    await pg_publish.publish(committed, documents=state.embedding_rows, ch=ch)
+                    await pg_publish.publish(committed)
             except pg_lease.PublicationPending as e:
                 # Committed: the batch's follow-ups still run, and the caller is told
                 # last (`_bulk_set_once`).
                 state.unpublished = e
-            # The entries' versions were drawn before the batch embedded: a slow batch
-            # indexes its own BM25 stats.
-            after_write.index_late_rows(state.embedding_rows, ch=ch)
         finally:  # committed: a failed follow-up must not also skip the announcement
             await _fence_and_announce(state, ch=ch)
         return
@@ -904,7 +901,11 @@ async def _commit_batch(
     while True:
         try:
             committed = await pg_publish.commit(
-                state.memory_rows, targets=targets, admission=admission, idempotent=True
+                state.memory_rows,
+                targets=targets,
+                admission=admission,
+                idempotent=True,
+                documents=state.embedding_rows,
             )
             break
         except AdmissionMoved as moved:
@@ -1035,6 +1036,7 @@ async def _bulk_post_insert_links(
             follows=same_key_pairs,
             policy=_row_policy(state.namespace_row),
             agent=input.agent,
+            flagged=state.flagged,
         )
 
     # Value-update supersession (memory.app.value_updates). Runs after the
@@ -1071,13 +1073,13 @@ async def _bulk_post_insert_links(
 def _value_update_rows(memory_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The rows value-update linking may retire older neighbours behind: only those this
     batch actually wrote and left live (a row that landed superseded must not retire
-    anything behind itself), and not an undecided or a scoped one: neither disputes a
-    standing row."""
+    anything behind itself), and not an undecided row, a distilled event or a scoped row:
+    none disputes a standing row."""
     return [
         r
         for r in kept_versions(memory_rows).values()
         if str(r.get("status") or "") != "superseded"
-        and memory_stage.row_stage(r) != "undecided"
+        and not memory_stage.disputes_nothing(r)
         and not fact_scope.is_scoped(r.get("tags") or ())
     ]
 
@@ -1133,7 +1135,7 @@ async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkW
         )
         for older, newer in state.outranked
     ]
-    await refuse_outranked(
+    state.flagged |= await refuse_outranked(
         org=input.org, namespace=input.namespace, kept=kept, path=NEWEST_WINS_CONTRADICTION
     )
 
@@ -1185,6 +1187,7 @@ async def _bulk_settle_verdicts(
                     ch=ch,
                     record_into=refined_out,
                     refused=refused,
+                    flagged=state.flagged,
                 )
             except Exception as e:  # noqa: BLE001 — the write stands
                 log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
@@ -1199,6 +1202,9 @@ async def _bulk_settle_verdicts(
                 reason=reason,
                 agent=input.agent,
             )
+    # A row a refused retirement flagged holds `conflicted`, as memory.set answers it.
+    flagged_keys = {state.key_of.get(i, "") for i in state.flagged} - {""}
+    plan.conflicted += sorted(flagged_keys - set(plan.conflicted))
     # Merges and identity duplicates reinforce the row that already holds the fact. A
     # restatement is the same fact said again under the same key: the usage fold turns the
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
@@ -1808,6 +1814,14 @@ async def _bulk_phases(
     except Exception as e:
         _raise_unpublished(state, e)
         raise
+    finally:
+        # Once per batch the rows are in, whether a follow-up failed or not: a retry
+        # finds them as the heads, so no later write hears what they changed of a
+        # hypothesis's evidence.
+        await kind_status.after_set(
+            state.memory_rows,
+            [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
+        )
     if state.unpublished is not None:
         raise state.unpublished
     _bulk_clock.finish()

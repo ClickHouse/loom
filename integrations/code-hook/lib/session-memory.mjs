@@ -422,6 +422,14 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
   return idleMinutes > 0 && said >= MIN_TURNS && Number.isFinite(since) && now - since >= idleMinutes * 60000;
 }
 
+/** The tags a capture of this session carries: its client's, its scope's and
+ *  its line of work's (`line`, else the hook's: lib/line-of-work.mjs), so a
+ *  fact the user tied to this branch or session is stored with the branch and
+ *  lineage it applies to. A line value a redaction would change is left out. */
+export function captureTags(scope, payload, { line = hookLine(payload), token = resolveToken() } = {}) {
+  return [`source:${hookClient()}`, ...(scope.tags || []), ...lineTags(line, (v) => redactSecrets(v, token))];
+}
+
 /** Body for memory.set_from_messages for one window of a session (`turns`),
  *  or null when the window holds fewer than MIN_TURNS real turns, no user
  *  prompt, or under MIN_TEXT_BYTES of user and assistant text. The tail of
@@ -430,9 +438,7 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
  *  reference to an earlier turn resolves. `defer: true` so the hook returns as
  *  soon as the request is queued; the extraction worker does the model work.
- *  The tags carry the session's line of work (`opts.line`, else the hook's:
- *  lib/line-of-work.mjs), so a fact the user tied to this branch or session is
- *  stored with the branch and lineage it applies to. `opts.review` holds
+ *  The tags are `captureTags`, with `opts.line` for the line. `opts.review` holds
  *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
  *  as they are. `opts.declaration` (`captureDeclaration`) asks the server to
  *  count the user's corrections, and only with it go `opts.servedKeys`, the
@@ -478,11 +484,7 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     run_id: sessionRunId(sessionId),
     messages,
     ...(context.length ? { last_messages: context } : {}),
-    extra_tags: [
-      `source:${hookClient()}`,
-      ...(scope.tags || []),
-      ...lineTags(opts.line ?? hookLine(payload), (v) => redactSecrets(v, token)),
-    ],
+    extra_tags: captureTags(scope, payload, { line: opts.line, token }),
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
     // The text this session's Loom calls carried: restating it is an echo.

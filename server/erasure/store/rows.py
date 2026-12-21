@@ -34,6 +34,10 @@ class RequestRow(TypedDict):
     mirror_marked: bool
     attempts: int
     requested_at: datetime
+    # The request's ticket id ('' for none) and a speaker saga's timestamps and counts
+    # (JSON, '' otherwise): non-empty only once every replica runs migration 261.
+    reference: str
+    detail: str
 
 
 class VerifyColumns(TypedDict, total=False):
@@ -64,6 +68,7 @@ class ResumeRow(RequestRow):
     steps_completed: list[str]
     failure_reason: str
     residue: str
+    completed_at: datetime | None  # when the last run ended it; the stores reached carry it
 
 
 class LedgerRow(ResumeRow):
@@ -95,6 +100,8 @@ class RequestStatusRow(TypedDict):
     purge: bool
     mirror_marked: bool
     storage_clear_at: datetime | None
+    reference: str
+    detail: str
 
 
 class OrphanGraphRow(TypedDict):

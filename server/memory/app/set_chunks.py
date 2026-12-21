@@ -331,13 +331,13 @@ async def _embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
     A chunk whose embedding fails stays unembedded, without losing the value.
     """
     try:
-        return await document_vectors(embedder, chunks)
+        return await document_vectors(embedder, chunks, path="memory")
     except Exception as e:  # noqa: BLE001 — recover the remaining documents independently
         log.warning("memory.set chunks: batch embed failed; falling back serial: %s", e)
     serial: list[list[float]] = []
     for i, chunk in enumerate(chunks):
         try:
-            serial.append([float(x) for x in await document_vector(embedder, chunk)])
+            serial.append([float(x) for x in await document_vector(embedder, chunk, path="memory")])
         except Exception as e:  # noqa: BLE001 — that chunk stays unembedded
             log.warning("memory.set chunks: embed failed for chunk %d: %s", i, e)
             serial.append([])
@@ -402,7 +402,7 @@ async def write_set_chunks(
     searchable, or the setting is off).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
-    under Postgres a write answering at its commit may still be in its flush): the chunks
+    under Postgres a write answering at its commit may not be published yet): the chunks
     are a second way to find the row, never a condition of writing it. The text
     chunked is the human text of the value (`human_text`), not the JSON the
     row stores, so a chunk reads like the passage it came from.

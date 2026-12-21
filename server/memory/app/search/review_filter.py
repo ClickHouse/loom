@@ -1,12 +1,18 @@
 """`reviewed_only`: a search serves only memory rows a person other than their writer
-attested at their current content.
+attested at their current content, and a decision the extractor mined whose current
+content is a reviewer's correction that they confirmed in the same review.
 
 The legs narrow their scan to rows whose search copy carries a live attestation, a
 superset: a process's attestation and a writer's own set that flag too. The check here
-decides, on the head of each row, before the page is cut and on every later page. It
-fails closed: a row the read did not return, and every row of a read that failed, is
-dropped. A row that passes is stamped; `keep_stamped` serves no hit without the stamp,
-so a stage that adds rows after the cut cannot pass the filter.
+decides, on the head of each row, before the page is cut and on every later page. A
+decision under the extractor's identity whose head fails only because its attestation
+is its writer's own is read against its review records and its version history once per
+check (S-R5): it passes when the extractor wrote its first version and its content is
+the writer's correction. A person's first version of a decision they recorded names
+them, under whatever identity they wrote it, so its writer cannot correct it and pass
+alone. The check fails closed: a row the read did not return, and every row of a read
+that failed, is dropped. A row that passes is stamped; `keep_stamped` serves no hit
+without the stamp, so a stage that adds rows after the cut cannot pass the filter.
 """
 
 from __future__ import annotations
@@ -22,8 +28,11 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.pg_validation import doc_key
 from server.memory.app.search_tag_filter import tagged_row_hit
+from server.memory.domain import trust
 from server.memory.domain.copy_rules import served_reviewed
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.search_types import is_shared_row, names_row
+from server.memory.store import decision_reviews
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -72,6 +81,20 @@ def head_passes(head: dict[str, Any] | None) -> bool:
     )
 
 
+def corrected_candidate(hit: _MemorySearchHit, key: IdentityKey, head: dict[str, Any]) -> bool:
+    """Whether a decision's head fails the rule only because the person who attests it is
+    its writer, under the extractor's identity (`lineage.EXTRACTOR_AGENT`, no user or
+    session): it passes once the writer is not counted. Such a head is served when the
+    extractor wrote the row's first version and its content is that person's correction
+    (`decision_reviews.corrected_in_review`)."""
+    return (
+        hit.memory_type == "decision"
+        and key[2:5] == (EXTRACTOR_AGENT, "-", "-")
+        and not head_passes(head)
+        and head_passes(head | {"actor": ""})
+    )
+
+
 def stored_row_hit(hit: _MemorySearchHit) -> bool:
     """Whether a hit is a row of `loom.memory` a check by its head can read: its leg read
     the row's identity, and it is no chunk, digest, summary, computed row or shared copy."""
@@ -99,15 +122,49 @@ async def enforce_reviewed_only(
         except Exception as e:  # noqa: BLE001 — a failed review read must drop the rows, not serve them
             degradations.partial("memory.search", "review_check_rows_dropped", e)
             log.warning("memory.search: review check unread, %d rows dropped", len(keys))
+    corrected = await _corrected(input.org, hits, keys, heads)
     kept = []
     for i, key in keys.items():
-        if head_passes(heads.get(key)):
+        if head_passes(heads.get(key)) or i in corrected:
             hits[i]._reviewed = True
             kept.append(hits[i])
     work["review_filter_dropped"] = int(work.get("review_filter_dropped", 0)) + (
         len(hits) - len(kept)
     )
     return kept
+
+
+async def _corrected(
+    org: str,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    heads: dict[IdentityKey, dict[str, Any]],
+) -> set[int]:
+    """The indexes of the hits whose head is the correction of the person who attests it
+    (`corrected_candidate`, S-R5). A read that fails drops them and names
+    `review_check_rows_dropped` in `degraded`."""
+    candidates: dict[int, decision_reviews.Correction] = {}
+    for i, key in keys.items():
+        head = heads.get(key)
+        if head is not None and corrected_candidate(hits[i], key, head):
+            candidates[i] = decision_reviews.Correction(
+                namespace=key[1],
+                memory_key=key[5],
+                memory_id=str(head.get("memory_id") or ""),
+                actor=trust.fold_principal(str(head.get("verified_by") or "")),
+                content_sha256=hash_text(head.get("content_sha256")),
+            )
+    if not candidates:
+        return set()
+    try:
+        found = await decision_reviews.corrected_in_review(org, list(candidates.values()))
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 — a failed review read must drop the rows, not serve them
+        degradations.partial("memory.search", "review_check_rows_dropped", e)
+        log.warning("memory.search: correction check unread, %d rows dropped", len(candidates))
+        return set()
+    return {i for i, c in candidates.items() if c.memory_id in found}
 
 
 def keep_stamped(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_MemorySearchHit]:

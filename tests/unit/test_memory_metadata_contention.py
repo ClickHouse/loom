@@ -261,16 +261,17 @@ async def test_source_publication_takes_its_source_keys_write_fence(
 
 
 @pytest.mark.asyncio
-async def test_source_publication_takes_no_key_fence_under_postgres(
+async def test_source_publication_takes_no_fence_under_postgres(
     monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
 ) -> None:
     """Under Postgres a value writer takes no `memory_insert/` fence, and the promotion's
-    locked read of its source head orders it after them. The promotion holds its refusal
-    stripes alone when it reads that head, as lease rows."""
+    locked read of its source head orders it after them. The promotion sends nothing
+    before its commit, so it takes no refusal stripe either: no lease row and no Keeper
+    statement when it reads that head."""
     from server.memory.store import pg_memory, refusals
 
     class HeadRead(Exception):
-        """The promotion holds its fences and reads its source's durable head."""
+        """The promotion reads its source's durable head."""
 
     held: set[str] = set()
     leases = lease_rows(monkeypatch)
@@ -285,7 +286,7 @@ async def test_source_publication_takes_no_key_fence_under_postgres(
     with pytest.raises(HeadRead):
         async with refusals.source_publication(Replica([head]), source, "k"):
             pass
-    assert len(held) == 3 and _one_stripe_of_each_scope(held, [head])
+    assert held == set()
     assert not memory_insert_keeper.statements
 
 
@@ -539,9 +540,12 @@ class Revising:
 
         return _hydrate(self.head)
 
-    async def commit(self, batch: Any, *, admission: Any = None, **kw: Any) -> Any:
+    async def commit(
+        self, batch: Any, *, admission: Any = None, documents: Any = (), **kw: Any
+    ) -> Any:
         """The Postgres commit as `pg_memory.commit_versions` makes it: each written key's
-        head is rechecked under its row lock, then the rows are stored."""
+        head is rechecked under its row lock, then the rows are stored, and their search
+        documents staged for the lanes."""
         from server.memory.store import pg_memory
 
         for row in batch:
@@ -549,10 +553,11 @@ class Revising:
             admission.recheck(rows.identity_key(row), self.head)
         stored = [self.stored(dict(row)) for row in batch]
         self.table.extend(stored)
+        self.documents.extend(documents)
         return pg_memory.Committed(rows=stored, audits=[], seqs=[], targets=[], deadline=1e12)
 
-    async def publish(self, committed: Any, *, documents: Any = (), **kw: Any) -> None:
-        self.documents.extend(documents)
+    async def publish(self, committed: Any, **kw: Any) -> None:
+        return None
 
     def update(self, value: str) -> Any:
         from server.memory.api.models_crud import MemoryUpdateByIdInput
@@ -651,14 +656,23 @@ def revising(
     monkeypatch.setattr(update, "project_revised_edges", nothing)
     monkeypatch.setattr(update, "project_stated_relations", nothing)
     if race.authority == "postgres":
+        from server.memory.app import pg_admission
         from server.memory.store import pg_memory, pg_publish
         from server.settings import settings
 
         async def generations(org: str) -> dict[tuple[str, str], int]:
             return {}
 
+        async def generation(org: str, scope: str) -> int:
+            return 0
+
+        async def published(*args: Any, **kw: Any) -> None:
+            return None  # ClickHouse holds every revision: the check reads at once
+
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_memory, "policy_generations", generations)
+        monkeypatch.setattr(pg_memory, "generation", generation)
+        monkeypatch.setattr(pg_admission, "wait_searchable", published)
         monkeypatch.setattr(pg_publish, "commit", race.commit)
         monkeypatch.setattr(pg_publish, "publish", race.publish)
     return race
@@ -707,6 +721,27 @@ async def test_update_by_key_refused_over_a_moved_head_answers_the_retryable_503
         if revising.authority == "postgres"
         else "the memory changed while it was read"
     )
+
+
+@pytest.mark.asyncio
+async def test_update_by_key_past_the_projection_wait_answers_the_retryable_503(
+    revising: Revising, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.update answers a check whose wait for ClickHouse ran out as a 503
+    its caller must not send again: the wait comes before anything is written."""
+    if revising.authority != "postgres":
+        pytest.skip("only the Postgres authority waits before the check")
+    from server.memory.app import pg_admission
+
+    async def behind(*args: Any, **kw: Any) -> None:
+        raise pg_admission.ProjectionBehindError("earlier writes have not reached search yet")
+
+    monkeypatch.setattr(pg_admission, "wait_searchable", behind)
+    with pytest.raises(pg_admission.ProjectionBehindError) as refused:
+        await revising.update_by_key("Mon and Wed only.")
+    status, body = _answered(refused.value, memory_update)
+    assert (status, body["code"], body["retryable"]) == (503, "PROJECTION_BEHIND", True)
+    assert len(revising.table) == 1 and revising.documents == []
 
 
 @pytest.mark.asyncio

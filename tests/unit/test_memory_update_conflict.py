@@ -261,6 +261,25 @@ async def test_an_undecided_revision_disputes_nothing(wired, monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_distilled_event_revision_disputes_nothing(wired, monkeypatch) -> None:
+    """A revision of an event a session's distillation wrote lands active and clear, and
+    owes the conflict resolver no judgement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    ch, calls = wired(
+        ConflictResult(verdict="conflict", peers=[_peer()], review=True),
+        row=_row(source_trace="observe.extract:event:a>b"),
+    )
+    out = await update_mod.handle_memory_update(_input())
+    assert out.updated and (out.conflict_verdict, out.conflict_peers) == ("clear", 0)
+    ((_, rows),) = ch.inserts
+    assert (rows[0]["status"], rows[0]["conflict_with"]) == ("active", [])
+    assert not calls.marked
+    assert calls.embedding_rows[0].get("conflict_checked_at") is None
+
+
+@pytest.mark.asyncio
 async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, monkeypatch) -> None:
     """A person's attestation of the text the revision keeps still decides the row: its
     conflict stands, the peer is flagged and the resolver owes the pair a judgement."""

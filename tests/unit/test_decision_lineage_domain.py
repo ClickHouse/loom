@@ -170,9 +170,13 @@ EXTRACTOR = "worker:knowledge-source-sync"
         (_row(), _E("m2", "restored"), EXTRACTOR, "restored"),
         # an earlier incarnation's edge says nothing of this row
         (_row(), _E("m1", "restored"), EXTRACTOR, ""),
+        # an author not found judges every reason but "edited"
+        (_row(pinned=True), None, None, "pinned"),
+        (_row(tags=["decision", OUTCOME_KNOWN_TAG]), None, None, "outcome"),
+        (_row(), None, None, ""),
     ],
 )
-def test_the_frozen_rule_in_order(row: Any, edge: Any, author: str, reason: str) -> None:
+def test_the_frozen_rule_in_order(row: Any, edge: Any, author: str | None, reason: str) -> None:
     assert frozen_by(row, edge, content_author=author) == reason
 
 

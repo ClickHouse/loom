@@ -1,7 +1,8 @@
 """The suggestion store on a real ClickHouse: a suggestion reads back with every column it
 was written with, a new version replaces the old, the due read skips leased and old jobs,
-the page cursor walks every pending suggestion once, pending kinds come newest first, and
-a revision's read finds the suggestions bound to it at either end."""
+the page cursor walks every pending suggestion once, a read of some keys' kinds answers
+every one past newer links, pending kinds come newest first, and a revision's read finds
+the suggestions bound to it at either end."""
 
 from __future__ import annotations
 
@@ -132,6 +133,23 @@ async def test_pending_page_cursor_walks_every_row() -> None:
     assert [r["from_key"] for r in named] == ["k3"]
 
 
+async def test_kind_read_answers_every_kind_past_newer_links() -> None:
+    """More links name the key than a key read answers for it, all newer than its kind
+    suggestions; read for its kinds alone, the key answers each of them."""
+    org = unique_org("sugg-key-kinds")
+    links = [
+        _link(org, n, to_key="hyp", target_key="hyp", suggested_at=NOW - timedelta(seconds=n))
+        for n in range(store._PER_KEY + 5)
+    ]
+    older = NOW - timedelta(hours=1)
+    kinds = [_kind(org, "hyp", k, suggested_at=older) for k in ("hypothesis", "decision")]
+    await store.put_suggestions([*links, *kinds, _kind(org, "other", "hypothesis")])
+    named = await store.pending_for_keys(org, "team", ["hyp"], now=NOW)
+    assert len(named) == store._PER_KEY and {r["type"] for r in named} == {"link"}
+    only = await store.pending_for_keys(org, "team", ["hyp"], now=NOW, kinds_only=True)
+    assert sorted(r["suggested_kind"] for r in only) == ["decision", "hypothesis"]
+
+
 async def test_pending_kind_rows_newest_first() -> None:
     org = unique_org("sugg-kinds")
     await store.put_suggestions(
@@ -162,11 +180,11 @@ async def test_pending_naming_matches_either_end() -> None:
     rev = "c" * 64
     rows = [
         _link(org, 1, memory_key="k", from_key="k", memory_sha256=rev),
-        _link(org, 2, target_key="k", to_key="k", target_sha256=rev),
+        _link(org, 2, target_key="k", to_key="k", target_memory_id="m-1", target_sha256=rev),
         _link(org, 3, memory_key="k", from_key="k", memory_sha256="d" * 64),
     ]
     await store.put_suggestions(rows)
-    named = await store.pending_naming(org, "team", "k", rev)
+    named = await store.pending_naming(org, "team", "k", "m-1", rev)
     assert sorted(r["id"] for r in named) == sorted(r["id"] for r in rows[:2])
     by_row = await store.pending_for_rows(org, "team", ["m-1"])
     assert sorted(r["id"] for r in by_row) == sorted(r["id"] for r in rows)

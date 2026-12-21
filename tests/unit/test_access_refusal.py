@@ -3,6 +3,7 @@ in, and that retrying on another connection will not help."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -339,8 +340,8 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Neither turns on the role. A refused subject is answered as HTTP answers it, the
-    gate's role refusal with no index reason, by the namespace screen too; a mirror's or
-    code store's name refuses every token."""
+    gate's role refusal with the refused subject's reason and no index reason, by the
+    namespace screen too; a mirror's or code store's name refuses every token."""
     session = _third_party_session()
     refused = ActedForRefused("the subject this request acts for is revoked or deprovisioned")
     by_op = (
@@ -348,7 +349,7 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
             OPERATIONS_BY_NAME["code.search"], refused, session, "clickhouse", "code-loom"
         )
     )["structuredContent"]
-    assert by_op["code"] == "AUTH_INSUFFICIENT" and "reason" not in by_op
+    assert (by_op["code"], by_op["reason"]) == ("AUTH_INSUFFICIENT", "subject_refused")
     assert UNWIELDED_NOTE not in by_op["error"]
 
     async def refuse_subject(*_a: Any, **_k: Any) -> None:
@@ -378,7 +379,7 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     call = {"id": 1, "params": {"name": "loom_activate", "arguments": {"namespace": "team-x"}}}
     screened = await mcp_auth._screen_tool_call(call, session)
     assert screened is not None
-    said = {"error": str(refused), "code": "AUTH_INSUFFICIENT"}
+    said = {"error": str(refused), "code": "AUTH_INSUFFICIENT", "reason": "subject_refused"}
     assert screened["result"]["structuredContent"] == said
 
     reserved = "acl-" + "0" * 24
@@ -400,7 +401,7 @@ def code_registry(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
         loom = repo_config(org="clickhouse", namespace="code-loom", repo="clickhouse/loom")
         monkeypatch.setattr(repos, "registry_unread", lambda: False)
         monkeypatch.setattr(repos, "configured_repos", lambda: [loom])
-        monkeypatch.setattr(tracker_ns, "configured_namespaces", dict)
+        monkeypatch.setattr(tracker_ns, "configured_namespaces", list)
         # The snapshot the gate's read would note: no row's rule is closed.
         monkeypatch.setattr(namespace_classification, "_closed", {"clickhouse": frozenset()})
     else:
@@ -469,3 +470,131 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
     else:
         assert code == ar.refusal(auth, "clickhouse", "code-nope", noted=False)
         assert "dashboard's Repositories page" in code["error"]
+
+
+@pytest.fixture
+def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`code.search`, `memory.search` and `ops.capabilities` on both transports for two
+    tokens of one bot with admin on `code-loom`: `granter` is grants-only, and `plain` is
+    refused by a stand-in for the role gate in the words it gives a namespace that does
+    not exist (`authz._unnamed_message`)."""
+    import asyncio
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.auth.bearer as bearer_mod
+    import server.code.app.member_writes as member_writes
+    import server.transport.mcp_outcome as mcp_outcome
+    from server.auth.bot_flags import BotFlags
+    from server.settings import settings
+    from server.transport import http as http_mod
+
+    def bot(flags: BotFlags) -> AuthInfo:
+        return AuthInfo(
+            subject="sa:triage",
+            org="clickhouse",
+            namespaces=("code-loom",),
+            roles=(),
+            ns_roles=(("code-loom", "admin"),),
+            is_service_account=True,
+            bot_flags=flags,
+        )
+
+    tokens = {"granter": bot(BotFlags(grants_only=True)), "plain": bot(BotFlags())}
+    ledger: list[dict[str, Any]] = []
+    reached: list[str] = []
+
+    async def missing(auth: Any, op: Any, *, org: Any, namespace: Any, **_k: Any) -> None:
+        reached.append("granter" if auth.bot_flags.grants_only else "plain")
+        raise PermissionError(authz._unnamed_message(auth, op.required_role, org, namespace))
+
+    async def _noop(*_a: Any, **_k: Any) -> None:
+        return None
+
+    def verified(token: str) -> AuthInfo:
+        return tokens[token]
+
+    ops = [OPERATIONS_BY_NAME[n] for n in ("code.search", "memory.search", "ops.capabilities")]
+    monkeypatch.setattr(member_writes, "authorize_op", missing)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
+    monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=verified))
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: ledger.append(k))
+
+    async def _no_defaults(auth: Any, client_name: str | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _no_defaults)
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **k: ledger.append(k))
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    client = TestClient(app)
+
+    def over_http(who: str, op: str, body: dict[str, Any]) -> Any:
+        return client.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {who}"})
+
+    def over_mcp(who: str, tool: str, body: dict[str, Any]) -> dict[str, Any]:
+        """The answer a `/mcp` connection gives: the namespace screen, then the call."""
+        params = {"name": tool, "arguments": dict(body)}
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        screened = asyncio.run(mcp_auth._screen_tool_call(call, tokens[who]))
+        out = screened or asyncio.run(mcp_call._call_tool(1, params, auth=tokens[who]))
+        return dict(out["result"])
+
+    return {"http": over_http, "mcp": over_mcp, "ledger": ledger, "reached": reached}
+
+
+@pytest.mark.parametrize(
+    ("op", "tool", "body"),
+    [
+        (
+            "code.search",
+            "loom_code_search",
+            {"org": "clickhouse", "namespace": "code-loom", "query": "q"},
+        ),
+        (
+            "memory.search",
+            "loom_memory_search",
+            {"org": "clickhouse", "namespace": "code-loom", "query": "q"},
+        ),
+    ],
+)
+def test_a_grants_only_bots_read_is_answered_as_a_namespace_that_does_not_exist(
+    two_bots: dict[str, Any], op: str, tool: str, body: dict[str, Any]
+) -> None:
+    """Fails when a transport tells a grants-only bot's content read apart from the gate's
+    refusal of a namespace that does not exist: over HTTP its body carries a reason, a
+    join hint or a next step the gate's refusal in those words does not; over MCP, screen
+    and call, it answers a namespace it holds otherwise than a missing one. That the words
+    are the real gate's for a missing name is checked against a server
+    (tests/integration/test_bot_flags.py)."""
+    granter = two_bots["http"]("granter", op, body)
+    plain = two_bots["http"]("plain", op, body)
+    assert granter.status_code == plain.status_code == 403
+    assert granter.json() == plain.json()
+    assert granter.json()["detail"].get("reason") != "grants_only"
+    held, missing = (
+        json.dumps(two_bots["mcp"]("granter", tool, {**body, "namespace": ns})).replace(ns, "<ns>")
+        for ns in ("code-loom", "code-gone")
+    )
+    assert held == missing and '"isError": true' in held
+    # The grants-only bot is refused before the role gate reads anything for it.
+    assert set(two_bots["reached"]) == {"plain"}
+
+
+def test_a_grants_only_bots_other_op_is_refused_with_its_reason(two_bots: dict[str, Any]) -> None:
+    r = two_bots["http"]("granter", "ops.capabilities", {})
+    assert r.status_code == 403
+    assert r.json()["detail"] == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "ops.capabilities is not open to a grants-only bot",
+        "reason": "grants_only",
+    }
+    said = two_bots["mcp"]("granter", "loom_ops_capabilities", {})["structuredContent"]
+    assert (said["code"], said["reason"]) == ("AUTH_INSUFFICIENT", "grants_only")
+    assert two_bots["reached"] == []

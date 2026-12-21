@@ -1,20 +1,26 @@
 """Wire models of `code.draft_doc`: a cited document of a directory, a file or a tree of
-modules, drafted from the code index and held as a draft until a person publishes it.
-Field order is reply order."""
+modules, drafted from the code index and held as a draft until a person publishes it; and
+of `code.draft_targets`, the scopes Explore offers to draft for a file. Field order is
+reply order."""
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _KeepsNamedNamespace
+from server.code.domain.draft_doc import DraftTargetKind
+from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 # Why a tree call stopped before its bound: a drafts cap; '' none.
 Stopped = Literal["", "author_drafts_max", "namespace_drafts_max"]
 
 
-class CodeDraftDocInput(_KeepsNamedNamespace):
+class CodeDraftDocInput(_KeepsNamedNamespace, PerItemInput):
     """Draft a cited document of a directory, a file or a tree of modules."""
 
     org: str = Field(
@@ -28,7 +34,7 @@ class CodeDraftDocInput(_KeepsNamedNamespace):
         description="The namespace written to; '' (default) is the repository's trunk, where "
         "a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''.",
     )
-    repo: str = Field(
+    repo: RepoReference = Field(
         default="",
         max_length=512,
         description="The repository: owner/name, host/owner/name, repo:<id>, a git remote or "
@@ -77,14 +83,14 @@ class DraftDocRejection(BaseModel):
     # When, ISO 8601 UTC.
     at: str
     # The reject note.
-    note: str
+    note: Annotated[str, CONTENT]
 
 
 class DraftDocRow(BaseModel):
     # The document's address in `namespace`.
     source_uri: str
     # The directory or file it covers; '' is the root.
-    path: str
+    path: Annotated[str, CONTENT]
     # draft: a draft was written; unchanged: its inputs match an open draft or the live
     # document, nothing written; skipped: see skip_reason; edited_since_draft: people
     # edited the live document since its last draft, nothing written.
@@ -138,3 +144,62 @@ class CodeDraftDocOutput(BaseModel):
     degraded: list[str] = Field(default_factory=list)
     # Model spend of the call, USD.
     cost_usd: float = 0.0
+
+
+# Whether a draft of a target waits for review, as its reader may know.
+DraftTargetState = Literal["none", "waiting", "unknown"]
+
+
+class CodeDraftTargetsInput(ReplyChars, PerItemInput):
+    """The scopes Explore offers to draft for the file a person views."""
+
+    org: str = Field(
+        default="",
+        max_length=128,
+        description="Your org; '' takes the deployment's code org (LOOM_CODE_ORG).",
+    )
+    repo: RepoReference = Field(
+        min_length=1,
+        max_length=512,
+        description="The repository: owner/name, host/owner/name, repo:<id>, a git remote or "
+        "one of its code namespaces.",
+    )
+    path: str = Field(
+        min_length=1,
+        max_length=1024,
+        description="The file viewed, from the repository root, as the code index names it.",
+    )
+
+
+class DraftTarget(BaseModel):
+    # The directory a document would cover; '' is the repository root.
+    path: Annotated[str, CONTENT]
+    # directory: the file's directory; module: the module above it.
+    kind: DraftTargetKind
+    # Live indexed files under it at the trunk's indexed head.
+    files: int
+    # The document's address in the trunk.
+    source_uri: str
+    # waiting: a draft of it waits for review (draft_id, review_url); none: no draft
+    # waits; unknown: not read (drafts are listed to maintainers only, or the read failed).
+    state: DraftTargetState
+    # The waiting draft; '' otherwise.
+    draft_id: str = ""
+    # Where a person reviews the waiting draft; '' otherwise.
+    review_url: str = ""
+    # The command that drafts it into the trunk; add --namespace for another namespace.
+    command: str
+
+
+class CodeDraftTargetsOutput(BaseModel):
+    # The repository, owner/name.
+    repo: str
+    # Its trunk code namespace, where the dashboard drafts.
+    namespace: str
+    # Whether the caller may draft into the trunk: a maintainer of the repository.
+    may_draft: bool
+    # The file's directory, then its module when that is a directory above it, each
+    # holding a file of a code language; empty when the file is not in the trunk's index.
+    targets: list[DraftTarget] = Field(default_factory=list)
+    # Parts left out: drafts_unread.
+    degraded: list[str] = Field(default_factory=list)

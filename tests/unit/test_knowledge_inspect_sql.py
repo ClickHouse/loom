@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store import inspect as store
 from server.memory.store.document_decisions import decisions_by_document
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -48,12 +49,13 @@ def _chunk(
     model: str = MODEL,
     dim: int = 3072,
     keys: str = "[]",
+    error: str = "",
 ) -> str:
     return (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, doc_version, "
-        f"embedding_model, embedding_dim, embedding, keys) VALUES ('o', 'ns', '{uri}', {idx}, "
-        f"'{text}', {version}, '{model}', {dim}, arrayWithConstant(3072, toBFloat16(0)), "
-        f"{keys})"
+        f"embedding_model, embedding_dim, embedding, keys, embed_last_error) VALUES ('o', 'ns', "
+        f"'{uri}', {idx}, '{text}', {version}, '{model}', {dim}, "
+        f"arrayWithConstant(3072, toBFloat16(0)), {keys}, '{error}')"
     )
 
 
@@ -102,6 +104,8 @@ SETUP = [
     _chunk("docs/a.md", 2, 2, "abc", dim=0),
     _chunk("https://x.example/r/report.pdf?dl=1", 3, 0, "pdf text"),
     _chunk("https://example.com", 1, 0, "site"),
+    # A held value's placeholder: no vector on purpose, so neither embedded nor unembedded.
+    _chunk("https://example.com", 1, 1, "held", dim=0, error=HELD_UNEMBEDDED),
     _chunk("docs/old.md", 1, 0, "old model", model="embed-old"),
     _chunk("docs/twice.md", 1, 0, "one"),
     _chunk("docs/twice.md", 4, 0, "two"),
@@ -187,9 +191,9 @@ def test_retired_versions_count_each_document_version_once() -> None:
 
 def test_chunk_models_count_live_and_embedded_chunks() -> None:
     rows = _go(store.chunk_models("o", "ns", ch=_Local()))
-    assert {r["model"]: (int(r["live"]), int(r["embedded"])) for r in rows} == {
-        MODEL: (10, 8),
-        "embed-old": (1, 1),
+    assert {r["model"]: (int(r["live"]), int(r["embedded"]), int(r["held"])) for r in rows} == {
+        MODEL: (11, 8, 1),
+        "embed-old": (1, 1, 0),
     }
 
 
@@ -308,6 +312,14 @@ DECISIONS = [
         verified_by="'human:x'",
         verified_sha256=f"'{SHA}'",
     ),
+    # Checked by a service account at its content: unconfirmed, and counted apart.
+    _decision(
+        "d9",
+        "knowledge:ns/docs/a.md#v2#Plan",
+        content_sha256=f"'{SHA}'",
+        verified_by="'process:ci'",
+        verified_sha256=f"'{SHA}'",
+    ),
     _decision("d3", "knowledge:ns/docs/a.md#Plan", tags="['decision', 'source-changed']"),
     _decision("d4", "knowledge:ns/docs/other.md#S", tags="['decision:outcome-known']"),
     _decision("d5", "knowledge:ns/docs/a.md#Gone", tombstoned_at="now()"),
@@ -349,12 +361,20 @@ def test_decisions_go_to_the_longest_uri_their_citation_names_by_stage(
     assert int(by["docs/a.md", 0]["total"]) == a_decided
     if scope is WHOLE_NAMESPACE:
         a, v2, rest = by["docs/a.md", 0], by["docs/a.md#v2", 0], by["", 0]
-        assert (int(a["confirmed"]), int(a["source_changed"])) == (1, 1)  # d1 is pinned
-        assert (int(v2["total"]), int(v2["confirmed"])) == (1, 1)  # attested in its content
+        # d1 is pinned with no person's confirmation: pinned, not confirmed.
+        assert (int(a["confirmed"]), int(a["pinned_unconfirmed"])) == (0, 1)
+        assert int(a["source_changed"]) == 1
+        # d2 a person attested in its content; d9 only a service account checked.
+        assert (int(v2["total"]), int(v2["confirmed"]), int(v2["process_checked"])) == (2, 1, 1)
+        assert int(v2["pinned_unconfirmed"]) == 0
         assert (int(rest["total"]), int(rest["outcome_known"])) == (1, 1)
         # The two proposals are their own row: one pinned, one source-changed.
         p = by["docs/a.md", 1]
-        assert (int(p["total"]), int(p["confirmed"]), int(p["source_changed"])) == (2, 1, 1)
+        assert (int(p["total"]), int(p["pinned_unconfirmed"]), int(p["source_changed"])) == (
+            2,
+            1,
+            1,
+        )
         assert set(by) == {("docs/a.md", 0), ("docs/a.md", 1), ("docs/a.md#v2", 0), ("", 0)}
     else:
         assert set(by) == {("docs/a.md", 0)}

@@ -49,15 +49,19 @@ from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
     CitedDocs,
     ReviewChoice,
+    TrustFields,
     caller_aliases,
     check_flags_out,
     cited_documents,
     cited_facts,
+    decision_guidance,
     is_mined,
     own_edge,
     quote_out,
     review_choice,
     row_facts,
+    skipped,
+    source_gone_of,
 )
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import deciding_actor
@@ -81,12 +85,14 @@ from server.memory.domain.review_state import (
     derive_confirmation,
     standing_reject,
 )
+from server.memory.domain.use_guidance import UseGuidance
 from server.memory.store import decision_reviews, decision_sources
 from server.memory.store import review_queue as store
 from server.memory.store.reads import heads_by_ids
 from server.memory.store.records import active_decision_records
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
+from server.observability.budgets import request_time_left_s
 from server.operations.base import Role
 
 _OP: Final = "decision.review_queue"
@@ -99,6 +105,8 @@ _WAITING_SET: Final = ("source", "participant_mine", "source_uri")
 _CHECKED: Final = ("confirmed", "corrected")
 CONTEXT_CHARS: Final = 300  # not a setting: wire contract of turn_before and turn_after
 MORE_QUOTES: Final = 5  # not a setting: wire contract of more_quotes
+# not a setting: the most a page's guidance reads take, inside what the op's budget leaves
+GUIDANCE_TIMEOUT_S: Final = 0.2
 
 # (agent, user_id, session_id, memory_key): whose decision record a row reads.
 _Writer = tuple[str, str, str, str]
@@ -140,6 +148,19 @@ class _Grants(NamedTuple):
     admin: bool  # marks wrong what another person confirmed, reopens another's mark
 
 
+class _Facts(NamedTuple):
+    """The facts of the document a mined row cites, and whether the caller may read it."""
+
+    cited: ItemFacts | None
+    readable: bool
+
+    @property
+    def shown(self) -> ItemFacts | None:
+        """The facts the row's quote, item and check flags show: none of a document the
+        caller may not read."""
+        return self.cited if self.readable else None
+
+
 class _Context(NamedTuple):
     """What every row of a page is built from beside its own head and records."""
 
@@ -151,6 +172,9 @@ class _Context(NamedTuple):
     maps: Mapping[_DocRevision, TurnMap]
     texts: Mapping[_DocRevision, str]
     marked: bool  # the marked_wrong view: the outcome is the head's statement
+    facts: Mapping[str, _Facts]  # memory_id -> the facts of the document the row cites
+    trust: Mapping[str, TrustFields]  # memory_id -> the row's trust fields
+    guidance: Mapping[str, UseGuidance]  # memory_id -> its use guidance, where decided
 
 
 class _Page(NamedTuple):
@@ -463,16 +487,63 @@ async def _served(
     parts: Mapping[_Writer, _Parts],
     grants: _Grants | None,
 ) -> list[QueueRow]:
-    """The rows `kept` as served, after one read of the turns around their quotes in the
-    namespaces the caller reads."""
+    """The rows `kept` as served, after one round of reads side by side: the turns around
+    their quotes in the namespaces the caller reads, and their use guidance's inputs
+    within what the request's budget leaves, at most GUIDANCE_TIMEOUT_S."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
         if e is not None and e.quotes and not r.high and e.doc_namespace in docs.readable:
             wanted.setdefault(e.doc_namespace, set()).add((e.source_uri, e.doc_revision))
-    maps, texts = await _turn_context(input.org, wanted) if wanted else ({}, {})
-    ctx = _Context(caller, aliases, grants, docs, parts, maps, texts, input.marked_wrong)
+    facts: dict[str, _Facts] = {}
+    trusted: dict[str, TrustFields] = {}
+    for r in kept:
+        mid = str(r.head.memory_id)
+        facts[mid] = _facts_of(r, docs)
+        trusted[mid] = _trust(r, facts[mid].shown)
+    left = min(GUIDANCE_TIMEOUT_S, request_time_left_s(_OP))
+    (maps, texts), guidance = await asyncio.gather(
+        _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
+        decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=left, op=_OP),
+    )
+    ctx = _Context(
+        caller,
+        aliases,
+        grants,
+        docs,
+        parts,
+        maps,
+        texts,
+        input.marked_wrong,
+        facts,
+        trusted,
+        guidance,
+    )
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
+
+
+def _facts_of(r: _Kept, docs: CitedDocs) -> _Facts:
+    """The facts of the document a mined row cites, and whether the caller may read it."""
+    cited = cited_facts(r.edge, r.cite, docs.facts) if is_mined(r.head) else None
+    return _Facts(cited, r.edge is None or r.edge.doc_namespace in docs.readable)
+
+
+def _trust(r: _Kept, shown: ItemFacts | None) -> TrustFields:
+    """The trust fields a row serves and its guidance is decided with: a high decision
+    serves no check flags. A flag's offset names its recording file against the item's
+    file count from the `shown` facts, unknown without them."""
+    edge = r.edge
+    if edge is None or r.high:
+        flags = []
+    else:
+        files = shown.recording_files if shown is not None else 0
+        flags = check_flags_out(edge, r.confirmation, files=files)
+    return TrustFields(
+        origin=r.origin,
+        check_flags=flags,
+        source_gone=source_gone_of(edge),
+        confirmation=r.confirmation,
+    )
 
 
 def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
@@ -484,15 +555,15 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         parts = _Parts(_statement(head.value), "", "")
     elif ctx.marked:
         parts = parts._replace(outcome=_statement(head.value))
-    facts = cited_facts(edge, r.cite, ctx.docs.facts) if is_mined(head) else None
-    readable = edge is None or edge.doc_namespace in ctx.docs.readable
-    shown = facts if readable else None
+    mid = str(head.memory_id)
+    cited = ctx.facts[mid]
+    facts, readable, shown = cited.cited, cited.readable, cited.shown
     quote, more = (None, []) if edge is None else _quotes(edge, shown, readable, ctx, high=high)
     row = QueueRow(
         origin=cast(Origin, r.origin),
         confirmation=r.confirmation,
-        check_flags=[] if edge is None or high else check_flags_out(edge, r.confirmation),
-        memory_id=str(head.memory_id),
+        check_flags=ctx.trust[mid].check_flags,
+        memory_id=mid,
         namespace=head.namespace,
         memory_key=head.memory_key,
         sensitivity=head.sensitivity or "",
@@ -505,6 +576,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         quote=quote,
         more_quotes_count=len(more),
         more_quotes=more if include_quotes else [],
+        use_guidance=ctx.guidance.get(mid),
     )
     doc_ns = edge.doc_namespace if edge is not None else r.cite[0] if r.cite else ""
     unread = r.origin in DISCUSSION_ORIGINS and doc_ns in ctx.docs.unread

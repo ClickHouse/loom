@@ -14,9 +14,11 @@
 // recorded where that capture runs (lib/asked-decisions.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
-// the person, which the task inbox read counts (lib/task-inbox.mjs), and the
+// the person, which the task inbox read counts (lib/task-inbox.mjs), the
 // once notice that answers given in a session become team decisions
-// (lib/asked-decisions.mjs). Each part is one plane's (`planeEnabled`): the code
+// (lib/asked-decisions.mjs), and the workstream saved from this branch, or the
+// one a resumed session continues (lib/workstream-start.mjs). Each part is one
+// plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
 // and the notices run in every mode. Where the code plane runs, a checkout
@@ -29,7 +31,9 @@
 // when they fit it and the primer stays within what the client shows whole,
 // less the files the checkout changed. With
 // `record_sessions` on, the hook also turns recording on in an own namespace
-// whose switch nobody ever set (`recordOnce`).
+// whose switch nobody ever set (`recordOnce`). The pack also returns the team
+// vocabulary's manifest, which the hook keeps in the session's files for the
+// prompt and file hooks (lib/vocabulary.mjs).
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -62,10 +66,12 @@ import {
   requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
-  resolveToken,
   runHookMain,
   scheduleExit,
   tokenId,
+  tokenLookup,
+  tokenRefusal,
+  vocabularyMode,
 } from "../lib/loom-client.mjs";
 import {
   clientProcess,
@@ -92,6 +98,7 @@ import { codexRunLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
+import { startVocabulary } from "../lib/vocabulary.mjs";
 import {
   bookmarkBranch,
   buildingLine,
@@ -111,7 +118,9 @@ import {
   opensConversation,
   ownsMcpEntry,
   primerBundleBudget,
+  primerPackText,
   recallFollows,
+  refusedStartOutput,
   scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
@@ -137,6 +146,7 @@ import {
   endedScopeAttention,
   resetShown,
   serverGaps,
+  vocabularyAttention,
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
@@ -170,6 +180,7 @@ import {
   offerYields,
   syncFromDefaultBranch,
 } from "../lib/instructions.mjs";
+import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
  *  provider is `async ({ scope, token, serverUrl, root, client, payload,
@@ -180,7 +191,7 @@ import {
  *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
  *  the promise of this start's `namespaceState` (null without the memory
  *  plane). */
-const attentionProviders = [instructionsOfferProvider, captureReviewItems];
+const attentionProviders = [instructionsOfferProvider, captureReviewItems, workPointerProvider];
 
 async function main() {
   const payload = await readStdinJson();
@@ -217,6 +228,8 @@ async function main() {
   // MCP header helper of Claude Code's plugin; write it once to
   // ~/.loom/config.json, where the helper (and the CLI, the SDK) read it.
   // Before the token check below, so this very session's hooks use it too.
+  // A token the check refuses is saved as well: the helper then finds a
+  // token, refuses it too and signs nobody up beside it.
   // Where `helperEnvHidden` is false (a hand-wired client, Codex, an agent)
   // the two variables are not saved and no notice is printed.
   const envHidden = helperEnvHidden();
@@ -258,19 +271,33 @@ async function main() {
     return;
   }
 
-  let token = resolveToken();
+  const found = tokenLookup();
+  let token = found.token;
   let firstSessionNotice = "";
+  if (found.refusal) {
+    // A token a header cannot carry is still a token: the person is told
+    // which source holds it and, beside a saved one, which token the Loom
+    // tools send; nobody is signed up beside it, nothing is sent.
+    process.stdout.write(refusedStartOutput(found.refusal, { notice: optionNotice, systemMessage: ownsMcpEntry() }));
+    scheduleExit(0);
+    return;
+  }
   if (!token) {
     // The first session signs itself up instead of going
     // silent. The token lands in ~/.loom/config.json for every later hook;
     // this process keeps using it through LOOM_API_KEY.
     const signup = await ensureCredential({ hasToken: false, client: hookClient(), serverUrl: resolveServerUrl() });
     firstSessionNotice = renderFirstSessionNotice(signup, resolveServerUrl());
-    if (signup.status === "created") {
-      process.env.LOOM_API_KEY = signup.token;
-      token = signup.token;
+    // The token the sign-up hands back is in the config file, and is judged
+    // as a lookup judges the one it finds there, before anything is sent with it.
+    const created = signup.status === "created" ? String(signup.token).trim() : "";
+    const refusal = tokenRefusal(created, "config");
+    if (created && !refusal) {
+      process.env.LOOM_API_KEY = created;
+      token = created;
     } else {
-      if (firstSessionNotice) process.stdout.write(`${firstSessionNotice}\n`);
+      if (refusal) process.stdout.write(refusedStartOutput(refusal, { systemMessage: ownsMcpEntry() }));
+      else if (firstSessionNotice) process.stdout.write(sessionStartOutput(`${firstSessionNotice}\n`));
       scheduleExit(0);
       return;
     }
@@ -366,6 +393,8 @@ async function main() {
     ).then((lists) => lists.flat()),
   ]);
 
+  // The prompt and file hooks match the session's team vocabulary from these files.
+  if (memory) startVocabulary(payload.session_id, result, { on: vocabularyMode() !== "off" });
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
@@ -425,10 +454,12 @@ async function main() {
     codeNotices: codeIndex?.notices || [],
     presence,
     personNotices: [questions, asked],
+    workstream: memory ? workStartNotice(view, payload.source, scope) : null,
     memory,
     healthBody,
     nsState,
     conflictTotal,
+    vocabularyStale: result?.section_meta?.vocabulary?.stale_count,
     corrections,
     providedItems,
     sessionId: payload.session_id,
@@ -464,7 +495,7 @@ async function main() {
     // The tag is for a memory save: a session that lists no memory tool is not told
     // it, nor one whose connection the header binds, where the server adds it.
     repo: memory && !codeIndex?.bound ? scope.repo : null,
-    rendered: result && typeof result.rendered === "string" ? result.rendered : "",
+    rendered: primerPackText(result),
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
     lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", askedLine, runLine],
@@ -485,13 +516,16 @@ async function main() {
 }
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
- *  the conflicts line and review notice, the server's operator gaps, the
+ *  the conflicts line and review notice, the team vocabulary's possibly stale
+ *  terms (`vocabularyStale`, an admin's count), the server's operator gaps, the
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
  *  (lib/native-memory.mjs), the namespace's notices, who sees the presence of
  *  the person's runs (`presence`, lib/run-presence.mjs), the questions that
  *  wait for the person and the capture of their answers in a session
- *  (`personNotices`, first among the notices of their priority), what the
+ *  (`personNotices`, first among the notices of their priority), the
+ *  workstream a resumed, compacted or forked session continues
+ *  (`workstream`, lib/workstream-start.mjs), what the
  *  providers found, the session and branch memories that ended (`ended`), a start that
  *  could not keep an off or copied session's record (`startWriteLost`), once
  *  the switches where the client's wiring applies them (`switches`), and the
@@ -509,10 +543,12 @@ function attentionFor(
     codeNotices,
     presence,
     personNotices,
+    workstream,
     memory,
     healthBody,
     nsState,
     conflictTotal,
+    vocabularyStale,
     corrections,
     providedItems,
     sessionId,
@@ -524,11 +560,13 @@ function attentionFor(
   },
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
+  const vocabulary = vocabularyAttention({ count: vocabularyStale, serverUrl, namespace: scope.namespace });
   const offers = userCorrectionsAttention(corrections, { serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   const items = [
     ...conflicts.items,
+    ...vocabulary.items,
     ...(memory ? serverGaps(healthBody) : []),
     ...offers.items,
     ...native.items,
@@ -543,7 +581,9 @@ function attentionFor(
       ...(presence ? [presence] : []),
       ...offers.notices,
       ...personNotices.filter(Boolean),
+      ...(workstream ? [workstream] : []),
       ...conflicts.notices,
+      ...vocabulary.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
       ...native.notices,
       ...codeNotices,
@@ -791,7 +831,7 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
     // hook's lookup would write, so setup writes no block here either.
     if (root) writeCache(root, { ts: Date.now(), indexed: false });
     const text = root
-      ? "# Loom code index: this checkout has no git remote, so no index was looked up.\n\n"
+      ? "# Loom code index: this checkout has no git remote that names a repository, so no index was looked up.\n\n"
       : "# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>/<name> " +
         "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
     return { text, indexed: false };

@@ -426,6 +426,7 @@ async def main() -> None:
         settings.code_scip_ts_delta_enabled,
         settings.code_scip_py_delta_enabled,
         settings.code_scip_go_delta_enabled,
+        settings.code_scip_jvm_delta_enabled,
     ):
         assert flag, "A compiler worker is disabled"
     for tool in (

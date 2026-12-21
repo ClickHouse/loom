@@ -307,8 +307,9 @@ def test_an_object_in_another_key_order_replaces_nothing_and_restates_the_new_va
         {"memory_type": "definition"},
         {"status": "duplicate"},
         {"status": "proposed"},
+        {"memory_type": "semantic", "source_trace": "observe.extract:event:a>b"},
     ],
-    ids=["undecided", "high", "no-vectors", "definition", "duplicate", "proposed"],
+    ids=["undecided", "high", "no-vectors", "definition", "duplicate", "proposed", "event"],
 )
 def test_revision_probe_is_none_for_a_successor_that_disputes_nothing(
     successor: dict[str, Any],
@@ -388,6 +389,14 @@ async def test_mark_restaters_leaves_a_restater_that_moved(
         org="acme", namespace="ops", successor_id=S, successor_sha="sha-1", peer_values=values
     )
     assert marked == cf.MarkedRestaters({}, [], False) and table.written == []
+
+
+async def test_a_distilled_event_is_never_flagged_as_a_restater(table: _Table) -> None:
+    # It disputes nothing, and the conflict resolver reads a released event no more: a
+    # one-sided flag on it would stay on the review queue.
+    table.change(R, source_trace="observe.extract:event:obs:1>obs:2")
+    assert await _mark(table, R) == cf.MarkedRestaters({}, [], False)
+    assert table.written == []
 
 
 async def test_an_already_flagged_restater_is_listed_not_rewritten(table: _Table) -> None:

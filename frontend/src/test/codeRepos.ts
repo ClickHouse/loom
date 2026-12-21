@@ -23,7 +23,7 @@ export const codeRepoFixture: CodeRepoSummary = {
 
 /** The keys `code.repos` sends on every row whatever `fields` names: the server's
  *  `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test. */
-export const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents"];
+export const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"];
 
 /** The rows as a projecting server sends them: under a non-empty `fields` each row keeps
  *  the named keys and the always keys it holds, so a page that reads a key its list does

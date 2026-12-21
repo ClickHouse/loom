@@ -13,14 +13,19 @@ import hashlib
 import logging
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import jwt
 
-from server.auth import org_host
+from server.auth import bot_flags, org_host
 from server.auth.authz import Role, grant_role
-from server.core.principals import BLANK_SUBJECT, RESERVED_SUBJECT, is_reserved_subject
+from server.auth.bot_flags import NO_FLAGS, BotFlags
+from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
+from server.core import claim_conditions
+from server.core.listed_names import quoted_name
+from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
 if TYPE_CHECKING:
@@ -76,9 +81,26 @@ def require_real_signing_secret(
 
 class AuthUnavailable(TokenError):
     """The token may be valid, but this process cannot judge it yet: a
-    retryable 503 AUTH_UNAVAILABLE, never a 401."""
+    retryable 503 AUTH_UNAVAILABLE, never a 401, sent with `Retry-After:
+    retry_after_s`."""
 
     reason = "unavailable"
+    retry_after_s = 5
+
+
+class BotFlagsPending(AuthUnavailable):
+    """The bot's token carries a flag this build does not enforce
+    (`bot_flags.check_enforced`). A replica that enforces it serves the token, so the
+    refusal clears once the rollout ends."""
+
+    reason = "bot_flags_pending"
+    retry_after_s = 30
+
+    def __init__(self, names: frozenset[str]) -> None:
+        super().__init__(
+            f"this server does not enforce this bot's flags yet ({', '.join(sorted(names))}); "
+            f"retry in {self.retry_after_s} s"
+        )
 
 
 class RevocationUnavailable(AuthUnavailable):
@@ -141,14 +163,17 @@ class AuthorizationClaims:
     subject: str  # effective subject (post-impersonation if any)
     org: str
     namespaces: tuple[str, ...]  # readable namespaces (the `namespaces` claim)
-    roles: tuple[Role, ...]  # the `roles` claim as minted; checks count `wielded_roles`
+    # The `roles` claim as minted, at viewer on a `read_only` token (`bot_flags`); checks
+    # count `wielded_roles`.
+    roles: tuple[Role, ...]
     is_service_account: bool
     # `ns_write` claim. Empty => writable wherever readable. Set => the only
     # scope new rows may be written to, so read-down inheritance is safe (a
     # child token reads its parent's namespace but cannot write into it).
     write_namespaces: tuple[str, ...] = ()
     # `ns_roles` claim: per-namespace effective role (namespace -> role name),
-    # capped at the minter's live grant at mint time. When set, it is the
+    # capped at the minter's live grant at mint time (and read at viewer on a
+    # `read_only` token, `bot_flags`). When set, it is the
     # AUTHORITATIVE per-namespace role — a flat `roles` does not apply to
     # every namespace in the claim (that would let a reader token write).
     # Empty => flat token: fall back to flat `roles` + grant lookup. A flat
@@ -186,8 +211,9 @@ class AuthorizationClaims:
     # (claude-code | codex), stamped on its rows; '' = none. Never delegated.
     capture_origin: str = ""
     # `traffic_class` claim: the operator's override of the
-    # class every request under this token runs as — production |
-    # interactive | bench. '' = the namespace row (then the request's hint,
+    # class every request under this token runs as, or the class of the
+    # answer an assistant answer token serves — production | interactive |
+    # bench | background. '' = the namespace row (then the request's hint,
     # then interactive) decides.
     traffic_class: str = ""
     # Delegation chain (server/auth/delegation.py). `parents`: the token ids
@@ -205,6 +231,11 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # `ceiling_bound` claim: the token's own roles bound every read of its creator's, a
+    # code repository's included, which a delegated token otherwise reads through its
+    # creator's grant alone (`authz._check_delegated`). Set for a strict bot acting for a
+    # person (`gateway.effective_auth`) and carried to the tokens it mints.
+    ceiling_bound: bool = False
     # The bridge fixes the caller's session-protection promise for one answer.
     session_protection: bool = False
     # A marked answer's fixed mirror admission, separate from its caller's promise.
@@ -220,9 +251,16 @@ class AuthorizationClaims:
     # dashboard), whose children may outlive it (`delegation._child_ttl`);
     # False for a session a third-party client holds.
     first_party: bool = False
+    # `cl` claim: the sign-in that minted the token, `dashboard` for the dashboard's
+    # (`server.auth.sign_in_client`); '' for any other token.
+    sign_in_client: str = ""
     # The agent an end-user token names (`agent:<id>`, signed by its issuer),
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
+    # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
+    # (server/auth/bot_flags.py); NO_FLAGS for every other token. A `read_only` one holds
+    # `roles` and `ns_roles` at viewer (`verify_token`).
+    bot_flags: BotFlags = NO_FLAGS
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -243,7 +281,8 @@ class AuthorizationClaims:
         client's session included, it counts as `writer`, the role a sign-in carries
         without it (`login.platform_roles`): an admin reach over every org would let such
         a token grant lasting access anywhere. On an org host (`server.auth.org_host`) it
-        counts as `org_admin`, of the host's org alone: there it acts in no other org."""
+        counts as `org_admin`, and the token acts in the host's org alone: one of that org is
+        its org admin there, one of `*` the org admin of no org (`authz.org_admin_of`)."""
         if Role.PLATFORM_ADMIN not in self.roles:
             return self.roles
         if self.wields_platform_admin and not org_host.current():
@@ -255,9 +294,17 @@ class AuthorizationClaims:
     def wields_platform_admin(self) -> bool:
         """Whether a `platform_admin` this token holds counts off an org host: its
         principal wields it itself (`wielded_roles`)."""
-        return Role.PLATFORM_ADMIN in self.roles and (
-            not (self.ns_roles or self.impersonated_by or self.creator or self.parents)
-            and (not self.session_id or self.first_party)
+        return Role.PLATFORM_ADMIN in self.roles and self.principal_own
+
+    @property
+    def principal_own(self) -> bool:
+        """Whether its principal uses this token itself, the condition for an authority
+        over other people's namespaces (platform reach, an org admin's reach): no
+        `ns_roles`, acting for no other subject, made from no other token (no `creator`
+        or `parents`), and minted outside a sign-in session or in one of Loom's own
+        (`first_party`: the dashboard, `loom login`)."""
+        return not (self.ns_roles or self.impersonated_by or self.creator or self.parents) and (
+            not self.session_id or self.first_party
         )
 
     def has_ns_roles(self) -> bool:
@@ -352,6 +399,9 @@ def mint_token(
     answer_mirrors: bool = False,
     saves_to: str | None = None,
     issued_at: int | None = None,
+    bot_flags: Mapping[str, Any] | None = None,
+    ceiling_bound: bool = False,
+    sign_in_client: str | None = None,
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -376,16 +426,13 @@ def mint_token(
     seconds; default now) is the `iat`:
     a path that read the revocations before minting passes the time it took
     before that read, so a revocation that landed after it still postdates
-    the token.
+    the token. `bot_flags` is a bot's claim (`bot_flags.to_claim`), left out when None.
+    `ceiling_bound`: the token's roles bound every read of its creator's
+    (`AuthorizationClaims.ceiling_bound`).
     """
-    if "\x00" in subject:
-        # Reserved: revocation keys an operator's cutoffs by a NUL a subject never has.
-        raise ValueError("a token subject may not contain a NUL character")
-    if is_reserved_subject(subject):
-        # Only an end-user issuer's tokens carry these.
-        raise ValueError(f"{RESERVED_SUBJECT}: {subject!r}")
-    if not subject or subject != subject.strip():
-        raise ValueError(f"{BLANK_SUBJECT}: {subject!r}")
+    refused = subject_refusal(subject)
+    if refused:
+        raise ValueError(f"{refused}: {subject!r}")
     if ns_roles is not None and not ns_roles:
         # A map is the token's per-namespace authority; a flat token carries none.
         raise ValueError("ns_roles must hold at least one entry; pass None for a flat token")
@@ -431,11 +478,16 @@ def mint_token(
     for name, value in (
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
+        ("ceiling_bound", ceiling_bound),
     ):
         if _bool_claim({name: value}, name):
             payload[name] = True
     if saves_to:
         payload["saves_to"] = saves_to
+    if bot_flags:
+        payload["bot_flags"] = dict(bot_flags)
+    if sign_in_client:
+        payload[SIGN_IN_CLIENT_CLAIM] = sign_in_client
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -509,6 +561,11 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         )
         raise TokenError(f"untrusted issuer {decoded.get('iss')!r}")
 
+    sub = decoded["sub"]
+    # The mint's rule, held here too: a token signed elsewhere is read by it as well.
+    refused = subject_refusal(sub) if isinstance(sub, str) else BLANK_SUBJECT
+    if refused:
+        raise TokenError(f"claim 'sub': {refused}")
     _check_not_revoked(decoded)
 
     roles: list[Role] = []
@@ -522,23 +579,24 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     org = decoded.get("org", "")
     if not isinstance(org, str):
         raise TokenError("claim 'org' must be a string")
-    sub = decoded["sub"]
-    if not isinstance(sub, str) or not sub or sub != sub.strip():
-        raise TokenError(f"claim 'sub': {BLANK_SUBJECT}")
-    if "\x00" in sub:
-        raise TokenError("claim 'sub' may not contain a NUL character")
-    if is_reserved_subject(sub):
-        raise TokenError(f"claim 'sub': {RESERVED_SUBJECT}")
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
+    _check_org_scim(decoded, org)
     exp = decoded.get("exp")
+    flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
+    ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
+    if flags.read_only:
+        # The claim alone makes the token read-only, whichever build minted it: every role
+        # it names is served at viewer, and an entry that names no role still confers none.
+        roles = [Role.VIEWER] if roles else []
+        ns_roles = [(ns, "viewer" if grant_role(r) is not None else r) for ns, r in ns_roles]
 
     return AuthInfo(
         subject=sub,
         org=org,
         namespaces=tuple(_str_list(decoded, "namespaces")),
         write_namespaces=tuple(_str_list(decoded, "ns_write")),
-        ns_roles=tuple((str(k), str(v)) for k, v in ns_roles_claim.items()),
+        ns_roles=tuple(ns_roles),
         roles=tuple(roles),
         is_service_account=_bool_claim(decoded, "sa"),
         read_scope=_read_scope_claim(decoded),
@@ -554,9 +612,12 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
+        ceiling_bound=_bool_claim(decoded, "ceiling_bound"),
         saves_to=_optional_str_claim(decoded, "saves_to"),
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
+        bot_flags=flags,
+        sign_in_client=_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM),
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -664,7 +725,7 @@ async def _org_issuer_key(claims: dict[str, Any], kid: str) -> tuple[OrgIssuer, 
         found = await org_issuers.for_token(org, iss)
     except LoomServerError as e:  # the index or the rows unread: refused, never honoured stale
         raise OrgIssuersUnavailable(
-            f"the token issuers of org {org!r} cannot be read; retry shortly"
+            f"the token issuers of org {quoted_name(org)} cannot be read; retry shortly"
         ) from e
     if found is None:
         raise TokenError(f"untrusted issuer {iss!r}")
@@ -708,6 +769,8 @@ _NOT_FOR_END_USERS = (
     "saves_to",
     "parents",
     "capture_origin",
+    "bot_flags",
+    "ceiling_bound",
 )
 
 
@@ -744,6 +807,8 @@ async def authenticate_token(
             else await scim.refuses_auth(auth)
         )
     except login.SignInUnavailable as e:
+        # `provisioning`: MCP's open mode refuses this wait as it refuses a person SCIM
+        # refuses, never serving the call without a principal (`_served_without_token`).
         raise AuthUnavailable(
             "SCIM provisioning cannot be checked yet; retry shortly", reason="provisioning"
         ) from e
@@ -751,6 +816,7 @@ async def authenticate_token(
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"
         )
+    bot_flags.check_enforced(auth)
     return auth
 
 
@@ -788,7 +854,7 @@ def _verify_end_user(
     if not isinstance(org, str) or org in ("", "*"):
         raise TokenError("an end-user token names one org")
     if not spec.signs_for(org):
-        raise TokenError(f"{issuer!r} does not sign for the org {org!r}")
+        raise TokenError(f"{issuer!r} does not sign for the org {quoted_name(org)}")
     if not isinstance(decoded.get("jti"), str) or not decoded["jti"]:
         raise TokenError("an end-user token carries a jti, so one token can be revoked")
     if not isinstance(agent, str) or (agent and not principal_id(agent, AGENT)):
@@ -806,6 +872,9 @@ def _verify_end_user(
     # user names its org (`loom revoke-token --subject <org>/user:<id>`): one
     # tenant's never reaches the same id at another.
     _check_not_revoked({**decoded, "sub": end_user_revocation_subject(org, USER + user)})
+    # Last, so a token refused for any other reason is refused for that one, and these
+    # conditions answer nothing about a token that would not verify anyway.
+    _check_required_claims(decoded, issuer, spec, org)
     return AuthInfo(
         subject=USER + user,
         org=org,
@@ -822,6 +891,30 @@ def _verify_end_user(
         consumer=_consumer_claim(decoded.get("consumer")),
         issued_at=iat,
         expires_at=int(exp),
+    )
+
+
+def _check_required_claims(
+    decoded: dict[str, Any], issuer: str, spec: EndUserIssuer | OrgIssuer, org: str
+) -> None:
+    """Refuse an end-user token that misses one of its issuer's required claim conditions
+    (`authorized_party`, whichever claim names the application), and every token of an
+    org's issuer whose stored conditions cannot be read (503). The log names the claim,
+    never a value."""
+    if spec.required_claims is None:
+        raise OrgIssuersUnavailable(f"the claim conditions of issuer {issuer!r} cannot be read")
+    missed = claim_conditions.unmet(spec.required_claims, decoded)
+    if missed is None:
+        return
+    logging.getLogger(__name__).info(
+        "auth: issuer %r for org %r refused a token: claim %r does not meet its condition",
+        issuer,
+        org,
+        missed,
+    )
+    raise TokenError(
+        f"claim {missed!r} does not meet a condition of issuer {issuer!r}",
+        reason="authorized_party",
     )
 
 
@@ -849,6 +942,13 @@ def _decode(
     raise error
 
 
+# What a revoked token's refusal says to do next: the token never works again.
+_REVOKED_NEXT = "; it no longer signs in: sign in again or use another token"
+# The same for a revoked principal: one revoked outright gets no new token either, and a
+# cutoff leaves later ones working, which this refusal cannot tell apart.
+REVOKED_PRINCIPAL_NEXT = "; get a new token, or ask an org admin if a new one is refused too"
+
+
 def _check_not_revoked(decoded: dict[str, Any]) -> None:
     """Refuse a token revoked by `jti` (one token), by `sid` (its sign-in
     session), by `sub` (every token of a principal) or by `sub` with an
@@ -867,19 +967,25 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
         raise RevocationUnavailable("token revocation list is stale; retry shortly")
     jti = decoded.get("jti")
     if jti and is_revoked(str(jti)):
-        raise TokenError(f"token jti {jti!r} is revoked", reason="revoked")
+        raise TokenError(f"token jti {jti!r} is revoked{_REVOKED_NEXT}", reason="revoked")
     sid = decoded.get("sid")
     if sid and is_revoked(str(sid)):
-        raise TokenError("the sign-in session of this token has ended", reason="revoked")
+        raise TokenError(
+            f"the sign-in session of this token has ended{_REVOKED_NEXT}", reason="revoked"
+        )
     (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
     if sub and is_revoked(sub, issued_at=issued_at):
-        raise TokenError(f"token sub {sub!r} is revoked", reason="revoked")
+        raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
     if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
-        raise TokenError("a parent of this token is revoked", reason="revoked")
+        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
     if creator and is_revoked(creator, issued_at=oldest):
-        raise TokenError(f"token creator {creator!r} is revoked", reason="revoked")
+        raise TokenError(
+            f"token creator {creator!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
+        )
     if any(is_revoked(parent, issued_at=iat) for parent, iat in chain):
-        raise TokenError("a parent of this token is revoked", reason="revoked")
+        raise TokenError(
+            f"a parent of this token is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
+        )
 
 
 def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:
@@ -898,14 +1004,30 @@ def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:
 
 def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
     """Refuse a token carrying org_admin in `org` that was issued to any of its holders
-    (`_holders`) before org.update removed that subject's org admin role in `org`
-    (`revocation.org_admin_key`). The same subject name in another org is another account,
-    untouched."""
+    (`_holders`) before `org.admin.remove` or `org.update` removed that subject's org admin
+    role in `org` (`revocation.org_admin_key`). The same subject name in another org is
+    another account, untouched."""
     from server.auth.revocation import is_revoked, org_admin_key
 
     held = _holders(decoded)
     if any(s and is_revoked(org_admin_key(org, s), issued_at=iat) for s, iat in held):
         raise TokenError("this token's org_admin role in its org was removed", reason="revoked")
+
+
+def _check_org_scim(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token of `org` issued to any of its holders (`_holders`) before the org's
+    own SCIM token deactivated that subject (`revocation.org_scim_key`). The same subject
+    name in another org is another account, untouched. Nothing under ClickHouse-only."""
+    from server.auth.revocation import is_revoked, org_scim_key, scim_org
+
+    if not scim_org(org):
+        return
+    held = _holders(decoded)
+    if any(s and is_revoked(org_scim_key(org, s), issued_at=iat) for s, iat in held):
+        raise TokenError(
+            f"this token's subject was deprovisioned in its org{REVOKED_PRINCIPAL_NEXT}",
+            reason="revoked",
+        )
 
 
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:
@@ -934,9 +1056,14 @@ def _read_scope_claim(decoded: dict[str, Any]) -> str:
 
 
 def _creator_claim(decoded: dict[str, Any]) -> str:
+    """The account a delegated token was made from, whose live grants cap it; '' for any
+    other token. A creator no token may carry as its subject (`subject_refusal`) ends the
+    token, as it ends the creator's own."""
     creator = decoded.get("creator") or ""
     if not isinstance(creator, str):
         raise TokenError("claim 'creator' must be a string")
+    if creator and (refused := subject_refusal(creator)):
+        raise TokenError(f"claim 'creator': {refused}")
     return creator
 
 

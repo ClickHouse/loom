@@ -286,12 +286,24 @@ CHUNKS = [
 ]
 
 
-def _stage_row(uri: str, proposed: int, total: int, confirmed: int, changed: int, known: int):
+def _stage_row(
+    uri: str,
+    proposed: int,
+    total: int,
+    confirmed: int,
+    changed: int,
+    known: int,
+    *,
+    pinned: int = 0,
+    checked: int = 0,
+):
     return {
         "source_uri": uri,
         "proposed": proposed,
         "total": total,
         "confirmed": confirmed,
+        "pinned_unconfirmed": pinned,
+        "process_checked": checked,
         "source_changed": changed,
         "outcome_known": known,
     }
@@ -315,8 +327,8 @@ POSTINGS = [
 # docs/b.md: three decided rows and one proposed (pinned) row; two decided rows cite
 # documents that are not listed.
 DECISIONS = [
-    _stage_row("docs/b.md", 0, 3, 1, 1, 0),
-    _stage_row("docs/b.md", 1, 1, 1, 0, 0),
+    _stage_row("docs/b.md", 0, 4, 1, 1, 0, pinned=1, checked=1),
+    _stage_row("docs/b.md", 1, 1, 0, 0, 0, pinned=1),
     _stage_row("", 0, 2, 2, 0, 1),
 ]
 
@@ -376,9 +388,11 @@ class Stubs:
         self.answers: dict[str, Any] = {
             "document_groups": GROUPS,
             "retired_versions": 7,
+            # One chunk of the server's model holds a held value's placeholder: no vector
+            # on purpose, so it is live and neither searchable nor unembedded.
             "chunk_models": [
-                {"model": MODEL, "live": 10, "embedded": 9},
-                {"model": "embed-old", "live": 4, "embedded": 4},
+                {"model": MODEL, "live": 11, "embedded": 9, "held": 1},
+                {"model": "embed-old", "live": 4, "embedded": 4, "held": 0},
             ],
             "chunk_health": HEALTH,
             "newest_documents": NEWEST,
@@ -819,7 +833,7 @@ async def test_searchable_chunks_are_the_embedded_ones_under_the_servers_model(
     stubs: Stubs,
 ) -> None:
     c = (await ki.handle_knowledge_inspect(_inp())).chunks
-    assert (c.embedder_model, c.live, c.searchable, c.unembedded) == (MODEL, 14, 9, 1)
+    assert (c.embedder_model, c.live, c.searchable, c.unembedded) == (MODEL, 15, 9, 1)
     assert [m.model for m in c.by_model] == [MODEL, "embed-old"]
 
 
@@ -940,10 +954,18 @@ async def test_the_listed_documents_carry_chunks_versions_and_decisions(stubs: S
     assert (b.chunks.min_chars, b.chunks.median_chars, b.chunks.max_chars) == (10, 400, 900)
     assert b.decisions is not None
     decided, proposed = b.decisions.decided, b.decisions.proposed
-    assert (decided.total, decided.confirmed, decided.unconfirmed) == (3, 1, 2)
+    # A person confirmed one, one is pinned with no person's confirmation, and the two
+    # others no person confirmed, one of them checked by a service account.
+    assert (decided.total, decided.confirmed, decided.pinned, decided.unconfirmed) == (4, 1, 1, 2)
+    assert decided.process_checked == 1
     assert decided.source_changed == 1
-    # A proposal is counted apart: its pin confirms the proposal, not a choice.
-    assert (proposed.total, proposed.confirmed, proposed.unconfirmed) == (1, 1, 0)
+    # A proposal is counted apart: its pin keeps the proposal, not a choice.
+    assert (proposed.total, proposed.confirmed, proposed.pinned, proposed.unconfirmed) == (
+        1,
+        0,
+        1,
+        0,
+    )
     # A listed document with no chunk and no decision reads zero, not unknown.
     assert v2.chunks is not None and v2.chunks.live == 0 and v2.retired_versions == 0
     assert v2.decisions is not None
@@ -952,8 +974,8 @@ async def test_the_listed_documents_carry_chunks_versions_and_decisions(stubs: S
     total = out.decisions.all_documents
     assert total is not None
     d = total.decided
-    assert (d.total, d.confirmed, d.outcome_known) == (5, 3, 1)
-    assert (total.proposed.total, total.proposed.confirmed) == (1, 1)
+    assert (d.total, d.confirmed, d.pinned, d.outcome_known) == (6, 3, 1, 1)
+    assert (total.proposed.total, total.proposed.pinned) == (1, 1)
     # The longer URI is matched first, so a section of `docs/b.md#v2` is its own.
     # The listed documents and every longer one go to the decision read (which sorts them
     # longest first), so a row citing `docs/b.md#v3#...` is not counted under `docs/b.md`.
@@ -1232,6 +1254,11 @@ async def test_the_jobs_are_counted_by_state_with_the_servers_settings(
     assert bad.current.failure_class == "bad_content" and bad.current.ended_at == T1
     assert bad.current.next_attempt_at is None
     monkeypatch.setattr(ki.settings, "document_extractors_json", "{}")
+    i = (await ki.handle_knowledge_inspect(_inp())).ingestions
+    assert i.extractor_configured is False
+    # A transcriber's route extracts no document.
+    routes = '{"audio": "http://x:1", "video/mp4": "http://x:1"}'
+    monkeypatch.setattr(ki.settings, "document_extractors_json", routes)
     i = (await ki.handle_knowledge_inspect(_inp())).ingestions
     assert i.extractor_configured is False
 
@@ -1533,6 +1560,7 @@ _PINNED_REFS = {
         "LOOM_DOCUMENT_EXTRACTOR_URL",
         "LOOM_DOCUMENT_EXTRACTORS_JSON",
         "LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S",
+        "settings.set knowledge_stt_price_per_minute_usd",
         "ingestions.extractor_configured",
         "pending",
         "format_unavailable",
@@ -1669,12 +1697,13 @@ class _Authority:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.core import pg
         from server.knowledge.app import ingest_jobs
-        from server.knowledge.store import documents, pg_documents
+        from server.knowledge.store import documents, pg_documents, pg_jobs
         from server.memory.app.search import pg_validation
 
         self.unpublished: Any = (0, 0)
         self.jobs: Any = (0, False)
         self.jobs_reads = 0
+        self.cancels: Any = ([], False)
         self.served: Any = {"docs/b.md": (9, False), "docs/b.md#v2": (4, False)}
 
         async def unpublished(org: str, ns: str) -> tuple[int, int]:
@@ -1693,6 +1722,10 @@ class _Authority:
             self.jobs_reads += 1
             return Stubs._answer(self.jobs)
 
+        async def cancelled_open(org: str, ns: str, limit: int) -> tuple[list[str], bool]:
+            assert limit == ki.CANCELS_PAGE
+            return Stubs._answer(self.cancels)
+
         async def nothing_behind(*_: object) -> bool:
             return False  # the memory rows are all in ClickHouse
 
@@ -1700,6 +1733,7 @@ class _Authority:
         monkeypatch.setattr(pg_documents, "unpublished", unpublished)
         monkeypatch.setattr(documents, "get_many_by_uris", get_many)
         monkeypatch.setattr(ingest_jobs, "unprojected", unprojected)
+        monkeypatch.setattr(pg_jobs, "cancelled_open", cancelled_open)
         monkeypatch.setattr(pg_validation, "admit", nothing_behind)
 
 
@@ -1865,7 +1899,8 @@ async def test_under_postgres_jobs_clickhouse_holds_at_an_older_version_are_coun
     lines = [s for s in out.skipped if s.startswith("ingestions.projection: ")]
     assert lines == [
         "ingestions.projection: 2 ingestion job(s) whose latest state ClickHouse does not "
-        "hold yet; the ingestion sections and the listed jobs may miss them or show an older state"
+        "hold (an ended one's until it expires); the ingestion sections and the listed jobs "
+        "may miss them or show an older state"
     ]
     assert out.ingestions.sources is not None and stubs.calls["source_jobs"]
     assert out.listed_complete
@@ -1888,6 +1923,52 @@ async def test_under_postgres_a_full_job_page_says_the_comparison_was_bounded(
     )
     # The dashboard's one exception (DocumentInspection.tsx `jobsMayBeOlder`).
     assert line.startswith(ki.JOBS_BOUNDED)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_job_sections_bind_the_cancels_postgres_holds(
+    stubs: Stubs, authority: _Authority
+) -> None:
+    """The open jobs with a cancel are read once from Postgres and bound into every job
+    read of the report; a page that holds more is said."""
+    _whole(stubs)
+    authority.cancels = (["job-2"], True)
+    out = await ki.handle_knowledge_inspect(_inp())
+    for read in ("ingestion_health", "sources_without_document", "source_jobs"):
+        ((*_, kw),) = stubs.calls[read]
+        assert kw["cancels"] == ["job-2"], read
+    assert [s for s in out.skipped if s.startswith("ingestions.cancels")] == [
+        f"ingestions.cancels: more than {ki.CANCELS_PAGE} open jobs carry a cancel; the "
+        "ingestion sections and the listed jobs show the other cancelled jobs as pending"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["down", "error"])
+async def test_under_postgres_cancels_that_cannot_be_read_bind_none_and_are_said_once(
+    stubs: Stubs, authority: _Authority, failure: str
+) -> None:
+    """The cancels are read with the job comparison: one that fails is said as that
+    comparison's failure, an outage once, and the job sections bind no cancel."""
+    from server.core import pg
+
+    _whole(stubs)
+    authority.cancels = pg.PostgresUnavailableError() if failure == "down" else ValueError()
+    out = await ki.handle_knowledge_inspect(_inp())
+    for read in ("ingestion_health", "sources_without_document", "source_jobs"):
+        ((*_, kw),) = stubs.calls[read]
+        assert kw["cancels"] == [], read
+    reason = "POSTGRES_UNAVAILABLE" if failure == "down" else "ValueError"
+    assert [s for s in out.skipped if s.startswith("ingestions.")] == [_not_compared(reason)]
+
+
+@pytest.mark.asyncio
+async def test_under_clickhouse_the_job_sections_read_its_cancels_table(stubs: Stubs) -> None:
+    _whole(stubs)
+    await ki.handle_knowledge_inspect(_inp())
+    for read in ("ingestion_health", "sources_without_document", "source_jobs"):
+        ((*_, kw),) = stubs.calls[read]
+        assert kw["cancels"] is None, read
 
 
 @pytest.mark.asyncio

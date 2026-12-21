@@ -22,14 +22,18 @@ from server.erasure.domain.failure_reason import (
     LAST_REASON_SEP,
     caller_reason,
 )
-from server.erasure.domain.receipts import audit_subject
+from server.erasure.domain.receipts import audit_subject, restamped
 from server.erasure.store import stamped
 from server.erasure.store.rows import LedgerRow, ResumeRow, VerifyColumns, census_kept
-from server.observability import audit
+from server.observability import audit, metrics_gauges
 from server.workers import pass_context
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
+
+# The pass deadline: one speaker saga's run (`speaker_saga.SPEAKER_RUN_S`, 600 s) and its
+# terminal rows fit, resumed rows run one after another, so no two copies of one run.
+MAX_PASS_SECONDS = 900  # not a setting: sized to fit speaker_saga.SPEAKER_RUN_S, as above
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
                 _note_abandon_failure(row, e, result)
 
         await _keep_pg_ledger(result, cfg)
+        await _publish_saga_states()
         rec.outcome = {
             "scanned": result.scanned,
             "resumed": result.resumed,
@@ -126,6 +131,23 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
             result.failed_permanently,
         )
     return result
+
+
+async def _publish_saga_states() -> None:
+    """The live sagas failed or in progress, by scope type and state, for the gauges
+    `LoomErasureBehind` reads."""
+    from server.erasure.store import ledger as erasure_ledger
+
+    try:
+        states = await erasure_ledger.saga_states()
+    except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
+        log.warning("erasure_recovery: saga states unread: %s", error_summary(e))
+        pass_context.note_failure(e, "erasure.saga_states")
+        return
+    now = datetime.now(UTC)
+    metrics_gauges.set_erasure_sagas(
+        (s.scope_type, s.state, s.sagas, (now - s.oldest).total_seconds()) for s in states
+    )
 
 
 async def _keep_pg_ledger(result: RecoveryResult, cfg: RecoveryConfig) -> None:
@@ -214,6 +236,8 @@ async def _resume_one(
             requested_at=row["requested_at"],
             attempts=new_attempts,
             mirror_marked=bool(row.get("mirror_marked")),
+            reference=str(row.get("reference") or ""),
+            detail=str(row.get("detail") or ""),
         )
 
         skipped = previously_completed
@@ -268,6 +292,8 @@ async def _resume_one(
 
     if request_row is not None and request_row.get("mirror_marked"):
         row["mirror_marked"] = True
+    if request_row is not None:  # the stores this attempt reached, for the terminal row
+        row["detail"] = request_row["detail"]
     # The attempts the saga left: one less when it gave the attempt back
     # (`saga._gives_back_attempt`).
     attempts = int(request_row["attempts"]) if request_row is not None else new_attempts
@@ -277,6 +303,8 @@ async def _resume_one(
     if attempts >= cfg.max_attempts and (out is None or out.status == "failed"):
         from server.erasure.app.saga import verify_columns_from_output
 
+        if out is not None:  # this attempt's end, which stamped the stores it reached
+            row["completed_at"] = out.completed_at
         await _abandon(
             row=row,
             cfg=cfg,
@@ -325,7 +353,8 @@ async def _abandon(
     ABANDONED_REASON_PREFIX. The checkpoint lands last because it is what
     stops `list_unabandoned_exhausted` from returning the saga: a failure
     between the two re-runs both next pass (an audit row may repeat; one is
-    never missing)."""
+    never missing). A speaker saga then hands back the removal requests it took
+    (`speaker_saga.after_abandoned`)."""
     from server.erasure.app.saga import (
         RECOVERY_WORKER_ACTOR,
         audit_namespace,
@@ -365,6 +394,9 @@ async def _abandon(
             requested_at=row["requested_at"],
             attempts=attempts,
             mirror_marked=bool(row.get("mirror_marked")),
+            reference=str(row.get("reference") or ""),
+            # The last run's stores reached, read under the abandoned row's time.
+            detail=restamped(str(row.get("detail") or ""), row.get("completed_at"), abandoned_at),
         ),
         status="failed",
         steps_completed=sorted(completed),
@@ -384,6 +416,10 @@ async def _abandon(
             await pg_ledger.abandon(str(row["org"]), erasure_id, abandoned_at)
         except Exception as e:  # noqa: BLE001 — `pg_ledger.backfill` copies it next pass
             pass_context.note_failure(e, "erasure.ledger")
+    if row["scope_type"] == "speaker":
+        from server.erasure.app import speaker_saga
+
+        await speaker_saga.after_abandoned(str(row["org"]), erasure_id)
 
 
 __all__ = ["RecoveryConfig", "RecoveryResult", "run_pass"]

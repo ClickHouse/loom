@@ -5,6 +5,16 @@ package wire
 
 import "encoding/json"
 
+// AccessListIn is a model used by Loom operations.
+type AccessListIn struct {
+	Emails          *[]string        `json:"emails,omitempty"`
+	Groups          *[]string        `json:"groups,omitempty"`
+	Domains         *[]string        `json:"domains,omitempty"`
+	Anyone          *bool            `json:"anyone,omitempty"`
+	CheckedAt       string           `json:"checked_at"`
+	Discoverability Optional[string] `json:"discoverability,omitempty"`
+}
+
 // ActiveRun is a model used by Loom operations.
 type ActiveRun struct {
 	RunID          string                  `json:"run_id"`
@@ -61,6 +71,7 @@ type AdminUsersOutput struct {
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
 	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
+	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
 
 // AgentUseNote is a model used by Loom operations.
@@ -97,6 +108,7 @@ type AgentUseRow struct {
 
 // AgentsConnectedInput is the request to agents.connected.
 type AgentsConnectedInput struct {
+	ReplyChars  Optional[int64]  `json:"reply_chars,omitempty"`
 	Org         string           `json:"org"`
 	Namespace   Optional[string] `json:"namespace,omitempty"`
 	WindowHours *int64           `json:"window_hours,omitempty"`
@@ -118,6 +130,56 @@ type AgentsConnectedOutput struct {
 type AggregateRow struct {
 	Group  *map[string]string `json:"group,omitempty"`
 	Metric float64            `json:"metric"`
+}
+
+// AliasAddInput is a model used by Loom operations.
+type AliasAddInput struct {
+	Org     string `json:"org"`
+	Person  string `json:"person"`
+	Address string `json:"address"`
+}
+
+// AliasAddOutput is a model used by Loom operations.
+type AliasAddOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Person      string             `json:"person"`
+	Alias       PersonAlias        `json:"alias"`
+	Changed     bool               `json:"changed"`
+}
+
+// AliasConfirmInput is a model used by Loom operations.
+type AliasConfirmInput struct {
+	Org     string `json:"org"`
+	AliasID string `json:"alias_id"`
+}
+
+// AliasConfirmOutput is a model used by Loom operations.
+type AliasConfirmOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Ticket      string             `json:"ticket"`
+	ExpiresInS  int64              `json:"expires_in_s"`
+}
+
+// AliasRemoveInput is a model used by Loom operations.
+type AliasRemoveInput struct {
+	Org     string `json:"org"`
+	Person  string `json:"person"`
+	Address string `json:"address"`
+}
+
+// AliasRemoveOutput is a model used by Loom operations.
+type AliasRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
 }
 
 // AllowlistRow is a model used by Loom operations.
@@ -225,6 +287,16 @@ type AppendBatchEntry struct {
 	SourceClass Optional[string] `json:"source_class,omitempty"`
 }
 
+// Applied is a model used by Loom operations.
+type Applied struct {
+	Field     string           `json:"field"`
+	Requested json.RawMessage  `json:"requested"`
+	Served    json.RawMessage  `json:"served"`
+	Setting   Optional[string] `json:"setting,omitempty"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+	LeftOut   Optional[int64]  `json:"left_out,omitempty"`
+}
+
 // ApplyDemote is a model used by Loom operations.
 type ApplyDemote struct {
 	ConfidenceDelta  Optional[float64] `json:"confidence_delta,omitempty"`
@@ -312,12 +384,42 @@ type ApplyTarget struct {
 	Rows   Optional[[]ApplyRowRef] `json:"rows,omitempty"`
 }
 
+// ArchiveChannelCountOut is a model used by Loom operations.
+type ArchiveChannelCountOut struct {
+	ChannelID  string  `json:"channel_id"`
+	Name       *string `json:"name,omitempty"`
+	Reason     *string `json:"reason,omitempty"`
+	LiveStatus *string `json:"live_status,omitempty"`
+	Messages   *int64  `json:"messages,omitempty"`
+	Documents  *int64  `json:"documents,omitempty"`
+	Days       *int64  `json:"days,omitempty"`
+}
+
+// ArchiveCountsOut is a model used by Loom operations.
+type ArchiveCountsOut struct {
+	ChannelsFound      *int64                    `json:"channels_found,omitempty"`
+	ChannelsImportable *int64                    `json:"channels_importable,omitempty"`
+	Messages           *int64                    `json:"messages,omitempty"`
+	Threads            *int64                    `json:"threads,omitempty"`
+	Documents          *int64                    `json:"documents,omitempty"`
+	DocumentsHeldLive  *int64                    `json:"documents_held_live,omitempty"`
+	DaysTotal          *int64                    `json:"days_total,omitempty"`
+	DaysRead           *int64                    `json:"days_read,omitempty"`
+	Skipped            *map[string]int64         `json:"skipped,omitempty"`
+	NotRead            *map[string]int64         `json:"not_read,omitempty"`
+	ByChannel          *[]ArchiveChannelCountOut `json:"by_channel,omitempty"`
+	ChannelsOmitted    *int64                    `json:"channels_omitted,omitempty"`
+	OldestAt           *string                   `json:"oldest_at,omitempty"`
+	NewestAt           *string                   `json:"newest_at,omitempty"`
+}
+
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	Org       string              `json:"org"`
-	Namespace string              `json:"namespace"`
-	Question  string              `json:"question"`
-	History   *[]AssistantMessage `json:"history,omitempty"`
+	Org            string              `json:"org"`
+	Namespace      string              `json:"namespace"`
+	Question       string              `json:"question"`
+	History        *[]AssistantMessage `json:"history,omitempty"`
+	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
@@ -336,12 +438,29 @@ type AssistantAskOutput struct {
 
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation struct {
-	Kind     string  `json:"kind"`
-	Text     string  `json:"text"`
-	Verified *bool   `json:"verified,omitempty"`
-	Reason   *string `json:"reason,omitempty"`
-	Ref      *string `json:"ref,omitempty"`
-	Anchor   *string `json:"anchor,omitempty"`
+	Kind       string                               `json:"kind"`
+	Text       string                               `json:"text"`
+	Verified   *bool                                `json:"verified,omitempty"`
+	Reason     *string                              `json:"reason,omitempty"`
+	Ref        *string                              `json:"ref,omitempty"`
+	Anchor     *string                              `json:"anchor,omitempty"`
+	Title      *string                              `json:"title,omitempty"`
+	Link       *string                              `json:"link,omitempty"`
+	Date       *string                              `json:"date,omitempty"`
+	DateKind   *string                              `json:"date_kind,omitempty"`
+	ModifiedAt *string                              `json:"modified_at,omitempty"`
+	CreatedAt  *string                              `json:"created_at,omitempty"`
+	SyncedAt   *string                              `json:"synced_at,omitempty"`
+	Status     *string                              `json:"status,omitempty"`
+	Authority  *string                              `json:"authority,omitempty"`
+	Complete   *bool                                `json:"complete,omitempty"`
+	Origin     Optional[map[string]json.RawMessage] `json:"origin,omitempty"`
+	Namespace  *string                              `json:"namespace,omitempty"`
+	Source     *string                              `json:"source,omitempty"`
+	SourceKind *string                              `json:"source_kind,omitempty"`
+	Tags       *[]string                            `json:"tags,omitempty"`
+	Snippet    *string                              `json:"snippet,omitempty"`
+	SQLDigest  *string                              `json:"sql_digest,omitempty"`
 }
 
 // AssistantMessage is a model used by Loom operations.
@@ -350,8 +469,39 @@ type AssistantMessage struct {
 	Content string `json:"content"`
 }
 
+// AttributionPreview is a model used by Loom operations.
+type AttributionPreview struct {
+	MeetingMaps   int64   `json:"meeting_maps"`
+	Held          *int64  `json:"held,omitempty"`
+	Mirrored      *bool   `json:"mirrored,omitempty"`
+	Added         *int64  `json:"added,omitempty"`
+	Removed       *int64  `json:"removed,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+}
+
+// Audience is a model used by Loom operations.
+type Audience struct {
+	Containers *[]string `json:"containers,omitempty"`
+	Values     *[]string `json:"values,omitempty"`
+}
+
+// AudienceCheck is a model used by Loom operations.
+type AudienceCheck struct {
+	Namespace           string             `json:"namespace"`
+	Declared            bool               `json:"declared"`
+	Ok                  bool               `json:"ok"`
+	Problem             *string            `json:"problem,omitempty"`
+	Containers          *int64             `json:"containers,omitempty"`
+	Values              *int64             `json:"values,omitempty"`
+	Tables              *map[string]string `json:"tables,omitempty"`
+	UnmatchedContainers *[]string          `json:"unmatched_containers,omitempty"`
+	UnmatchedCount      *int64             `json:"unmatched_count,omitempty"`
+	Notes               *[]string          `json:"notes,omitempty"`
+}
+
 // AuditListInput is the request to audit.list.
 type AuditListInput struct {
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
 	Org            string             `json:"org"`
 	Namespace      Optional[string]   `json:"namespace,omitempty"`
 	EventType      Optional[string]   `json:"event_type,omitempty"`
@@ -461,10 +611,12 @@ type BlacklistAddOutput struct {
 
 // BlacklistListInput is the request to blacklist.list.
 type BlacklistListInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Scope     Optional[string] `json:"scope,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Scope          Optional[string] `json:"scope,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // BlacklistListOutput is the response from blacklist.list.
@@ -659,9 +811,10 @@ type BrowseEntry struct {
 
 // BudgetStatusInput is a model used by Loom operations.
 type BudgetStatusInput struct {
-	Org       string           `json:"org"`
-	Namespace Optional[string] `json:"namespace,omitempty"`
-	UserID    Optional[string] `json:"user_id,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        string           `json:"org"`
+	Namespace  Optional[string] `json:"namespace,omitempty"`
+	UserID     Optional[string] `json:"user_id,omitempty"`
 }
 
 // BudgetStatusOutput is a model used by Loom operations.
@@ -679,6 +832,8 @@ type BudgetStatusOutput struct {
 	NamespaceOverCap    Optional[bool]     `json:"namespace_over_cap,omitempty"`
 	PctOfCap            Optional[float64]  `json:"pct_of_cap,omitempty"`
 	NamespacesWithSpend *int64             `json:"namespaces_with_spend,omitempty"`
+	Partial             *bool              `json:"partial,omitempty"`
+	UnpricedOps         Optional[int64]    `json:"unpriced_ops,omitempty"`
 }
 
 // BulkSetEntry is a model used by Loom operations.
@@ -744,8 +899,9 @@ type BundleFile struct {
 
 // BundleGetPartInput is a model used by Loom operations.
 type BundleGetPartInput struct {
-	TransferID string `json:"transfer_id"`
-	Seq        int64  `json:"seq"`
+	TransferID     string          `json:"transfer_id"`
+	Seq            int64           `json:"seq"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // BundleLeftOut is a model used by Loom operations.
@@ -778,8 +934,9 @@ type BundlePutPartInput struct {
 
 // CalibrationGetInput is the request to calibration.get.
 type CalibrationGetInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
 }
 
 // CalibrationGetOutput is the response from calibration.get.
@@ -810,6 +967,28 @@ type CalibrationGetOutput struct {
 	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
+// CardExample is a model used by Loom operations.
+type CardExample struct {
+	Query  string    `json:"query"`
+	Tags   *[]string `json:"tags,omitempty"`
+	Fields *[]string `json:"fields,omitempty"`
+}
+
+// CardLifecycle is a model used by Loom operations.
+type CardLifecycle struct {
+	Status     *string          `json:"status,omitempty"`
+	ArchivedOn Optional[string] `json:"archived_on,omitempty"`
+	Preferred  *[]string        `json:"preferred,omitempty"`
+}
+
+// CardLintFinding is a model used by Loom operations.
+type CardLintFinding struct {
+	Rule   string `json:"rule"`
+	Action string `json:"action"`
+	Field  string `json:"field"`
+	Detail string `json:"detail"`
+}
+
 // CarriedEdge is a model used by Loom operations.
 type CarriedEdge struct {
 	FromKey        string `json:"from_key"`
@@ -825,11 +1004,59 @@ type CascadeCounts struct {
 	Kept    *int64 `json:"kept,omitempty"`
 }
 
+// CatalogCard is a model used by Loom operations.
+type CatalogCard struct {
+	Type          *string                       `json:"type,omitempty"`
+	Name          string                        `json:"name"`
+	Namespace     string                        `json:"namespace"`
+	Kind          string                        `json:"kind"`
+	Engine        string                        `json:"engine"`
+	Authority     *string                       `json:"authority,omitempty"`
+	Owner         string                        `json:"owner"`
+	State         string                        `json:"state"`
+	Description   Optional[string]              `json:"description,omitempty"`
+	Tags          *[]string                     `json:"tags,omitempty"`
+	DateKind      *string                       `json:"date_kind,omitempty"`
+	Documents     Optional[int64]               `json:"documents,omitempty"`
+	FacetPrefixes *[]string                     `json:"facet_prefixes,omitempty"`
+	Mode          Optional[ModeView]            `json:"mode,omitempty"`
+	QualityTier   Optional[string]              `json:"quality_tier,omitempty"`
+	Capabilities  *map[string]WordView          `json:"capabilities,omitempty"`
+	Clocks        Optional[ClocksView]          `json:"clocks,omitempty"`
+	DataSets      *[]DataSetView                `json:"data_sets,omitempty"`
+	Items         *[]CatalogItem                `json:"items,omitempty"`
+	PendingNotice *[]PendingItem                `json:"pending_notice,omitempty"`
+	TagsPending   Optional[bool]                `json:"tags_pending,omitempty"`
+	Lifecycle     Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
+	CardLint      Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
+	Examples      *[]CardExample                `json:"examples,omitempty"`
+	Probe         Optional[ProbeView]           `json:"probe,omitempty"`
+	MissingFields *[]string                     `json:"missing_fields,omitempty"`
+	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Continued     *bool                         `json:"continued,omitempty"`
+}
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn struct {
 	Name    string `json:"name"`
 	Type    string `json:"type"`
 	Comment string `json:"comment"`
+}
+
+// CatalogItem is a model used by Loom operations.
+type CatalogItem struct {
+	Key          string           `json:"key"`
+	Name         string           `json:"name"`
+	Visibility   string           `json:"visibility"`
+	FollowState  *string          `json:"follow_state,omitempty"`
+	Confirmation *string          `json:"confirmation,omitempty"`
+	ListingState *string          `json:"listing_state,omitempty"`
+	Description  Optional[string] `json:"description,omitempty"`
+	Tags         *[]string        `json:"tags,omitempty"`
+	Documents    Optional[int64]  `json:"documents,omitempty"`
+	OldestAt     Optional[string] `json:"oldest_at,omitempty"`
+	NewestAt     Optional[string] `json:"newest_at,omitempty"`
+	ContentState Optional[string] `json:"content_state,omitempty"`
 }
 
 // CatalogTable is a model used by Loom operations.
@@ -902,14 +1129,51 @@ type CategoryHit struct {
 	Similarity     float64 `json:"similarity"`
 }
 
-// ChainNodeRow is a model used by Loom operations.
-type ChainNodeRow struct {
-	MemoryKey string                `json:"memory_key"`
-	Hop       int64                 `json:"hop"`
-	Relation  string                `json:"relation"`
-	Direction string                `json:"direction"`
-	Via       string                `json:"via"`
-	Decision  Optional[DecisionRow] `json:"decision,omitempty"`
+// ChainEdge is a model used by Loom operations.
+type ChainEdge struct {
+	FromKey  string  `json:"from_key"`
+	ToKey    string  `json:"to_key"`
+	Relation string  `json:"relation"`
+	Author   *string `json:"author,omitempty"`
+	At       string  `json:"at"`
+	Sentence string  `json:"sentence"`
+}
+
+// ChainNode is a model used by Loom operations.
+type ChainNode struct {
+	MemoryKey string     `json:"memory_key"`
+	Hop       int64      `json:"hop"`
+	Direction string     `json:"direction"`
+	Rows      []ChainRow `json:"rows"`
+}
+
+// ChainRow is a model used by Loom operations.
+type ChainRow struct {
+	KindState   Optional[KindState] `json:"kind_state,omitempty"`
+	MemoryID    string              `json:"memory_id"`
+	Agent       string              `json:"agent"`
+	UserID      string              `json:"user_id"`
+	SessionID   string              `json:"session_id"`
+	MemoryType  string              `json:"memory_type"`
+	Label       *string             `json:"label,omitempty"`
+	Excerpt     *string             `json:"excerpt,omitempty"`
+	WrittenBy   *string             `json:"written_by,omitempty"`
+	WrittenAt   Optional[string]    `json:"written_at,omitempty"`
+	StateBy     *string             `json:"state_by,omitempty"`
+	StateAt     Optional[string]    `json:"state_at,omitempty"`
+	Assessments *[]KindAssessment   `json:"assessments,omitempty"`
+}
+
+// ChainSuggestion is a model used by Loom operations.
+type ChainSuggestion struct {
+	SuggestionID  string  `json:"suggestion_id"`
+	What          string  `json:"what"`
+	FromKey       string  `json:"from_key"`
+	ToKey         *string `json:"to_key,omitempty"`
+	Relation      *string `json:"relation,omitempty"`
+	SuggestedKind *string `json:"suggested_kind,omitempty"`
+	SaidBy        string  `json:"said_by"`
+	Sentence      string  `json:"sentence"`
 }
 
 // ChangedFile is a model used by Loom operations.
@@ -919,18 +1183,26 @@ type ChangedFile struct {
 	Definitions *[]string `json:"definitions,omitempty"`
 }
 
+// CharRange is a model used by Loom operations.
+type CharRange struct {
+	Start int64           `json:"start"`
+	End   Optional[int64] `json:"end,omitempty"`
+}
+
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut struct {
-	Category   string           `json:"category"`
-	Text       string           `json:"text"`
-	Field      string           `json:"field"`
-	QuoteIndex Optional[int64]  `json:"quote_index,omitempty"`
-	CharStart  int64            `json:"char_start"`
-	CharEnd    int64            `json:"char_end"`
-	OffsetMs   Optional[int64]  `json:"offset_ms,omitempty"`
-	SaidAt     Optional[string] `json:"said_at,omitempty"`
-	Suggestion *string          `json:"suggestion,omitempty"`
-	Reviewed   *bool            `json:"reviewed,omitempty"`
+	Category      string           `json:"category"`
+	Text          string           `json:"text"`
+	Field         string           `json:"field"`
+	QuoteIndex    Optional[int64]  `json:"quote_index,omitempty"`
+	CharStart     int64            `json:"char_start"`
+	CharEnd       int64            `json:"char_end"`
+	OffsetMs      Optional[int64]  `json:"offset_ms,omitempty"`
+	SaidAt        Optional[string] `json:"said_at,omitempty"`
+	Suggestion    *string          `json:"suggestion,omitempty"`
+	Reviewed      *bool            `json:"reviewed,omitempty"`
+	RecordingFile *int64           `json:"recording_file,omitempty"`
+	OffsetText    *string          `json:"offset_text,omitempty"`
 }
 
 // CheckIn is a model used by Loom operations.
@@ -1051,6 +1323,7 @@ type ChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -1063,17 +1336,17 @@ type ChunkModelCount struct {
 
 // ChunkStats is a model used by Loom operations.
 type ChunkStats struct {
-	Size           int64           `json:"size"`
-	Stride         int64           `json:"stride"`
-	Chunks         int64           `json:"chunks"`
-	MinChars       int64           `json:"min_chars"`
-	MedianChars    int64           `json:"median_chars"`
-	P90Chars       int64           `json:"p90_chars"`
-	MaxChars       int64           `json:"max_chars"`
-	Sections       int64           `json:"sections"`
-	SectionsCut    int64           `json:"sections_cut"`
-	MaxInputTokens int64           `json:"max_input_tokens"`
-	OverInputLimit Optional[int64] `json:"over_input_limit,omitempty"`
+	ContentClass   string  `json:"content_class"`
+	WindowTokens   int64   `json:"window_tokens"`
+	StrideShare    float64 `json:"stride_share"`
+	Chunks         int64   `json:"chunks"`
+	MinChars       int64   `json:"min_chars"`
+	MedianChars    int64   `json:"median_chars"`
+	P90Chars       int64   `json:"p90_chars"`
+	MaxChars       int64   `json:"max_chars"`
+	Sections       int64   `json:"sections"`
+	SectionsCut    int64   `json:"sections_cut"`
+	MaxInputTokens int64   `json:"max_input_tokens"`
 }
 
 // ChunkTotals is a model used by Loom operations.
@@ -1093,14 +1366,15 @@ type ChunkingPreview struct {
 
 // ChunkingSample is a model used by Loom operations.
 type ChunkingSample struct {
-	Cap             int64           `json:"cap"`
-	Population      Optional[int64] `json:"population,omitempty"`
-	Documents       int64           `json:"documents"`
-	Unread          int64           `json:"unread"`
-	LoadCap         int64           `json:"load_cap"`
-	EmbedderModel   string          `json:"embedder_model"`
-	InputTokenLimit Optional[int64] `json:"input_token_limit,omitempty"`
-	Current         ChunkStats      `json:"current"`
+	Cap             int64             `json:"cap"`
+	Population      Optional[int64]   `json:"population,omitempty"`
+	Documents       int64             `json:"documents"`
+	Unread          int64             `json:"unread"`
+	LoadCap         int64             `json:"load_cap"`
+	EmbedderModel   string            `json:"embedder_model"`
+	InputTokenLimit Optional[int64]   `json:"input_token_limit,omitempty"`
+	Classes         *map[string]int64 `json:"classes,omitempty"`
+	Current         ChunkStats        `json:"current"`
 }
 
 // Citation is a model used by Loom operations.
@@ -1148,6 +1422,21 @@ type CitedDocument struct {
 	Missed    *int64  `json:"missed,omitempty"`
 }
 
+// ClockView is a model used by Loom operations.
+type ClockView struct {
+	At     Optional[string] `json:"at,omitempty"`
+	BoundS int64            `json:"bound_s"`
+	State  string           `json:"state"`
+}
+
+// ClocksView is a model used by Loom operations.
+type ClocksView struct {
+	Content         Optional[ClockView] `json:"content,omitempty"`
+	Permissions     Optional[ClockView] `json:"permissions,omitempty"`
+	Discoverability Optional[ClockView] `json:"discoverability,omitempty"`
+	Deletion        Optional[ClockView] `json:"deletion,omitempty"`
+}
+
 // CloseOut is a model used by Loom operations.
 type CloseOut struct {
 	At           string                  `json:"at"`
@@ -1183,14 +1472,15 @@ type ClusterView struct {
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
 type CodeAgentSessionsInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Branch    *string `json:"branch,omitempty"`
-	RepoGroup *string `json:"repo_group,omitempty"`
-	SinceDays *int64  `json:"since_days,omitempty"`
-	Client    *string `json:"client,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
-	Cursor    *string `json:"cursor,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Branch     *string         `json:"branch,omitempty"`
+	RepoGroup  *string         `json:"repo_group,omitempty"`
+	SinceDays  *int64          `json:"since_days,omitempty"`
+	Client     *string         `json:"client,omitempty"`
+	Limit      *int64          `json:"limit,omitempty"`
+	Cursor     *string         `json:"cursor,omitempty"`
 }
 
 // CodeAgentSessionsOutput is the response from code.agent_sessions.
@@ -1207,12 +1497,14 @@ type CodeAgentSessionsOutput struct {
 
 // CodeAgentUseInput is the request to code.agent_use.
 type CodeAgentUseInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Branch    *string `json:"branch,omitempty"`
-	RepoGroup *string `json:"repo_group,omitempty"`
-	SinceDays *int64  `json:"since_days,omitempty"`
-	Client    *string `json:"client,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Branch         *string         `json:"branch,omitempty"`
+	RepoGroup      *string         `json:"repo_group,omitempty"`
+	SinceDays      *int64          `json:"since_days,omitempty"`
+	Client         *string         `json:"client,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeAgentUseOutput is the response from code.agent_use.
@@ -1236,16 +1528,18 @@ type CodeAgentUseOutput struct {
 
 // CodeAskInput is the request to code.ask.
 type CodeAskInput struct {
-	Org         *string         `json:"org,omitempty"`
-	Namespace   *string         `json:"namespace,omitempty"`
-	Agent       *string         `json:"agent,omitempty"`
-	UserID      *string         `json:"user_id,omitempty"`
-	Consumer    *string         `json:"consumer,omitempty"`
-	Question    string          `json:"question"`
-	Synthesize  *bool           `json:"synthesize,omitempty"`
-	Rerank      *string         `json:"rerank,omitempty"`
-	NoCache     *bool           `json:"no_cache,omitempty"`
-	TokenBudget Optional[int64] `json:"token_budget,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Question       string          `json:"question"`
+	Synthesize     *bool           `json:"synthesize,omitempty"`
+	Rerank         *string         `json:"rerank,omitempty"`
+	NoCache        *bool           `json:"no_cache,omitempty"`
+	TokenBudget    Optional[int64] `json:"token_budget,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeAskOutput is the response from code.ask.
@@ -1276,17 +1570,19 @@ type CodeAskOutput struct {
 
 // CodeBackportGapInput is the request to code.backport_gap.
 type CodeBackportGapInput struct {
-	Org         *string   `json:"org,omitempty"`
-	Namespace   *string   `json:"namespace,omitempty"`
-	Agent       *string   `json:"agent,omitempty"`
-	UserID      *string   `json:"user_id,omitempty"`
-	Consumer    *string   `json:"consumer,omitempty"`
-	PrNumber    *int64    `json:"pr_number,omitempty"`
-	IssueNumber *int64    `json:"issue_number,omitempty"`
-	Branches    *[]string `json:"branches,omitempty"`
-	MaxSymbols  *int64    `json:"max_symbols,omitempty"`
-	Exact       *bool     `json:"exact,omitempty"`
-	History     *bool     `json:"history,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	IssueNumber    *int64          `json:"issue_number,omitempty"`
+	Branches       *[]string       `json:"branches,omitempty"`
+	MaxSymbols     *int64          `json:"max_symbols,omitempty"`
+	Exact          *bool           `json:"exact,omitempty"`
+	History        *bool           `json:"history,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeBackportGapOutput is the response from code.backport_gap.
@@ -1315,15 +1611,17 @@ type CodeBackportGapOutput struct {
 
 // CodeBackportGapsInput is the request to code.backport_gaps.
 type CodeBackportGapsInput struct {
-	Org        *string `json:"org,omitempty"`
-	Namespace  *string `json:"namespace,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
-	UserID     *string `json:"user_id,omitempty"`
-	Consumer   *string `json:"consumer,omitempty"`
-	Branch     *string `json:"branch,omitempty"`
-	WantedOnly *bool   `json:"wanted_only,omitempty"`
-	Days       *int64  `json:"days,omitempty"`
-	Limit      *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Branch         *string         `json:"branch,omitempty"`
+	WantedOnly     *bool           `json:"wanted_only,omitempty"`
+	Days           *int64          `json:"days,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeBackportGapsOutput is the response from code.backport_gaps.
@@ -1349,6 +1647,7 @@ type CodeBackportGapsOutput struct {
 
 // CodeBisectCandidatesInput is the request to code.bisect_candidates.
 type CodeBisectCandidatesInput struct {
+	ReplyChars         Optional[int64] `json:"reply_chars,omitempty"`
 	Org                *string         `json:"org,omitempty"`
 	Namespace          *string         `json:"namespace,omitempty"`
 	Agent              *string         `json:"agent,omitempty"`
@@ -1372,6 +1671,7 @@ type CodeBisectCandidatesInput struct {
 	Rescan             *bool           `json:"rescan,omitempty"`
 	Limit              *int64          `json:"limit,omitempty"`
 	Marks              *bool           `json:"marks,omitempty"`
+	IncludePerItem     json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeBisectCandidatesOutput is the response from code.bisect_candidates.
@@ -1419,22 +1719,24 @@ type CodeBisectCandidatesOutput struct {
 
 // CodeBlameRangeInput is the request to code.blame_range.
 type CodeBlameRangeInput struct {
-	Org          *string `json:"org,omitempty"`
-	Namespace    *string `json:"namespace,omitempty"`
-	Agent        *string `json:"agent,omitempty"`
-	UserID       *string `json:"user_id,omitempty"`
-	Consumer     *string `json:"consumer,omitempty"`
-	Path         string  `json:"path"`
-	StartLine    int64   `json:"start_line"`
-	EndLine      int64   `json:"end_line"`
-	FromVersion  *string `json:"from_version,omitempty"`
-	ToVersion    *string `json:"to_version,omitempty"`
-	FromSHA      *string `json:"from_sha,omitempty"`
-	ToSHA        *string `json:"to_sha,omitempty"`
-	Limit        *int64  `json:"limit,omitempty"`
-	ReviewsPerPr *int64  `json:"reviews_per_pr,omitempty"`
-	Stage        *string `json:"stage,omitempty"`
-	Mentions     *string `json:"mentions,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Path           string          `json:"path"`
+	StartLine      int64           `json:"start_line"`
+	EndLine        int64           `json:"end_line"`
+	FromVersion    *string         `json:"from_version,omitempty"`
+	ToVersion      *string         `json:"to_version,omitempty"`
+	FromSHA        *string         `json:"from_sha,omitempty"`
+	ToSHA          *string         `json:"to_sha,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	ReviewsPerPr   *int64          `json:"reviews_per_pr,omitempty"`
+	Stage          *string         `json:"stage,omitempty"`
+	Mentions       *string         `json:"mentions,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeBlameRangeOutput is the response from code.blame_range.
@@ -1467,15 +1769,17 @@ type CodeBlameRangeOutput struct {
 
 // CodeBranchDiffInput is the request to code.branch.diff.
 type CodeBranchDiffInput struct {
-	Org        *string `json:"org,omitempty"`
-	Namespace  *string `json:"namespace,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
-	UserID     *string `json:"user_id,omitempty"`
-	Consumer   *string `json:"consumer,omitempty"`
-	Against    string  `json:"against"`
-	PathPrefix *string `json:"path_prefix,omitempty"`
-	Overlaps   *bool   `json:"overlaps,omitempty"`
-	Limit      *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Against        string          `json:"against"`
+	PathPrefix     *string         `json:"path_prefix,omitempty"`
+	Overlaps       *bool           `json:"overlaps,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeBranchDiffOutput is the response from code.branch.diff.
@@ -1539,6 +1843,7 @@ type CodeCalleesOutput = CodeCallersOutput
 
 // CodeCallersInput is the request to code.callers.
 type CodeCallersInput struct {
+	ReplyChars             Optional[int64]    `json:"reply_chars,omitempty"`
 	IncludeLessons         *bool              `json:"include_lessons,omitempty"`
 	LessonNamespaces       *[]string          `json:"lesson_namespaces,omitempty"`
 	PrFiles                *map[string]string `json:"pr_files,omitempty"`
@@ -1560,6 +1865,7 @@ type CodeCallersInput struct {
 	PrNumber               *int64             `json:"pr_number,omitempty"`
 	EdgeKinds              *[]string          `json:"edge_kinds,omitempty"`
 	RepoGroup              *string            `json:"repo_group,omitempty"`
+	IncludePerItem         json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeCallersOutput is the response from code.callers.
@@ -1628,19 +1934,21 @@ type CodeCandidateSitesWire struct {
 
 // CodeCatchUpInput is the request to code.catch_up.
 type CodeCatchUpInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Repo      *string `json:"repo,omitempty"`
-	Path      *string `json:"path,omitempty"`
-	Prefix    *string `json:"prefix,omitempty"`
-	Symbol    *string `json:"symbol,omitempty"`
-	Since     *string `json:"since,omitempty"`
-	Until     *string `json:"until,omitempty"`
-	Remember  *bool   `json:"remember,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Repo           *string         `json:"repo,omitempty"`
+	Path           *string         `json:"path,omitempty"`
+	Prefix         *string         `json:"prefix,omitempty"`
+	Symbol         *string         `json:"symbol,omitempty"`
+	Since          *string         `json:"since,omitempty"`
+	Until          *string         `json:"until,omitempty"`
+	Remember       *bool           `json:"remember,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeCatchUpOutput is the response from code.catch_up.
@@ -1666,13 +1974,15 @@ type CodeCatchUpOutput struct {
 
 // CodeChangedPathsInput is the request to code.changed_paths.
 type CodeChangedPathsInput struct {
-	Org        *string `json:"org,omitempty"`
-	Namespace  *string `json:"namespace,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
-	UserID     *string `json:"user_id,omitempty"`
-	Consumer   *string `json:"consumer,omitempty"`
-	BaseCommit string  `json:"base_commit"`
-	AsOf       *string `json:"as_of,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	BaseCommit     string          `json:"base_commit"`
+	AsOf           *string         `json:"as_of,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeChangedPathsOutput is the response from code.changed_paths.
@@ -1731,17 +2041,19 @@ type CodeCompilerTier struct {
 
 // CodeContextPackInput is the request to code.context_pack.
 type CodeContextPackInput struct {
-	IncludeLessons   *bool     `json:"include_lessons,omitempty"`
-	LessonNamespaces *[]string `json:"lesson_namespaces,omitempty"`
-	Org              *string   `json:"org,omitempty"`
-	Namespace        *string   `json:"namespace,omitempty"`
-	Agent            *string   `json:"agent,omitempty"`
-	UserID           *string   `json:"user_id,omitempty"`
-	Consumer         *string   `json:"consumer,omitempty"`
-	PrNumber         *int64    `json:"pr_number,omitempty"`
-	Task             *string   `json:"task,omitempty"`
-	TokenBudget      *int64    `json:"token_budget,omitempty"`
-	Sections         *[]string `json:"sections,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	IncludeLessons   *bool           `json:"include_lessons,omitempty"`
+	LessonNamespaces *[]string       `json:"lesson_namespaces,omitempty"`
+	Org              *string         `json:"org,omitempty"`
+	Namespace        *string         `json:"namespace,omitempty"`
+	Agent            *string         `json:"agent,omitempty"`
+	UserID           *string         `json:"user_id,omitempty"`
+	Consumer         *string         `json:"consumer,omitempty"`
+	PrNumber         *int64          `json:"pr_number,omitempty"`
+	Task             *string         `json:"task,omitempty"`
+	TokenBudget      *int64          `json:"token_budget,omitempty"`
+	Sections         *[]string       `json:"sections,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeContextPackOutput is the response from code.context_pack.
@@ -1773,14 +2085,16 @@ type CodeContextPackRow struct {
 
 // CodeContextPacksInput is the request to code.context_packs.
 type CodeContextPacksInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
-	Offset    *int64  `json:"offset,omitempty"`
-	PrNumber  *int64  `json:"pr_number,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Offset         *int64          `json:"offset,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeContextPacksOutput is the response from code.context_packs.
@@ -1795,16 +2109,18 @@ type CodeContextPacksOutput struct {
 
 // CodeConventionsInput is the request to code.conventions.
 type CodeConventionsInput struct {
-	Org       *string   `json:"org,omitempty"`
-	Namespace *string   `json:"namespace,omitempty"`
-	Agent     *string   `json:"agent,omitempty"`
-	UserID    *string   `json:"user_id,omitempty"`
-	Consumer  *string   `json:"consumer,omitempty"`
-	PrNumber  *int64    `json:"pr_number,omitempty"`
-	HeadSHA   *string   `json:"head_sha,omitempty"`
-	Files     *[]string `json:"files,omitempty"`
-	Diff      *string   `json:"diff,omitempty"`
-	Rules     *[]string `json:"rules,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	HeadSHA        *string         `json:"head_sha,omitempty"`
+	Files          *[]string       `json:"files,omitempty"`
+	Diff           *string         `json:"diff,omitempty"`
+	Rules          *[]string       `json:"rules,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeConventionsOutput is the response from code.conventions.
@@ -1835,15 +2151,17 @@ type CodeConventionsOutput struct {
 
 // CodeCoverageClaimInput is the request to code.coverage_claim.
 type CodeCoverageClaimInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Symbol    *string `json:"symbol,omitempty"`
-	Path      *string `json:"path,omitempty"`
-	Setting   *string `json:"setting,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Symbol         *string         `json:"symbol,omitempty"`
+	Path           *string         `json:"path,omitempty"`
+	Setting        *string         `json:"setting,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeCoverageClaimOutput is the response from code.coverage_claim.
@@ -1882,11 +2200,12 @@ type CodeCoverageGaps struct {
 
 // CodeCoverageInput is the request to code.coverage.
 type CodeCoverageInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	Consumer   *string         `json:"consumer,omitempty"`
 }
 
 // CodeCoverageOutput is the response from code.coverage.
@@ -1935,13 +2254,14 @@ type CodeCoverageUnwatchOutput struct {
 
 // CodeCoverageWatchInput is the request to code.coverage.watch.
 type CodeCoverageWatchInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Commit    string  `json:"commit"`
-	Inbox     string  `json:"inbox"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Commit         string          `json:"commit"`
+	Inbox          string          `json:"inbox"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeCoverageWatchOutput is the response from code.coverage.watch.
@@ -1973,22 +2293,24 @@ type CodeDecisionRef struct {
 
 // CodeDiagramInput is the request to code.diagram.
 type CodeDiagramInput struct {
-	Org       *string         `json:"org,omitempty"`
-	Namespace *string         `json:"namespace,omitempty"`
-	Agent     *string         `json:"agent,omitempty"`
-	UserID    *string         `json:"user_id,omitempty"`
-	Consumer  *string         `json:"consumer,omitempty"`
-	Kind      string          `json:"kind"`
-	Prefix    *string         `json:"prefix,omitempty"`
-	Depth     Optional[int64] `json:"depth,omitempty"`
-	Name      *string         `json:"name,omitempty"`
-	SymbolID  *string         `json:"symbol_id,omitempty"`
-	Direction *string         `json:"direction,omitempty"`
-	RepoGroup *string         `json:"repo_group,omitempty"`
-	PrNumber  *int64          `json:"pr_number,omitempty"`
-	Diff      *string         `json:"diff,omitempty"`
-	MaxNodes  *int64          `json:"max_nodes,omitempty"`
-	MaxEdges  *int64          `json:"max_edges,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Kind           string          `json:"kind"`
+	Prefix         *string         `json:"prefix,omitempty"`
+	Depth          Optional[int64] `json:"depth,omitempty"`
+	Name           *string         `json:"name,omitempty"`
+	SymbolID       *string         `json:"symbol_id,omitempty"`
+	Direction      *string         `json:"direction,omitempty"`
+	RepoGroup      *string         `json:"repo_group,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	Diff           *string         `json:"diff,omitempty"`
+	MaxNodes       *int64          `json:"max_nodes,omitempty"`
+	MaxEdges       *int64          `json:"max_edges,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeDiagramOutput is the response from code.diagram.
@@ -2016,15 +2338,16 @@ type CodeDiagramOutput struct {
 
 // CodeDraftDocInput is the request to code.draft_doc.
 type CodeDraftDocInput struct {
-	Org          *string          `json:"org,omitempty"`
-	Namespace    *string          `json:"namespace,omitempty"`
-	Repo         *string          `json:"repo,omitempty"`
-	Path         *string          `json:"path,omitempty"`
-	Tree         *bool            `json:"tree,omitempty"`
-	MaxDocuments *int64           `json:"max_documents,omitempty"`
-	Cursor       Optional[string] `json:"cursor,omitempty"`
-	Again        *bool            `json:"again,omitempty"`
-	ReplaceEdits *bool            `json:"replace_edits,omitempty"`
+	Org            *string          `json:"org,omitempty"`
+	Namespace      *string          `json:"namespace,omitempty"`
+	Repo           *string          `json:"repo,omitempty"`
+	Path           *string          `json:"path,omitempty"`
+	Tree           *bool            `json:"tree,omitempty"`
+	MaxDocuments   *int64           `json:"max_documents,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	Again          *bool            `json:"again,omitempty"`
+	ReplaceEdits   *bool            `json:"replace_edits,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // CodeDraftDocOutput is the response from code.draft_doc.
@@ -2044,6 +2367,27 @@ type CodeDraftDocOutput struct {
 	CostUsd             *float64                    `json:"cost_usd,omitempty"`
 }
 
+// CodeDraftTargetsInput is the request to code.draft_targets.
+type CodeDraftTargetsInput struct {
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Repo           string          `json:"repo"`
+	Path           string          `json:"path"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// CodeDraftTargetsOutput is the response from code.draft_targets.
+type CodeDraftTargetsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Repo        string             `json:"repo"`
+	Namespace   string             `json:"namespace"`
+	MayDraft    bool               `json:"may_draft"`
+	Targets     *[]DraftTarget     `json:"targets,omitempty"`
+}
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire struct {
 	EdgeKind     string  `json:"edge_kind"`
@@ -2061,20 +2405,22 @@ type CodeEdgeWire struct {
 
 // CodeEditContextInput is the request to code.edit_context.
 type CodeEditContextInput struct {
-	IncludeLessons       *bool     `json:"include_lessons,omitempty"`
-	LessonNamespaces     *[]string `json:"lesson_namespaces,omitempty"`
-	Org                  *string   `json:"org,omitempty"`
-	Namespace            *string   `json:"namespace,omitempty"`
-	Agent                *string   `json:"agent,omitempty"`
-	UserID               *string   `json:"user_id,omitempty"`
-	Consumer             *string   `json:"consumer,omitempty"`
-	Name                 *string   `json:"name,omitempty"`
-	Clues                *[]string `json:"clues,omitempty"`
-	Names                *[]string `json:"names,omitempty"`
-	IncludeRelatedSource *bool     `json:"include_related_source,omitempty"`
-	AtCommit             *string   `json:"at_commit,omitempty"`
-	Diff                 *string   `json:"diff,omitempty"`
-	TokenBudget          *int64    `json:"token_budget,omitempty"`
+	ReplyChars           Optional[int64] `json:"reply_chars,omitempty"`
+	IncludeLessons       *bool           `json:"include_lessons,omitempty"`
+	LessonNamespaces     *[]string       `json:"lesson_namespaces,omitempty"`
+	Org                  *string         `json:"org,omitempty"`
+	Namespace            *string         `json:"namespace,omitempty"`
+	Agent                *string         `json:"agent,omitempty"`
+	UserID               *string         `json:"user_id,omitempty"`
+	Consumer             *string         `json:"consumer,omitempty"`
+	Name                 *string         `json:"name,omitempty"`
+	Clues                *[]string       `json:"clues,omitempty"`
+	Names                *[]string       `json:"names,omitempty"`
+	IncludeRelatedSource *bool           `json:"include_related_source,omitempty"`
+	AtCommit             *string         `json:"at_commit,omitempty"`
+	Diff                 *string         `json:"diff,omitempty"`
+	TokenBudget          *int64          `json:"token_budget,omitempty"`
+	IncludePerItem       json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeEditContextOutput is the response from code.edit_context.
@@ -2114,18 +2460,20 @@ type CodeEditReadSource struct {
 
 // CodeEnclosingInput is the request to code.enclosing.
 type CodeEnclosingInput struct {
-	IncludeLessons   *bool          `json:"include_lessons,omitempty"`
-	LessonNamespaces *[]string      `json:"lesson_namespaces,omitempty"`
-	Org              *string        `json:"org,omitempty"`
-	Namespace        *string        `json:"namespace,omitempty"`
-	Agent            *string        `json:"agent,omitempty"`
-	UserID           *string        `json:"user_id,omitempty"`
-	Consumer         *string        `json:"consumer,omitempty"`
-	Locations        []string       `json:"locations"`
-	IncludeBody      *bool          `json:"include_body,omitempty"`
-	TokenBudget      *int64         `json:"token_budget,omitempty"`
-	Neighbours       Optional[bool] `json:"neighbours,omitempty"`
-	NeighbourK       *int64         `json:"neighbour_k,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	IncludeLessons   *bool           `json:"include_lessons,omitempty"`
+	LessonNamespaces *[]string       `json:"lesson_namespaces,omitempty"`
+	Org              *string         `json:"org,omitempty"`
+	Namespace        *string         `json:"namespace,omitempty"`
+	Agent            *string         `json:"agent,omitempty"`
+	UserID           *string         `json:"user_id,omitempty"`
+	Consumer         *string         `json:"consumer,omitempty"`
+	Locations        []string        `json:"locations"`
+	IncludeBody      *bool           `json:"include_body,omitempty"`
+	TokenBudget      *int64          `json:"token_budget,omitempty"`
+	Neighbours       Optional[bool]  `json:"neighbours,omitempty"`
+	NeighbourK       *int64          `json:"neighbour_k,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeEnclosingOutput is the response from code.enclosing.
@@ -2153,14 +2501,16 @@ type CodeEnclosingOutput struct {
 
 // CodeExamplesInput is the request to code.examples.
 type CodeExamplesInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Name      *string `json:"name,omitempty"`
-	SymbolID  *string `json:"symbol_id,omitempty"`
-	TopK      *int64  `json:"top_k,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Name           *string         `json:"name,omitempty"`
+	SymbolID       *string         `json:"symbol_id,omitempty"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeExamplesOutput is the response from code.examples.
@@ -2175,15 +2525,17 @@ type CodeExamplesOutput struct {
 
 // CodeFilesInput is the request to code.files.
 type CodeFilesInput struct {
-	Org        *string `json:"org,omitempty"`
-	Namespace  *string `json:"namespace,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
-	UserID     *string `json:"user_id,omitempty"`
-	Consumer   *string `json:"consumer,omitempty"`
-	Glob       *string `json:"glob,omitempty"`
-	Stem       *string `json:"stem,omitempty"`
-	PathPrefix *string `json:"path_prefix,omitempty"`
-	Limit      *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Glob           *string         `json:"glob,omitempty"`
+	Stem           *string         `json:"stem,omitempty"`
+	PathPrefix     *string         `json:"path_prefix,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeFilesOutput is the response from code.files.
@@ -2203,13 +2555,15 @@ type CodeFilesOutput struct {
 
 // CodeFirstBuildInput is the request to code.first_build.
 type CodeFirstBuildInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	SHA       *string `json:"sha,omitempty"`
-	PrNumber  *int64  `json:"pr_number,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	SHA            *string         `json:"sha,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeFirstBuildOutput is the response from code.first_build.
@@ -2245,6 +2599,7 @@ type CodeFirstBuildOutput struct {
 
 // CodeGrepInput is the request to code.grep.
 type CodeGrepInput struct {
+	ReplyChars            Optional[int64] `json:"reply_chars,omitempty"`
 	IncludeLessons        *bool           `json:"include_lessons,omitempty"`
 	LessonNamespaces      *[]string       `json:"lesson_namespaces,omitempty"`
 	Org                   *string         `json:"org,omitempty"`
@@ -2277,6 +2632,7 @@ type CodeGrepInput struct {
 	DeadlineMs            Optional[int64] `json:"deadline_ms,omitempty"`
 	Lead                  *bool           `json:"lead,omitempty"`
 	AtCommit              *string         `json:"at_commit,omitempty"`
+	IncludePerItem        json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeGrepOutput is the response from code.grep.
@@ -2323,18 +2679,20 @@ type CodeGrepOutput struct {
 
 // CodeHistoryInput is the request to code.history.
 type CodeHistoryInput struct {
-	Org          *string  `json:"org,omitempty"`
-	Namespace    *string  `json:"namespace,omitempty"`
-	Agent        *string  `json:"agent,omitempty"`
-	UserID       *string  `json:"user_id,omitempty"`
-	Consumer     *string  `json:"consumer,omitempty"`
-	Name         *string  `json:"name,omitempty"`
-	SymbolID     *string  `json:"symbol_id,omitempty"`
-	Path         *string  `json:"path,omitempty"`
-	Numbers      *[]int64 `json:"numbers,omitempty"`
-	Limit        *int64   `json:"limit,omitempty"`
-	Offset       *int64   `json:"offset,omitempty"`
-	ReviewsPerPr *int64   `json:"reviews_per_pr,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Name           *string         `json:"name,omitempty"`
+	SymbolID       *string         `json:"symbol_id,omitempty"`
+	Path           *string         `json:"path,omitempty"`
+	Numbers        *[]int64        `json:"numbers,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Offset         *int64          `json:"offset,omitempty"`
+	ReviewsPerPr   *int64          `json:"reviews_per_pr,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeHistoryOutput is the response from code.history.
@@ -2375,6 +2733,7 @@ type CodeHookEventsOutput struct {
 
 // CodeImpactInput is the request to code.impact.
 type CodeImpactInput struct {
+	ReplyChars       Optional[int64]    `json:"reply_chars,omitempty"`
 	IncludeLessons   *bool              `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string          `json:"lesson_namespaces,omitempty"`
 	PrFiles          *map[string]string `json:"pr_files,omitempty"`
@@ -2399,6 +2758,7 @@ type CodeImpactInput struct {
 	NewSideSHA       *string            `json:"new_side_sha,omitempty"`
 	TouchedIds       *bool              `json:"touched_ids,omitempty"`
 	RepoGroup        *string            `json:"repo_group,omitempty"`
+	IncludePerItem   json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeImpactOutput is the response from code.impact.
@@ -2447,12 +2807,14 @@ type CodeIndexErrorRow struct {
 
 // CodeIndexErrorsInput is the request to code.index_errors.
 type CodeIndexErrorsInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeIndexErrorsOutput is the response from code.index_errors.
@@ -2467,14 +2829,16 @@ type CodeIndexErrorsOutput struct {
 
 // CodeIndexStatusInput is the request to code.index_status.
 type CodeIndexStatusInput struct {
-	Org       *string        `json:"org,omitempty"`
-	Namespace *string        `json:"namespace,omitempty"`
-	Agent     *string        `json:"agent,omitempty"`
-	UserID    *string        `json:"user_id,omitempty"`
-	Consumer  *string        `json:"consumer,omitempty"`
-	Commit    *string        `json:"commit,omitempty"`
-	Paths     *[]string      `json:"paths,omitempty"`
-	Brief     Optional[bool] `json:"brief,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Commit         *string         `json:"commit,omitempty"`
+	Paths          *[]string       `json:"paths,omitempty"`
+	Brief          Optional[bool]  `json:"brief,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeIndexStatusOutput is the response from code.index_status.
@@ -2582,13 +2946,15 @@ type CodeLink struct {
 
 // CodeMapInput is the request to code.map.
 type CodeMapInput struct {
-	Org          *string `json:"org,omitempty"`
-	Namespace    *string `json:"namespace,omitempty"`
-	Agent        *string `json:"agent,omitempty"`
-	UserID       *string `json:"user_id,omitempty"`
-	Consumer     *string `json:"consumer,omitempty"`
-	TokenBudget  *int64  `json:"token_budget,omitempty"`
-	ModulePrefix *string `json:"module_prefix,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	TokenBudget    *int64          `json:"token_budget,omitempty"`
+	ModulePrefix   *string         `json:"module_prefix,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeMapOutput is the response from code.map.
@@ -2630,16 +2996,18 @@ type CodeOutcomeOutput struct {
 
 // CodeOutlineInput is the request to code.outline.
 type CodeOutlineInput struct {
-	IncludeLessons   *bool     `json:"include_lessons,omitempty"`
-	LessonNamespaces *[]string `json:"lesson_namespaces,omitempty"`
-	Org              *string   `json:"org,omitempty"`
-	Namespace        *string   `json:"namespace,omitempty"`
-	Agent            *string   `json:"agent,omitempty"`
-	UserID           *string   `json:"user_id,omitempty"`
-	Consumer         *string   `json:"consumer,omitempty"`
-	Path             string    `json:"path"`
-	Kinds            *[]string `json:"kinds,omitempty"`
-	TokenBudget      *int64    `json:"token_budget,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	IncludeLessons   *bool           `json:"include_lessons,omitempty"`
+	LessonNamespaces *[]string       `json:"lesson_namespaces,omitempty"`
+	Org              *string         `json:"org,omitempty"`
+	Namespace        *string         `json:"namespace,omitempty"`
+	Agent            *string         `json:"agent,omitempty"`
+	UserID           *string         `json:"user_id,omitempty"`
+	Consumer         *string         `json:"consumer,omitempty"`
+	Path             string          `json:"path"`
+	Kinds            *[]string       `json:"kinds,omitempty"`
+	TokenBudget      *int64          `json:"token_budget,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeOutlineOutput is the response from code.outline.
@@ -2668,15 +3036,17 @@ type CodeOutlineOutput struct {
 
 // CodePathGuardsInput is the request to code.path_guards.
 type CodePathGuardsInput struct {
-	Org        *string `json:"org,omitempty"`
-	Namespace  *string `json:"namespace,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
-	UserID     *string `json:"user_id,omitempty"`
-	Consumer   *string `json:"consumer,omitempty"`
-	FromSymbol string  `json:"from_symbol"`
-	ToSymbol   string  `json:"to_symbol"`
-	Mentions   *string `json:"mentions,omitempty"`
-	Depth      *int64  `json:"depth,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	FromSymbol     string          `json:"from_symbol"`
+	ToSymbol       string          `json:"to_symbol"`
+	Mentions       *string         `json:"mentions,omitempty"`
+	Depth          *int64          `json:"depth,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodePathGuardsOutput is the response from code.path_guards.
@@ -2695,20 +3065,82 @@ type CodePathGuardsOutput struct {
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
 }
 
+// CodePathsIngestInput is the request to code.paths_ingest.
+type CodePathsIngestInput struct {
+	Org       *string               `json:"org,omitempty"`
+	Namespace *string               `json:"namespace,omitempty"`
+	Agent     *string               `json:"agent,omitempty"`
+	UserID    *string               `json:"user_id,omitempty"`
+	Consumer  *string               `json:"consumer,omitempty"`
+	BatchID   string                `json:"batch_id"`
+	Seq       int64                 `json:"seq"`
+	Header    Optional[PathsHeader] `json:"header,omitempty"`
+	Payload   string                `json:"payload"`
+}
+
+// CodePathsIngestOutput is the response from code.paths_ingest.
+type CodePathsIngestOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	BatchID       string             `json:"batch_id"`
+	PartsReceived int64              `json:"parts_received"`
+	TotalParts    int64              `json:"total_parts"`
+	Complete      bool               `json:"complete"`
+}
+
+// CodePathsStatusInput is the request to code.paths_status.
+type CodePathsStatusInput struct {
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	Consumer   *string         `json:"consumer,omitempty"`
+	BatchID    *string         `json:"batch_id,omitempty"`
+}
+
+// CodePathsStatusOutput is the response from code.paths_status.
+type CodePathsStatusOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	BatchID        *string            `json:"batch_id,omitempty"`
+	Status         *string            `json:"status,omitempty"`
+	PartsReceived  *int64             `json:"parts_received,omitempty"`
+	TotalParts     *int64             `json:"total_parts,omitempty"`
+	MissingParts   *[]int64           `json:"missing_parts,omitempty"`
+	Paths          *int64             `json:"paths,omitempty"`
+	PathsApplied   *int64             `json:"paths_applied,omitempty"`
+	Error          *string            `json:"error,omitempty"`
+	CommitSHA      *string            `json:"commit_sha,omitempty"`
+	AppliedAt      *string            `json:"applied_at,omitempty"`
+	GitHead        *string            `json:"git_head,omitempty"`
+	FormatVersion  *int64             `json:"format_version,omitempty"`
+	Shape          *map[string]string `json:"shape,omitempty"`
+	ExtractorStamp *string            `json:"extractor_stamp,omitempty"`
+	StageStamps    *map[string]string `json:"stage_stamps,omitempty"`
+	LanguageStamps *map[string]string `json:"language_stamps,omitempty"`
+}
+
 // CodePrCheckInput is the request to code.pr_check.
 type CodePrCheckInput struct {
-	Org       *string   `json:"org,omitempty"`
-	Namespace *string   `json:"namespace,omitempty"`
-	Agent     *string   `json:"agent,omitempty"`
-	UserID    *string   `json:"user_id,omitempty"`
-	Consumer  *string   `json:"consumer,omitempty"`
-	Title     *string   `json:"title,omitempty"`
-	Body      *string   `json:"body,omitempty"`
-	Paths     *[]string `json:"paths,omitempty"`
-	Symbols   *[]string `json:"symbols,omitempty"`
-	Issues    *[]int64  `json:"issues,omitempty"`
-	PrNumber  *int64    `json:"pr_number,omitempty"`
-	TopK      *int64    `json:"top_k,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Title          *string         `json:"title,omitempty"`
+	Body           *string         `json:"body,omitempty"`
+	Paths          *[]string       `json:"paths,omitempty"`
+	Symbols        *[]string       `json:"symbols,omitempty"`
+	Issues         *[]int64        `json:"issues,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodePrCheckOutput is the response from code.pr_check.
@@ -2729,6 +3161,7 @@ type CodePrCheckOutput struct {
 
 // CodeReadInput is the request to code.read.
 type CodeReadInput struct {
+	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
 	Org              *string          `json:"org,omitempty"`
@@ -2743,6 +3176,7 @@ type CodeReadInput struct {
 	Prefix           Optional[string] `json:"prefix,omitempty"`
 	TokenBudget      Optional[int64]  `json:"token_budget,omitempty"`
 	CountOnly        *bool            `json:"count_only,omitempty"`
+	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // CodeReadOutput is the response from code.read.
@@ -2796,12 +3230,14 @@ type CodeRecentCommitRow struct {
 
 // CodeRecentCommitsInput is the request to code.recent_commits.
 type CodeRecentCommitsInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeRecentCommitsOutput is the response from code.recent_commits.
@@ -2859,18 +3295,20 @@ type CodeReindexOutput struct {
 
 // CodeRenamePlanInput is the request to code.rename_plan.
 type CodeRenamePlanInput struct {
-	Org             *string   `json:"org,omitempty"`
-	Namespace       *string   `json:"namespace,omitempty"`
-	Agent           *string   `json:"agent,omitempty"`
-	UserID          *string   `json:"user_id,omitempty"`
-	Consumer        *string   `json:"consumer,omitempty"`
-	Name            *string   `json:"name,omitempty"`
-	SymbolID        *string   `json:"symbol_id,omitempty"`
-	NewName         string    `json:"new_name"`
-	ChangedPaths    *[]string `json:"changed_paths,omitempty"`
-	IncludeMentions *bool     `json:"include_mentions,omitempty"`
-	Offset          *int64    `json:"offset,omitempty"`
-	Format          *string   `json:"format,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             *string         `json:"org,omitempty"`
+	Namespace       *string         `json:"namespace,omitempty"`
+	Agent           *string         `json:"agent,omitempty"`
+	UserID          *string         `json:"user_id,omitempty"`
+	Consumer        *string         `json:"consumer,omitempty"`
+	Name            *string         `json:"name,omitempty"`
+	SymbolID        *string         `json:"symbol_id,omitempty"`
+	NewName         string          `json:"new_name"`
+	ChangedPaths    *[]string       `json:"changed_paths,omitempty"`
+	IncludeMentions *bool           `json:"include_mentions,omitempty"`
+	Offset          *int64          `json:"offset,omitempty"`
+	Format          *string         `json:"format,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeRenamePlanOutput is the response from code.rename_plan.
@@ -2955,6 +3393,13 @@ type CodeRepoDocuments struct {
 	Paths             *[]string `json:"paths,omitempty"`
 	LinkTemplate      *string   `json:"link_template,omitempty"`
 	Namespace         *string   `json:"namespace,omitempty"`
+	Collection        *string   `json:"collection,omitempty"`
+	LinkStripPrefix   *string   `json:"link_strip_prefix,omitempty"`
+	LinkExtension     *string   `json:"link_extension,omitempty"`
+	LinkIndexNames    *[]string `json:"link_index_names,omitempty"`
+	PathTagSegments   *int64    `json:"path_tag_segments,omitempty"`
+	Unavailable       *string   `json:"unavailable,omitempty"`
+	Leaving           *bool     `json:"leaving,omitempty"`
 	Count             *int64    `json:"count,omitempty"`
 	Head              *string   `json:"head,omitempty"`
 	LeftOut           *int64    `json:"left_out,omitempty"`
@@ -2986,8 +3431,10 @@ type CodeRepoGroupDeleteOutput struct {
 
 // CodeRepoGroupListInput is the request to code.repo_group.list.
 type CodeRepoGroupListInput struct {
-	Org    *string `json:"org,omitempty"`
-	Member *string `json:"member,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Member         *string         `json:"member,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeRepoGroupListOutput is the response from code.repo_group.list.
@@ -3001,11 +3448,12 @@ type CodeRepoGroupListOutput struct {
 
 // CodeRepoGroupSetInput is the request to code.repo_group.set.
 type CodeRepoGroupSetInput struct {
-	Org         *string         `json:"org,omitempty"`
-	RepoGroup   string          `json:"repo_group"`
-	Members     []string        `json:"members"`
-	Description *string         `json:"description,omitempty"`
-	IfVersion   Optional[int64] `json:"if_version,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	RepoGroup      string          `json:"repo_group"`
+	Members        []string        `json:"members"`
+	Description    *string         `json:"description,omitempty"`
+	IfVersion      Optional[int64] `json:"if_version,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeRepoGroupSetOutput is the response from code.repo_group.set.
@@ -3020,14 +3468,34 @@ type CodeRepoGroupSetOutput struct {
 	Removed     *[]string          `json:"removed,omitempty"`
 }
 
+// CodeRepoPrDecisions is a model used by Loom operations.
+type CodeRepoPrDecisions struct {
+	Namespace       string                      `json:"namespace"`
+	Offers          *bool                       `json:"offers,omitempty"`
+	ReadBack        *bool                       `json:"read_back,omitempty"`
+	ReadBackSince   *string                     `json:"read_back_since,omitempty"`
+	Effects         *CodeRepoPrDecisionsEffects `json:"effects,omitempty"`
+	InactiveBecause *[]string                   `json:"inactive_because,omitempty"`
+	InactiveLines   *[]string                   `json:"inactive_lines,omitempty"`
+	Undecided       Optional[int64]             `json:"undecided,omitempty"`
+	SetAt           *string                     `json:"set_at,omitempty"`
+}
+
+// CodeRepoPrDecisionsEffects is a model used by Loom operations.
+type CodeRepoPrDecisionsEffects struct {
+	Offers   *string `json:"offers,omitempty"`
+	ReadBack *string `json:"read_back,omitempty"`
+}
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput struct {
-	Org              string  `json:"org"`
-	Repo             string  `json:"repo"`
-	AccessToken      *string `json:"access_token,omitempty"`
-	GitProxyIdentity *string `json:"git_proxy_identity,omitempty"`
-	Query            *string `json:"query,omitempty"`
-	Limit            *int64  `json:"limit,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	Org              string          `json:"org"`
+	Repo             string          `json:"repo"`
+	AccessToken      *string         `json:"access_token,omitempty"`
+	GitProxyIdentity *string         `json:"git_proxy_identity,omitempty"`
+	Query            *string         `json:"query,omitempty"`
+	Limit            *int64          `json:"limit,omitempty"`
 }
 
 // CodeRepoRemoteBranchesOutput is the response from code.repo.remote_branches.
@@ -3135,36 +3603,83 @@ type CodeRepoSetAccessOutput struct {
 
 // CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
 type CodeRepoSetDocumentsInput struct {
-	Org               string             `json:"org"`
-	Namespace         string             `json:"namespace"`
-	Enabled           bool               `json:"enabled"`
-	Paths             *[]string          `json:"paths,omitempty"`
-	LinkTemplate      *string            `json:"link_template,omitempty"`
-	AutoAnchors       Optional[bool]     `json:"auto_anchors,omitempty"`
-	AutoAnchorExclude Optional[[]string] `json:"auto_anchor_exclude,omitempty"`
-	BodyMarks         Optional[string]   `json:"body_marks,omitempty"`
+	Org               string                      `json:"org"`
+	Namespace         string                      `json:"namespace"`
+	Enabled           bool                        `json:"enabled"`
+	Paths             *[]string                   `json:"paths,omitempty"`
+	LinkTemplate      *string                     `json:"link_template,omitempty"`
+	Collection        Optional[string]            `json:"collection,omitempty"`
+	LinkStripPrefix   Optional[string]            `json:"link_strip_prefix,omitempty"`
+	LinkExtension     Optional[string]            `json:"link_extension,omitempty"`
+	LinkIndexNames    Optional[[]string]          `json:"link_index_names,omitempty"`
+	PathTagSegments   Optional[int64]             `json:"path_tag_segments,omitempty"`
+	AutoAnchors       Optional[bool]              `json:"auto_anchors,omitempty"`
+	AutoAnchorExclude Optional[[]string]          `json:"auto_anchor_exclude,omitempty"`
+	BodyMarks         Optional[string]            `json:"body_marks,omitempty"`
+	Description       Optional[string]            `json:"description,omitempty"`
+	Tags              Optional[[]string]          `json:"tags,omitempty"`
+	ItemDescriptions  Optional[map[string]string] `json:"item_descriptions,omitempty"`
+	IncludePerItem    json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
 type CodeRepoSetDocumentsOutput struct {
-	IgnoredArgs               *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean                *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored                  *bool              `json:"mirrored,omitempty"`
-	Degraded                  *[]string          `json:"degraded,omitempty"`
-	Org                       string             `json:"org"`
-	Namespace                 string             `json:"namespace"`
-	Enabled                   bool               `json:"enabled"`
-	Paths                     *[]string          `json:"paths,omitempty"`
-	LinkTemplate              *string            `json:"link_template,omitempty"`
-	PreviousEnabled           *bool              `json:"previous_enabled,omitempty"`
-	PreviousPaths             *[]string          `json:"previous_paths,omitempty"`
-	PreviousLinkTemplate      *string            `json:"previous_link_template,omitempty"`
-	AutoAnchors               *bool              `json:"auto_anchors,omitempty"`
-	PreviousAutoAnchors       *bool              `json:"previous_auto_anchors,omitempty"`
-	AutoAnchorExclude         *[]string          `json:"auto_anchor_exclude,omitempty"`
-	PreviousAutoAnchorExclude *[]string          `json:"previous_auto_anchor_exclude,omitempty"`
-	BodyMarks                 *string            `json:"body_marks,omitempty"`
-	PreviousBodyMarks         *string            `json:"previous_body_marks,omitempty"`
+	IgnoredArgs               *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean                *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored                  *bool                       `json:"mirrored,omitempty"`
+	Degraded                  *[]string                   `json:"degraded,omitempty"`
+	Org                       string                      `json:"org"`
+	Namespace                 string                      `json:"namespace"`
+	Enabled                   bool                        `json:"enabled"`
+	Paths                     *[]string                   `json:"paths,omitempty"`
+	LinkTemplate              *string                     `json:"link_template,omitempty"`
+	PreviousEnabled           *bool                       `json:"previous_enabled,omitempty"`
+	PreviousPaths             *[]string                   `json:"previous_paths,omitempty"`
+	PreviousLinkTemplate      *string                     `json:"previous_link_template,omitempty"`
+	AutoAnchors               *bool                       `json:"auto_anchors,omitempty"`
+	PreviousAutoAnchors       *bool                       `json:"previous_auto_anchors,omitempty"`
+	AutoAnchorExclude         *[]string                   `json:"auto_anchor_exclude,omitempty"`
+	PreviousAutoAnchorExclude *[]string                   `json:"previous_auto_anchor_exclude,omitempty"`
+	BodyMarks                 *string                     `json:"body_marks,omitempty"`
+	PreviousBodyMarks         *string                     `json:"previous_body_marks,omitempty"`
+	Collection                *string                     `json:"collection,omitempty"`
+	PreviousCollection        *string                     `json:"previous_collection,omitempty"`
+	LinkStripPrefix           *string                     `json:"link_strip_prefix,omitempty"`
+	PreviousLinkStripPrefix   *string                     `json:"previous_link_strip_prefix,omitempty"`
+	LinkExtension             *string                     `json:"link_extension,omitempty"`
+	PreviousLinkExtension     *string                     `json:"previous_link_extension,omitempty"`
+	LinkIndexNames            *[]string                   `json:"link_index_names,omitempty"`
+	PreviousLinkIndexNames    *[]string                   `json:"previous_link_index_names,omitempty"`
+	PathTagSegments           *int64                      `json:"path_tag_segments,omitempty"`
+	PreviousPathTagSegments   *int64                      `json:"previous_path_tag_segments,omitempty"`
+	Card                      Optional[SourceCardSummary] `json:"card,omitempty"`
+}
+
+// CodeRepoSetPrDecisionsInput is the request to code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsInput struct {
+	Org       string         `json:"org"`
+	Namespace string         `json:"namespace"`
+	Offers    Optional[bool] `json:"offers,omitempty"`
+	ReadBack  Optional[bool] `json:"read_back,omitempty"`
+}
+
+// CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
+type CodeRepoSetPrDecisionsOutput struct {
+	IgnoredArgs      *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                      `json:"mirrored,omitempty"`
+	Degraded         *[]string                  `json:"degraded,omitempty"`
+	Org              string                     `json:"org"`
+	Namespace        string                     `json:"namespace"`
+	Offers           bool                       `json:"offers"`
+	PreviousOffers   bool                       `json:"previous_offers"`
+	ReadBack         bool                       `json:"read_back"`
+	PreviousReadBack bool                       `json:"previous_read_back"`
+	ReadBackSince    *string                    `json:"read_back_since,omitempty"`
+	Effects          CodeRepoPrDecisionsEffects `json:"effects"`
+	InactiveBecause  *[]string                  `json:"inactive_because,omitempty"`
+	InactiveLines    *[]string                  `json:"inactive_lines,omitempty"`
+	SetAt            *string                    `json:"set_at,omitempty"`
 }
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
@@ -3191,58 +3706,61 @@ type CodeRepoSetSourceOutput struct {
 
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary struct {
-	Org               *string                     `json:"org,omitempty"`
-	Namespace         *string                     `json:"namespace,omitempty"`
-	Repo              *string                     `json:"repo,omitempty"`
-	RepoKey           *string                     `json:"repo_key,omitempty"`
-	Branch            *string                     `json:"branch,omitempty"`
-	DefaultBranch     *string                     `json:"default_branch,omitempty"`
-	GitHead           *string                     `json:"git_head,omitempty"`
-	CloneHead         *string                     `json:"clone_head,omitempty"`
-	CloneFetchedAt    *string                     `json:"clone_fetched_at,omitempty"`
-	FetchOverdue      *bool                       `json:"fetch_overdue,omitempty"`
-	FastTierLag       *int64                      `json:"fast_tier_lag,omitempty"`
-	ScipLag           *int64                      `json:"scip_lag,omitempty"`
-	ScipPyLag         *int64                      `json:"scip_py_lag,omitempty"`
-	ScipProducer      *string                     `json:"scip_producer,omitempty"`
-	TierHealth        *[]CodeTierHealth           `json:"tier_health,omitempty"`
-	IndexedAt         *string                     `json:"indexed_at,omitempty"`
-	LastRefreshAt     *string                     `json:"last_refresh_at,omitempty"`
-	Counts            *map[string]int64           `json:"counts,omitempty"`
-	Readable          *bool                       `json:"readable,omitempty"`
-	JoinPolicy        *string                     `json:"join_policy,omitempty"`
-	Classification    *string                     `json:"classification,omitempty"`
-	MyStatus          *string                     `json:"my_status,omitempty"`
-	MyRole            *string                     `json:"my_role,omitempty"`
-	Groups            *[]string                   `json:"groups,omitempty"`
-	Source            *string                     `json:"source,omitempty"`
-	Stage             *string                     `json:"stage,omitempty"`
-	StageDetail       *string                     `json:"stage_detail,omitempty"`
-	Indexer           *string                     `json:"indexer,omitempty"`
-	ChunksTotal       *int64                      `json:"chunks_total,omitempty"`
-	ChunksEmbedded    *int64                      `json:"chunks_embedded,omitempty"`
-	EmbeddingCoverage *float64                    `json:"embedding_coverage,omitempty"`
-	Searchable        *bool                       `json:"searchable,omitempty"`
-	HasMaintainer     *bool                       `json:"has_maintainer,omitempty"`
-	UnreadableReason  *string                     `json:"unreadable_reason,omitempty"`
-	DocsNamespace     *string                     `json:"docs_namespace,omitempty"`
-	PrimaryNamespace  *string                     `json:"primary_namespace,omitempty"`
-	BoundTrackers     Optional[[]string]          `json:"bound_trackers,omitempty"`
-	Documents         Optional[CodeRepoDocuments] `json:"documents,omitempty"`
-	MatchedVia        Optional[string]            `json:"matched_via,omitempty"`
-	CheckoutSlug      Optional[string]            `json:"checkout_slug,omitempty"`
+	Org               *string                       `json:"org,omitempty"`
+	Namespace         *string                       `json:"namespace,omitempty"`
+	Repo              *string                       `json:"repo,omitempty"`
+	RepoKey           *string                       `json:"repo_key,omitempty"`
+	Branch            *string                       `json:"branch,omitempty"`
+	DefaultBranch     *string                       `json:"default_branch,omitempty"`
+	GitHead           *string                       `json:"git_head,omitempty"`
+	CloneHead         *string                       `json:"clone_head,omitempty"`
+	CloneFetchedAt    *string                       `json:"clone_fetched_at,omitempty"`
+	FetchOverdue      *bool                         `json:"fetch_overdue,omitempty"`
+	FastTierLag       *int64                        `json:"fast_tier_lag,omitempty"`
+	ScipLag           *int64                        `json:"scip_lag,omitempty"`
+	ScipPyLag         *int64                        `json:"scip_py_lag,omitempty"`
+	ScipProducer      *string                       `json:"scip_producer,omitempty"`
+	TierHealth        *[]CodeTierHealth             `json:"tier_health,omitempty"`
+	IndexedAt         *string                       `json:"indexed_at,omitempty"`
+	LastRefreshAt     *string                       `json:"last_refresh_at,omitempty"`
+	Counts            *map[string]int64             `json:"counts,omitempty"`
+	Readable          *bool                         `json:"readable,omitempty"`
+	JoinPolicy        *string                       `json:"join_policy,omitempty"`
+	Classification    *string                       `json:"classification,omitempty"`
+	MyStatus          *string                       `json:"my_status,omitempty"`
+	MyRole            *string                       `json:"my_role,omitempty"`
+	Groups            *[]string                     `json:"groups,omitempty"`
+	Source            *string                       `json:"source,omitempty"`
+	Stage             *string                       `json:"stage,omitempty"`
+	StageDetail       *string                       `json:"stage_detail,omitempty"`
+	Indexer           *string                       `json:"indexer,omitempty"`
+	ChunksTotal       *int64                        `json:"chunks_total,omitempty"`
+	ChunksEmbedded    *int64                        `json:"chunks_embedded,omitempty"`
+	EmbeddingCoverage *float64                      `json:"embedding_coverage,omitempty"`
+	Searchable        *bool                         `json:"searchable,omitempty"`
+	HasMaintainer     *bool                         `json:"has_maintainer,omitempty"`
+	UnreadableReason  *string                       `json:"unreadable_reason,omitempty"`
+	DocsNamespace     *string                       `json:"docs_namespace,omitempty"`
+	PrimaryNamespace  *string                       `json:"primary_namespace,omitempty"`
+	BoundTrackers     Optional[[]string]            `json:"bound_trackers,omitempty"`
+	Documents         Optional[CodeRepoDocuments]   `json:"documents,omitempty"`
+	PrDecisions       Optional[CodeRepoPrDecisions] `json:"pr_decisions,omitempty"`
+	MatchedVia        Optional[string]              `json:"matched_via,omitempty"`
+	CheckoutSlug      Optional[string]              `json:"checkout_slug,omitempty"`
 }
 
 // CodeReposInput is the request to code.repos.
 type CodeReposInput struct {
-	Org       *string            `json:"org,omitempty"`
-	Namespace *string            `json:"namespace,omitempty"`
-	Agent     *string            `json:"agent,omitempty"`
-	UserID    *string            `json:"user_id,omitempty"`
-	Consumer  *string            `json:"consumer,omitempty"`
-	Repo      *string            `json:"repo,omitempty"`
-	Repos     *[]string          `json:"repos,omitempty"`
-	Fields    Optional[[]string] `json:"fields,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            *string            `json:"org,omitempty"`
+	Namespace      *string            `json:"namespace,omitempty"`
+	Agent          *string            `json:"agent,omitempty"`
+	UserID         *string            `json:"user_id,omitempty"`
+	Consumer       *string            `json:"consumer,omitempty"`
+	Repo           *string            `json:"repo,omitempty"`
+	Repos          *[]string          `json:"repos,omitempty"`
+	Fields         Optional[[]string] `json:"fields,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeReposOutput is the response from code.repos.
@@ -3257,6 +3775,7 @@ type CodeReposOutput struct {
 
 // CodeReviewBriefInput is the request to code.review_brief.
 type CodeReviewBriefInput struct {
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
 	PrFiles        *map[string]string `json:"pr_files,omitempty"`
 	PrDiff         *string            `json:"pr_diff,omitempty"`
 	PrHeadSHA      *string            `json:"pr_head_sha,omitempty"`
@@ -3275,6 +3794,7 @@ type CodeReviewBriefInput struct {
 	Open           *bool              `json:"open,omitempty"`
 	HistoryAtMerge *bool              `json:"history_at_merge,omitempty"`
 	Order          *string            `json:"order,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeReviewBriefOutput is the response from code.review_brief.
@@ -3340,12 +3860,13 @@ type CodeScipIngestOutput struct {
 
 // CodeScipStatusInput is the request to code.scip_status.
 type CodeScipStatusInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	BatchID   string  `json:"batch_id"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	Consumer   *string         `json:"consumer,omitempty"`
+	BatchID    string          `json:"batch_id"`
 }
 
 // CodeScipStatusOutput is the response from code.scip_status.
@@ -3365,6 +3886,7 @@ type CodeScipStatusOutput struct {
 
 // CodeSearchInput is the request to code.search.
 type CodeSearchInput struct {
+	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
 	Org              *string          `json:"org,omitempty"`
@@ -3403,6 +3925,7 @@ type CodeSearchInput struct {
 	DeadlineMs       Optional[int64]  `json:"deadline_ms,omitempty"`
 	Namespaces       *[]string        `json:"namespaces,omitempty"`
 	RepoGroup        *string          `json:"repo_group,omitempty"`
+	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // CodeSearchOutput is the response from code.search.
@@ -3446,14 +3969,16 @@ type CodeSearchOutput struct {
 
 // CodeSessionTimelineInput is the request to code.session_timeline.
 type CodeSessionTimelineInput struct {
-	Org         *string `json:"org,omitempty"`
-	SessionID   *string `json:"session_id,omitempty"`
-	RunID       *string `json:"run_id,omitempty"`
-	Client      *string `json:"client,omitempty"`
-	SinceHours  *int64  `json:"since_hours,omitempty"`
-	CompareWith *string `json:"compare_with,omitempty"`
-	Limit       *int64  `json:"limit,omitempty"`
-	Cursor      *string `json:"cursor,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Client         *string         `json:"client,omitempty"`
+	SinceHours     *int64          `json:"since_hours,omitempty"`
+	CompareWith    *string         `json:"compare_with,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Cursor         *string         `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeSessionTimelineOutput is the response from code.session_timeline.
@@ -3479,13 +4004,15 @@ type CodeSessionTimelineOutput struct {
 
 // CodeSettingFactsInput is the request to code.setting_facts.
 type CodeSettingFactsInput struct {
-	Org          *string `json:"org,omitempty"`
-	Namespace    *string `json:"namespace,omitempty"`
-	Agent        *string `json:"agent,omitempty"`
-	UserID       *string `json:"user_id,omitempty"`
-	Consumer     *string `json:"consumer,omitempty"`
-	Name         string  `json:"name"`
-	HistoryLimit *int64  `json:"history_limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Name           string          `json:"name"`
+	HistoryLimit   *int64          `json:"history_limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeSettingFactsOutput is the response from code.setting_facts.
@@ -3508,15 +4035,17 @@ type CodeSettingFactsOutput struct {
 
 // CodeSymbolHistoryInput is the request to code.symbol_history.
 type CodeSymbolHistoryInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Name      *string `json:"name,omitempty"`
-	SymbolID  *string `json:"symbol_id,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
-	Before    *string `json:"before,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Name           *string         `json:"name,omitempty"`
+	SymbolID       *string         `json:"symbol_id,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Before         *string         `json:"before,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeSymbolHistoryOutput is the response from code.symbol_history.
@@ -3544,35 +4073,37 @@ type CodeSymbolHistoryOutput struct {
 
 // CodeSymbolInput is the request to code.symbol.
 type CodeSymbolInput struct {
-	Org                 *string        `json:"org,omitempty"`
-	Namespace           *string        `json:"namespace,omitempty"`
-	Agent               *string        `json:"agent,omitempty"`
-	UserID              *string        `json:"user_id,omitempty"`
-	Consumer            *string        `json:"consumer,omitempty"`
-	Name                *string        `json:"name,omitempty"`
-	SymbolID            *string        `json:"symbol_id,omitempty"`
-	IncludeBody         *bool          `json:"include_body,omitempty"`
-	IncludeHistory      *bool          `json:"include_history,omitempty"`
-	IncludeExamples     *bool          `json:"include_examples,omitempty"`
-	TestExamplesOnly    *bool          `json:"test_examples_only,omitempty"`
-	ExampleContextLines *int64         `json:"example_context_lines,omitempty"`
-	IncludeLessons      *bool          `json:"include_lessons,omitempty"`
-	LessonNamespaces    *[]string      `json:"lesson_namespaces,omitempty"`
-	TokenBudget         *int64         `json:"token_budget,omitempty"`
-	MinFanIn            *int64         `json:"min_fan_in,omitempty"`
-	SortBy              *string        `json:"sort_by,omitempty"`
-	Uses                Optional[bool] `json:"uses,omitempty"`
-	UsesLimit           *int64         `json:"uses_limit,omitempty"`
-	UsesBrief           *bool          `json:"uses_brief,omitempty"`
-	NearPaths           *[]string      `json:"near_paths,omitempty"`
-	PrNumber            *int64         `json:"pr_number,omitempty"`
-	Namespaces          *[]string      `json:"namespaces,omitempty"`
-	RepoGroup           *string        `json:"repo_group,omitempty"`
-	Presence            *bool          `json:"presence,omitempty"`
-	Neighbours          Optional[bool] `json:"neighbours,omitempty"`
-	NeighbourK          *int64         `json:"neighbour_k,omitempty"`
-	Lead                *bool          `json:"lead,omitempty"`
-	AtCommit            *string        `json:"at_commit,omitempty"`
+	ReplyChars          Optional[int64] `json:"reply_chars,omitempty"`
+	Org                 *string         `json:"org,omitempty"`
+	Namespace           *string         `json:"namespace,omitempty"`
+	Agent               *string         `json:"agent,omitempty"`
+	UserID              *string         `json:"user_id,omitempty"`
+	Consumer            *string         `json:"consumer,omitempty"`
+	Name                *string         `json:"name,omitempty"`
+	SymbolID            *string         `json:"symbol_id,omitempty"`
+	IncludeBody         *bool           `json:"include_body,omitempty"`
+	IncludeHistory      *bool           `json:"include_history,omitempty"`
+	IncludeExamples     *bool           `json:"include_examples,omitempty"`
+	TestExamplesOnly    *bool           `json:"test_examples_only,omitempty"`
+	ExampleContextLines *int64          `json:"example_context_lines,omitempty"`
+	IncludeLessons      *bool           `json:"include_lessons,omitempty"`
+	LessonNamespaces    *[]string       `json:"lesson_namespaces,omitempty"`
+	TokenBudget         *int64          `json:"token_budget,omitempty"`
+	MinFanIn            *int64          `json:"min_fan_in,omitempty"`
+	SortBy              *string         `json:"sort_by,omitempty"`
+	Uses                Optional[bool]  `json:"uses,omitempty"`
+	UsesLimit           *int64          `json:"uses_limit,omitempty"`
+	UsesBrief           *bool           `json:"uses_brief,omitempty"`
+	NearPaths           *[]string       `json:"near_paths,omitempty"`
+	PrNumber            *int64          `json:"pr_number,omitempty"`
+	Namespaces          *[]string       `json:"namespaces,omitempty"`
+	RepoGroup           *string         `json:"repo_group,omitempty"`
+	Presence            *bool           `json:"presence,omitempty"`
+	Neighbours          Optional[bool]  `json:"neighbours,omitempty"`
+	NeighbourK          *int64          `json:"neighbour_k,omitempty"`
+	Lead                *bool           `json:"lead,omitempty"`
+	AtCommit            *string         `json:"at_commit,omitempty"`
+	IncludePerItem      json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeSymbolOutput is the response from code.symbol.
@@ -3610,16 +4141,18 @@ type CodeSymbolOutput struct {
 
 // CodeTestGateInput is the request to code.test_gate.
 type CodeTestGateInput struct {
-	Org       *string   `json:"org,omitempty"`
-	Namespace *string   `json:"namespace,omitempty"`
-	Agent     *string   `json:"agent,omitempty"`
-	UserID    *string   `json:"user_id,omitempty"`
-	Consumer  *string   `json:"consumer,omitempty"`
-	Files     *[]string `json:"files,omitempty"`
-	Diff      *string   `json:"diff,omitempty"`
-	Depth     *int64    `json:"depth,omitempty"`
-	Limit     *int64    `json:"limit,omitempty"`
-	AtCommit  *string   `json:"at_commit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Files          *[]string       `json:"files,omitempty"`
+	Diff           *string         `json:"diff,omitempty"`
+	Depth          *int64          `json:"depth,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	AtCommit       *string         `json:"at_commit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeTestGateOutput is the response from code.test_gate.
@@ -3652,16 +4185,18 @@ type CodeTestGateOutput struct {
 
 // CodeTestHomeInput is the request to code.test_home.
 type CodeTestHomeInput struct {
-	Org       *string   `json:"org,omitempty"`
-	Namespace *string   `json:"namespace,omitempty"`
-	Agent     *string   `json:"agent,omitempty"`
-	UserID    *string   `json:"user_id,omitempty"`
-	Consumer  *string   `json:"consumer,omitempty"`
-	FileStems *[]string `json:"file_stems,omitempty"`
-	Settings  *[]string `json:"settings,omitempty"`
-	Engine    *string   `json:"engine,omitempty"`
-	Symbols   *[]string `json:"symbols,omitempty"`
-	Limit     *int64    `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	FileStems      *[]string       `json:"file_stems,omitempty"`
+	Settings       *[]string       `json:"settings,omitempty"`
+	Engine         *string         `json:"engine,omitempty"`
+	Symbols        *[]string       `json:"symbols,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeTestHomeOutput is the response from code.test_home.
@@ -3682,15 +4217,17 @@ type CodeTestHomeOutput struct {
 
 // CodeTestsForInput is the request to code.tests_for.
 type CodeTestsForInput struct {
-	Org       *string             `json:"org,omitempty"`
-	Namespace *string             `json:"namespace,omitempty"`
-	Agent     *string             `json:"agent,omitempty"`
-	UserID    *string             `json:"user_id,omitempty"`
-	Consumer  *string             `json:"consumer,omitempty"`
-	Facets    []map[string]string `json:"facets"`
-	Limit     *int64              `json:"limit,omitempty"`
-	Closest   *bool               `json:"closest,omitempty"`
-	AtCommit  *string             `json:"at_commit,omitempty"`
+	ReplyChars     Optional[int64]     `json:"reply_chars,omitempty"`
+	Org            *string             `json:"org,omitempty"`
+	Namespace      *string             `json:"namespace,omitempty"`
+	Agent          *string             `json:"agent,omitempty"`
+	UserID         *string             `json:"user_id,omitempty"`
+	Consumer       *string             `json:"consumer,omitempty"`
+	Facets         []map[string]string `json:"facets"`
+	Limit          *int64              `json:"limit,omitempty"`
+	Closest        *bool               `json:"closest,omitempty"`
+	AtCommit       *string             `json:"at_commit,omitempty"`
+	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // CodeTestsForOutput is the response from code.tests_for.
@@ -3746,14 +4283,16 @@ type CodeTierHealth struct {
 
 // CodeTraceInput is the request to code.trace.
 type CodeTraceInput struct {
-	Org         *string `json:"org,omitempty"`
-	Namespace   *string `json:"namespace,omitempty"`
-	Agent       *string `json:"agent,omitempty"`
-	UserID      *string `json:"user_id,omitempty"`
-	Consumer    *string `json:"consumer,omitempty"`
-	Trace       string  `json:"trace"`
-	MaxFrames   *int64  `json:"max_frames,omitempty"`
-	TokenBudget *int64  `json:"token_budget,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Trace          string          `json:"trace"`
+	MaxFrames      *int64          `json:"max_frames,omitempty"`
+	TokenBudget    *int64          `json:"token_budget,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeTraceOutput is the response from code.trace.
@@ -3807,20 +4346,22 @@ type CodeUnit struct {
 
 // CodeVerifyCitationsInput is the request to code.verify_citations.
 type CodeVerifyCitationsInput struct {
-	PrFiles       *map[string]string `json:"pr_files,omitempty"`
-	PrDiff        *string            `json:"pr_diff,omitempty"`
-	PrHeadSHA     *string            `json:"pr_head_sha,omitempty"`
-	PrBaseSHA     *string            `json:"pr_base_sha,omitempty"`
-	Org           *string            `json:"org,omitempty"`
-	Namespace     *string            `json:"namespace,omitempty"`
-	Agent         *string            `json:"agent,omitempty"`
-	UserID        *string            `json:"user_id,omitempty"`
-	Consumer      *string            `json:"consumer,omitempty"`
-	Text          string             `json:"text"`
-	AtCommit      *string            `json:"at_commit,omitempty"`
-	PrNumber      *int64             `json:"pr_number,omitempty"`
-	BaseNamespace *string            `json:"base_namespace,omitempty"`
-	Limit         *int64             `json:"limit,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	PrFiles        *map[string]string `json:"pr_files,omitempty"`
+	PrDiff         *string            `json:"pr_diff,omitempty"`
+	PrHeadSHA      *string            `json:"pr_head_sha,omitempty"`
+	PrBaseSHA      *string            `json:"pr_base_sha,omitempty"`
+	Org            *string            `json:"org,omitempty"`
+	Namespace      *string            `json:"namespace,omitempty"`
+	Agent          *string            `json:"agent,omitempty"`
+	UserID         *string            `json:"user_id,omitempty"`
+	Consumer       *string            `json:"consumer,omitempty"`
+	Text           string             `json:"text"`
+	AtCommit       *string            `json:"at_commit,omitempty"`
+	PrNumber       *int64             `json:"pr_number,omitempty"`
+	BaseNamespace  *string            `json:"base_namespace,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeVerifyCitationsOutput is the response from code.verify_citations.
@@ -3846,15 +4387,17 @@ type CodeVerifyCitationsOutput struct {
 
 // CodeVerifyInput is the request to code.verify.
 type CodeVerifyInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Kind      string  `json:"kind"`
-	Subject   string  `json:"subject"`
-	Object    *string `json:"object,omitempty"`
-	Depth     *int64  `json:"depth,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Kind           string          `json:"kind"`
+	Subject        string          `json:"subject"`
+	Object         *string         `json:"object,omitempty"`
+	Depth          *int64          `json:"depth,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeVerifyOutput is the response from code.verify.
@@ -3874,17 +4417,19 @@ type CodeVerifyOutput struct {
 
 // CodeWhyInput is the request to code.why.
 type CodeWhyInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	Repo      *string `json:"repo,omitempty"`
-	Path      string  `json:"path"`
-	StartLine int64   `json:"start_line"`
-	EndLine   int64   `json:"end_line"`
-	AtCommit  *string `json:"at_commit,omitempty"`
-	LimitPrs  *int64  `json:"limit_prs,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      *string         `json:"namespace,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	Consumer       *string         `json:"consumer,omitempty"`
+	Repo           *string         `json:"repo,omitempty"`
+	Path           string          `json:"path"`
+	StartLine      int64           `json:"start_line"`
+	EndLine        int64           `json:"end_line"`
+	AtCommit       *string         `json:"at_commit,omitempty"`
+	LimitPrs       *int64          `json:"limit_prs,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CodeWhyOutput is the response from code.why.
@@ -4004,23 +4549,29 @@ type CollectionDocumentRulesSetOutput struct {
 
 // CollectionEntry is a model used by Loom operations.
 type CollectionEntry struct {
-	Namespace     string                     `json:"namespace"`
-	Parent        string                     `json:"parent"`
-	Personal      bool                       `json:"personal"`
-	Role          string                     `json:"role"`
-	Description   *string                    `json:"description,omitempty"`
-	Title         *string                    `json:"title,omitempty"`
-	DocumentCount Optional[int64]            `json:"document_count,omitempty"`
-	InSessions    Optional[bool]             `json:"in_sessions,omitempty"`
-	DocumentRules Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	Namespace              string                     `json:"namespace"`
+	Parent                 string                     `json:"parent"`
+	Personal               bool                       `json:"personal"`
+	Role                   string                     `json:"role"`
+	Description            *string                    `json:"description,omitempty"`
+	Title                  *string                    `json:"title,omitempty"`
+	DocumentCount          Optional[int64]            `json:"document_count,omitempty"`
+	InSessions             Optional[bool]             `json:"in_sessions,omitempty"`
+	DocumentRules          Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	ArchivedOn             Optional[string]           `json:"archived_on,omitempty"`
+	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
 type CollectionListInput struct {
+	ReplyChars            Optional[int64]  `json:"reply_chars,omitempty"`
 	Org                   string           `json:"org"`
 	Limit                 *int64           `json:"limit,omitempty"`
 	IncludeDocumentCounts *bool            `json:"include_document_counts,omitempty"`
 	Cursor                Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem        json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // CollectionListOutput is the response from collection.list.
@@ -4051,6 +4602,33 @@ type CollectionMoveOutput struct {
 	Moved       bool               `json:"moved"`
 }
 
+// CollectionSettingsSetInput is the request to collection.settings_set.
+type CollectionSettingsSetInput struct {
+	Org                     string             `json:"org"`
+	Namespace               string             `json:"namespace"`
+	ArchivedOn              Optional[string]   `json:"archived_on,omitempty"`
+	PreferredNamespaces     Optional[[]string] `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor  Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOutAdd    Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
+	AttributionOptOutRemove Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
+	DryRun                  *bool              `json:"dry_run,omitempty"`
+	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
+}
+
+// CollectionSettingsSetOutput is the response from collection.settings_set.
+type CollectionSettingsSetOutput struct {
+	IgnoredArgs            *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                        `json:"mirrored,omitempty"`
+	Degraded               *[]string                    `json:"degraded,omitempty"`
+	Namespace              string                       `json:"namespace"`
+	Changed                bool                         `json:"changed"`
+	ArchivedOn             Optional[string]             `json:"archived_on,omitempty"`
+	PreferredNamespaces    *[]string                    `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
+	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+}
+
 // CommitIn is a model used by Loom operations.
 type CommitIn struct {
 	SHA         string           `json:"sha"`
@@ -4064,6 +4642,15 @@ type CompareBlock struct {
 	SessionID string     `json:"session_id"`
 	OnlyHere  TouchedSet `json:"only_here"`
 	OnlyThere TouchedSet `json:"only_there"`
+}
+
+// CompletableEntry is a model used by Loom operations.
+type CompletableEntry struct {
+	Namespace   string  `json:"namespace"`
+	Kind        *string `json:"kind,omitempty"`
+	Visibility  *string `json:"visibility,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
 }
 
 // ConfirmIn is a model used by Loom operations.
@@ -4169,14 +4756,17 @@ type ConflictRow struct {
 type ConflictSourceCounts struct {
 	PluginCaptured *int64 `json:"plugin_captured,omitempty"`
 	CallerWritten  *int64 `json:"caller_written,omitempty"`
+	AgentWritten   *int64 `json:"agent_written,omitempty"`
 	Unknown        *int64 `json:"unknown,omitempty"`
 }
 
 // ConflictsAllowlistListInput is the request to conflicts.allowlist_list.
 type ConflictsAllowlistListInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Limit     *int64 `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ConflictsAllowlistListOutput is the response from conflicts.allowlist_list.
@@ -4229,14 +4819,16 @@ type ConflictsBulkAcceptOutput struct {
 
 // ConflictsListInput is the request to conflicts.list.
 type ConflictsListInput struct {
-	Org           string             `json:"org"`
-	Namespace     string             `json:"namespace"`
-	Limit         *int64             `json:"limit,omitempty"`
-	BeforeVersion Optional[uint64]   `json:"before_version,omitempty"`
-	CountOnly     *bool              `json:"count_only,omitempty"`
-	Fresh         *bool              `json:"fresh,omitempty"`
-	KeysOnly      *bool              `json:"keys_only,omitempty"`
-	Fields        Optional[[]string] `json:"fields,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Limit          *int64             `json:"limit,omitempty"`
+	BeforeVersion  Optional[uint64]   `json:"before_version,omitempty"`
+	CountOnly      *bool              `json:"count_only,omitempty"`
+	Fresh          *bool              `json:"fresh,omitempty"`
+	KeysOnly       *bool              `json:"keys_only,omitempty"`
+	Fields         Optional[[]string] `json:"fields,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // ConflictsListOutput is the response from conflicts.list.
@@ -4248,6 +4840,7 @@ type ConflictsListOutput struct {
 	Rows              []ConflictRow             `json:"rows"`
 	NextBeforeVersion Optional[uint64]          `json:"next_before_version,omitempty"`
 	Total             Optional[int64]           `json:"total,omitempty"`
+	OpenConflicts     Optional[int64]           `json:"open_conflicts,omitempty"`
 	Proposals         Optional[int64]           `json:"proposals,omitempty"`
 	Backlog           Optional[ConflictBacklog] `json:"backlog,omitempty"`
 	Keys              Optional[[]string]        `json:"keys,omitempty"`
@@ -4255,10 +4848,12 @@ type ConflictsListOutput struct {
 
 // ConflictsProposeRevisionInput is the request to conflicts.propose_revision.
 type ConflictsProposeRevisionInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	MemoryID  string           `json:"memory_id"`
-	PeerID    Optional[string] `json:"peer_id,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	MemoryID       string           `json:"memory_id"`
+	PeerID         Optional[string] `json:"peer_id,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ConflictsProposeRevisionOutput is the response from conflicts.propose_revision.
@@ -4297,6 +4892,7 @@ type ConflictsResolveOutput struct {
 	AffectedMemoryIds []string           `json:"affected_memory_ids"`
 	ResolvedAt        Optional[string]   `json:"resolved_at,omitempty"`
 	Total             Optional[int64]    `json:"total,omitempty"`
+	OpenConflicts     Optional[int64]    `json:"open_conflicts,omitempty"`
 }
 
 // ConflictsResolverAcceptItem is a model used by Loom operations.
@@ -4346,7 +4942,8 @@ type ConnectionEntry struct {
 
 // ConnectionListInput is the request to connection.list.
 type ConnectionListInput struct {
-	Org string `json:"org"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
 }
 
 // ConnectionListOutput is the response from connection.list.
@@ -4413,13 +5010,14 @@ type ConsolidationRunRow struct {
 
 // ConsolidationsListInput is the request to consolidations.list.
 type ConsolidationsListInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	SessionID  *string         `json:"session_id,omitempty"`
+	RunID      *string         `json:"run_id,omitempty"`
+	Limit      *int64          `json:"limit,omitempty"`
 }
 
 // ConsolidationsListOutput is the response from consolidations.list.
@@ -4453,17 +5051,19 @@ type ContextDiscussion struct {
 
 // ContextFetchInput is the request to context.fetch.
 type ContextFetchInput struct {
-	Org          string  `json:"org"`
-	Namespace    string  `json:"namespace"`
-	Agent        string  `json:"agent"`
-	UserID       *string `json:"user_id,omitempty"`
-	SessionID    *string `json:"session_id,omitempty"`
-	RunID        *string `json:"run_id,omitempty"`
-	BlobKey      string  `json:"blob_key"`
-	Offset       *int64  `json:"offset,omitempty"`
-	Limit        *int64  `json:"limit,omitempty"`
-	Pattern      *string `json:"pattern,omitempty"`
-	ContextLines *int64  `json:"context_lines,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	BlobKey        string          `json:"blob_key"`
+	Offset         *int64          `json:"offset,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Pattern        *string         `json:"pattern,omitempty"`
+	ContextLines   *int64          `json:"context_lines,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ContextFetchOutput is the response from context.fetch.
@@ -4487,17 +5087,18 @@ type ContextFetchOutput struct {
 
 // ContextOffloadInput is the request to context.offload.
 type ContextOffloadInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Agent       string  `json:"agent"`
-	UserID      *string `json:"user_id,omitempty"`
-	SessionID   *string `json:"session_id,omitempty"`
-	RunID       *string `json:"run_id,omitempty"`
-	Content     string  `json:"content"`
-	BlobKey     *string `json:"blob_key,omitempty"`
-	ContentType *string `json:"content_type,omitempty"`
-	Summary     *string `json:"summary,omitempty"`
-	TTLSeconds  *int64  `json:"ttl_seconds,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Content        string          `json:"content"`
+	BlobKey        *string         `json:"blob_key,omitempty"`
+	ContentType    *string         `json:"content_type,omitempty"`
+	Summary        *string         `json:"summary,omitempty"`
+	TTLSeconds     *int64          `json:"ttl_seconds,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ContextOffloadOutput is the response from context.offload.
@@ -4517,6 +5118,7 @@ type ContextOffloadOutput struct {
 
 // ContextPackInput is the request to context.pack.
 type ContextPackInput struct {
+	ReplyChars           Optional[int64]   `json:"reply_chars,omitempty"`
 	Org                  string            `json:"org"`
 	Namespace            string            `json:"namespace"`
 	Agent                string            `json:"agent"`
@@ -4547,6 +5149,11 @@ type ContextPackInput struct {
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
 	AttentionSlot        *bool             `json:"attention_slot,omitempty"`
+	IncludeVocabulary    Optional[bool]    `json:"include_vocabulary,omitempty"`
+	VocabularySeen       *[]string         `json:"vocabulary_seen,omitempty"`
+	VocabularyQuery      Optional[string]  `json:"vocabulary_query,omitempty"`
+	VocabularyManifest   *bool             `json:"vocabulary_manifest,omitempty"`
+	IncludePerItem       json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // ContextPackOutput is the response from context.pack.
@@ -4576,6 +5183,9 @@ type ContextPackOutput struct {
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
+	Coverage              Optional[Coverage]                     `json:"coverage,omitempty"`
+	VocabularyManifest    Optional[VocabularyManifest]           `json:"vocabulary_manifest,omitempty"`
+	Applied               *[]Applied                             `json:"applied,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -4708,6 +5318,7 @@ type ConversationEntry struct {
 
 // ConversationGetInput is the request to conversation.get.
 type ConversationGetInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Agent           string           `json:"agent"`
@@ -4719,6 +5330,7 @@ type ConversationGetInput struct {
 	Limit           *int64           `json:"limit,omitempty"`
 	Offset          *int64           `json:"offset,omitempty"`
 	Order           *string          `json:"order,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ConversationGetOutput is the response from conversation.get.
@@ -4784,13 +5396,15 @@ type ConversationImportOutput = ConversationAppendOutput
 
 // ConversationListInput is the request to conversation.list.
 type ConversationListInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Agent     string           `json:"agent"`
-	ThreadID  string           `json:"thread_id"`
-	RunID     Optional[string] `json:"run_id,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
-	Cursor    Optional[string] `json:"cursor,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          string           `json:"agent"`
+	ThreadID       string           `json:"thread_id"`
+	RunID          Optional[string] `json:"run_id,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ConversationListOutput is the response from conversation.list.
@@ -4805,6 +5419,7 @@ type ConversationListOutput struct {
 
 // ConversationListSavedMessagesInput is the request to conversation.list_saved_messages.
 type ConversationListSavedMessagesInput struct {
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
 	Org            string             `json:"org"`
 	Namespace      string             `json:"namespace"`
 	Agent          string             `json:"agent"`
@@ -4813,6 +5428,7 @@ type ConversationListSavedMessagesInput struct {
 	Limit          *int64             `json:"limit,omitempty"`
 	Cursor         Optional[string]   `json:"cursor,omitempty"`
 	Fields         Optional[[]string] `json:"fields,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // ConversationListSavedMessagesOutput is the response from conversation.list_saved_messages.
@@ -4852,12 +5468,13 @@ type ConversationSaveMessageOutput struct {
 
 // ConversationSavedStatusInput is the request to conversation.saved_status.
 type ConversationSavedStatusInput struct {
-	Org            string   `json:"org"`
-	Namespace      string   `json:"namespace"`
-	Agent          string   `json:"agent"`
-	UserID         string   `json:"user_id"`
-	ConversationID string   `json:"conversation_id"`
-	MessageIds     []string `json:"message_ids"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         string          `json:"user_id"`
+	ConversationID string          `json:"conversation_id"`
+	MessageIds     []string        `json:"message_ids"`
 }
 
 // ConversationSavedStatusOutput is the response from conversation.saved_status.
@@ -4871,6 +5488,7 @@ type ConversationSavedStatusOutput struct {
 
 // ConversationSearchInput is the request to conversation.search.
 type ConversationSearchInput struct {
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
 	Agent          string           `json:"agent"`
@@ -4889,22 +5507,24 @@ type ConversationSearchInput struct {
 	TopK           *int64           `json:"top_k,omitempty"`
 	NamespaceScope *string          `json:"namespace_scope,omitempty"`
 	LexicalWeight  *float64         `json:"lexical_weight,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ConversationSearchOutput is the response from conversation.search.
 type ConversationSearchOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Hits              []ConversationHit  `json:"hits"`
-	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
-	LexicalTruncated  *bool              `json:"lexical_truncated,omitempty"`
-	EmptyNote         *string            `json:"empty_note,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Hits             []ConversationHit  `json:"hits"`
+	Coverage         Optional[Coverage] `json:"coverage,omitempty"`
+	LexicalTruncated *bool              `json:"lexical_truncated,omitempty"`
+	EmptyNote        *string            `json:"empty_note,omitempty"`
 }
 
 // ConversationSearchSavedMessagesInput is the request to conversation.search_saved_messages.
 type ConversationSearchSavedMessagesInput struct {
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
 	Agent          string           `json:"agent"`
@@ -4915,6 +5535,7 @@ type ConversationSearchSavedMessagesInput struct {
 	TopK           *int64           `json:"top_k,omitempty"`
 	SearchMode     *string          `json:"search_mode,omitempty"`
 	LexicalWeight  *float64         `json:"lexical_weight,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ConversationSearchSavedMessagesOutput is the response from conversation.search_saved_messages.
@@ -4958,13 +5579,15 @@ type ConversationThreadSummary struct {
 
 // ConversationThreadsInput is the request to conversation.threads.
 type ConversationThreadsInput struct {
-	Org        string             `json:"org"`
-	Namespace  string             `json:"namespace"`
-	Agent      *string            `json:"agent,omitempty"`
-	WindowDays *int64             `json:"window_days,omitempty"`
-	Limit      *int64             `json:"limit,omitempty"`
-	Offset     *int64             `json:"offset,omitempty"`
-	Fields     Optional[[]string] `json:"fields,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Agent          *string            `json:"agent,omitempty"`
+	WindowDays     *int64             `json:"window_days,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	Offset         *int64             `json:"offset,omitempty"`
+	Fields         Optional[[]string] `json:"fields,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // ConversationThreadsOutput is the response from conversation.threads.
@@ -5039,6 +5662,17 @@ type ConversationUpdateOutput struct {
 	Updated     bool               `json:"updated"`
 	ThreadID    string             `json:"thread_id"`
 	UpdatedAt   Optional[string]   `json:"updated_at,omitempty"`
+}
+
+// CopyReachedOut is a model used by Loom operations.
+type CopyReachedOut struct {
+	Store   string           `json:"store"`
+	Label   *string          `json:"label,omitempty"`
+	Residue *int64           `json:"residue"`
+	Rows    Optional[int64]  `json:"rows,omitempty"`
+	Step    *string          `json:"step,omitempty"`
+	GoneBy  Optional[string] `json:"gone_by,omitempty"`
+	Note    *string          `json:"note,omitempty"`
 }
 
 // CopyRule is a model used by Loom operations.
@@ -5366,13 +6000,14 @@ type CorrectionStoredCost struct {
 
 // CostAgentSummaryInput is the request to cost.agent_summary.
 type CostAgentSummaryInput struct {
-	Org       string           `json:"org"`
-	Namespace Optional[string] `json:"namespace,omitempty"`
-	FromDate  string           `json:"from_date"`
-	ToDate    string           `json:"to_date"`
-	GroupBy   *[]string        `json:"group_by,omitempty"`
-	Agent     Optional[string] `json:"agent,omitempty"`
-	Consumer  Optional[string] `json:"consumer,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        string           `json:"org"`
+	Namespace  Optional[string] `json:"namespace,omitempty"`
+	FromDate   string           `json:"from_date"`
+	ToDate     string           `json:"to_date"`
+	GroupBy    *[]string        `json:"group_by,omitempty"`
+	Agent      Optional[string] `json:"agent,omitempty"`
+	Consumer   Optional[string] `json:"consumer,omitempty"`
 }
 
 // CostAgentSummaryOutput is the response from cost.agent_summary.
@@ -5396,12 +6031,14 @@ type CostAgentSummaryRow struct {
 	Model            Optional[string] `json:"model,omitempty"`
 	Consumer         Optional[string] `json:"consumer,omitempty"`
 	SessionID        Optional[string] `json:"session_id,omitempty"`
+	PromptID         Optional[string] `json:"prompt_id,omitempty"`
 	Turns            int64            `json:"turns"`
 	Sessions         int64            `json:"sessions"`
 	InputTokens      int64            `json:"input_tokens"`
 	CacheReadTokens  int64            `json:"cache_read_tokens"`
 	CacheWriteTokens int64            `json:"cache_write_tokens"`
 	OutputTokens     int64            `json:"output_tokens"`
+	ReasoningTokens  *int64           `json:"reasoning_tokens,omitempty"`
 	CostUsd          float64          `json:"cost_usd"`
 	UnpricedTurns    int64            `json:"unpriced_turns"`
 }
@@ -5425,19 +6062,21 @@ type CostRecordTurnsInput struct {
 
 // CostRecordTurnsOutput is the response from cost.record_turns.
 type CostRecordTurnsOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Recorded        int64              `json:"recorded"`
-	Priced          int64              `json:"priced"`
-	UnpricedModels  *[]string          `json:"unpriced_models,omitempty"`
-	CostUsd         *float64           `json:"cost_usd,omitempty"`
-	TurnsDatedAhead *int64             `json:"turns_dated_ahead,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Recorded         int64              `json:"recorded"`
+	Priced           int64              `json:"priced"`
+	UnpricedModels   *[]string          `json:"unpriced_models,omitempty"`
+	CostUsd          *float64           `json:"cost_usd,omitempty"`
+	TurnsDatedAhead  *int64             `json:"turns_dated_ahead,omitempty"`
+	ReasoningDropped *int64             `json:"reasoning_dropped,omitempty"`
 }
 
 // CostSummaryInput is the request to cost.summary.
 type CostSummaryInput struct {
+	ReplyChars    Optional[int64]  `json:"reply_chars,omitempty"`
 	Org           string           `json:"org"`
 	Namespace     Optional[string] `json:"namespace,omitempty"`
 	FromDate      string           `json:"from_date"`
@@ -5449,44 +6088,74 @@ type CostSummaryInput struct {
 	TrafficClass  Optional[string] `json:"traffic_class,omitempty"`
 	InstanceLabel Optional[string] `json:"instance_label,omitempty"`
 	IncludeCache  *bool            `json:"include_cache,omitempty"`
+	Measures      *[]string        `json:"measures,omitempty"`
 }
 
 // CostSummaryOutput is the response from cost.summary.
 type CostSummaryOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Rows          []CostSummaryRow   `json:"rows"`
-	TotalOps      int64              `json:"total_ops"`
-	TotalErrors   int64              `json:"total_errors"`
-	TotalCostUsd  float64            `json:"total_cost_usd"`
-	CacheHits     *int64             `json:"cache_hits,omitempty"`
-	CacheSavedUsd *float64           `json:"cache_saved_usd,omitempty"`
+	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Rows                  []CostSummaryRow   `json:"rows"`
+	TotalOps              int64              `json:"total_ops"`
+	TotalErrors           int64              `json:"total_errors"`
+	TotalUnpricedOps      *int64             `json:"total_unpriced_ops,omitempty"`
+	TotalCostUsd          float64            `json:"total_cost_usd"`
+	CacheHits             *int64             `json:"cache_hits,omitempty"`
+	CacheSavedUsd         *float64           `json:"cache_saved_usd,omitempty"`
+	GroupByValues         *[]string          `json:"group_by_values,omitempty"`
+	TotalStorageBytes     Optional[int64]    `json:"total_storage_bytes,omitempty"`
+	TotalIndexMemoryBytes Optional[int64]    `json:"total_index_memory_bytes,omitempty"`
+	TotalComputeCPUS      Optional[float64]  `json:"total_compute_cpu_s,omitempty"`
+	TotalEstimatedCostUsd Optional[float64]  `json:"total_estimated_cost_usd,omitempty"`
+	Estimated             *bool              `json:"estimated,omitempty"`
+	ComputeFrom           Optional[string]   `json:"compute_from,omitempty"`
 }
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow struct {
-	Namespace     Optional[string] `json:"namespace,omitempty"`
-	Agent         Optional[string] `json:"agent,omitempty"`
-	Day           Optional[string] `json:"day,omitempty"`
-	Operation     Optional[string] `json:"operation,omitempty"`
-	MemoryKey     Optional[string] `json:"memory_key,omitempty"`
-	UserID        Optional[string] `json:"user_id,omitempty"`
-	Model         Optional[string] `json:"model,omitempty"`
-	TrafficClass  Optional[string] `json:"traffic_class,omitempty"`
-	InstanceLabel Optional[string] `json:"instance_label,omitempty"`
-	BuildCommit   Optional[string] `json:"build_commit,omitempty"`
-	Ops           int64            `json:"ops"`
-	Errors        int64            `json:"errors"`
-	Tokens        int64            `json:"tokens"`
-	EmbedTokens   int64            `json:"embed_tokens"`
-	CostUsd       float64          `json:"cost_usd"`
-	LatencyP50Ms  float64          `json:"latency_p50_ms"`
-	LatencyP95Ms  float64          `json:"latency_p95_ms"`
-	LatencyP99Ms  float64          `json:"latency_p99_ms"`
-	CacheHits     *int64           `json:"cache_hits,omitempty"`
-	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
+	Namespace           Optional[string]    `json:"namespace,omitempty"`
+	Agent               Optional[string]    `json:"agent,omitempty"`
+	Day                 Optional[string]    `json:"day,omitempty"`
+	Operation           Optional[string]    `json:"operation,omitempty"`
+	MemoryKey           Optional[string]    `json:"memory_key,omitempty"`
+	UserID              Optional[string]    `json:"user_id,omitempty"`
+	Model               Optional[string]    `json:"model,omitempty"`
+	TrafficClass        Optional[string]    `json:"traffic_class,omitempty"`
+	InstanceLabel       Optional[string]    `json:"instance_label,omitempty"`
+	BuildCommit         Optional[string]    `json:"build_commit,omitempty"`
+	Bot                 Optional[string]    `json:"bot,omitempty"`
+	Source              Optional[string]    `json:"source,omitempty"`
+	SourceName          Optional[string]    `json:"source_name,omitempty"`
+	IdpGroup            Optional[string]    `json:"idp_group,omitempty"`
+	Ops                 int64               `json:"ops"`
+	Errors              int64               `json:"errors"`
+	Tokens              int64               `json:"tokens"`
+	EmbedTokens         int64               `json:"embed_tokens"`
+	CostUsd             float64             `json:"cost_usd"`
+	LatencyP50Ms        float64             `json:"latency_p50_ms"`
+	LatencyP95Ms        float64             `json:"latency_p95_ms"`
+	LatencyP99Ms        float64             `json:"latency_p99_ms"`
+	CacheHits           *int64              `json:"cache_hits,omitempty"`
+	CacheSavedUsd       *float64            `json:"cache_saved_usd,omitempty"`
+	ResponseTokens      Optional[int64]     `json:"response_tokens,omitempty"`
+	ResponseTokensBasis *string             `json:"response_tokens_basis,omitempty"`
+	UnpricedOps         *int64              `json:"unpriced_ops,omitempty"`
+	PromptID            Optional[string]    `json:"prompt_id,omitempty"`
+	RunID               Optional[string]    `json:"run_id,omitempty"`
+	SessionID           Optional[string]    `json:"session_id,omitempty"`
+	StartedAt           Optional[string]    `json:"started_at,omitempty"`
+	Calls               Optional[int64]     `json:"calls,omitempty"`
+	CallsEmpty          Optional[int64]     `json:"calls_empty,omitempty"`
+	LoomMs              Optional[int64]     `json:"loom_ms,omitempty"`
+	ProviderWaitMs      Optional[int64]     `json:"provider_wait_ms,omitempty"`
+	FirstEvidenceMs     Optional[int64]     `json:"first_evidence_ms,omitempty"`
+	TopOps              Optional[[]OpCount] `json:"top_ops,omitempty"`
+	StorageBytes        Optional[int64]     `json:"storage_bytes,omitempty"`
+	IndexMemoryBytes    Optional[int64]     `json:"index_memory_bytes,omitempty"`
+	ComputeCPUS         Optional[float64]   `json:"compute_cpu_s,omitempty"`
+	EstimatedCostUsd    Optional[float64]   `json:"estimated_cost_usd,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -5508,19 +6177,32 @@ type CountChild struct {
 
 // Coverage is a model used by Loom operations.
 type Coverage struct {
-	Clock           string               `json:"clock"`
-	KnownAsOf       string               `json:"known_as_of"`
-	RecordDefaulted bool                 `json:"record_defaulted"`
-	AsOf            *string              `json:"as_of"`
-	Namespace       string               `json:"namespace"`
-	Complete        bool                 `json:"complete"`
-	Kinds           []KindCoverage       `json:"kinds"`
-	Gaps            []Gap                `json:"gaps"`
-	Todays          []string             `json:"todays"`
-	Precision       Precision            `json:"precision"`
-	RetentionDays   *int64               `json:"retention_days"`
-	ValidBasis      Optional[ValidBasis] `json:"valid_basis,omitempty"`
-	Summary         string               `json:"summary"`
+	Complete           bool                     `json:"complete"`
+	Legs               *[]LegCoverage           `json:"legs,omitempty"`
+	Sources            *[]SourceCoverage        `json:"sources,omitempty"`
+	SourcesCurrent     Optional[int64]          `json:"sources_current,omitempty"`
+	SourcesMore        Optional[int64]          `json:"sources_more,omitempty"`
+	Withheld           *map[string]int64        `json:"withheld,omitempty"`
+	Trimmed            *map[string]int64        `json:"trimmed,omitempty"`
+	Gaps               *[]Gap                   `json:"gaps,omitempty"`
+	FacetCountsScope   Optional[string]         `json:"facet_counts_scope,omitempty"`
+	Delegation         Optional[string]         `json:"delegation,omitempty"`
+	ConnectToRead      *[]SourceNote            `json:"connect_to_read,omitempty"`
+	SourceWithheld     *[]SourceNote            `json:"source_withheld,omitempty"`
+	Rechecked          Optional[int64]          `json:"rechecked,omitempty"`
+	RecheckUnavailable *[]string                `json:"recheck_unavailable,omitempty"`
+	SourceNotesMore    Optional[int64]          `json:"source_notes_more,omitempty"`
+	Summary            string                   `json:"summary"`
+	Clock              Optional[string]         `json:"clock,omitempty"`
+	KnownAsOf          Optional[string]         `json:"known_as_of,omitempty"`
+	RecordDefaulted    Optional[bool]           `json:"record_defaulted,omitempty"`
+	AsOf               Optional[string]         `json:"as_of,omitempty"`
+	Namespace          Optional[string]         `json:"namespace,omitempty"`
+	Kinds              Optional[[]KindCoverage] `json:"kinds,omitempty"`
+	Todays             Optional[[]string]       `json:"todays,omitempty"`
+	Precision          Optional[Precision]      `json:"precision,omitempty"`
+	RetentionDays      Optional[int64]          `json:"retention_days,omitempty"`
+	ValidBasis         Optional[ValidBasis]     `json:"valid_basis,omitempty"`
 }
 
 // CoveringAnchor is a model used by Loom operations.
@@ -5810,6 +6492,7 @@ type CuratorReports struct {
 	Missing     *int64                     `json:"missing,omitempty"`
 	Incorrect   *int64                     `json:"incorrect,omitempty"`
 	Outdated    *int64                     `json:"outdated,omitempty"`
+	Remove      *int64                     `json:"remove,omitempty"`
 	OldestAt    Optional[string]           `json:"oldest_at,omitempty"`
 	Documents   *[]CuratorReportedDocument `json:"documents,omitempty"`
 	NotListed   *int64                     `json:"not_listed,omitempty"`
@@ -5840,12 +6523,13 @@ type CuratorSetup struct {
 
 // CuratorStatusInput is the request to curator.status.
 type CuratorStatusInput struct {
-	Org          string    `json:"org"`
-	Namespace    string    `json:"namespace"`
-	Sections     *[]string `json:"sections,omitempty"`
-	Limit        *int64    `json:"limit,omitempty"`
-	MemoryIds    *[]string `json:"memory_ids,omitempty"`
-	CandidateIds *[]string `json:"candidate_ids,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Sections       *[]string       `json:"sections,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	MemoryIds      *[]string       `json:"memory_ids,omitempty"`
+	CandidateIds   *[]string       `json:"candidate_ids,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // CuratorStatusOutput is the response from curator.status.
@@ -5889,6 +6573,41 @@ type CuratorWithheldOpinion struct {
 	MemoryKey string `json:"memory_key"`
 	Reason    string `json:"reason"`
 	Title     string `json:"title"`
+}
+
+// CurrentRuleView is a model used by Loom operations.
+type CurrentRuleView struct {
+	Key          string               `json:"key"`
+	SnapshotTime string               `json:"snapshot_time"`
+	Retired      Optional[string]     `json:"retired,omitempty"`
+	Tier         Optional[TierFilter] `json:"tier,omitempty"`
+	WindowDays   int64                `json:"window_days"`
+	Table        string               `json:"table"`
+	Text         string               `json:"text"`
+}
+
+// Cut is a model used by Loom operations.
+type Cut struct {
+	Reason    string             `json:"reason"`
+	Dropped   Optional[int64]    `json:"dropped,omitempty"`
+	Clipped   Optional[int64]    `json:"clipped,omitempty"`
+	Remaining Optional[int64]    `json:"remaining,omitempty"`
+	Next      Optional[NextCall] `json:"next,omitempty"`
+	NextLive  Optional[NextCall] `json:"next_live,omitempty"`
+}
+
+// DanglingEdges is a model used by Loom operations.
+type DanglingEdges struct {
+	Sampled  *int64            `json:"sampled,omitempty"`
+	Dangling *int64            `json:"dangling,omitempty"`
+	ByReason *map[string]int64 `json:"by_reason,omitempty"`
+	Note     *string           `json:"note,omitempty"`
+}
+
+// DataSetView is a model used by Loom operations.
+type DataSetView struct {
+	Name string   `json:"name"`
+	Mode ModeView `json:"mode"`
 }
 
 // DatasetClarificationOut is a model used by Loom operations.
@@ -5936,26 +6655,6 @@ type DatasetRejectedOut struct {
 	Reason string `json:"reason"`
 }
 
-// DecisionChainInput is the request to decision.chain.
-type DecisionChainInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	MemoryKey string  `json:"memory_key"`
-	Direction *string `json:"direction,omitempty"`
-	MaxHops   *int64  `json:"max_hops,omitempty"`
-}
-
-// DecisionChainOutput is the response from decision.chain.
-type DecisionChainOutput struct {
-	IgnoredArgs  *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                 `json:"mirrored,omitempty"`
-	Degraded     *[]string             `json:"degraded,omitempty"`
-	Seed         string                `json:"seed"`
-	SeedDecision Optional[DecisionRow] `json:"seed_decision,omitempty"`
-	Nodes        []ChainNodeRow        `json:"nodes"`
-}
-
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut struct {
 	Key       *string         `json:"key,omitempty"`
@@ -5966,23 +6665,27 @@ type DecisionChangeOut struct {
 
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput struct {
-	Org             string         `json:"org"`
-	Namespace       string         `json:"namespace"`
-	MemoryKey       string         `json:"memory_key"`
-	RealizedOutcome string         `json:"realized_outcome"`
-	Success         Optional[bool] `json:"success,omitempty"`
-	Agent           *string        `json:"agent,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	MemoryKey       string          `json:"memory_key"`
+	RealizedOutcome string          `json:"realized_outcome"`
+	Success         Optional[bool]  `json:"success,omitempty"`
+	Agent           *string         `json:"agent,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	MemoryKey        string             `json:"memory_key"`
-	Updated          bool               `json:"updated"`
-	MemoriesCredited *int64             `json:"memories_credited,omitempty"`
+	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                 `json:"mirrored,omitempty"`
+	Degraded              *[]string             `json:"degraded,omitempty"`
+	MemoryKey             string                `json:"memory_key"`
+	Updated               bool                  `json:"updated"`
+	MemoriesCredited      *int64                `json:"memories_credited,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
+	Next                  *string               `json:"next,omitempty"`
 }
 
 // DecisionPartOut is a model used by Loom operations.
@@ -6006,6 +6709,7 @@ type DecisionPartOut struct {
 
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Repo            *string          `json:"repo,omitempty"`
@@ -6020,41 +6724,44 @@ type DecisionPrBlockInput struct {
 
 // DecisionPrBlockOutput is the response from decision.pr_block.
 type DecisionPrBlockOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Block       *string            `json:"block,omitempty"`
-	Hash        *string            `json:"hash,omitempty"`
-	OfferHash   *string            `json:"offer_hash,omitempty"`
-	Preview     *string            `json:"preview,omitempty"`
-	Body        Optional[string]   `json:"body,omitempty"`
-	Changed     *bool              `json:"changed,omitempty"`
-	BodyChars   *int64             `json:"body_chars,omitempty"`
-	Decisions   *[]PrBlockDecision `json:"decisions,omitempty"`
-	Added       *[]PrBlockDecision `json:"added,omitempty"`
-	Removed     *[]PrBlockRemoved  `json:"removed,omitempty"`
-	More        *int64             `json:"more,omitempty"`
-	Elsewhere   *PrBlockElsewhere  `json:"elsewhere,omitempty"`
-	Withheld    *PrBlockWithheld   `json:"withheld,omitempty"`
-	NotCurrent  *PrBlockNotCurrent `json:"not_current,omitempty"`
-	Redacted    *int64             `json:"redacted,omitempty"`
-	Runs        *[]string          `json:"runs,omitempty"`
-	RunsFrom    *[]string          `json:"runs_from,omitempty"`
-	Edited      *bool              `json:"edited,omitempty"`
-	Forge       *string            `json:"forge,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Block           *string            `json:"block,omitempty"`
+	Hash            *string            `json:"hash,omitempty"`
+	OfferHash       *string            `json:"offer_hash,omitempty"`
+	Preview         *string            `json:"preview,omitempty"`
+	Body            Optional[string]   `json:"body,omitempty"`
+	Changed         *bool              `json:"changed,omitempty"`
+	BodyChars       *int64             `json:"body_chars,omitempty"`
+	Decisions       *[]PrBlockDecision `json:"decisions,omitempty"`
+	Added           *[]PrBlockDecision `json:"added,omitempty"`
+	Removed         *[]PrBlockRemoved  `json:"removed,omitempty"`
+	More            *int64             `json:"more,omitempty"`
+	Elsewhere       *PrBlockElsewhere  `json:"elsewhere,omitempty"`
+	Withheld        *PrBlockWithheld   `json:"withheld,omitempty"`
+	NotCurrent      *PrBlockNotCurrent `json:"not_current,omitempty"`
+	Redacted        *int64             `json:"redacted,omitempty"`
+	Runs            *[]string          `json:"runs,omitempty"`
+	RunsFrom        *[]string          `json:"runs_from,omitempty"`
+	Edited          *bool              `json:"edited,omitempty"`
+	Forge           *string            `json:"forge,omitempty"`
+	InactiveBecause *[]string          `json:"inactive_because,omitempty"`
 }
 
 // DecisionPrecedentsInput is the request to decision.precedents.
 type DecisionPrecedentsInput struct {
-	Org             string    `json:"org"`
-	Namespace       string    `json:"namespace"`
-	Agent           *string   `json:"agent,omitempty"`
-	Query           string    `json:"query"`
-	Category        *string   `json:"category,omitempty"`
-	TopK            *int64    `json:"top_k,omitempty"`
-	WithOutcomeOnly *bool     `json:"with_outcome_only,omitempty"`
-	Namespaces      *[]string `json:"namespaces,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	Agent           *string         `json:"agent,omitempty"`
+	Query           string          `json:"query"`
+	Category        *string         `json:"category,omitempty"`
+	TopK            *int64          `json:"top_k,omitempty"`
+	WithOutcomeOnly *bool           `json:"with_outcome_only,omitempty"`
+	Namespaces      *[]string       `json:"namespaces,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // DecisionPrecedentsOutput is the response from decision.precedents.
@@ -6065,6 +6772,19 @@ type DecisionPrecedentsOutput struct {
 	Degraded       *[]string          `json:"degraded,omitempty"`
 	Precedents     []DecisionRow      `json:"precedents"`
 	EmbeddingModel *string            `json:"embedding_model,omitempty"`
+}
+
+// DecisionQuoteHit is a model used by Loom operations.
+type DecisionQuoteHit struct {
+	SourceTitle   *string            `json:"source_title,omitempty"`
+	Speaker       *string            `json:"speaker,omitempty"`
+	SaidAt        Optional[string]   `json:"said_at,omitempty"`
+	OffsetStartMs Optional[int64]    `json:"offset_start_ms,omitempty"`
+	RecordingFile *int64             `json:"recording_file,omitempty"`
+	OffsetText    *string            `json:"offset_text,omitempty"`
+	Link          *string            `json:"link,omitempty"`
+	LinkKind      *string            `json:"link_kind,omitempty"`
+	Next          Optional[NextCall] `json:"next,omitempty"`
 }
 
 // DecisionRecordInput is the request to decision.record.
@@ -6092,26 +6812,32 @@ type DecisionRecordInput struct {
 	SourceClass      Optional[string]   `json:"source_class,omitempty"`
 	SourceResourceID *string            `json:"source_resource_id,omitempty"`
 	AnsweredVia      *string            `json:"answered_via,omitempty"`
+	Supersedes       *[]string          `json:"supersedes,omitempty"`
+	IncludePerItem   json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // DecisionRecordOutput is the response from decision.record.
 type DecisionRecordOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	MemoryKey        string             `json:"memory_key"`
-	RecordID         string             `json:"record_id"`
-	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
-	EdgesWritten     *int64             `json:"edges_written,omitempty"`
-	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
-	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
-	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
-	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
-	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
-	AnsweredVia      *string            `json:"answered_via,omitempty"`
-	AddressedTo      *string            `json:"addressed_to,omitempty"`
-	Next             *string            `json:"next,omitempty"`
+	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                 `json:"mirrored,omitempty"`
+	Degraded              *[]string             `json:"degraded,omitempty"`
+	MemoryKey             string                `json:"memory_key"`
+	RecordID              string                `json:"record_id"`
+	SupersededPrior       *bool                 `json:"superseded_prior,omitempty"`
+	EdgesWritten          *int64                `json:"edges_written,omitempty"`
+	DependsOnLinked       *[]string             `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown      *[]string             `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive       *[]NotLive            `json:"upstream_not_live,omitempty"`
+	WatchesUpstream       *bool                 `json:"watches_upstream,omitempty"`
+	NotesSettled          *[]SettledNote        `json:"notes_settled,omitempty"`
+	AnsweredVia           *string               `json:"answered_via,omitempty"`
+	AddressedTo           *string               `json:"addressed_to,omitempty"`
+	SupersededKeys        *[]string             `json:"superseded_keys,omitempty"`
+	SupersedesSkipped     *[]SupersedeSkipped   `json:"supersedes_skipped,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
+	Next                  *string               `json:"next,omitempty"`
 }
 
 // DecisionReviewInput is the request to decision.review.
@@ -6150,6 +6876,7 @@ type DecisionReviewOutput struct {
 
 // DecisionReviewQueueInput is the request to decision.review_queue.
 type DecisionReviewQueueInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Origin          Optional[string] `json:"origin,omitempty"`
@@ -6164,6 +6891,7 @@ type DecisionReviewQueueInput struct {
 	IncludeQuotes   *bool            `json:"include_quotes,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
 	Cursor          *string          `json:"cursor,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // DecisionReviewQueueOutput is the response from decision.review_queue.
@@ -6211,11 +6939,13 @@ type DecisionRow struct {
 
 // DecisionStage is a model used by Loom operations.
 type DecisionStage struct {
-	Total         int64 `json:"total"`
-	Confirmed     int64 `json:"confirmed"`
-	Unconfirmed   int64 `json:"unconfirmed"`
-	SourceChanged int64 `json:"source_changed"`
-	OutcomeKnown  int64 `json:"outcome_known"`
+	Total          int64  `json:"total"`
+	Confirmed      int64  `json:"confirmed"`
+	Pinned         *int64 `json:"pinned,omitempty"`
+	Unconfirmed    int64  `json:"unconfirmed"`
+	ProcessChecked *int64 `json:"process_checked,omitempty"`
+	SourceChanged  int64  `json:"source_changed"`
+	OutcomeKnown   int64  `json:"outcome_known"`
 }
 
 // DecisionTotals is a model used by Loom operations.
@@ -6237,6 +6967,13 @@ type DecisionView struct {
 	RevokedBy    Optional[string] `json:"revoked_by,omitempty"`
 	RevokedAt    Optional[string] `json:"revoked_at,omitempty"`
 	RevokeReason Optional[string] `json:"revoke_reason,omitempty"`
+}
+
+// DecisionWarningOut is a model used by Loom operations.
+type DecisionWarningOut struct {
+	Key     string `json:"key"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // DecisionsNotRestored is a model used by Loom operations.
@@ -6409,36 +7146,38 @@ type DirectoryPrefix struct {
 
 // DiscussionDocument is a model used by Loom operations.
 type DiscussionDocument struct {
-	Kind                string                   `json:"kind"`
-	Title               *string                  `json:"title,omitempty"`
-	Topic               *string                  `json:"topic,omitempty"`
-	ItemTime            Optional[string]         `json:"item_time,omitempty"`
-	RecordingLink       Optional[string]         `json:"recording_link,omitempty"`
-	RecordingFiles      *int64                   `json:"recording_files,omitempty"`
-	TimePrecision       string                   `json:"time_precision"`
-	ConfidenceAvailable *bool                    `json:"confidence_available,omitempty"`
-	LowConfidenceSpans  *[]LowConfidenceSpan     `json:"low_confidence_spans,omitempty"`
-	Participants        *[]DiscussionParticipant `json:"participants,omitempty"`
-	Turns               *[]Turn                  `json:"turns,omitempty"`
-	NextTurnsCursor     Optional[string]         `json:"next_turns_cursor,omitempty"`
+	Kind                string                     `json:"kind"`
+	Title               *string                    `json:"title,omitempty"`
+	Topic               *string                    `json:"topic,omitempty"`
+	ItemTime            Optional[string]           `json:"item_time,omitempty"`
+	RecordingLink       Optional[string]           `json:"recording_link,omitempty"`
+	RecordingFiles      *int64                     `json:"recording_files,omitempty"`
+	TimePrecision       string                     `json:"time_precision"`
+	ConfidenceAvailable *bool                      `json:"confidence_available,omitempty"`
+	LowConfidenceSpans  *[]LowConfidenceSpan       `json:"low_confidence_spans,omitempty"`
+	TranscribedBy       Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
+	Participants        *[]DiscussionParticipant   `json:"participants,omitempty"`
+	Turns               *[]Turn                    `json:"turns,omitempty"`
+	NextTurnsCursor     Optional[string]           `json:"next_turns_cursor,omitempty"`
 }
 
 // DiscussionHit is a model used by Loom operations.
 type DiscussionHit struct {
-	Kind                string               `json:"kind"`
-	Title               *string              `json:"title,omitempty"`
-	Topic               *string              `json:"topic,omitempty"`
-	ItemTime            Optional[string]     `json:"item_time,omitempty"`
-	RecordingLink       Optional[string]     `json:"recording_link,omitempty"`
-	RecordingFiles      *int64               `json:"recording_files,omitempty"`
-	TimePrecision       string               `json:"time_precision"`
-	ConfidenceAvailable *bool                `json:"confidence_available,omitempty"`
-	LowConfidenceSpans  *[]LowConfidenceSpan `json:"low_confidence_spans,omitempty"`
-	OffsetText          *string              `json:"offset_text,omitempty"`
-	Turns               *[]Turn              `json:"turns,omitempty"`
-	TurnCount           *int64               `json:"turn_count,omitempty"`
-	Speakers            *[]string            `json:"speakers,omitempty"`
-	TurnsTruncated      *bool                `json:"turns_truncated,omitempty"`
+	Kind                string                     `json:"kind"`
+	Title               *string                    `json:"title,omitempty"`
+	Topic               *string                    `json:"topic,omitempty"`
+	ItemTime            Optional[string]           `json:"item_time,omitempty"`
+	RecordingLink       Optional[string]           `json:"recording_link,omitempty"`
+	RecordingFiles      *int64                     `json:"recording_files,omitempty"`
+	TimePrecision       string                     `json:"time_precision"`
+	ConfidenceAvailable *bool                      `json:"confidence_available,omitempty"`
+	LowConfidenceSpans  *[]LowConfidenceSpan       `json:"low_confidence_spans,omitempty"`
+	TranscribedBy       Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
+	OffsetText          *string                    `json:"offset_text,omitempty"`
+	Turns               *[]Turn                    `json:"turns,omitempty"`
+	TurnCount           *int64                     `json:"turn_count,omitempty"`
+	Speakers            *[]string                  `json:"speakers,omitempty"`
+	TurnsTruncated      *bool                      `json:"turns_truncated,omitempty"`
 }
 
 // DiscussionParticipant is a model used by Loom operations.
@@ -6456,6 +7195,7 @@ type DocumentChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -6640,6 +7380,18 @@ type DraftReviewOut struct {
 	PublishedAt         Optional[string]  `json:"published_at,omitempty"`
 }
 
+// DraftTarget is a model used by Loom operations.
+type DraftTarget struct {
+	Path      string  `json:"path"`
+	Kind      string  `json:"kind"`
+	Files     int64   `json:"files"`
+	SourceURI string  `json:"source_uri"`
+	State     string  `json:"state"`
+	DraftID   *string `json:"draft_id,omitempty"`
+	ReviewURL *string `json:"review_url,omitempty"`
+	Command   string  `json:"command"`
+}
+
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention struct {
 	Days  int64  `json:"days"`
@@ -6660,6 +7412,7 @@ type EntityDecideInput struct {
 	DryRun                  *bool            `json:"dry_run,omitempty"`
 	AllowIdentifierMismatch *bool            `json:"allow_identifier_mismatch,omitempty"`
 	AllowUnknown            *bool            `json:"allow_unknown,omitempty"`
+	IncludePerItem          json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // EntityDecideOutput is the response from entity.decide.
@@ -6687,6 +7440,7 @@ type EntityDecideOutput struct {
 
 // EntityHistoryInput is the request to entity.history.
 type EntityHistoryInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Entity          Optional[string] `json:"entity,omitempty"`
@@ -6699,6 +7453,7 @@ type EntityHistoryInput struct {
 	Only            Optional[string] `json:"only,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
 	Cursor          Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // EntityHistoryOutput is the response from entity.history.
@@ -6731,12 +7486,13 @@ type EntityView struct {
 
 // ErasureExportInput is the request to erasure.export.
 type ErasureExportInput struct {
-	Org               string `json:"org"`
-	ScopeType         string `json:"scope_type"`
-	ScopeValue        string `json:"scope_value"`
-	Requester         string `json:"requester"`
-	IncludeTombstoned *bool  `json:"include_tombstoned,omitempty"`
-	SectionLimit      *int64 `json:"section_limit,omitempty"`
+	Org               string          `json:"org"`
+	ScopeType         string          `json:"scope_type"`
+	ScopeValue        string          `json:"scope_value"`
+	Requester         string          `json:"requester"`
+	IncludeTombstoned *bool           `json:"include_tombstoned,omitempty"`
+	SectionLimit      *int64          `json:"section_limit,omitempty"`
+	IncludePerItem    json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ErasureExportOutput is the response from erasure.export.
@@ -6768,10 +7524,12 @@ type ErasureExportSection struct {
 
 // ErasureListInput is the request to erasure.list.
 type ErasureListInput struct {
-	Org    string           `json:"org"`
-	Limit  *int64           `json:"limit,omitempty"`
-	Status Optional[string] `json:"status,omitempty"`
-	Cursor Optional[string] `json:"cursor,omitempty"`
+	ReplyChars  Optional[int64]  `json:"reply_chars,omitempty"`
+	Org         string           `json:"org"`
+	Limit       *int64           `json:"limit,omitempty"`
+	Status      Optional[string] `json:"status,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PersonEmail *string          `json:"person_email,omitempty"`
 }
 
 // ErasureListOutput is the response from erasure.list.
@@ -6802,42 +7560,84 @@ type ErasureListRow struct {
 	HeldSkipped         Optional[int64]           `json:"held_skipped,omitempty"`
 	WaitingOnHolds      Optional[[]WaitingOnHold] `json:"waiting_on_holds,omitempty"`
 	HoldsPartial        Optional[bool]            `json:"holds_partial,omitempty"`
+	Reference           *string                   `json:"reference,omitempty"`
+	DocumentsRewritten  Optional[int64]           `json:"documents_rewritten,omitempty"`
+	TurnsRemoved        Optional[int64]           `json:"turns_removed,omitempty"`
+	DecisionsPurged     Optional[int64]           `json:"decisions_purged,omitempty"`
 }
 
 // ErasureRequestInput is the request to erasure.request.
 type ErasureRequestInput struct {
-	Org        string  `json:"org"`
-	ScopeType  string  `json:"scope_type"`
-	ScopeValue string  `json:"scope_value"`
-	Requester  string  `json:"requester"`
-	Urgency    *string `json:"urgency,omitempty"`
-	Purge      *bool   `json:"purge,omitempty"`
-	External   *bool   `json:"external,omitempty"`
+	Org           string  `json:"org"`
+	ScopeType     string  `json:"scope_type"`
+	ScopeValue    string  `json:"scope_value"`
+	Requester     string  `json:"requester"`
+	Urgency       *string `json:"urgency,omitempty"`
+	Purge         *bool   `json:"purge,omitempty"`
+	External      *bool   `json:"external,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+	Reference     *string `json:"reference,omitempty"`
+	ReportID      *string `json:"report_id,omitempty"`
 }
 
 // ErasureRequestOutput is the response from erasure.request.
 type ErasureRequestOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	ErasureID      string                     `json:"erasure_id"`
-	Status         string                     `json:"status"`
-	Steps          []ErasureStepResult        `json:"steps"`
-	RequestedAt    string                     `json:"requested_at"`
-	CompletedAt    Optional[string]           `json:"completed_at,omitempty"`
-	ResidueCount   *int64                     `json:"residue_count,omitempty"`
-	Residue        *map[string]int64          `json:"residue,omitempty"`
-	VerifiedAt     Optional[string]           `json:"verified_at,omitempty"`
-	Census         Optional[map[string]int64] `json:"census,omitempty"`
-	Purge          *bool                      `json:"purge,omitempty"`
-	FailureReason  *string                    `json:"failure_reason,omitempty"`
-	StepsCompleted *[]string                  `json:"steps_completed,omitempty"`
+	IgnoredArgs                  *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean                   *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored                     *bool                           `json:"mirrored,omitempty"`
+	Degraded                     *[]string                       `json:"degraded,omitempty"`
+	ErasureID                    string                          `json:"erasure_id"`
+	Status                       string                          `json:"status"`
+	Steps                        []ErasureStepResult             `json:"steps"`
+	RequestedAt                  string                          `json:"requested_at"`
+	CompletedAt                  Optional[string]                `json:"completed_at,omitempty"`
+	ResidueCount                 *int64                          `json:"residue_count,omitempty"`
+	Residue                      *map[string]int64               `json:"residue,omitempty"`
+	VerifiedAt                   Optional[string]                `json:"verified_at,omitempty"`
+	Census                       Optional[map[string]int64]      `json:"census,omitempty"`
+	CopiesReached                Optional[[]CopyReachedOut]      `json:"copies_reached,omitempty"`
+	HeldSkipped                  Optional[int64]                 `json:"held_skipped,omitempty"`
+	WaitingOnHolds               Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
+	HoldsPartial                 Optional[bool]                  `json:"holds_partial,omitempty"`
+	Purge                        *bool                           `json:"purge,omitempty"`
+	FailureReason                *string                         `json:"failure_reason,omitempty"`
+	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`
+	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`
+}
+
+// ErasureSpeakerPreviewInput is the request to erasure.speaker_preview.
+type ErasureSpeakerPreviewInput struct {
+	ReplyChars       Optional[int64]                 `json:"reply_chars,omitempty"`
+	Org              string                          `json:"org"`
+	Namespaces       []string                        `json:"namespaces"`
+	Identifiers      SpeakerIdentifiersInput         `json:"identifiers"`
+	Selection        *map[string]map[string][]string `json:"selection,omitempty"`
+	Earlier          *map[string]map[string][]string `json:"earlier,omitempty"`
+	EarlierRevisions *map[string]map[string]int64    `json:"earlier_revisions,omitempty"`
+	IncludePerItem   json.RawMessage                 `json:"include_per_item,omitempty"`
+}
+
+// ErasureSpeakerPreviewOutput is the response from erasure.speaker_preview.
+type ErasureSpeakerPreviewOutput struct {
+	IgnoredArgs         *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                     `json:"mirrored,omitempty"`
+	Degraded            *[]string                 `json:"degraded,omitempty"`
+	Namespaces          []SpeakerPreviewNamespace `json:"namespaces"`
+	PreviewID           string                    `json:"preview_id"`
+	PreviewSHA256       string                    `json:"preview_sha256"`
+	LeadsWithUnchecked  bool                      `json:"leads_with_unchecked"`
+	AsOf                string                    `json:"as_of"`
+	Truncated           *bool                     `json:"truncated,omitempty"`
+	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
+	SearchForms         *[]string                 `json:"search_forms,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
 type ErasureStatusInput struct {
-	ErasureID string `json:"erasure_id"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	ErasureID  string          `json:"erasure_id"`
 }
 
 // ErasureStatusOutput is the response from erasure.status.
@@ -6861,13 +7661,26 @@ type ErasureStatusOutput struct {
 	Residue                       *map[string]int64               `json:"residue,omitempty"`
 	VerifiedAt                    Optional[string]                `json:"verified_at,omitempty"`
 	Census                        Optional[map[string]int64]      `json:"census,omitempty"`
+	CopiesReached                 Optional[[]CopyReachedOut]      `json:"copies_reached,omitempty"`
 	StorageClearAt                Optional[string]                `json:"storage_clear_at,omitempty"`
 	Purge                         *bool                           `json:"purge,omitempty"`
 	SourcesWithoutReader          Optional[[]SourceWithoutReader] `json:"sources_without_reader,omitempty"`
 	SourcesWithoutReaderTruncated *bool                           `json:"sources_without_reader_truncated,omitempty"`
+	MemoriesWrittenLeft           Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated  *bool                           `json:"memories_written_left_truncated,omitempty"`
 	HeldSkipped                   Optional[int64]                 `json:"held_skipped,omitempty"`
 	WaitingOnHolds                Optional[[]WaitingOnHold]       `json:"waiting_on_holds,omitempty"`
 	HoldsPartial                  Optional[bool]                  `json:"holds_partial,omitempty"`
+	Reference                     *string                         `json:"reference,omitempty"`
+	DocumentsRewritten            Optional[int64]                 `json:"documents_rewritten,omitempty"`
+	TurnsRemoved                  Optional[int64]                 `json:"turns_removed,omitempty"`
+	TitlesRewritten               Optional[int64]                 `json:"titles_rewritten,omitempty"`
+	TitlesKept                    Optional[int64]                 `json:"titles_kept,omitempty"`
+	DecisionsPurged               Optional[int64]                 `json:"decisions_purged,omitempty"`
+	DecisionsOutsideScope         Optional[int64]                 `json:"decisions_outside_scope,omitempty"`
+	FoundAfterPreview             Optional[int64]                 `json:"found_after_preview,omitempty"`
+	NameOnlyNotErased             Optional[int64]                 `json:"name_only_not_erased,omitempty"`
+	DeletedDocumentsPurged        Optional[int64]                 `json:"deleted_documents_purged,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -6875,6 +7688,43 @@ type ErasureStepResult struct {
 	Step         string  `json:"step"`
 	RowsAffected int64   `json:"rows_affected"`
 	Notes        *string `json:"notes,omitempty"`
+}
+
+// ErasureSuppressionsListInput is the request to erasure.suppressions_list.
+type ErasureSuppressionsListInput struct {
+	Org         string           `json:"org"`
+	Namespace   string           `json:"namespace"`
+	Limit       *int64           `json:"limit,omitempty"`
+	Cursor      Optional[string] `json:"cursor,omitempty"`
+	PersonEmail *string          `json:"person_email,omitempty"`
+}
+
+// ErasureSuppressionsListOutput is the response from erasure.suppressions_list.
+type ErasureSuppressionsListOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Entries     []SuppressionEntryOut `json:"entries"`
+	NextCursor  Optional[string]      `json:"next_cursor,omitempty"`
+}
+
+// ErasureSuppressionsRemoveInput is the request to erasure.suppressions_remove.
+type ErasureSuppressionsRemoveInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	EntryID   string  `json:"entry_id"`
+	Confirm   *string `json:"confirm,omitempty"`
+}
+
+// ErasureSuppressionsRemoveOutput is the response from erasure.suppressions_remove.
+type ErasureSuppressionsRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+	Returns     string             `json:"returns"`
 }
 
 // EventCoverage is a model used by Loom operations.
@@ -6966,6 +7816,57 @@ type EvidenceEdge struct {
 	CreatedAt   *string  `json:"created_at,omitempty"`
 }
 
+// ExampleResult is a model used by Loom operations.
+type ExampleResult struct {
+	Example int64   `json:"example"`
+	Outcome string  `json:"outcome"`
+	Reason  *string `json:"reason,omitempty"`
+}
+
+// ExperimentRecordInput is the request to experiment.record.
+type ExperimentRecordInput struct {
+	Org            string              `json:"org"`
+	Namespace      string              `json:"namespace"`
+	Agent          string              `json:"agent"`
+	UserID         *string             `json:"user_id,omitempty"`
+	SessionID      *string             `json:"session_id,omitempty"`
+	RunID          *string             `json:"run_id,omitempty"`
+	MemoryKey      *string             `json:"memory_key,omitempty"`
+	Name           string              `json:"name"`
+	DependsOn      *[]string           `json:"depends_on,omitempty"`
+	Tags           *[]string           `json:"tags,omitempty"`
+	Sensitivity    Optional[string]    `json:"sensitivity,omitempty"`
+	Tried          string              `json:"tried"`
+	Conditions     *string             `json:"conditions,omitempty"`
+	Result         *string             `json:"result,omitempty"`
+	Status         string              `json:"status"`
+	Tests          *[]TestedHypothesis `json:"tests,omitempty"`
+	EvidenceRefs   *[]string           `json:"evidence_refs,omitempty"`
+	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
+}
+
+// ExperimentRecordOutput is the response from experiment.record.
+type ExperimentRecordOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	MemoryID         string             `json:"memory_id"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	KindState        KindState          `json:"kind_state"`
+	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
+	Next             *string            `json:"next,omitempty"`
+	TestsMissing     *[]string          `json:"tests_missing,omitempty"`
+}
+
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput struct {
 	Org        string `json:"org"`
@@ -7017,9 +7918,10 @@ type ExtractionPolicyClearOutput = ExtractionPolicyOutput
 
 // ExtractionPolicyGetInput is the request to extraction_policy.get.
 type ExtractionPolicyGetInput struct {
-	Org       string  `json:"org"`
-	Scope     string  `json:"scope"`
-	Namespace *string `json:"namespace,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Scope      string          `json:"scope"`
+	Namespace  *string         `json:"namespace,omitempty"`
 }
 
 // ExtractionPolicyGetOutput is the response from extraction_policy.get.
@@ -7126,6 +8028,7 @@ type FactsExpireByAdapterOutput struct {
 
 // FactsListInput is the request to facts.list.
 type FactsListInput struct {
+	ReplyChars          Optional[int64]    `json:"reply_chars,omitempty"`
 	Org                 string             `json:"org"`
 	Namespace           string             `json:"namespace"`
 	Subject             Optional[string]   `json:"subject,omitempty"`
@@ -7139,6 +8042,7 @@ type FactsListInput struct {
 	MinCoOccur          *int64             `json:"min_co_occur,omitempty"`
 	AsOf                Optional[string]   `json:"as_of,omitempty"`
 	Provenance          Optional[[]string] `json:"provenance,omitempty"`
+	IncludePerItem      json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // FactsListOutput is the response from facts.list.
@@ -7155,16 +8059,18 @@ type FactsListOutput struct {
 
 // FactsPathInput is the request to facts.path.
 type FactsPathInput struct {
-	Org        string           `json:"org"`
-	Namespace  string           `json:"namespace"`
-	EntityA    string           `json:"entity_a"`
-	EntityB    string           `json:"entity_b"`
-	MaxHops    *int64           `json:"max_hops,omitempty"`
-	TopKPerHop *int64           `json:"top_k_per_hop,omitempty"`
-	MinCoOccur *int64           `json:"min_co_occur,omitempty"`
-	AsOf       Optional[string] `json:"as_of,omitempty"`
-	Relations  *[]string        `json:"relations,omitempty"`
-	Labeled    *bool            `json:"labeled,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	EntityA        string           `json:"entity_a"`
+	EntityB        string           `json:"entity_b"`
+	MaxHops        *int64           `json:"max_hops,omitempty"`
+	TopKPerHop     *int64           `json:"top_k_per_hop,omitempty"`
+	MinCoOccur     *int64           `json:"min_co_occur,omitempty"`
+	AsOf           Optional[string] `json:"as_of,omitempty"`
+	Relations      *[]string        `json:"relations,omitempty"`
+	Labeled        *bool            `json:"labeled,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // FactsPathOutput is the response from facts.path.
@@ -7186,11 +8092,13 @@ type FactsPathOutput struct {
 
 // FactsRelatedInput is the request to facts.related.
 type FactsRelatedInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Entity    string           `json:"entity"`
-	TopK      *int64           `json:"top_k,omitempty"`
-	AsOf      Optional[string] `json:"as_of,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Entity         string           `json:"entity"`
+	TopK           *int64           `json:"top_k,omitempty"`
+	AsOf           Optional[string] `json:"as_of,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // FactsRelatedOutput is the response from facts.related.
@@ -7208,19 +8116,22 @@ type FactsRelatedOutput struct {
 
 // FactsTraverseInput is the request to facts.traverse.
 type FactsTraverseInput struct {
-	Org        string            `json:"org"`
-	Namespace  string            `json:"namespace"`
-	SeedEntity string            `json:"seed_entity"`
-	MaxHops    *int64            `json:"max_hops,omitempty"`
-	TopKPerHop *int64            `json:"top_k_per_hop,omitempty"`
-	MinCoOccur *int64            `json:"min_co_occur,omitempty"`
-	MaxNodes   *int64            `json:"max_nodes,omitempty"`
-	AsOf       Optional[string]  `json:"as_of,omitempty"`
-	Relations  *[]string         `json:"relations,omitempty"`
-	Labeled    *bool             `json:"labeled,omitempty"`
-	HubDegree  Optional[int64]   `json:"hub_degree,omitempty"`
-	HubShare   Optional[float64] `json:"hub_share,omitempty"`
-	RankBy     Optional[string]  `json:"rank_by,omitempty"`
+	ReplyChars     Optional[int64]   `json:"reply_chars,omitempty"`
+	Org            string            `json:"org"`
+	Namespace      string            `json:"namespace"`
+	SeedEntity     string            `json:"seed_entity"`
+	MaxHops        *int64            `json:"max_hops,omitempty"`
+	TopKPerHop     *int64            `json:"top_k_per_hop,omitempty"`
+	MinCoOccur     *int64            `json:"min_co_occur,omitempty"`
+	MaxNodes       *int64            `json:"max_nodes,omitempty"`
+	AsOf           Optional[string]  `json:"as_of,omitempty"`
+	Relations      *[]string         `json:"relations,omitempty"`
+	Labeled        *bool             `json:"labeled,omitempty"`
+	HubDegree      Optional[int64]   `json:"hub_degree,omitempty"`
+	HubShare       Optional[float64] `json:"hub_share,omitempty"`
+	RankBy         Optional[string]  `json:"rank_by,omitempty"`
+	Closure        Optional[string]  `json:"closure,omitempty"`
+	IncludePerItem json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // FactsTraverseOutput is the response from facts.traverse.
@@ -7401,11 +8312,12 @@ type GrantsInviteOutput struct {
 
 // GrantsListInput is the request to grants.list.
 type GrantsListInput struct {
-	Org       string             `json:"org"`
-	Namespace string             `json:"namespace"`
-	Limit     *int64             `json:"limit,omitempty"`
-	Cursor    Optional[string]   `json:"cursor,omitempty"`
-	Fields    Optional[[]string] `json:"fields,omitempty"`
+	ReplyChars Optional[int64]    `json:"reply_chars,omitempty"`
+	Org        string             `json:"org"`
+	Namespace  string             `json:"namespace"`
+	Limit      *int64             `json:"limit,omitempty"`
+	Cursor     Optional[string]   `json:"cursor,omitempty"`
+	Fields     Optional[[]string] `json:"fields,omitempty"`
 }
 
 // GrantsListInvitesInput is the request to grants.list_invites.
@@ -7440,8 +8352,9 @@ type GrantsListOutput struct {
 
 // GrantsPendingForMeInput is the request to grants.pending_for_me.
 type GrantsPendingForMeInput struct {
-	Org   string `json:"org"`
-	Limit *int64 `json:"limit,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Limit      *int64          `json:"limit,omitempty"`
 }
 
 // GrantsPendingForMeOutput is the response from grants.pending_for_me.
@@ -7538,9 +8451,11 @@ type GuidanceFreshness struct {
 
 // GuidanceLifecycle is a model used by Loom operations.
 type GuidanceLifecycle struct {
-	Status            string `json:"status"`
-	ProcedureStatus   string `json:"procedure_status"`
-	ReviewRequirement string `json:"review_requirement"`
+	Status            string             `json:"status"`
+	ProcedureStatus   string             `json:"procedure_status"`
+	ReviewRequirement string             `json:"review_requirement"`
+	ArchivedOn        Optional[string]   `json:"archived_on,omitempty"`
+	Preferred         Optional[[]string] `json:"preferred,omitempty"`
 }
 
 // GuideRevision is a model used by Loom operations.
@@ -7551,6 +8466,12 @@ type GuideRevision struct {
 	UpdatedBy string `json:"updated_by"`
 	UpdatedAt string `json:"updated_at"`
 	Chars     int64  `json:"chars"`
+}
+
+// HeldBack is a model used by Loom operations.
+type HeldBack struct {
+	Count  int64  `json:"count"`
+	Reason string `json:"reason"`
 }
 
 // HeldDocument is a model used by Loom operations.
@@ -7570,13 +8491,26 @@ type HeldFor struct {
 	End   Optional[string] `json:"end,omitempty"`
 }
 
+// HeldItemOut is a model used by Loom operations.
+type HeldItemOut struct {
+	ItemID    string  `json:"item_id"`
+	SourceURI string  `json:"source_uri"`
+	Title     *string `json:"title,omitempty"`
+	Kind      string  `json:"kind"`
+	Revision  int64   `json:"revision"`
+	ChunkIdx  *int64  `json:"chunk_idx,omitempty"`
+	Preview   *string `json:"preview,omitempty"`
+	HeldAt    string  `json:"held_at"`
+}
+
 // HelpGetInput is the request to help.get.
 type HelpGetInput struct {
-	Org     *string `json:"org,omitempty"`
-	Path    string  `json:"path"`
-	Section *string `json:"section,omitempty"`
-	Anchor  *string `json:"anchor,omitempty"`
-	Offset  *int64  `json:"offset,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Path       string          `json:"path"`
+	Section    *string         `json:"section,omitempty"`
+	Anchor     *string         `json:"anchor,omitempty"`
+	Offset     *int64          `json:"offset,omitempty"`
 }
 
 // HelpGetOutput is the response from help.get.
@@ -7618,9 +8552,10 @@ type HelpOutlineEntry struct {
 
 // HelpSearchInput is the request to help.search.
 type HelpSearchInput struct {
-	Org   *string `json:"org,omitempty"`
-	Query string  `json:"query"`
-	Limit *int64  `json:"limit,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Query      string          `json:"query"`
+	Limit      *int64          `json:"limit,omitempty"`
 }
 
 // HelpSearchOutput is the response from help.search.
@@ -7697,6 +8632,7 @@ type Hold struct {
 // HoldConflicts is a model used by Loom operations.
 type HoldConflicts struct {
 	PastRetention *int64 `json:"past_retention,omitempty"`
+	RuleMatched   *int64 `json:"rule_matched,omitempty"`
 }
 
 // HoldTargetInput is a model used by Loom operations.
@@ -7755,6 +8691,47 @@ type HookMarkRow struct {
 	Checkout       CheckoutLinesOut `json:"checkout"`
 }
 
+// HypothesisRecordInput is the request to hypothesis.record.
+type HypothesisRecordInput struct {
+	Org                 string           `json:"org"`
+	Namespace           string           `json:"namespace"`
+	Agent               string           `json:"agent"`
+	UserID              *string          `json:"user_id,omitempty"`
+	SessionID           *string          `json:"session_id,omitempty"`
+	RunID               *string          `json:"run_id,omitempty"`
+	MemoryKey           *string          `json:"memory_key,omitempty"`
+	Name                string           `json:"name"`
+	DependsOn           *[]string        `json:"depends_on,omitempty"`
+	Tags                *[]string        `json:"tags,omitempty"`
+	Sensitivity         Optional[string] `json:"sensitivity,omitempty"`
+	Claim               string           `json:"claim"`
+	RefutationCriterion *string          `json:"refutation_criterion,omitempty"`
+	Rationale           *string          `json:"rationale,omitempty"`
+	Status              Optional[string] `json:"status,omitempty"`
+	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// HypothesisRecordOutput is the response from hypothesis.record.
+type HypothesisRecordOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	MemoryID         string             `json:"memory_id"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	KindState        KindState          `json:"kind_state"`
+	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
+	Next             *string            `json:"next,omitempty"`
+}
+
 // IdentityDecisionRef is a model used by Loom operations.
 type IdentityDecisionRef struct {
 	DecisionID string `json:"decision_id"`
@@ -7786,11 +8763,13 @@ type InboxCount struct {
 
 // InboxListInput is the request to inbox.list.
 type InboxListInput struct {
-	Org            string  `json:"org"`
-	Namespace      string  `json:"namespace"`
-	Agent          *string `json:"agent,omitempty"`
-	MineEverywhere *bool   `json:"mine_everywhere,omitempty"`
-	Limit          *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	MineEverywhere *bool           `json:"mine_everywhere,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // InboxListOutput is the response from inbox.list.
@@ -7825,10 +8804,11 @@ type InboxPayload struct {
 
 // InboxPolicyListInput is the request to inbox.policy_list.
 type InboxPolicyListInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	Inbox     string  `json:"inbox"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Agent      *string         `json:"agent,omitempty"`
+	Inbox      string          `json:"inbox"`
 }
 
 // InboxPolicyListOutput is the response from inbox.policy_list.
@@ -7900,6 +8880,7 @@ type InboxRegisterInput struct {
 	WebhookURL                 *string         `json:"webhook_url,omitempty"`
 	WebhookSecretRef           *string         `json:"webhook_secret_ref,omitempty"`
 	IfMatchVersion             Optional[int64] `json:"if_match_version,omitempty"`
+	IncludePerItem             json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // InboxRegisterOutput is the response from inbox.register.
@@ -7971,8 +8952,9 @@ type IngestionTotals struct {
 
 // InsightsCatalogInput is the request to insights.catalog.
 type InsightsCatalogInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
 }
 
 // InsightsCatalogOutput is the response from insights.catalog.
@@ -7989,10 +8971,12 @@ type InsightsCatalogOutput struct {
 
 // InsightsQueryInput is the request to insights.query.
 type InsightsQueryInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	SQL       string `json:"sql"`
-	Limit     *int64 `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	SQL            string          `json:"sql"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // InsightsQueryOutput is the response from insights.query.
@@ -8010,8 +8994,9 @@ type InsightsQueryOutput struct {
 
 // InsightsSQLAccessInput is the request to insights.sql_access.
 type InsightsSQLAccessInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
 }
 
 // InsightsSQLAccessOutput is the response from insights.sql_access.
@@ -8234,6 +9219,7 @@ type InstructionRefusal struct {
 
 // InstructionsPlanInput is a model used by Loom operations.
 type InstructionsPlanInput struct {
+	ReplyChars         Optional[int64]    `json:"reply_chars,omitempty"`
 	Org                string             `json:"org"`
 	Namespaces         *[]string          `json:"namespaces,omitempty"`
 	OptionalNamespaces *[]string          `json:"optional_namespaces,omitempty"`
@@ -8416,6 +9402,16 @@ type KeptOldEdge struct {
 	OtherSuccessors *[]string `json:"other_successors,omitempty"`
 }
 
+// KindAssessment is a model used by Loom operations.
+type KindAssessment struct {
+	Source    string  `json:"source"`
+	MemoryKey *string `json:"memory_key,omitempty"`
+	Relation  *string `json:"relation,omitempty"`
+	Outcome   string  `json:"outcome"`
+	By        *string `json:"by,omitempty"`
+	At        string  `json:"at"`
+}
+
 // KindCoverage is a model used by Loom operations.
 type KindCoverage struct {
 	Kind         string           `json:"kind"`
@@ -8431,6 +9427,24 @@ type KindState struct {
 	StatusBy *string            `json:"status_by,omitempty"`
 	StatusOn *string            `json:"status_on,omitempty"`
 	SetAside Optional[SetAside] `json:"set_aside,omitempty"`
+}
+
+// KnowledgeAccessExplainInput is the request to knowledge.access.explain.
+type KnowledgeAccessExplainInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Item      string `json:"item"`
+	Principal string `json:"principal"`
+}
+
+// KnowledgeAccessExplainOutput is the response from knowledge.access.explain.
+type KnowledgeAccessExplainOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Reads       bool               `json:"reads"`
+	Codes       []string           `json:"codes"`
 }
 
 // KnowledgeAddInput is the request to knowledge.add.
@@ -8454,8 +9468,10 @@ type KnowledgeAddInput struct {
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
+	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
+	IncludePerItem      json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeAddOutput is the response from knowledge.add.
@@ -8484,17 +9500,19 @@ type KnowledgeAddOutput struct {
 	AnchorWarnings    *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
 	PropertiesSkipped *[]string                 `json:"properties_skipped,omitempty"`
 	LinkWarnings      *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings  *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeBulkAddInput is the request to knowledge.bulk_add.
 type KnowledgeBulkAddInput struct {
-	Org         string               `json:"org"`
-	Namespace   string               `json:"namespace"`
-	Entries     []KnowledgeBulkEntry `json:"entries"`
-	Agent       *string              `json:"agent,omitempty"`
-	SessionID   *string              `json:"session_id,omitempty"`
-	SourceClass Optional[string]     `json:"source_class,omitempty"`
-	Replace     *bool                `json:"replace,omitempty"`
+	Org            string               `json:"org"`
+	Namespace      string               `json:"namespace"`
+	Entries        []KnowledgeBulkEntry `json:"entries"`
+	Agent          *string              `json:"agent,omitempty"`
+	SessionID      *string              `json:"session_id,omitempty"`
+	SourceClass    Optional[string]     `json:"source_class,omitempty"`
+	Replace        *bool                `json:"replace,omitempty"`
+	IncludePerItem json.RawMessage      `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeBulkAddOutput is the response from knowledge.bulk_add.
@@ -8551,6 +9569,7 @@ type KnowledgeBulkEntry struct {
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
+	Access              Optional[AccessListIn]      `json:"access,omitempty"`
 }
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
@@ -8578,6 +9597,40 @@ type KnowledgeBulkEntryResult struct {
 	ChunksCreated int64  `json:"chunks_created"`
 }
 
+// KnowledgeCatalogInput is the request to knowledge.catalog.
+type KnowledgeCatalogInput struct {
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Namespaces     *[]string        `json:"namespaces,omitempty"`
+	Sources        *[]string        `json:"sources,omitempty"`
+	Kinds          *[]string        `json:"kinds,omitempty"`
+	Fields         *[]string        `json:"fields,omitempty"`
+	IncludeItems   *bool            `json:"include_items,omitempty"`
+	Lint           *bool            `json:"lint,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// KnowledgeCatalogOutput is the response from knowledge.catalog.
+type KnowledgeCatalogOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Sources               *[]CatalogCard     `json:"sources,omitempty"`
+	RepositorySets        *[]CatalogCard     `json:"repository_sets,omitempty"`
+	PushedSets            *[]PushedSet       `json:"pushed_sets,omitempty"`
+	Summary               *[]string          `json:"summary,omitempty"`
+	Next                  Optional[NextCall] `json:"next,omitempty"`
+}
+
 // KnowledgeChunkCluster is a model used by Loom operations.
 type KnowledgeChunkCluster struct {
 	ContentSHA256 string                        `json:"content_sha256"`
@@ -8588,10 +9641,12 @@ type KnowledgeChunkCluster struct {
 
 // KnowledgeCitationsCheckInput is the request to knowledge.citations.check.
 type KnowledgeCitationsCheckInput struct {
-	Org          string     `json:"org"`
-	Namespace    string     `json:"namespace"`
-	Citations    []Citation `json:"citations"`
-	IncludeTurns *bool      `json:"include_turns,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Citations      []Citation      `json:"citations"`
+	IncludeTurns   *bool           `json:"include_turns,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
@@ -8608,10 +9663,11 @@ type KnowledgeCitationsCheckOutput struct {
 
 // KnowledgeCorrectionsApplyInput is the request to knowledge.corrections.apply.
 type KnowledgeCorrectionsApplyInput struct {
-	Org            string `json:"org"`
-	Namespace      string `json:"namespace"`
-	CorrectionID   string `json:"correction_id"`
-	ApprovedSHA256 string `json:"approved_sha256"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	CorrectionID   string          `json:"correction_id"`
+	ApprovedSHA256 string          `json:"approved_sha256"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsApplyOutput is the response from knowledge.corrections.apply.
@@ -8627,10 +9683,11 @@ type KnowledgeCorrectionsApplyOutput struct {
 
 // KnowledgeCorrectionsCancelInput is the request to knowledge.corrections.cancel.
 type KnowledgeCorrectionsCancelInput struct {
-	Org          string `json:"org"`
-	Namespace    string `json:"namespace"`
-	CorrectionID string `json:"correction_id"`
-	Reason       string `json:"reason"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	CorrectionID   string          `json:"correction_id"`
+	Reason         string          `json:"reason"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsCancelOutput is the response from knowledge.corrections.cancel.
@@ -8644,16 +9701,17 @@ type KnowledgeCorrectionsCancelOutput struct {
 
 // KnowledgeCorrectionsCheckpointInput is the request to knowledge.corrections.checkpoint.
 type KnowledgeCorrectionsCheckpointInput struct {
-	Org          string                      `json:"org"`
-	Namespace    string                      `json:"namespace"`
-	CorrectionID string                      `json:"correction_id"`
-	Stage        string                      `json:"stage"`
-	Outcome      string                      `json:"outcome"`
-	Reason       *string                     `json:"reason,omitempty"`
-	Inspected    *[]string                   `json:"inspected,omitempty"`
-	External     *[]CorrectionExternalSource `json:"external,omitempty"`
-	Outputs      *[]string                   `json:"outputs,omitempty"`
-	Cost         *CorrectionStageCost        `json:"cost,omitempty"`
+	Org            string                      `json:"org"`
+	Namespace      string                      `json:"namespace"`
+	CorrectionID   string                      `json:"correction_id"`
+	Stage          string                      `json:"stage"`
+	Outcome        string                      `json:"outcome"`
+	Reason         *string                     `json:"reason,omitempty"`
+	Inspected      *[]string                   `json:"inspected,omitempty"`
+	External       *[]CorrectionExternalSource `json:"external,omitempty"`
+	Outputs        *[]string                   `json:"outputs,omitempty"`
+	Cost           *CorrectionStageCost        `json:"cost,omitempty"`
+	IncludePerItem json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsCheckpointOutput is the response from knowledge.corrections.checkpoint.
@@ -8667,12 +9725,13 @@ type KnowledgeCorrectionsCheckpointOutput struct {
 
 // KnowledgeCorrectionsCloseInput is the request to knowledge.corrections.close.
 type KnowledgeCorrectionsCloseInput struct {
-	Org          string                         `json:"org"`
-	Namespace    string                         `json:"namespace"`
-	CorrectionID string                         `json:"correction_id"`
-	Result       string                         `json:"result"`
-	Reason       string                         `json:"reason"`
-	Plan         Optional[[]CorrectionPlanItem] `json:"plan,omitempty"`
+	Org            string                         `json:"org"`
+	Namespace      string                         `json:"namespace"`
+	CorrectionID   string                         `json:"correction_id"`
+	Result         string                         `json:"result"`
+	Reason         string                         `json:"reason"`
+	Plan           Optional[[]CorrectionPlanItem] `json:"plan,omitempty"`
+	IncludePerItem json.RawMessage                `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsCloseOutput is the response from knowledge.corrections.close.
@@ -8686,9 +9745,10 @@ type KnowledgeCorrectionsCloseOutput struct {
 
 // KnowledgeCorrectionsGetInput is the request to knowledge.corrections.get.
 type KnowledgeCorrectionsGetInput struct {
-	Org          string `json:"org"`
-	Namespace    string `json:"namespace"`
-	CorrectionID string `json:"correction_id"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	CorrectionID   string          `json:"correction_id"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsGetOutput is the response from knowledge.corrections.get.
@@ -8703,14 +9763,15 @@ type KnowledgeCorrectionsGetOutput struct {
 
 // KnowledgeCorrectionsListInput is the request to knowledge.corrections.list.
 type KnowledgeCorrectionsListInput struct {
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	States      Optional[[]string] `json:"states,omitempty"`
-	PlanStates  Optional[[]string] `json:"plan_states,omitempty"`
-	Interrupted Optional[bool]     `json:"interrupted,omitempty"`
-	ReportID    *string            `json:"report_id,omitempty"`
-	Limit       *int64             `json:"limit,omitempty"`
-	Cursor      *string            `json:"cursor,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	States         Optional[[]string] `json:"states,omitempty"`
+	PlanStates     Optional[[]string] `json:"plan_states,omitempty"`
+	Interrupted    Optional[bool]     `json:"interrupted,omitempty"`
+	ReportID       *string            `json:"report_id,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	Cursor         *string            `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsListOutput is the response from knowledge.corrections.list.
@@ -8725,14 +9786,15 @@ type KnowledgeCorrectionsListOutput struct {
 
 // KnowledgeCorrectionsOpenInput is the request to knowledge.corrections.open.
 type KnowledgeCorrectionsOpenInput struct {
-	Org       string            `json:"org"`
-	Namespace string            `json:"namespace"`
-	Agent     *string           `json:"agent,omitempty"`
-	UserID    *string           `json:"user_id,omitempty"`
-	SessionID *string           `json:"session_id,omitempty"`
-	Inputs    []string          `json:"inputs"`
-	Limits    *CorrectionLimits `json:"limits,omitempty"`
-	RunID     *string           `json:"run_id,omitempty"`
+	Org            string            `json:"org"`
+	Namespace      string            `json:"namespace"`
+	Agent          *string           `json:"agent,omitempty"`
+	UserID         *string           `json:"user_id,omitempty"`
+	SessionID      *string           `json:"session_id,omitempty"`
+	Inputs         []string          `json:"inputs"`
+	Limits         *CorrectionLimits `json:"limits,omitempty"`
+	RunID          *string           `json:"run_id,omitempty"`
+	IncludePerItem json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCorrectionsOpenOutput is the response from knowledge.corrections.open.
@@ -8747,13 +9809,15 @@ type KnowledgeCorrectionsOpenOutput struct {
 
 // KnowledgeCoveringInput is the request to knowledge.covering.
 type KnowledgeCoveringInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	Path       *string   `json:"path,omitempty"`
-	Symbol     *string   `json:"symbol,omitempty"`
-	Repo       string    `json:"repo"`
-	Namespaces *[]string `json:"namespaces,omitempty"`
-	Limit      *int64    `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Path           *string         `json:"path,omitempty"`
+	Symbol         *string         `json:"symbol,omitempty"`
+	Repo           string          `json:"repo"`
+	Namespaces     *[]string       `json:"namespaces,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCoveringOutput is the response from knowledge.covering.
@@ -8771,12 +9835,13 @@ type KnowledgeCoveringOutput struct {
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
 type KnowledgeDatasetApproveInput struct {
-	Org        string             `json:"org"`
-	Namespace  string             `json:"namespace"`
-	SourceURI  string             `json:"source_uri"`
-	DatasetID  string             `json:"dataset_id"`
-	SnapshotID string             `json:"snapshot_id"`
-	Columns    *map[string]string `json:"columns,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	SourceURI      string             `json:"source_uri"`
+	DatasetID      string             `json:"dataset_id"`
+	SnapshotID     string             `json:"snapshot_id"`
+	Columns        *map[string]string `json:"columns,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeDatasetApproveOutput is the response from knowledge.dataset_approve.
@@ -8792,11 +9857,13 @@ type KnowledgeDatasetApproveOutput struct {
 
 // KnowledgeDatasetGetInput is the request to knowledge.dataset_get.
 type KnowledgeDatasetGetInput struct {
-	Org        string  `json:"org"`
-	Namespace  string  `json:"namespace"`
-	SourceURI  string  `json:"source_uri"`
-	DatasetID  *string `json:"dataset_id,omitempty"`
-	SampleRows *int64  `json:"sample_rows,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	SourceURI      string          `json:"source_uri"`
+	DatasetID      *string         `json:"dataset_id,omitempty"`
+	SampleRows     *int64          `json:"sample_rows,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeDatasetGetOutput is the response from knowledge.dataset_get.
@@ -8812,10 +9879,11 @@ type KnowledgeDatasetGetOutput struct {
 
 // KnowledgeDedupListInput is the request to knowledge.dedup_list.
 type KnowledgeDedupListInput struct {
-	Org                  string `json:"org"`
-	Namespace            string `json:"namespace"`
-	Limit                *int64 `json:"limit,omitempty"`
-	IncludeChunkClusters *bool  `json:"include_chunk_clusters,omitempty"`
+	Org                  string          `json:"org"`
+	Namespace            string          `json:"namespace"`
+	Limit                *int64          `json:"limit,omitempty"`
+	IncludeChunkClusters *bool           `json:"include_chunk_clusters,omitempty"`
+	IncludePerItem       json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeDedupListOutput is the response from knowledge.dedup_list.
@@ -8856,6 +9924,7 @@ type KnowledgeDeleteInput struct {
 	Namespace        string          `json:"namespace"`
 	SourceURI        string          `json:"source_uri"`
 	ExpectedRevision Optional[int64] `json:"expected_revision,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeDeleteOutput is the response from knowledge.delete.
@@ -8884,14 +9953,15 @@ type KnowledgeDocCluster struct {
 
 // KnowledgeDraftDecideInput is the request to knowledge.draft_decide.
 type KnowledgeDraftDecideInput struct {
-	Org            string  `json:"org"`
-	Namespace      string  `json:"namespace"`
-	SourceURI      string  `json:"source_uri"`
-	DraftID        string  `json:"draft_id"`
-	Decision       string  `json:"decision"`
-	ApprovedSHA256 *string `json:"approved_sha256,omitempty"`
-	Note           *string `json:"note,omitempty"`
-	ClientChannel  *string `json:"client_channel,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	SourceURI      string          `json:"source_uri"`
+	DraftID        string          `json:"draft_id"`
+	Decision       string          `json:"decision"`
+	ApprovedSHA256 *string         `json:"approved_sha256,omitempty"`
+	Note           *string         `json:"note,omitempty"`
+	ClientChannel  *string         `json:"client_channel,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeDraftDecideOutput is the response from knowledge.draft_decide.
@@ -8917,16 +9987,18 @@ type KnowledgeEntryRefusal struct {
 
 // KnowledgeFormat is a model used by Loom operations.
 type KnowledgeFormat struct {
-	Format     string         `json:"format"`
-	Extensions *[]string      `json:"extensions,omitempty"`
-	MediaTypes *[]string      `json:"media_types,omitempty"`
-	Available  Optional[bool] `json:"available,omitempty"`
+	Format          string          `json:"format"`
+	Extensions      *[]string       `json:"extensions,omitempty"`
+	MediaTypes      *[]string       `json:"media_types,omitempty"`
+	Available       Optional[bool]  `json:"available,omitempty"`
+	MaxMediaSeconds Optional[int64] `json:"max_media_seconds,omitempty"`
 }
 
 // KnowledgeFormatsInput is the request to knowledge.formats.
 type KnowledgeFormatsInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
 }
 
 // KnowledgeFormatsOutput is the response from knowledge.formats.
@@ -8969,9 +10041,10 @@ type KnowledgeGapsDraftOutput struct {
 
 // KnowledgeGapsListInput is the request to knowledge.gaps.list.
 type KnowledgeGapsListInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Limit     *int64 `json:"limit,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeGapsListOutput is the response from knowledge.gaps.list.
@@ -8988,6 +10061,10 @@ type KnowledgeGapsListOutput struct {
 
 // KnowledgeGetInput is the request to knowledge.get.
 type KnowledgeGetInput struct {
+	ReplyChars        Optional[int64]     `json:"reply_chars,omitempty"`
+	ReplyOffset       Optional[int64]     `json:"reply_offset,omitempty"`
+	ReplyItemOffset   Optional[int64]     `json:"reply_item_offset,omitempty"`
+	ReplySet          Optional[string]    `json:"reply_set,omitempty"`
 	Org               string              `json:"org"`
 	Namespace         string              `json:"namespace"`
 	SourceURI         string              `json:"source_uri"`
@@ -8995,11 +10072,13 @@ type KnowledgeGetInput struct {
 	KnownAsOf         Optional[string]    `json:"known_as_of,omitempty"`
 	Revision          Optional[int64]     `json:"revision,omitempty"`
 	Lines             Optional[LineRange] `json:"lines,omitempty"`
+	Chars             Optional[CharRange] `json:"chars,omitempty"`
 	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
 	IncludeTurns      *bool               `json:"include_turns,omitempty"`
 	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
 	Draft             Optional[string]    `json:"draft,omitempty"`
 	DraftID           Optional[string]    `json:"draft_id,omitempty"`
+	IncludePerItem    json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeGetOutput is the response from knowledge.get.
@@ -9008,12 +10087,17 @@ type KnowledgeGetOutput struct {
 	DidYouMean       *map[string]string                   `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                                `json:"mirrored,omitempty"`
 	Degraded         *[]string                            `json:"degraded,omitempty"`
+	Namespace        Optional[string]                     `json:"namespace,omitempty"`
+	BodyTotal        Optional[int64]                      `json:"body_total,omitempty"`
+	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
+	Range            Optional[TextRange]                  `json:"range,omitempty"`
+	Complete         Optional[bool]                       `json:"complete,omitempty"`
+	Evidence         Optional[string]                     `json:"evidence,omitempty"`
 	Found            bool                                 `json:"found"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
 	Description      Optional[string]                     `json:"description,omitempty"`
 	Content          Optional[string]                     `json:"content,omitempty"`
-	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
 	Tags             Optional[[]string]                   `json:"tags,omitempty"`
 	Metadata         Optional[map[string]json.RawMessage] `json:"metadata,omitempty"`
 	IngestedAt       Optional[string]                     `json:"ingested_at,omitempty"`
@@ -9023,6 +10107,7 @@ type KnowledgeGetOutput struct {
 	Format           Optional[string]                     `json:"format,omitempty"`
 	Parser           Optional[string]                     `json:"parser,omitempty"`
 	Coverage         Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
+	Extraction       Optional[map[string]json.RawMessage] `json:"extraction,omitempty"`
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
@@ -9054,24 +10139,30 @@ type KnowledgeGetOutput struct {
 	HiddenOmitted    *int64                               `json:"hidden_omitted,omitempty"`
 	HiddenNote       *string                              `json:"hidden_note,omitempty"`
 	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
+	BidiControls     *int64                               `json:"bidi_controls,omitempty"`
 	Discussion       Optional[DiscussionDocument]         `json:"discussion,omitempty"`
+	Truncated        *bool                                `json:"truncated,omitempty"`
+	Cut              Optional[Cut]                        `json:"cut,omitempty"`
+	SetChanged       Optional[bool]                       `json:"set_changed,omitempty"`
 	OnHold           Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
 }
 
 // KnowledgeGrepInput is the request to knowledge.grep.
 type KnowledgeGrepInput struct {
-	Org           string           `json:"org"`
-	Namespace     string           `json:"namespace"`
-	Pattern       string           `json:"pattern"`
-	Mode          *string          `json:"mode,omitempty"`
-	URIPrefix     *[]string        `json:"uri_prefix,omitempty"`
-	Namespaces    *[]string        `json:"namespaces,omitempty"`
-	IgnoreCase    *bool            `json:"ignore_case,omitempty"`
-	Context       *int64           `json:"context,omitempty"`
-	Limit         *int64           `json:"limit,omitempty"`
-	Cursor        Optional[string] `json:"cursor,omitempty"`
-	IncludeHidden *bool            `json:"include_hidden,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Pattern        string           `json:"pattern"`
+	Mode           *string          `json:"mode,omitempty"`
+	URIPrefix      *[]string        `json:"uri_prefix,omitempty"`
+	Namespaces     *[]string        `json:"namespaces,omitempty"`
+	IgnoreCase     *bool            `json:"ignore_case,omitempty"`
+	Context        *int64           `json:"context,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludeHidden  *bool            `json:"include_hidden,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeGrepOutput is the response from knowledge.grep.
@@ -9106,23 +10197,30 @@ type KnowledgeIngestCancelOutput struct {
 
 // KnowledgeIngestInput is the request to knowledge.ingest.
 type KnowledgeIngestInput struct {
-	Org              string                      `json:"org"`
-	Namespace        string                      `json:"namespace"`
-	UploadID         *string                     `json:"upload_id,omitempty"`
-	SourceURI        string                      `json:"source_uri"`
-	Title            *string                     `json:"title,omitempty"`
-	Description      *string                     `json:"description,omitempty"`
-	Tags             *[]string                   `json:"tags,omitempty"`
-	Metadata         *map[string]json.RawMessage `json:"metadata,omitempty"`
-	SourceLink       Optional[string]            `json:"source_link,omitempty"`
-	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
-	ExpectedRevision Optional[int64]             `json:"expected_revision,omitempty"`
-	AllowPartial     *bool                       `json:"allow_partial,omitempty"`
-	Options          *KnowledgeIngestOptions     `json:"options,omitempty"`
-	Agent            *string                     `json:"agent,omitempty"`
-	SessionID        *string                     `json:"session_id,omitempty"`
-	SourceClass      Optional[string]            `json:"source_class,omitempty"`
-	RecheckHidden    *bool                       `json:"recheck_hidden,omitempty"`
+	Org              string                                 `json:"org"`
+	Namespace        string                                 `json:"namespace"`
+	UploadID         *string                                `json:"upload_id,omitempty"`
+	SourceURI        string                                 `json:"source_uri"`
+	Title            *string                                `json:"title,omitempty"`
+	Description      *string                                `json:"description,omitempty"`
+	Tags             *[]string                              `json:"tags,omitempty"`
+	Metadata         *map[string]json.RawMessage            `json:"metadata,omitempty"`
+	SourceLink       Optional[string]                       `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]                       `json:"source_modified_at,omitempty"`
+	ExpectedRevision Optional[int64]                        `json:"expected_revision,omitempty"`
+	AllowPartial     *bool                                  `json:"allow_partial,omitempty"`
+	Options          *KnowledgeIngestOptions                `json:"options,omitempty"`
+	Transcription    Optional[KnowledgeIngestTranscription] `json:"transcription,omitempty"`
+	Agent            *string                                `json:"agent,omitempty"`
+	SessionID        *string                                `json:"session_id,omitempty"`
+	SourceClass      Optional[string]                       `json:"source_class,omitempty"`
+	RecheckHidden    *bool                                  `json:"recheck_hidden,omitempty"`
+}
+
+// KnowledgeIngestMediaStatus is a model used by Loom operations.
+type KnowledgeIngestMediaStatus struct {
+	Seconds       Optional[float64]          `json:"seconds,omitempty"`
+	TranscribedBy Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
 }
 
 // KnowledgeIngestOptions is a model used by Loom operations.
@@ -9146,9 +10244,11 @@ type KnowledgeIngestOutput struct {
 
 // KnowledgeIngestStatusInput is the request to knowledge.ingest_status.
 type KnowledgeIngestStatusInput struct {
-	Org         string `json:"org"`
-	Namespace   string `json:"namespace"`
-	IngestionID string `json:"ingestion_id"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	IngestionID    string          `json:"ingestion_id"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeIngestStatusOutput is the response from knowledge.ingest_status.
@@ -9176,10 +10276,23 @@ type KnowledgeIngestStatusOutput struct {
 	CancelRequested  *bool                                `json:"cancel_requested,omitempty"`
 	CreatedAt        Optional[string]                     `json:"created_at,omitempty"`
 	UpdatedAt        Optional[string]                     `json:"updated_at,omitempty"`
+	Media            Optional[KnowledgeIngestMediaStatus] `json:"media,omitempty"`
+	NextAttemptAt    Optional[string]                     `json:"next_attempt_at,omitempty"`
+}
+
+// KnowledgeIngestTranscription is a model used by Loom operations.
+type KnowledgeIngestTranscription struct {
+	Language      *string                      `json:"language,omitempty"`
+	Diarize       Optional[bool]               `json:"diarize,omitempty"`
+	Vocabulary    *[]string                    `json:"vocabulary,omitempty"`
+	Participants  *[]KnowledgeMediaParticipant `json:"participants,omitempty"`
+	RecordingLink *string                      `json:"recording_link,omitempty"`
+	StartedAt     Optional[string]             `json:"started_at,omitempty"`
 }
 
 // KnowledgeInspectInput is the request to knowledge.inspect.
 type KnowledgeInspectInput struct {
+	ReplyChars          Optional[int64]  `json:"reply_chars,omitempty"`
 	Org                 string           `json:"org"`
 	Namespace           string           `json:"namespace"`
 	SampleLimit         *int64           `json:"sample_limit,omitempty"`
@@ -9190,6 +10303,7 @@ type KnowledgeInspectInput struct {
 	SectionBudgetBytes  *int64           `json:"section_budget_bytes,omitempty"`
 	CheckTexts          *[]CheckTextIn   `json:"check_texts,omitempty"`
 	DecisionsOf         *[]string        `json:"decisions_of,omitempty"`
+	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
@@ -9224,14 +10338,15 @@ type KnowledgeInspectOutput struct {
 
 // KnowledgeLegalHoldGetInput is the request to knowledge.legal_hold.get.
 type KnowledgeLegalHoldGetInput struct {
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	HoldID      string             `json:"hold_id"`
-	Documents   *bool              `json:"documents,omitempty"`
-	WaitingOnly *bool              `json:"waiting_only,omitempty"`
-	IfRemoved   *[]HoldTargetInput `json:"if_removed,omitempty"`
-	Limit       *int64             `json:"limit,omitempty"`
-	Cursor      Optional[string]   `json:"cursor,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	HoldID         string             `json:"hold_id"`
+	Documents      *bool              `json:"documents,omitempty"`
+	WaitingOnly    *bool              `json:"waiting_only,omitempty"`
+	IfRemoved      *[]HoldTargetInput `json:"if_removed,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	Cursor         Optional[string]   `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeLegalHoldGetOutput is the response from knowledge.legal_hold.get.
@@ -9253,6 +10368,7 @@ type KnowledgeLegalHoldListInput struct {
 	IncludeReleased *bool            `json:"include_released,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
 	Cursor          Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeLegalHoldListOutput is the response from knowledge.legal_hold.list.
@@ -9269,11 +10385,12 @@ type KnowledgeLegalHoldListOutput struct {
 
 // KnowledgeLegalHoldPlaceInput is the request to knowledge.legal_hold.place.
 type KnowledgeLegalHoldPlaceInput struct {
-	Org       string            `json:"org"`
-	Namespace string            `json:"namespace"`
-	Reason    string            `json:"reason"`
-	Targets   []HoldTargetInput `json:"targets"`
-	DryRun    *bool             `json:"dry_run,omitempty"`
+	Org            string            `json:"org"`
+	Namespace      string            `json:"namespace"`
+	Reason         string            `json:"reason"`
+	Targets        []HoldTargetInput `json:"targets"`
+	DryRun         *bool             `json:"dry_run,omitempty"`
+	IncludePerItem json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeLegalHoldPlaceOutput is the response from knowledge.legal_hold.place.
@@ -9288,12 +10405,13 @@ type KnowledgeLegalHoldPlaceOutput struct {
 
 // KnowledgeLegalHoldReleaseInput is the request to knowledge.legal_hold.release.
 type KnowledgeLegalHoldReleaseInput struct {
-	Org           string  `json:"org"`
-	Namespace     string  `json:"namespace"`
-	HoldID        string  `json:"hold_id"`
-	DryRun        *bool   `json:"dry_run,omitempty"`
-	Confirm       *string `json:"confirm,omitempty"`
-	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	HoldID         string          `json:"hold_id"`
+	DryRun         *bool           `json:"dry_run,omitempty"`
+	Confirm        *string         `json:"confirm,omitempty"`
+	PreviewSHA256  *string         `json:"preview_sha256,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeLegalHoldReleaseOutput is the response from knowledge.legal_hold.release.
@@ -9309,15 +10427,16 @@ type KnowledgeLegalHoldReleaseOutput struct {
 
 // KnowledgeLegalHoldUpdateInput is the request to knowledge.legal_hold.update.
 type KnowledgeLegalHoldUpdateInput struct {
-	Org           string             `json:"org"`
-	Namespace     string             `json:"namespace"`
-	HoldID        string             `json:"hold_id"`
-	AddTargets    *[]HoldTargetInput `json:"add_targets,omitempty"`
-	RemoveTargets *[]HoldTargetInput `json:"remove_targets,omitempty"`
-	Reason        Optional[string]   `json:"reason,omitempty"`
-	DryRun        *bool              `json:"dry_run,omitempty"`
-	Confirm       *string            `json:"confirm,omitempty"`
-	PreviewSHA256 *string            `json:"preview_sha256,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	HoldID         string             `json:"hold_id"`
+	AddTargets     *[]HoldTargetInput `json:"add_targets,omitempty"`
+	RemoveTargets  *[]HoldTargetInput `json:"remove_targets,omitempty"`
+	Reason         Optional[string]   `json:"reason,omitempty"`
+	DryRun         *bool              `json:"dry_run,omitempty"`
+	Confirm        *string            `json:"confirm,omitempty"`
+	PreviewSHA256  *string            `json:"preview_sha256,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeLegalHoldUpdateOutput is the response from knowledge.legal_hold.update.
@@ -9350,6 +10469,7 @@ type KnowledgeListEntry struct {
 	SourceLink               Optional[string]            `json:"source_link,omitempty"`
 	SourceModifiedAt         Optional[string]            `json:"source_modified_at,omitempty"`
 	AnchorWarnings           *int64                      `json:"anchor_warnings,omitempty"`
+	DecisionWarnings         *int64                      `json:"decision_warnings,omitempty"`
 	Properties               Optional[map[string]string] `json:"properties,omitempty"`
 	Protected                Optional[bool]              `json:"protected,omitempty"`
 	ProtectedBy              Optional[string]            `json:"protected_by,omitempty"`
@@ -9372,6 +10492,7 @@ type KnowledgeListEntry struct {
 	DeletedReason            *string                     `json:"deleted_reason,omitempty"`
 	DeletedSource            *string                     `json:"deleted_source,omitempty"`
 	DeletedBy                *string                     `json:"deleted_by,omitempty"`
+	MovedTo                  *string                     `json:"moved_to,omitempty"`
 	DecisionsRetired         *int64                      `json:"decisions_retired,omitempty"`
 	DecisionsRestorable      *int64                      `json:"decisions_restorable,omitempty"`
 	DecisionsRestorableUntil Optional[string]            `json:"decisions_restorable_until,omitempty"`
@@ -9382,6 +10503,7 @@ type KnowledgeListEntry struct {
 
 // KnowledgeListInput is the request to knowledge.list.
 type KnowledgeListInput struct {
+	ReplyChars        Optional[int64]    `json:"reply_chars,omitempty"`
 	Org               string             `json:"org"`
 	Namespace         string             `json:"namespace"`
 	Namespaces        *[]string          `json:"namespaces,omitempty"`
@@ -9410,6 +10532,7 @@ type KnowledgeListInput struct {
 	HoldsHiddenText   *bool              `json:"holds_hidden_text,omitempty"`
 	HiddenNotChecked  *bool              `json:"hidden_not_checked,omitempty"`
 	DeletedOnly       *bool              `json:"deleted_only,omitempty"`
+	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeListOutput is the response from knowledge.list.
@@ -9443,6 +10566,12 @@ type KnowledgeLiveResults struct {
 	Reason  *string              `json:"reason,omitempty"`
 }
 
+// KnowledgeMediaParticipant is a model used by Loom operations.
+type KnowledgeMediaParticipant struct {
+	Name  string  `json:"name"`
+	Email *string `json:"email,omitempty"`
+}
+
 // KnowledgeMoveInput is the request to knowledge.move.
 type KnowledgeMoveInput struct {
 	Org         string   `json:"org"`
@@ -9464,19 +10593,22 @@ type KnowledgeMoveOutput struct {
 
 // KnowledgeMoveResult is a model used by Loom operations.
 type KnowledgeMoveResult struct {
-	SourceURI string  `json:"source_uri"`
-	Moved     *bool   `json:"moved,omitempty"`
-	Reason    *string `json:"reason,omitempty"`
+	SourceURI        string  `json:"source_uri"`
+	Moved            *bool   `json:"moved,omitempty"`
+	Reason           *string `json:"reason,omitempty"`
+	SuppressionEntry *string `json:"suppression_entry,omitempty"`
 }
 
 // KnowledgeOutlineInput is the request to knowledge.outline.
 type KnowledgeOutlineInput struct {
-	Org             string    `json:"org"`
-	Namespace       string    `json:"namespace"`
-	SourceURI       string    `json:"source_uri"`
-	SectionPath     *[]string `json:"section_path,omitempty"`
-	IncludeChildren *bool     `json:"include_children,omitempty"`
-	IncludeHidden   *bool     `json:"include_hidden,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	SourceURI       string          `json:"source_uri"`
+	SectionPath     *[]string       `json:"section_path,omitempty"`
+	IncludeChildren *bool           `json:"include_children,omitempty"`
+	IncludeHidden   *bool           `json:"include_hidden,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeOutlineOutput is the response from knowledge.outline.
@@ -9523,16 +10655,18 @@ type KnowledgeQueryHistoryRemoveOutput = QueryHistoryRemoveOutput
 
 // KnowledgeQueryInput is the request to knowledge.query.
 type KnowledgeQueryInput struct {
-	Org        string            `json:"org"`
-	Namespace  string            `json:"namespace"`
-	Datasets   []QueryDataset    `json:"datasets"`
-	Where      *[]QueryFilter    `json:"where,omitempty"`
-	Joins      *[]QueryJoin      `json:"joins,omitempty"`
-	GroupBy    *[]QueryGroup     `json:"group_by,omitempty"`
-	Aggregates *[]QueryAggregate `json:"aggregates,omitempty"`
-	Select     *[]QueryColumn    `json:"select,omitempty"`
-	OrderBy    *[]QueryOrder     `json:"order_by,omitempty"`
-	Limit      *int64            `json:"limit,omitempty"`
+	ReplyChars     Optional[int64]   `json:"reply_chars,omitempty"`
+	Org            string            `json:"org"`
+	Namespace      string            `json:"namespace"`
+	Datasets       []QueryDataset    `json:"datasets"`
+	Where          *[]QueryFilter    `json:"where,omitempty"`
+	Joins          *[]QueryJoin      `json:"joins,omitempty"`
+	GroupBy        *[]QueryGroup     `json:"group_by,omitempty"`
+	Aggregates     *[]QueryAggregate `json:"aggregates,omitempty"`
+	Select         *[]QueryColumn    `json:"select,omitempty"`
+	OrderBy        *[]QueryOrder     `json:"order_by,omitempty"`
+	Limit          *int64            `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeQueryOutput is the response from knowledge.query.
@@ -9552,10 +10686,11 @@ type KnowledgeQueryOutput struct {
 
 // KnowledgeReadsInput is the request to knowledge.reads.
 type KnowledgeReadsInput struct {
-	Org        string    `json:"org"`
-	Namespace  string    `json:"namespace"`
-	Days       *int64    `json:"days,omitempty"`
-	SourceUris *[]string `json:"source_uris,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Days       *int64          `json:"days,omitempty"`
+	SourceUris *[]string       `json:"source_uris,omitempty"`
 }
 
 // KnowledgeReadsOutput is the response from knowledge.reads.
@@ -9570,18 +10705,20 @@ type KnowledgeReadsOutput struct {
 
 // KnowledgeReport is a model used by Loom operations.
 type KnowledgeReport struct {
-	ReportID          string  `json:"report_id"`
-	Version           int64   `json:"version"`
-	Kind              string  `json:"kind"`
-	State             string  `json:"state"`
-	TargetKind        *string `json:"target_kind,omitempty"`
-	TargetKey         *string `json:"target_key,omitempty"`
-	TargetVersion     *uint64 `json:"target_version,omitempty"`
-	TargetVersionText *string `json:"target_version_text,omitempty"`
-	Reporter          string  `json:"reporter"`
-	Assignee          *string `json:"assignee,omitempty"`
-	CreatedAt         string  `json:"created_at"`
-	UpdatedAt         string  `json:"updated_at"`
+	ReportID          string                         `json:"report_id"`
+	Version           int64                          `json:"version"`
+	Kind              string                         `json:"kind"`
+	State             string                         `json:"state"`
+	TargetKind        *string                        `json:"target_kind,omitempty"`
+	TargetKey         *string                        `json:"target_key,omitempty"`
+	TargetVersion     *uint64                        `json:"target_version,omitempty"`
+	TargetVersionText *string                        `json:"target_version_text,omitempty"`
+	Reporter          string                         `json:"reporter"`
+	Assignee          *string                        `json:"assignee,omitempty"`
+	CreatedAt         string                         `json:"created_at"`
+	UpdatedAt         string                         `json:"updated_at"`
+	RemoveWhat        *string                        `json:"remove_what,omitempty"`
+	ResolutionAction  Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
 }
 
 // KnowledgeReportDetail is a model used by Loom operations.
@@ -9598,6 +10735,8 @@ type KnowledgeReportDetail struct {
 	Assignee            *string                               `json:"assignee,omitempty"`
 	CreatedAt           string                                `json:"created_at"`
 	UpdatedAt           string                                `json:"updated_at"`
+	RemoveWhat          *string                               `json:"remove_what,omitempty"`
+	ResolutionAction    Optional[ResolutionActionWire]        `json:"resolution_action,omitempty"`
 	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
 	Problem             string                                `json:"problem"`
 	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`
@@ -9615,6 +10754,8 @@ type KnowledgeReportDetail struct {
 	TargetUserID        *string                               `json:"target_user_id,omitempty"`
 	TargetSessionID     *string                               `json:"target_session_id,omitempty"`
 	Search              Optional[KnowledgeReportSearchServed] `json:"search,omitempty"`
+	RequesterEmail      *string                               `json:"requester_email,omitempty"`
+	CitedDocument       *string                               `json:"cited_document,omitempty"`
 }
 
 // KnowledgeReportSearch is a model used by Loom operations.
@@ -9692,9 +10833,11 @@ type KnowledgeReportsEvidenceOutput struct {
 
 // KnowledgeReportsGetInput is the request to knowledge.reports.get.
 type KnowledgeReportsGetInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	ReportID  string `json:"report_id"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	ReportID       string          `json:"report_id"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeReportsGetOutput is the response from knowledge.reports.get.
@@ -9709,19 +10852,21 @@ type KnowledgeReportsGetOutput struct {
 
 // KnowledgeReportsListInput is the request to knowledge.reports.list.
 type KnowledgeReportsListInput struct {
-	Org           string          `json:"org"`
-	Namespace     string          `json:"namespace"`
-	States        *[]string       `json:"states,omitempty"`
-	Kinds         *[]string       `json:"kinds,omitempty"`
-	TargetKind    *string         `json:"target_kind,omitempty"`
-	TargetKey     *string         `json:"target_key,omitempty"`
-	Assignee      *string         `json:"assignee,omitempty"`
-	Reporter      *string         `json:"reporter,omitempty"`
-	AssignedToMe  *bool           `json:"assigned_to_me,omitempty"`
-	FiledByMe     *bool           `json:"filed_by_me,omitempty"`
-	TargetVersion json.RawMessage `json:"target_version,omitempty"`
-	GroupBy       *[]string       `json:"group_by,omitempty"`
-	Limit         *int64          `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	States         *[]string       `json:"states,omitempty"`
+	Kinds          *[]string       `json:"kinds,omitempty"`
+	TargetKind     *string         `json:"target_kind,omitempty"`
+	TargetKey      *string         `json:"target_key,omitempty"`
+	Assignee       *string         `json:"assignee,omitempty"`
+	Reporter       *string         `json:"reporter,omitempty"`
+	AssignedToMe   *bool           `json:"assigned_to_me,omitempty"`
+	FiledByMe      *bool           `json:"filed_by_me,omitempty"`
+	TargetVersion  json.RawMessage `json:"target_version,omitempty"`
+	GroupBy        *[]string       `json:"group_by,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
@@ -9733,6 +10878,25 @@ type KnowledgeReportsListOutput struct {
 	Reports     *[]KnowledgeReport       `json:"reports,omitempty"`
 	Targets     *[]KnowledgeReportTarget `json:"targets,omitempty"`
 	Truncated   *bool                    `json:"truncated,omitempty"`
+}
+
+// KnowledgeReportsRequestRemovalInput is the request to knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalInput struct {
+	Org        string        `json:"org"`
+	Namespace  string        `json:"namespace"`
+	Target     RemovalTarget `json:"target"`
+	RemoveWhat string        `json:"remove_what"`
+	Note       *string       `json:"note,omitempty"`
+}
+
+// KnowledgeReportsRequestRemovalOutput is the response from knowledge.reports.request_removal.
+type KnowledgeReportsRequestRemovalOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	ReportID    string             `json:"report_id"`
+	State       string             `json:"state"`
 }
 
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
@@ -9769,17 +10933,18 @@ type KnowledgeReportsSubmitOutput struct {
 
 // KnowledgeReportsUpdateInput is the request to knowledge.reports.update.
 type KnowledgeReportsUpdateInput struct {
-	Org                string           `json:"org"`
-	Namespace          string           `json:"namespace"`
-	ReportID           string           `json:"report_id"`
-	Action             Optional[string] `json:"action,omitempty"`
-	Reason             *string          `json:"reason,omitempty"`
-	ResolutionRevision *string          `json:"resolution_revision,omitempty"`
-	ResolutionKind     *string          `json:"resolution_kind,omitempty"`
-	ResolutionKey      *string          `json:"resolution_key,omitempty"`
-	ResolutionAgent    *string          `json:"resolution_agent,omitempty"`
-	Related            *[]string        `json:"related,omitempty"`
-	ExpectedVersion    Optional[int64]  `json:"expected_version,omitempty"`
+	Org                string                         `json:"org"`
+	Namespace          string                         `json:"namespace"`
+	ReportID           string                         `json:"report_id"`
+	Action             Optional[string]               `json:"action,omitempty"`
+	Reason             *string                        `json:"reason,omitempty"`
+	ResolutionRevision *string                        `json:"resolution_revision,omitempty"`
+	ResolutionKind     *string                        `json:"resolution_kind,omitempty"`
+	ResolutionKey      *string                        `json:"resolution_key,omitempty"`
+	ResolutionAgent    *string                        `json:"resolution_agent,omitempty"`
+	ResolutionAction   Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
+	Related            *[]string                      `json:"related,omitempty"`
+	ExpectedVersion    Optional[int64]                `json:"expected_version,omitempty"`
 }
 
 // KnowledgeReportsUpdateOutput is the response from knowledge.reports.update.
@@ -9809,6 +10974,7 @@ type KnowledgeRestoreOutput struct {
 	Degraded             *[]string             `json:"degraded,omitempty"`
 	Restored             bool                  `json:"restored"`
 	Reason               *string               `json:"reason,omitempty"`
+	MovedTo              *string               `json:"moved_to,omitempty"`
 	PurgeCause           *string               `json:"purge_cause,omitempty"`
 	PurgedAt             Optional[string]      `json:"purged_at,omitempty"`
 	DocID                *string               `json:"doc_id,omitempty"`
@@ -9845,11 +11011,13 @@ type KnowledgeSchemaChecksSetOutput = SchemaCheckSetOutput
 
 // KnowledgeSearchInput is the request to knowledge.search.
 type KnowledgeSearchInput struct {
+	ReplyChars         Optional[int64]  `json:"reply_chars,omitempty"`
 	Org                string           `json:"org"`
 	Namespace          string           `json:"namespace"`
 	Query              string           `json:"query"`
 	Tags               *[]string        `json:"tags,omitempty"`
 	TagsEvery          *bool            `json:"tags_every,omitempty"`
+	ExcludeTags        *[]string        `json:"exclude_tags,omitempty"`
 	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
 	Since              Optional[string] `json:"since,omitempty"`
 	Until              Optional[string] `json:"until,omitempty"`
@@ -9859,8 +11027,11 @@ type KnowledgeSearchInput struct {
 	SearchMode         *string          `json:"search_mode,omitempty"`
 	Order              *string          `json:"order,omitempty"`
 	Cursor             Optional[string] `json:"cursor,omitempty"`
+	Page               *string          `json:"page,omitempty"`
 	Match              *string          `json:"match,omitempty"`
 	Contains           Optional[string] `json:"contains,omitempty"`
+	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
+	Literal            *string          `json:"literal,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
 	IncludeTurns       *bool            `json:"include_turns,omitempty"`
@@ -9876,7 +11047,10 @@ type KnowledgeSearchInput struct {
 	Glossary           *bool            `json:"glossary,omitempty"`
 	GlossaryNamespaces *[]string        `json:"glossary_namespaces,omitempty"`
 	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
+	Coverage           *string          `json:"coverage,omitempty"`
+	Lifecycle          *string          `json:"lifecycle,omitempty"`
 	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
+	IncludePerItem     json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
@@ -9899,60 +11073,97 @@ type KnowledgeSearchOutput struct {
 	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`
 	CodeNote           *string                        `json:"code_note,omitempty"`
 	Glossary           Optional[GlossaryResult]       `json:"glossary,omitempty"`
+	Applied            *[]Applied                     `json:"applied,omitempty"`
+	AbstainCode        Optional[string]               `json:"abstain_code,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
 type KnowledgeSourceAccessRule struct {
-	ReaderPolicy string         `json:"reader_policy"`
-	Reason       *string        `json:"reason,omitempty"`
-	StoresCopy   Optional[bool] `json:"stores_copy,omitempty"`
-	LaterMatches Optional[bool] `json:"later_matches,omitempty"`
-	Limits       *[]string      `json:"limits,omitempty"`
+	ReaderPolicy        string          `json:"reader_policy"`
+	Reason              *string         `json:"reason,omitempty"`
+	StoresCopy          Optional[bool]  `json:"stores_copy,omitempty"`
+	LaterMatches        Optional[bool]  `json:"later_matches,omitempty"`
+	Limits              *[]string       `json:"limits,omitempty"`
+	PermissionLagBoundS Optional[int64] `json:"permission_lag_bound_s,omitempty"`
+	Capped              *bool           `json:"capped,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.
 type KnowledgeSourceAddInput struct {
-	Org             string                                 `json:"org"`
-	Namespace       string                                 `json:"namespace"`
-	Name            string                                 `json:"name"`
-	Kind            string                                 `json:"kind"`
-	Items           Optional[[]map[string]json.RawMessage] `json:"items,omitempty"`
-	Links           Optional[[]string]                     `json:"links,omitempty"`
-	Config          Optional[map[string]json.RawMessage]   `json:"config,omitempty"`
-	Include         Optional[[]string]                     `json:"include,omitempty"`
-	CredentialMode  *string                                `json:"credential_mode,omitempty"`
-	CrawlOptions    Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
-	Credential      *string                                `json:"credential,omitempty"`
-	MineDecisions   *bool                                  `json:"mine_decisions,omitempty"`
-	Repo            *string                                `json:"repo,omitempty"`
-	MembersNotified *bool                                  `json:"members_notified,omitempty"`
-	BackfillDays    Optional[int64]                        `json:"backfill_days,omitempty"`
-	Retention       Optional[SourceRetentionInput]         `json:"retention,omitempty"`
-	RecordingLinks  *bool                                  `json:"recording_links,omitempty"`
-	DryRun          *bool                                  `json:"dry_run,omitempty"`
+	Org              string                                 `json:"org"`
+	Namespace        string                                 `json:"namespace"`
+	Name             string                                 `json:"name"`
+	Kind             string                                 `json:"kind"`
+	Items            Optional[[]map[string]json.RawMessage] `json:"items,omitempty"`
+	Links            Optional[[]string]                     `json:"links,omitempty"`
+	Config           Optional[map[string]json.RawMessage]   `json:"config,omitempty"`
+	Include          Optional[[]string]                     `json:"include,omitempty"`
+	CredentialMode   *string                                `json:"credential_mode,omitempty"`
+	CrawlOptions     Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
+	Credential       *string                                `json:"credential,omitempty"`
+	MineDecisions    *bool                                  `json:"mine_decisions,omitempty"`
+	Repo             *string                                `json:"repo,omitempty"`
+	KindOptions      Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
+	MembersNotified  *bool                                  `json:"members_notified,omitempty"`
+	BackfillDays     Optional[int64]                        `json:"backfill_days,omitempty"`
+	Retention        Optional[SourceRetentionInput]         `json:"retention,omitempty"`
+	Rules            Optional[[]RuleInput]                  `json:"rules,omitempty"`
+	RecordingLinks   *bool                                  `json:"recording_links,omitempty"`
+	Description      Optional[string]                       `json:"description,omitempty"`
+	Tags             Optional[[]string]                     `json:"tags,omitempty"`
+	ItemDescriptions Optional[map[string]string]            `json:"item_descriptions,omitempty"`
+	ItemTags         Optional[map[string][]string]          `json:"item_tags,omitempty"`
+	Authority        Optional[string]                       `json:"authority,omitempty"`
+	ArchivedOn       json.RawMessage                        `json:"archived_on,omitempty"`
+	PreferredSources Optional[[]string]                     `json:"preferred_sources,omitempty"`
+	RateBudget       Optional[KnowledgeSourceRateBudget]    `json:"rate_budget,omitempty"`
+	DiscoverOrgWide  Optional[bool]                         `json:"discover_org_wide,omitempty"`
+	DryRun           *bool                                  `json:"dry_run,omitempty"`
+	IncludePerItem   json.RawMessage                        `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
 type KnowledgeSourceAddOutput struct {
-	IgnoredArgs    *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                               `json:"mirrored,omitempty"`
-	Degraded       *[]string                           `json:"degraded,omitempty"`
-	CrawlProof     Optional[KnowledgeSourceCrawlProof] `json:"crawl_proof,omitempty"`
-	Name           string                              `json:"name"`
-	Kind           string                              `json:"kind"`
-	Namespace      string                              `json:"namespace"`
-	Items          *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include        *[]string                           `json:"include,omitempty"`
-	Config         *map[string]json.RawMessage         `json:"config,omitempty"`
-	Probe          *KnowledgeSourceProbe               `json:"probe,omitempty"`
-	DryRun         *bool                               `json:"dry_run,omitempty"`
-	AccessRule     Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
-	Repo           *string                             `json:"repo,omitempty"`
-	Channels       *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
-	BackfillDays   Optional[int64]                     `json:"backfill_days,omitempty"`
-	Notice         *string                             `json:"notice,omitempty"`
-	RecordingLinks *bool                               `json:"recording_links,omitempty"`
+	IgnoredArgs    *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                                `json:"mirrored,omitempty"`
+	Degraded       *[]string                            `json:"degraded,omitempty"`
+	CrawlProof     Optional[KnowledgeSourceCrawlProof]  `json:"crawl_proof,omitempty"`
+	Name           string                               `json:"name"`
+	Kind           string                               `json:"kind"`
+	Namespace      string                               `json:"namespace"`
+	Items          *[]map[string]json.RawMessage        `json:"items,omitempty"`
+	Include        *[]string                            `json:"include,omitempty"`
+	Config         *map[string]json.RawMessage          `json:"config,omitempty"`
+	Probe          *KnowledgeSourceProbe                `json:"probe,omitempty"`
+	DryRun         *bool                                `json:"dry_run,omitempty"`
+	AccessRule     Optional[KnowledgeSourceAccessRule]  `json:"access_rule,omitempty"`
+	Repo           *string                              `json:"repo,omitempty"`
+	KindOptions    Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
+	AuthorTagTypes Optional[[]string]                   `json:"author_tag_types,omitempty"`
+	Channels       *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	BackfillDays   Optional[int64]                      `json:"backfill_days,omitempty"`
+	Notice         *string                              `json:"notice,omitempty"`
+	RecordingLinks *bool                                `json:"recording_links,omitempty"`
+	Card           Optional[SourceCardSummary]          `json:"card,omitempty"`
+}
+
+// KnowledgeSourceArchiveImport is a model used by Loom operations.
+type KnowledgeSourceArchiveImport struct {
+	JobID            string                     `json:"job_id"`
+	State            string                     `json:"state"`
+	Error            *string                    `json:"error,omitempty"`
+	ErrorReason      *string                    `json:"error_reason,omitempty"`
+	PausedReason     *string                    `json:"paused_reason,omitempty"`
+	RequestedBy      *string                    `json:"requested_by,omitempty"`
+	CancelledBy      *string                    `json:"cancelled_by,omitempty"`
+	CreatedAt        *string                    `json:"created_at,omitempty"`
+	StartedAt        *string                    `json:"started_at,omitempty"`
+	EndedAt          *string                    `json:"ended_at,omitempty"`
+	Preview          Optional[ArchiveCountsOut] `json:"preview,omitempty"`
+	PreviewSHA256    *string                    `json:"preview_sha256,omitempty"`
+	PreviewExpiresAt *string                    `json:"preview_expires_at,omitempty"`
+	Counts           *ArchiveCountsOut          `json:"counts,omitempty"`
 }
 
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
@@ -9971,17 +11182,25 @@ type KnowledgeSourceAssignment struct {
 
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel struct {
-	ID       string  `json:"id"`
-	Name     *string `json:"name,omitempty"`
-	Status   *string `json:"status,omitempty"`
-	ReadFrom *string `json:"read_from,omitempty"`
+	ID              string  `json:"id"`
+	Name            *string `json:"name,omitempty"`
+	Status          *string `json:"status,omitempty"`
+	ReadFrom        *string `json:"read_from,omitempty"`
+	ReadFloor       *string `json:"read_floor,omitempty"`
+	OldestSeen      *string `json:"oldest_seen,omitempty"`
+	BeyondAPIWindow *int64  `json:"beyond_api_window,omitempty"`
+	Follow          *string `json:"follow,omitempty"`
+	FollowedSince   *string `json:"followed_since,omitempty"`
+	PendingSince    *string `json:"pending_since,omitempty"`
+	ConfirmedAt     *string `json:"confirmed_at,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
@@ -10046,57 +11265,79 @@ type KnowledgeSourceDocument struct {
 
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry struct {
-	Name                 string                              `json:"name"`
-	Kind                 string                              `json:"kind"`
-	CredentialMode       *string                             `json:"credential_mode,omitempty"`
-	OwnedByCaller        *bool                               `json:"owned_by_caller,omitempty"`
-	Paused               *bool                               `json:"paused,omitempty"`
-	Access               *string                             `json:"access,omitempty"`
-	CrawlOptions         *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
-	OwnerSubject         *string                             `json:"owner_subject,omitempty"`
-	Items                *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include              *[]string                           `json:"include,omitempty"`
-	Config               *map[string]json.RawMessage         `json:"config,omitempty"`
-	CreatedBy            *string                             `json:"created_by,omitempty"`
-	CreatedAt            *string                             `json:"created_at,omitempty"`
-	Sync                 *KnowledgeSourceSync                `json:"sync,omitempty"`
-	AccessRule           Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
-	WorkerSubject        *string                             `json:"worker_subject,omitempty"`
-	Reader               *string                             `json:"reader,omitempty"`
-	ManagedBy            *string                             `json:"managed_by,omitempty"`
-	MaxDocuments         *int64                              `json:"max_documents,omitempty"`
-	URIPrefix            *string                             `json:"uri_prefix,omitempty"`
-	MineDecisions        *bool                               `json:"mine_decisions,omitempty"`
-	Repo                 *string                             `json:"repo,omitempty"`
-	Worker               Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
-	Excluded             *int64                              `json:"excluded,omitempty"`
-	Channels             *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
-	BackfillDays         Optional[int64]                     `json:"backfill_days,omitempty"`
-	Notice               *string                             `json:"notice,omitempty"`
-	OnHold               Optional[bool]                      `json:"on_hold,omitempty"`
-	HoldIds              Optional[[]string]                  `json:"hold_ids,omitempty"`
-	DocumentsOnHold      Optional[int64]                     `json:"documents_on_hold,omitempty"`
-	DeferredDeletions    Optional[map[string]int64]          `json:"deferred_deletions,omitempty"`
-	RetentionDays        *int64                              `json:"retention_days,omitempty"`
-	RetentionScope       *string                             `json:"retention_scope,omitempty"`
-	EffectiveRetention   Optional[EffectiveRetention]        `json:"effective_retention,omitempty"`
-	RetentionUnknownTime *int64                              `json:"retention_unknown_time,omitempty"`
-	RetentionPending     *int64                              `json:"retention_pending,omitempty"`
-	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
-	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
-	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
-	Participants         *string                             `json:"participants,omitempty"`
-	MissingScope         *string                             `json:"missing_scope,omitempty"`
-	Cascade              Optional[CascadeCounts]             `json:"cascade,omitempty"`
+	Name                    string                               `json:"name"`
+	Kind                    string                               `json:"kind"`
+	CredentialMode          *string                              `json:"credential_mode,omitempty"`
+	OwnedByCaller           *bool                                `json:"owned_by_caller,omitempty"`
+	Paused                  *bool                                `json:"paused,omitempty"`
+	Access                  *string                              `json:"access,omitempty"`
+	CrawlOptions            *map[string]json.RawMessage          `json:"crawl_options,omitempty"`
+	OwnerSubject            *string                              `json:"owner_subject,omitempty"`
+	Items                   *[]map[string]json.RawMessage        `json:"items,omitempty"`
+	Include                 *[]string                            `json:"include,omitempty"`
+	Config                  *map[string]json.RawMessage          `json:"config,omitempty"`
+	CreatedBy               *string                              `json:"created_by,omitempty"`
+	CreatedAt               *string                              `json:"created_at,omitempty"`
+	Sync                    *KnowledgeSourceSync                 `json:"sync,omitempty"`
+	AccessRule              Optional[KnowledgeSourceAccessRule]  `json:"access_rule,omitempty"`
+	WorkerSubject           *string                              `json:"worker_subject,omitempty"`
+	Reader                  *string                              `json:"reader,omitempty"`
+	ReaderOptions           Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
+	ManagedBy               *string                              `json:"managed_by,omitempty"`
+	MaxDocuments            *int64                               `json:"max_documents,omitempty"`
+	URIPrefix               *string                              `json:"uri_prefix,omitempty"`
+	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
+	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
+	Repo                    *string                              `json:"repo,omitempty"`
+	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
+	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
+	Worker                  Optional[KnowledgeSourceWorker]      `json:"worker,omitempty"`
+	Excluded                *int64                               `json:"excluded,omitempty"`
+	Channels                *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	BackfillDays            Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
+	Notice                  *string                              `json:"notice,omitempty"`
+	Follow                  Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
+	OnHold                  Optional[bool]                       `json:"on_hold,omitempty"`
+	HoldIds                 Optional[[]string]                   `json:"hold_ids,omitempty"`
+	DocumentsOnHold         Optional[int64]                      `json:"documents_on_hold,omitempty"`
+	DeferredDeletions       Optional[map[string]int64]           `json:"deferred_deletions,omitempty"`
+	RetentionDays           *int64                               `json:"retention_days,omitempty"`
+	RetentionScope          *string                              `json:"retention_scope,omitempty"`
+	EffectiveRetention      Optional[EffectiveRetention]         `json:"effective_retention,omitempty"`
+	RetentionUnknownTime    *int64                               `json:"retention_unknown_time,omitempty"`
+	RetentionPending        *int64                               `json:"retention_pending,omitempty"`
+	PendingChanges          *[]PendingChange                     `json:"pending_changes,omitempty"`
+	RetentionUnreadable     *bool                                `json:"retention_unreadable,omitempty"`
+	FollowStore             *bool                                `json:"follow_store,omitempty"`
+	StoreCheck              Optional[StoreCheck]                 `json:"store_check,omitempty"`
+	RecordingLinks          *bool                                `json:"recording_links,omitempty"`
+	OptoutReaction          *string                              `json:"optout_reaction,omitempty"`
+	SecretPolicy            *string                              `json:"secret_policy,omitempty"`
+	SecretAllowPatternCount *int64                               `json:"secret_allow_pattern_count,omitempty"`
+	Participants            *string                              `json:"participants,omitempty"`
+	MissingScope            *string                              `json:"missing_scope,omitempty"`
+	RuleCounts              *map[string]int64                    `json:"rule_counts,omitempty"`
+	ExcludedItems           *map[string]int64                    `json:"excluded_items,omitempty"`
+	Rules                   Optional[[]RuleOut]                  `json:"rules,omitempty"`
+	Cascade                 Optional[CascadeCounts]              `json:"cascade,omitempty"`
+	Card                    Optional[SourceCardSummary]          `json:"card,omitempty"`
+	Rate                    Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
+	AccessMissing           Optional[int64]                      `json:"access_missing,omitempty"`
+	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
+	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
 type KnowledgeSourceExcludeInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Name      string    `json:"name"`
-	Add       *[]string `json:"add,omitempty"`
-	Remove    *[]string `json:"remove,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Add       *[]string        `json:"add,omitempty"`
+	Remove    *[]string        `json:"remove,omitempty"`
+	Mode      *string          `json:"mode,omitempty"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+	Requester *string          `json:"requester,omitempty"`
 }
 
 // KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
@@ -10117,85 +11358,189 @@ type KnowledgeSourceExclusion struct {
 	Title      *string `json:"title,omitempty"`
 }
 
+// KnowledgeSourceFollow is a model used by Loom operations.
+type KnowledgeSourceFollow struct {
+	Include            *[]string `json:"include,omitempty"`
+	Exclude            *[]string `json:"exclude,omitempty"`
+	ResolvedAt         *string   `json:"resolved_at,omitempty"`
+	Read               *string   `json:"read,omitempty"`
+	Pending            *int64    `json:"pending,omitempty"`
+	OldestPendingSince *string   `json:"oldest_pending_since,omitempty"`
+	SkippedCount       *int64    `json:"skipped_count,omitempty"`
+	Skipped            *[]string `json:"skipped,omitempty"`
+	Overlap            *[]string `json:"overlap,omitempty"`
+}
+
+// KnowledgeSourceHeldInput is the request to knowledge.source.held.
+type KnowledgeSourceHeldInput struct {
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	Action         *string         `json:"action,omitempty"`
+	ItemID         *string         `json:"item_id,omitempty"`
+	Confirm        *string         `json:"confirm,omitempty"`
+	Cursor         *string         `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// KnowledgeSourceHeldOutput is the response from knowledge.source.held.
+type KnowledgeSourceHeldOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Items       *[]HeldItemOut     `json:"items,omitempty"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+	ItemID      *string            `json:"item_id,omitempty"`
+	State       *string            `json:"state,omitempty"`
+	Rewritten   *bool              `json:"rewritten,omitempty"`
+	Revision    *int64             `json:"revision,omitempty"`
+}
+
+// KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
+type KnowledgeSourceImportArchiveInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	UploadIds *[]string        `json:"upload_ids,omitempty"`
+	Channels  *[]string        `json:"channels,omitempty"`
+	Since     Optional[string] `json:"since,omitempty"`
+	Until     Optional[string] `json:"until,omitempty"`
+	DryRun    *bool            `json:"dry_run,omitempty"`
+	CancelJob *string          `json:"cancel_job,omitempty"`
+}
+
+// KnowledgeSourceImportArchiveOutput is the response from knowledge.source.import_archive.
+type KnowledgeSourceImportArchiveOutput struct {
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Name        string                       `json:"name"`
+	Job         KnowledgeSourceArchiveImport `json:"job"`
+	StartsAfter *string                      `json:"starts_after,omitempty"`
+}
+
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
 type KnowledgeSourceInspectInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceInspectOutput is the response from knowledge.source.inspect.
 type KnowledgeSourceInspectOutput struct {
-	IgnoredArgs          *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored             *bool                               `json:"mirrored,omitempty"`
-	Degraded             *[]string                           `json:"degraded,omitempty"`
-	Name                 string                              `json:"name"`
-	Kind                 string                              `json:"kind"`
-	CredentialMode       *string                             `json:"credential_mode,omitempty"`
-	OwnedByCaller        *bool                               `json:"owned_by_caller,omitempty"`
-	Paused               *bool                               `json:"paused,omitempty"`
-	Access               *string                             `json:"access,omitempty"`
-	CrawlOptions         *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
-	OwnerSubject         *string                             `json:"owner_subject,omitempty"`
-	Items                *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include              *[]string                           `json:"include,omitempty"`
-	Config               *map[string]json.RawMessage         `json:"config,omitempty"`
-	CreatedBy            *string                             `json:"created_by,omitempty"`
-	CreatedAt            *string                             `json:"created_at,omitempty"`
-	Sync                 *KnowledgeSourceSync                `json:"sync,omitempty"`
-	Documents            *[]KnowledgeSourceDocument          `json:"documents,omitempty"`
-	AccessRule           Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
-	PermissionEvidence   *string                             `json:"permission_evidence,omitempty"`
-	WorkerSubject        *string                             `json:"worker_subject,omitempty"`
-	Reader               *string                             `json:"reader,omitempty"`
-	ManagedBy            *string                             `json:"managed_by,omitempty"`
-	MaxDocuments         *int64                              `json:"max_documents,omitempty"`
-	URIPrefix            *string                             `json:"uri_prefix,omitempty"`
-	MineDecisions        *bool                               `json:"mine_decisions,omitempty"`
-	Repo                 *string                             `json:"repo,omitempty"`
-	Worker               Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
-	Assignment           Optional[KnowledgeSourceAssignment] `json:"assignment,omitempty"`
-	Exclusions           *[]KnowledgeSourceExclusion         `json:"exclusions,omitempty"`
-	Channels             *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
-	BackfillDays         Optional[int64]                     `json:"backfill_days,omitempty"`
-	Notice               *string                             `json:"notice,omitempty"`
-	OnHold               Optional[bool]                      `json:"on_hold,omitempty"`
-	HoldIds              Optional[[]string]                  `json:"hold_ids,omitempty"`
-	DocumentsOnHold      Optional[int64]                     `json:"documents_on_hold,omitempty"`
-	DeferredDeletions    Optional[map[string]int64]          `json:"deferred_deletions,omitempty"`
-	RetentionDays        *int64                              `json:"retention_days,omitempty"`
-	RetentionScope       *string                             `json:"retention_scope,omitempty"`
-	EffectiveRetention   Optional[EffectiveRetention]        `json:"effective_retention,omitempty"`
-	RetentionUnknownTime *int64                              `json:"retention_unknown_time,omitempty"`
-	RetentionPending     *int64                              `json:"retention_pending,omitempty"`
-	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
-	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
-	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
-	Participants         *string                             `json:"participants,omitempty"`
-	MissingScope         *string                             `json:"missing_scope,omitempty"`
-	TimePrecisionCounts  *map[string]int64                   `json:"time_precision_counts,omitempty"`
-	Cascade              *CascadeCounts                      `json:"cascade,omitempty"`
-	Decisions            *SourceDecisions                    `json:"decisions,omitempty"`
+	IgnoredArgs             *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean              *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored                *bool                                `json:"mirrored,omitempty"`
+	Degraded                *[]string                            `json:"degraded,omitempty"`
+	Name                    string                               `json:"name"`
+	Kind                    string                               `json:"kind"`
+	CredentialMode          *string                              `json:"credential_mode,omitempty"`
+	OwnedByCaller           *bool                                `json:"owned_by_caller,omitempty"`
+	Paused                  *bool                                `json:"paused,omitempty"`
+	Access                  *string                              `json:"access,omitempty"`
+	CrawlOptions            *map[string]json.RawMessage          `json:"crawl_options,omitempty"`
+	OwnerSubject            *string                              `json:"owner_subject,omitempty"`
+	Items                   *[]map[string]json.RawMessage        `json:"items,omitempty"`
+	Include                 *[]string                            `json:"include,omitempty"`
+	Config                  *map[string]json.RawMessage          `json:"config,omitempty"`
+	CreatedBy               *string                              `json:"created_by,omitempty"`
+	CreatedAt               *string                              `json:"created_at,omitempty"`
+	Sync                    *KnowledgeSourceSync                 `json:"sync,omitempty"`
+	Documents               *[]KnowledgeSourceDocument           `json:"documents,omitempty"`
+	AccessRule              Optional[KnowledgeSourceAccessRule]  `json:"access_rule,omitempty"`
+	PermissionEvidence      *string                              `json:"permission_evidence,omitempty"`
+	WorkerSubject           *string                              `json:"worker_subject,omitempty"`
+	Reader                  *string                              `json:"reader,omitempty"`
+	ReaderOptions           Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
+	ManagedBy               *string                              `json:"managed_by,omitempty"`
+	MaxDocuments            *int64                               `json:"max_documents,omitempty"`
+	URIPrefix               *string                              `json:"uri_prefix,omitempty"`
+	MineDecisions           *bool                                `json:"mine_decisions,omitempty"`
+	DiscoverOrgWide         *bool                                `json:"discover_org_wide,omitempty"`
+	Repo                    *string                              `json:"repo,omitempty"`
+	KindOptions             Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
+	AuthorTagTypes          Optional[[]string]                   `json:"author_tag_types,omitempty"`
+	Worker                  Optional[KnowledgeSourceWorker]      `json:"worker,omitempty"`
+	Assignment              Optional[KnowledgeSourceAssignment]  `json:"assignment,omitempty"`
+	Exclusions              *[]KnowledgeSourceExclusion          `json:"exclusions,omitempty"`
+	Channels                *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	BackfillDays            Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays           Optional[int64]                      `json:"read_floor_days,omitempty"`
+	Notice                  *string                              `json:"notice,omitempty"`
+	Follow                  Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
+	OnHold                  Optional[bool]                       `json:"on_hold,omitempty"`
+	HoldIds                 Optional[[]string]                   `json:"hold_ids,omitempty"`
+	DocumentsOnHold         Optional[int64]                      `json:"documents_on_hold,omitempty"`
+	DeferredDeletions       Optional[map[string]int64]           `json:"deferred_deletions,omitempty"`
+	Retirements             Optional[SourceRetirements]          `json:"retirements,omitempty"`
+	RetentionDays           *int64                               `json:"retention_days,omitempty"`
+	RetentionScope          *string                              `json:"retention_scope,omitempty"`
+	EffectiveRetention      Optional[EffectiveRetention]         `json:"effective_retention,omitempty"`
+	RetentionUnknownTime    *int64                               `json:"retention_unknown_time,omitempty"`
+	RetentionPending        *int64                               `json:"retention_pending,omitempty"`
+	PendingChanges          *[]PendingChange                     `json:"pending_changes,omitempty"`
+	RetentionUnreadable     *bool                                `json:"retention_unreadable,omitempty"`
+	FollowStore             *bool                                `json:"follow_store,omitempty"`
+	StoreCheck              Optional[StoreCheck]                 `json:"store_check,omitempty"`
+	RecordingLinks          *bool                                `json:"recording_links,omitempty"`
+	OptoutReaction          *string                              `json:"optout_reaction,omitempty"`
+	SecretPolicy            *string                              `json:"secret_policy,omitempty"`
+	SecretAllowPatternCount *int64                               `json:"secret_allow_pattern_count,omitempty"`
+	Participants            *string                              `json:"participants,omitempty"`
+	MissingScope            *string                              `json:"missing_scope,omitempty"`
+	TimePrecisionCounts     *map[string]int64                    `json:"time_precision_counts,omitempty"`
+	RuleCounts              *map[string]int64                    `json:"rule_counts,omitempty"`
+	ExcludedItems           *map[string]int64                    `json:"excluded_items,omitempty"`
+	Rules                   Optional[[]RuleOut]                  `json:"rules,omitempty"`
+	Cascade                 *CascadeCounts                       `json:"cascade,omitempty"`
+	Decisions               *SourceDecisions                     `json:"decisions,omitempty"`
+	Card                    Optional[SourceCardSummary]          `json:"card,omitempty"`
+	RateBudget              Optional[KnowledgeSourceRateBudget]  `json:"rate_budget,omitempty"`
+	Rate                    Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
+	ArchiveImports          *[]KnowledgeSourceArchiveImport      `json:"archive_imports,omitempty"`
+	AccessMissing           Optional[int64]                      `json:"access_missing,omitempty"`
+	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
+	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
+}
+
+// KnowledgeSourceKindOptions is a model used by Loom operations.
+type KnowledgeSourceKindOptions struct {
+	AuthorTags       Optional[bool]                         `json:"author_tags,omitempty"`
+	IncludeComments  Optional[bool]                         `json:"include_comments,omitempty"`
+	PrivateChannels  Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
+	AudienceAttested Optional[bool]                         `json:"audience_attested,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
 type KnowledgeSourceListInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
+
+// KnowledgeSourceListOrgInput is the request to knowledge.source.list_org.
+type KnowledgeSourceListOrgInput = SourceListOrgInput
+
+// KnowledgeSourceListOrgOutput is the response from knowledge.source.list_org.
+type KnowledgeSourceListOrgOutput = SourceListOrgOutput
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	Sources        *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
-	CopyCounts     *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
-	Enabled        *bool                      `json:"enabled,omitempty"`
-	AcceptsSources *bool                      `json:"accepts_sources,omitempty"`
-	SelfService    *bool                      `json:"self_service,omitempty"`
+	IgnoredArgs          *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                      `json:"mirrored,omitempty"`
+	Degraded             *[]string                  `json:"degraded,omitempty"`
+	Sources              *[]KnowledgeSourceEntry    `json:"sources,omitempty"`
+	CopyCounts           *KnowledgeSourceCopyCounts `json:"copy_counts,omitempty"`
+	Enabled              *bool                      `json:"enabled,omitempty"`
+	AcceptsSources       *bool                      `json:"accepts_sources,omitempty"`
+	SelfService          *bool                      `json:"self_service,omitempty"`
+	SlackPrivateChannels *bool                      `json:"slack_private_channels,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -10212,10 +11557,12 @@ type KnowledgeSourceLiveDocument struct {
 
 // KnowledgeSourceLiveInput is the request to knowledge.source.live.
 type KnowledgeSourceLiveInput struct {
-	Org        string `json:"org"`
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	ResourceID string `json:"resource_id"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	ResourceID     string          `json:"resource_id"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
@@ -10230,9 +11577,10 @@ type KnowledgeSourceLiveOutput struct {
 
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput struct {
-	Org       string   `json:"org"`
-	Namespace string   `json:"namespace"`
-	Links     []string `json:"links"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Links      []string        `json:"links"`
 }
 
 // KnowledgeSourceParseLinksOutput is the response from knowledge.source.parse_links.
@@ -10250,6 +11598,11 @@ type KnowledgeSourceParsedLink struct {
 	Kind       *string                     `json:"kind,omitempty"`
 	Item       *map[string]json.RawMessage `json:"item,omitempty"`
 	Unreadable *string                     `json:"unreadable,omitempty"`
+}
+
+// KnowledgeSourcePrivateAccess is a model used by Loom operations.
+type KnowledgeSourcePrivateAccess struct {
+	Access string `json:"access"`
 }
 
 // KnowledgeSourceProbe is a model used by Loom operations.
@@ -10282,33 +11635,55 @@ type KnowledgeSourcePushStatusInput = PushStatusInput
 // KnowledgeSourcePushStatusOutput is the response from knowledge.source.push_status.
 type KnowledgeSourcePushStatusOutput = PushStatusOutput
 
+// KnowledgeSourceRate is a model used by Loom operations.
+type KnowledgeSourceRate struct {
+	State          *string           `json:"state,omitempty"`
+	DeclaredRps    Optional[float64] `json:"declared_rps,omitempty"`
+	LearnedRps     Optional[float64] `json:"learned_rps,omitempty"`
+	RateRps        Optional[float64] `json:"rate_rps,omitempty"`
+	PausedUntil    *string           `json:"paused_until,omitempty"`
+	RateLimited24H *int64            `json:"rate_limited_24h,omitempty"`
+}
+
+// KnowledgeSourceRateBudget is a model used by Loom operations.
+type KnowledgeSourceRateBudget struct {
+	DeclaredRps Optional[float64]   `json:"declared_rps,omitempty"`
+	Burst       Optional[float64]   `json:"burst,omitempty"`
+	Classes     *map[string]float64 `json:"classes,omitempty"`
+}
+
 // KnowledgeSourceRemoveInput is the request to knowledge.source.remove.
 type KnowledgeSourceRemoveInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	Name            string `json:"name"`
-	Confirm         string `json:"confirm"`
-	DeleteDocuments *bool  `json:"delete_documents,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            string           `json:"name"`
+	Confirm         string           `json:"confirm"`
+	DeleteDocuments *bool            `json:"delete_documents,omitempty"`
+	Reason          Optional[string] `json:"reason,omitempty"`
+	Requester       *string          `json:"requester,omitempty"`
 }
 
 // KnowledgeSourceRemoveOutput is the response from knowledge.source.remove.
 type KnowledgeSourceRemoveOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Name             string             `json:"name"`
-	DocumentsPending *int64             `json:"documents_pending,omitempty"`
-	DocumentsOnHold  *int64             `json:"documents_on_hold,omitempty"`
-	Copies           *string            `json:"copies,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Name              string             `json:"name"`
+	DocumentsPending  *int64             `json:"documents_pending,omitempty"`
+	DocumentsOnHold   *int64             `json:"documents_on_hold,omitempty"`
+	Copies            *string            `json:"copies,omitempty"`
+	DocumentsWithheld *bool              `json:"documents_withheld,omitempty"`
+	ChangeID          *string            `json:"change_id,omitempty"`
 }
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput struct {
-	Org        string `json:"org"`
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	Credential string `json:"credential"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	Credential     string          `json:"credential"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceRotateOutput is the response from knowledge.source.rotate.
@@ -10325,15 +11700,17 @@ type KnowledgeSourceRotateOutput struct {
 
 // KnowledgeSourceSetRetentionInput is the request to knowledge.source.set_retention.
 type KnowledgeSourceSetRetentionInput struct {
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Name           string           `json:"name"`
-	RetentionDays  Optional[int64]  `json:"retention_days,omitempty"`
-	RetentionScope Optional[string] `json:"retention_scope,omitempty"`
-	CancelPending  *string          `json:"cancel_pending,omitempty"`
-	DryRun         *bool            `json:"dry_run,omitempty"`
-	Confirm        *string          `json:"confirm,omitempty"`
-	PreviewSHA256  *string          `json:"preview_sha256,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            string           `json:"name"`
+	RetentionDays   Optional[int64]  `json:"retention_days,omitempty"`
+	RetentionScope  Optional[string] `json:"retention_scope,omitempty"`
+	CancelPending   *string          `json:"cancel_pending,omitempty"`
+	DryRun          *bool            `json:"dry_run,omitempty"`
+	Confirm         *string          `json:"confirm,omitempty"`
+	PreviewSHA256   *string          `json:"preview_sha256,omitempty"`
+	FollowStore     Optional[bool]   `json:"follow_store,omitempty"`
+	StartStoreCheck *bool            `json:"start_store_check,omitempty"`
 }
 
 // KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
@@ -10352,45 +11729,103 @@ type KnowledgeSourceSetRetentionOutput struct {
 	Previous            Optional[RetentionValues]    `json:"previous,omitempty"`
 	Restored            *string                      `json:"restored,omitempty"`
 	RetentionUnreadable *bool                        `json:"retention_unreadable,omitempty"`
+	FollowStore         *bool                        `json:"follow_store,omitempty"`
+	StoreCheck          Optional[StoreCheck]         `json:"store_check,omitempty"`
+}
+
+// KnowledgeSourceSetRulesInput is the request to knowledge.source.set_rules.
+type KnowledgeSourceSetRulesInput struct {
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	Add            *[]RuleInput    `json:"add,omitempty"`
+	Remove         *[]string       `json:"remove,omitempty"`
+	DryRun         *bool           `json:"dry_run,omitempty"`
+	Confirm        *string         `json:"confirm,omitempty"`
+	PreviewSHA256  *string         `json:"preview_sha256,omitempty"`
+	CancelPending  *string         `json:"cancel_pending,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// KnowledgeSourceSetRulesOutput is the response from knowledge.source.set_rules.
+type KnowledgeSourceSetRulesOutput struct {
+	IgnoredArgs     *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                 `json:"mirrored,omitempty"`
+	Degraded        *[]string             `json:"degraded,omitempty"`
+	Name            string                `json:"name"`
+	Rules           *[]RuleOut            `json:"rules,omitempty"`
+	Previews        *[]RulePreview        `json:"previews,omitempty"`
+	WouldDelete     Optional[WouldDelete] `json:"would_delete,omitempty"`
+	ReturnsNow      *int64                `json:"returns_now,omitempty"`
+	ReturnsNowExact *bool                 `json:"returns_now_exact,omitempty"`
+	PendingChanges  *[]PendingChange      `json:"pending_changes,omitempty"`
+	Removed         *string               `json:"removed,omitempty"`
+	Changed         bool                  `json:"changed"`
 }
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync struct {
-	RequestedAt                   *string               `json:"requested_at,omitempty"`
-	LastSyncedAt                  *string               `json:"last_synced_at,omitempty"`
-	Status                        *string               `json:"status,omitempty"`
-	Reason                        *string               `json:"reason,omitempty"`
-	VerifiedAt                    *string               `json:"verified_at,omitempty"`
-	CopiesExpiredAt               *string               `json:"copies_expired_at,omitempty"`
-	LastFullAt                    *string               `json:"last_full_at,omitempty"`
-	AbsentHeld                    *int64                `json:"absent_held,omitempty"`
-	Copies                        *int64                `json:"copies,omitempty"`
-	Silent                        *bool                 `json:"silent,omitempty"`
-	CopiesWithheldAt              *string               `json:"copies_withheld_at,omitempty"`
-	CopiesDeleteAt                *string               `json:"copies_delete_at,omitempty"`
-	CopiesWithheld                Optional[int64]       `json:"copies_withheld,omitempty"`
-	VerifiedGapSeconds            *int64                `json:"verified_gap_seconds,omitempty"`
-	OutsideBound                  *string               `json:"outside_bound,omitempty"`
-	NextDueAt                     *string               `json:"next_due_at,omitempty"`
-	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
-	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
-	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
-	DocumentsSeen                 *int64                `json:"documents_seen,omitempty"`
-	Changed                       *int64                `json:"changed,omitempty"`
-	Removed                       *int64                `json:"removed,omitempty"`
-	Unconverted                   *int64                `json:"unconverted,omitempty"`
-	UnconvertedReasons            *map[string]int64     `json:"unconverted_reasons,omitempty"`
-	Skipped                       *int64                `json:"skipped,omitempty"`
-	Error                         *string               `json:"error,omitempty"`
-	ChecksHeld                    *[]DocumentChecksHeld `json:"checks_held,omitempty"`
-	ChecksHeldTotal               *int64                `json:"checks_held_total,omitempty"`
-	CutReason                     *string               `json:"cut_reason,omitempty"`
-	PendingExtract                *int64                `json:"pending_extract,omitempty"`
-	LastExtractedAt               *string               `json:"last_extracted_at,omitempty"`
-	Extracted                     *int64                `json:"extracted,omitempty"`
-	FlaggedPinned                 *int64                `json:"flagged_pinned,omitempty"`
-	Unextracted                   *int64                `json:"unextracted,omitempty"`
-	ExtractError                  *string               `json:"extract_error,omitempty"`
+	RequestedAt                   *string                             `json:"requested_at,omitempty"`
+	LastSyncedAt                  *string                             `json:"last_synced_at,omitempty"`
+	Status                        *string                             `json:"status,omitempty"`
+	Reason                        *string                             `json:"reason,omitempty"`
+	VerifiedAt                    *string                             `json:"verified_at,omitempty"`
+	CopiesExpiredAt               *string                             `json:"copies_expired_at,omitempty"`
+	LastFullAt                    *string                             `json:"last_full_at,omitempty"`
+	AbsentHeld                    *int64                              `json:"absent_held,omitempty"`
+	Copies                        *int64                              `json:"copies,omitempty"`
+	Silent                        *bool                               `json:"silent,omitempty"`
+	CopiesWithheldAt              *string                             `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt                *string                             `json:"copies_delete_at,omitempty"`
+	CopiesWithheld                Optional[int64]                     `json:"copies_withheld,omitempty"`
+	VerifiedGapSeconds            *int64                              `json:"verified_gap_seconds,omitempty"`
+	OutsideBound                  *string                             `json:"outside_bound,omitempty"`
+	NextDueAt                     *string                             `json:"next_due_at,omitempty"`
+	PausedUntil                   *string                             `json:"paused_until,omitempty"`
+	ReaderStats                   *map[string]int64                   `json:"reader_stats,omitempty"`
+	ProfileChanged                *bool                               `json:"profile_changed,omitempty"`
+	Fields                        Optional[KnowledgeSourceSyncFields] `json:"fields,omitempty"`
+	SlackChangesReflectedAt       *string                             `json:"slack_changes_reflected_at,omitempty"`
+	SlackReplyEditsReflectedAt    *string                             `json:"slack_reply_edits_reflected_at,omitempty"`
+	SlackOldReplyEditsReflectedAt *string                             `json:"slack_old_reply_edits_reflected_at,omitempty"`
+	RevokedSince                  *string                             `json:"revoked_since,omitempty"`
+	RevokedPurgeAt                *string                             `json:"revoked_purge_at,omitempty"`
+	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
+	Changed                       *int64                              `json:"changed,omitempty"`
+	Removed                       *int64                              `json:"removed,omitempty"`
+	Unconverted                   *int64                              `json:"unconverted,omitempty"`
+	UnconvertedReasons            *map[string]int64                   `json:"unconverted_reasons,omitempty"`
+	TooLarge                      *int64                              `json:"too_large,omitempty"`
+	CommentsCut                   *int64                              `json:"comments_cut,omitempty"`
+	CommentsUnread                *int64                              `json:"comments_unread,omitempty"`
+	SecretsMasked                 *int64                              `json:"secrets_masked,omitempty"`
+	SecretsHeld                   *int64                              `json:"secrets_held,omitempty"`
+	DocumentsRefused              *int64                              `json:"documents_refused,omitempty"`
+	LinksWritten                  *int64                              `json:"links_written,omitempty"`
+	LinksRetracted                *int64                              `json:"links_retracted,omitempty"`
+	LinksInvalid                  *int64                              `json:"links_invalid,omitempty"`
+	LinksCapped                   *int64                              `json:"links_capped,omitempty"`
+	LinksRefused                  *map[string]int64                   `json:"links_refused,omitempty"`
+	Skipped                       *int64                              `json:"skipped,omitempty"`
+	Error                         *string                             `json:"error,omitempty"`
+	ChecksHeld                    *[]DocumentChecksHeld               `json:"checks_held,omitempty"`
+	ChecksHeldTotal               *int64                              `json:"checks_held_total,omitempty"`
+	HeldNow                       Optional[int64]                     `json:"held_now,omitempty"`
+	CutReason                     *string                             `json:"cut_reason,omitempty"`
+	PendingExtract                *int64                              `json:"pending_extract,omitempty"`
+	LastExtractedAt               *string                             `json:"last_extracted_at,omitempty"`
+	Extracted                     *int64                              `json:"extracted,omitempty"`
+	FlaggedPinned                 *int64                              `json:"flagged_pinned,omitempty"`
+	Unextracted                   *int64                              `json:"unextracted,omitempty"`
+	ExtractError                  *string                             `json:"extract_error,omitempty"`
+}
+
+// KnowledgeSourceSyncFields is a model used by Loom operations.
+type KnowledgeSourceSyncFields struct {
+	Dropped    *int64            `json:"dropped,omitempty"`
+	Redactions *map[string]int64 `json:"redactions,omitempty"`
+	Refused    *int64            `json:"refused,omitempty"`
 }
 
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
@@ -10416,45 +11851,70 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput struct {
-	Org             string                                `json:"org"`
-	Namespace       string                                `json:"namespace"`
-	Name            string                                `json:"name"`
-	AddItems        *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
-	AddLinks        *[]string                             `json:"add_links,omitempty"`
-	RemoveItems     *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
-	RemoveLinks     *[]string                             `json:"remove_links,omitempty"`
-	CrawlOptions    Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
-	Include         Optional[[]string]                    `json:"include,omitempty"`
-	MineDecisions   Optional[bool]                        `json:"mine_decisions,omitempty"`
-	Paused          Optional[bool]                        `json:"paused,omitempty"`
-	Repo            Optional[string]                      `json:"repo,omitempty"`
-	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
-	ReadAgain       *[]string                             `json:"read_again,omitempty"`
-	RecordingLinks  Optional[bool]                        `json:"recording_links,omitempty"`
-	Confirm         *string                               `json:"confirm,omitempty"`
+	Org                  string                                `json:"org"`
+	Namespace            string                                `json:"namespace"`
+	Name                 string                                `json:"name"`
+	AddItems             *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
+	AddLinks             *[]string                             `json:"add_links,omitempty"`
+	RemoveItems          *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
+	RemoveLinks          *[]string                             `json:"remove_links,omitempty"`
+	CrawlOptions         Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
+	Include              Optional[[]string]                    `json:"include,omitempty"`
+	MineDecisions        Optional[bool]                        `json:"mine_decisions,omitempty"`
+	Paused               Optional[bool]                        `json:"paused,omitempty"`
+	Repo                 Optional[string]                      `json:"repo,omitempty"`
+	KindOptions          Optional[KnowledgeSourceKindOptions]  `json:"kind_options,omitempty"`
+	MembersNotified      Optional[bool]                        `json:"members_notified,omitempty"`
+	BackfillDays         Optional[int64]                       `json:"backfill_days,omitempty"`
+	ReadAgain            *[]string                             `json:"read_again,omitempty"`
+	ConfirmChannels      *[]string                             `json:"confirm_channels,omitempty"`
+	ExpectedNoticeSHA256 *string                               `json:"expected_notice_sha256,omitempty"`
+	OptoutReaction       Optional[string]                      `json:"optout_reaction,omitempty"`
+	RecordingLinks       Optional[bool]                        `json:"recording_links,omitempty"`
+	Confirm              *string                               `json:"confirm,omitempty"`
+	Description          Optional[string]                      `json:"description,omitempty"`
+	Tags                 Optional[[]string]                    `json:"tags,omitempty"`
+	ItemDescriptions     Optional[map[string]string]           `json:"item_descriptions,omitempty"`
+	ItemTags             Optional[map[string][]string]         `json:"item_tags,omitempty"`
+	Authority            Optional[string]                      `json:"authority,omitempty"`
+	Examples             Optional[[]CardExample]               `json:"examples,omitempty"`
+	ArchivedOn           json.RawMessage                       `json:"archived_on,omitempty"`
+	PreferredSources     Optional[[]string]                    `json:"preferred_sources,omitempty"`
+	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
+	SecretPolicy         Optional[string]                      `json:"secret_policy,omitempty"`
+	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
+	DiscoverOrgWide      Optional[bool]                        `json:"discover_org_wide,omitempty"`
+	IncludePerItem       json.RawMessage                       `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput struct {
-	IgnoredArgs      *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                               `json:"mirrored,omitempty"`
-	Degraded         *[]string                           `json:"degraded,omitempty"`
-	CrawlProof       Optional[KnowledgeSourceCrawlProof] `json:"crawl_proof,omitempty"`
-	Name             string                              `json:"name"`
-	Items            *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include          *[]string                           `json:"include,omitempty"`
-	Config           *map[string]json.RawMessage         `json:"config,omitempty"`
-	Added            *[]map[string]json.RawMessage       `json:"added,omitempty"`
-	Removed          *[]map[string]json.RawMessage       `json:"removed,omitempty"`
-	Repo             *string                             `json:"repo,omitempty"`
-	Probe            *KnowledgeSourceProbe               `json:"probe,omitempty"`
-	Copies           *string                             `json:"copies,omitempty"`
-	CopiesWithheldAt *string                             `json:"copies_withheld_at,omitempty"`
-	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
-	Channels         *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
-	Notice           *string                             `json:"notice,omitempty"`
-	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
+	IgnoredArgs      *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                                `json:"mirrored,omitempty"`
+	Degraded         *[]string                            `json:"degraded,omitempty"`
+	CrawlProof       Optional[KnowledgeSourceCrawlProof]  `json:"crawl_proof,omitempty"`
+	Name             string                               `json:"name"`
+	Items            *[]map[string]json.RawMessage        `json:"items,omitempty"`
+	Include          *[]string                            `json:"include,omitempty"`
+	Config           *map[string]json.RawMessage          `json:"config,omitempty"`
+	Added            *[]map[string]json.RawMessage        `json:"added,omitempty"`
+	Removed          *[]map[string]json.RawMessage        `json:"removed,omitempty"`
+	Confirmed        *[]string                            `json:"confirmed,omitempty"`
+	Repo             *string                              `json:"repo,omitempty"`
+	KindOptions      Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
+	AuthorTagTypes   Optional[[]string]                   `json:"author_tag_types,omitempty"`
+	Probe            *KnowledgeSourceProbe                `json:"probe,omitempty"`
+	Copies           *string                              `json:"copies,omitempty"`
+	CopiesWithheldAt *string                              `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt   *string                              `json:"copies_delete_at,omitempty"`
+	Channels         *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	BackfillDays     Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays    Optional[int64]                      `json:"read_floor_days,omitempty"`
+	Notice           *string                              `json:"notice,omitempty"`
+	OptoutReaction   Optional[string]                     `json:"optout_reaction,omitempty"`
+	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
+	Card             Optional[SourceCardSummary]          `json:"card,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.
@@ -10489,19 +11949,23 @@ type KnowledgeSourceWorkerApproveOutput = WorkerApproveOutput
 
 // KnowledgeSourceWorkerAssignInput is the request to knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignInput struct {
-	Org           string                        `json:"org"`
-	Namespace     string                        `json:"namespace"`
-	Name          string                        `json:"name"`
-	WorkerSubject string                        `json:"worker_subject"`
-	Reader        string                        `json:"reader"`
-	Ref           string                        `json:"ref"`
-	Generation    int64                         `json:"generation"`
-	ProfileDigest string                        `json:"profile_digest"`
-	Selection     string                        `json:"selection"`
-	ChangedSince  *bool                         `json:"changed_since,omitempty"`
-	Items         []KnowledgeSourceAssignedItem `json:"items"`
-	MaxDocuments  *int64                        `json:"max_documents,omitempty"`
-	Paused        *bool                         `json:"paused,omitempty"`
+	Org                 string                        `json:"org"`
+	Namespace           string                        `json:"namespace"`
+	Name                string                        `json:"name"`
+	WorkerSubject       string                        `json:"worker_subject"`
+	Reader              string                        `json:"reader"`
+	Ref                 string                        `json:"ref"`
+	Generation          int64                         `json:"generation"`
+	ProfileDigest       string                        `json:"profile_digest"`
+	Selection           string                        `json:"selection"`
+	ChangedSince        *bool                         `json:"changed_since,omitempty"`
+	Items               []KnowledgeSourceAssignedItem `json:"items"`
+	MaxDocuments        *int64                        `json:"max_documents,omitempty"`
+	Paused              *bool                         `json:"paused,omitempty"`
+	Access              Optional[string]              `json:"access,omitempty"`
+	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
+	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
+	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
@@ -10514,39 +11978,52 @@ type KnowledgeSourceWorkerAssignOutput struct {
 	SourceID    string             `json:"source_id"`
 	Created     *bool              `json:"created,omitempty"`
 	Changed     *bool              `json:"changed,omitempty"`
+	Switch      *string            `json:"switch,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
 type KnowledgeSourceWorkerAssignPreviewInput struct {
-	Org           string                        `json:"org"`
-	Namespace     string                        `json:"namespace"`
-	Name          string                        `json:"name"`
-	WorkerSubject string                        `json:"worker_subject"`
-	Reader        string                        `json:"reader"`
-	Ref           string                        `json:"ref"`
-	Generation    int64                         `json:"generation"`
-	ProfileDigest string                        `json:"profile_digest"`
-	Selection     string                        `json:"selection"`
-	ChangedSince  *bool                         `json:"changed_since,omitempty"`
-	Items         []KnowledgeSourceAssignedItem `json:"items"`
-	MaxDocuments  *int64                        `json:"max_documents,omitempty"`
-	Paused        *bool                         `json:"paused,omitempty"`
+	Org                 string                        `json:"org"`
+	Namespace           string                        `json:"namespace"`
+	Name                string                        `json:"name"`
+	WorkerSubject       string                        `json:"worker_subject"`
+	Reader              string                        `json:"reader"`
+	Ref                 string                        `json:"ref"`
+	Generation          int64                         `json:"generation"`
+	ProfileDigest       string                        `json:"profile_digest"`
+	Selection           string                        `json:"selection"`
+	ChangedSince        *bool                         `json:"changed_since,omitempty"`
+	Items               []KnowledgeSourceAssignedItem `json:"items"`
+	MaxDocuments        *int64                        `json:"max_documents,omitempty"`
+	Paused              *bool                         `json:"paused,omitempty"`
+	Access              Optional[string]              `json:"access,omitempty"`
+	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
+	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
+	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
 type KnowledgeSourceWorkerAssignPreviewOutput struct {
-	IgnoredArgs          *[]string                 `json:"ignored_args,omitempty"`
-	DidYouMean           *map[string]string        `json:"did_you_mean,omitempty"`
-	Mirrored             *bool                     `json:"mirrored,omitempty"`
-	Degraded             *[]string                 `json:"degraded,omitempty"`
-	Name                 string                    `json:"name"`
-	SourceID             *string                   `json:"source_id,omitempty"`
-	Created              bool                      `json:"created"`
-	Changed              bool                      `json:"changed"`
-	AccessRule           KnowledgeSourceAccessRule `json:"access_rule"`
-	StoresCopy           bool                      `json:"stores_copy"`
-	IncludesLaterMatches bool                      `json:"includes_later_matches"`
-	ItemCount            int64                     `json:"item_count"`
+	IgnoredArgs                *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean                 *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored                   *bool                     `json:"mirrored,omitempty"`
+	Degraded                   *[]string                 `json:"degraded,omitempty"`
+	Name                       string                    `json:"name"`
+	SourceID                   *string                   `json:"source_id,omitempty"`
+	Created                    bool                      `json:"created"`
+	Changed                    bool                      `json:"changed"`
+	AccessRule                 KnowledgeSourceAccessRule `json:"access_rule"`
+	StoresCopy                 bool                      `json:"stores_copy"`
+	IncludesLaterMatches       bool                      `json:"includes_later_matches"`
+	ItemCount                  int64                     `json:"item_count"`
+	PermissionLagBoundMinS     *int64                    `json:"permission_lag_bound_min_s,omitempty"`
+	PermissionLagBoundMaxS     *int64                    `json:"permission_lag_bound_max_s,omitempty"`
+	PermissionLagBoundDefaultS *int64                    `json:"permission_lag_bound_default_s,omitempty"`
+	Switch                     *string                   `json:"switch,omitempty"`
+	Copies                     *int64                    `json:"copies,omitempty"`
+	AccessStale                *int64                    `json:"access_stale,omitempty"`
+	Readers                    *int64                    `json:"readers,omitempty"`
+	PreviewSHA256              *string                   `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
@@ -10557,71 +12034,107 @@ type KnowledgeSourceWorkerAttention struct {
 	Reason    *string `json:"reason,omitempty"`
 }
 
+// KnowledgeSourceWorkerBudget is a model used by Loom operations.
+type KnowledgeSourceWorkerBudget struct {
+	Rps        float64  `json:"rps"`
+	EndsInS    float64  `json:"ends_in_s"`
+	PausedForS *float64 `json:"paused_for_s,omitempty"`
+	Declared   *bool    `json:"declared,omitempty"`
+}
+
 // KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesInput = WorkerCapabilitiesInput
 
 // KnowledgeSourceWorkerCapabilitiesOutput is the response from knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesOutput = WorkerCapabilitiesOutput
 
+// KnowledgeSourceWorkerCheck is a model used by Loom operations.
+type KnowledgeSourceWorkerCheck struct {
+	Name    string  `json:"name"`
+	Outcome string  `json:"outcome"`
+	Reason  *string `json:"reason,omitempty"`
+}
+
 // KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
 type KnowledgeSourceWorkerClaimInput struct {
-	Org            string   `json:"org"`
-	Readers        []string `json:"readers"`
-	ProfileDigests []string `json:"profile_digests"`
+	Org            string            `json:"org"`
+	Readers        []string          `json:"readers"`
+	ProfileDigests []string          `json:"profile_digests"`
+	BudgetWantRps  Optional[float64] `json:"budget_want_rps,omitempty"`
 }
 
 // KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
 type KnowledgeSourceWorkerClaimOutput struct {
-	IgnoredArgs *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                               `json:"mirrored,omitempty"`
-	Degraded    *[]string                           `json:"degraded,omitempty"`
-	Status      string                              `json:"status"`
-	RetryAfterS *int64                              `json:"retry_after_s,omitempty"`
-	Claim       *string                             `json:"claim,omitempty"`
-	TurnEndsInS *int64                              `json:"turn_ends_in_s,omitempty"`
-	Source      Optional[KnowledgeSourceWorkerTurn] `json:"source,omitempty"`
-	Attention   *[]KnowledgeSourceWorkerAttention   `json:"attention,omitempty"`
+	IgnoredArgs    *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                                 `json:"mirrored,omitempty"`
+	Degraded       *[]string                             `json:"degraded,omitempty"`
+	Status         string                                `json:"status"`
+	RetryAfterS    *int64                                `json:"retry_after_s,omitempty"`
+	Claim          *string                               `json:"claim,omitempty"`
+	TurnEndsInS    *int64                                `json:"turn_ends_in_s,omitempty"`
+	Source         Optional[KnowledgeSourceWorkerTurn]   `json:"source,omitempty"`
+	Attention      *[]KnowledgeSourceWorkerAttention     `json:"attention,omitempty"`
+	ServerFeatures *[]string                             `json:"server_features,omitempty"`
+	Budget         Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 
 // KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitInput struct {
-	Org          string                              `json:"org"`
-	Namespace    string                              `json:"namespace"`
-	Name         string                              `json:"name"`
-	Claim        string                              `json:"claim"`
-	Seq          int64                               `json:"seq"`
-	Checkpoint   *string                             `json:"checkpoint,omitempty"`
-	Counts       *KnowledgeSourceWorkerCounts        `json:"counts,omitempty"`
-	Done         *bool                               `json:"done,omitempty"`
-	Listing      *string                             `json:"listing,omitempty"`
-	Error        *string                             `json:"error,omitempty"`
-	Observations *[]KnowledgeSourceWorkerObservation `json:"observations,omitempty"`
+	Org              string                                       `json:"org"`
+	Namespace        string                                       `json:"namespace"`
+	Name             string                                       `json:"name"`
+	Claim            string                                       `json:"claim"`
+	Seq              int64                                        `json:"seq"`
+	Checkpoint       *string                                      `json:"checkpoint,omitempty"`
+	Counts           *KnowledgeSourceWorkerCounts                 `json:"counts,omitempty"`
+	Done             *bool                                        `json:"done,omitempty"`
+	Listing          *string                                      `json:"listing,omitempty"`
+	Error            *string                                      `json:"error,omitempty"`
+	Observations     *[]KnowledgeSourceWorkerObservation          `json:"observations,omitempty"`
+	AbsenceCut       *bool                                        `json:"absence_cut,omitempty"`
+	AbsenceChecked   *bool                                        `json:"absence_checked,omitempty"`
+	FieldsDigest     Optional[string]                             `json:"fields_digest,omitempty"`
+	ReaderOptions    Optional[map[string]json.RawMessage]         `json:"reader_options,omitempty"`
+	ReaderStats      Optional[map[string]int64]                   `json:"reader_stats,omitempty"`
+	Qualification    Optional[KnowledgeSourceWorkerQualification] `json:"qualification,omitempty"`
+	BudgetWantRps    Optional[float64]                            `json:"budget_want_rps,omitempty"`
+	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer      `json:"rate_limit_answers,omitempty"`
 }
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Status      string             `json:"status"`
-	NextDueS    *int64             `json:"next_due_s,omitempty"`
-	SourceID    *string            `json:"source_id,omitempty"`
-	Retired     *int64             `json:"retired,omitempty"`
-	AbsentHeld  *int64             `json:"absent_held,omitempty"`
+	IgnoredArgs   *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                                 `json:"mirrored,omitempty"`
+	Degraded      *[]string                             `json:"degraded,omitempty"`
+	Status        string                                `json:"status"`
+	NextDueS      *int64                                `json:"next_due_s,omitempty"`
+	SourceID      *string                               `json:"source_id,omitempty"`
+	Retired       *int64                                `json:"retired,omitempty"`
+	AbsentHeld    *int64                                `json:"absent_held,omitempty"`
+	Qualification *string                               `json:"qualification,omitempty"`
+	Budget        Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts struct {
-	Listed     *int64 `json:"listed,omitempty"`
-	Uploaded   *int64 `json:"uploaded,omitempty"`
-	Unchanged  *int64 `json:"unchanged,omitempty"`
-	TooLarge   *int64 `json:"too_large,omitempty"`
-	Failed     *int64 `json:"failed,omitempty"`
-	OverCap    *int64 `json:"over_cap,omitempty"`
-	OverBudget *int64 `json:"over_budget,omitempty"`
-	Absent     *int64 `json:"absent,omitempty"`
+	Listed           *int64 `json:"listed,omitempty"`
+	Uploaded         *int64 `json:"uploaded,omitempty"`
+	Unchanged        *int64 `json:"unchanged,omitempty"`
+	TooLarge         *int64 `json:"too_large,omitempty"`
+	Failed           *int64 `json:"failed,omitempty"`
+	OverCap          *int64 `json:"over_cap,omitempty"`
+	OverCapMoved     *int64 `json:"over_cap_moved,omitempty"`
+	OverBudget       *int64 `json:"over_budget,omitempty"`
+	Absent           *int64 `json:"absent,omitempty"`
+	AccessMissing    *int64 `json:"access_missing,omitempty"`
+	WithheldN1       *int64 `json:"withheld_n1,omitempty"`
+	FieldsDropped    *int64 `json:"fields_dropped,omitempty"`
+	RedactionsDomain *int64 `json:"redactions_domain,omitempty"`
+	RedactionsMask   *int64 `json:"redactions_mask,omitempty"`
+	RedactionsDrop   *int64 `json:"redactions_drop,omitempty"`
+	ProfileRefused   *int64 `json:"profile_refused,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
@@ -10667,30 +12180,59 @@ type KnowledgeSourceWorkerProfilesOutput = WorkerProfilesOutput
 
 // KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutInput struct {
-	Org             string    `json:"org"`
-	Namespace       string    `json:"namespace"`
-	Name            string    `json:"name"`
-	Claim           string    `json:"claim"`
-	DocumentID      string    `json:"document_id"`
-	Revision        string    `json:"revision"`
-	TextSHA256      string    `json:"text_sha256"`
-	Title           string    `json:"title"`
-	SourceLink      *string   `json:"source_link,omitempty"`
-	MimeType        string    `json:"mime_type"`
-	ModifiedAt      *string   `json:"modified_at,omitempty"`
-	Tags            *[]string `json:"tags,omitempty"`
-	Payload         string    `json:"payload"`
-	PayloadEncoding *string   `json:"payload_encoding,omitempty"`
+	Org              string                                  `json:"org"`
+	Namespace        string                                  `json:"namespace"`
+	Name             string                                  `json:"name"`
+	Claim            string                                  `json:"claim"`
+	DocumentID       string                                  `json:"document_id"`
+	Revision         string                                  `json:"revision"`
+	TextSHA256       string                                  `json:"text_sha256"`
+	Title            string                                  `json:"title"`
+	SourceLink       *string                                 `json:"source_link,omitempty"`
+	MimeType         string                                  `json:"mime_type"`
+	ModifiedAt       *string                                 `json:"modified_at,omitempty"`
+	CreatedAt        *string                                 `json:"created_at,omitempty"`
+	SourceAuthor     *string                                 `json:"source_author,omitempty"`
+	Tags             *[]string                               `json:"tags,omitempty"`
+	Payload          string                                  `json:"payload"`
+	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`
+	Access           Optional[AccessListIn]                  `json:"access,omitempty"`
+	BudgetWantRps    Optional[float64]                       `json:"budget_want_rps,omitempty"`
+	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
 }
 
 // KnowledgeSourceWorkerPutOutput is the response from knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Status      string             `json:"status"`
-	SourceURI   *string            `json:"source_uri,omitempty"`
+	IgnoredArgs *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                                 `json:"mirrored,omitempty"`
+	Degraded    *[]string                             `json:"degraded,omitempty"`
+	Status      string                                `json:"status"`
+	SourceURI   *string                               `json:"source_uri,omitempty"`
+	Reason      *string                               `json:"reason,omitempty"`
+	Budget      Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
+}
+
+// KnowledgeSourceWorkerQualification is a model used by Loom operations.
+type KnowledgeSourceWorkerQualification struct {
+	SpecDigest string                            `json:"spec_digest"`
+	Stage      string                            `json:"stage"`
+	APIVersion *string                           `json:"api_version,omitempty"`
+	Results    []KnowledgeSourceWorkerWordResult `json:"results"`
+	Checks     *[]KnowledgeSourceWorkerCheck     `json:"checks,omitempty"`
+	RanAt      string                            `json:"ran_at"`
+}
+
+// KnowledgeSourceWorkerQualify is a model used by Loom operations.
+type KnowledgeSourceWorkerQualify struct {
+	Stage  *string `json:"stage,omitempty"`
+	Reason string  `json:"reason"`
+}
+
+// KnowledgeSourceWorkerRateLimitAnswer is a model used by Loom operations.
+type KnowledgeSourceWorkerRateLimitAnswer struct {
+	Status  int64              `json:"status"`
+	Headers *map[string]string `json:"headers,omitempty"`
 }
 
 // KnowledgeSourceWorkerRegisterInput is the request to knowledge.source.worker_register.
@@ -10698,6 +12240,26 @@ type KnowledgeSourceWorkerRegisterInput = WorkerRegisterInput
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
+
+// KnowledgeSourceWorkerRenewInput is the request to knowledge.source.worker.renew.
+type KnowledgeSourceWorkerRenewInput struct {
+	Org              string                                  `json:"org"`
+	Namespace        string                                  `json:"namespace"`
+	Name             string                                  `json:"name"`
+	Claim            string                                  `json:"claim"`
+	BudgetWantRps    float64                                 `json:"budget_want_rps"`
+	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
+}
+
+// KnowledgeSourceWorkerRenewOutput is the response from knowledge.source.worker.renew.
+type KnowledgeSourceWorkerRenewOutput struct {
+	IgnoredArgs *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                       `json:"mirrored,omitempty"`
+	Degraded    *[]string                   `json:"degraded,omitempty"`
+	SourceID    string                      `json:"source_id"`
+	Budget      KnowledgeSourceWorkerBudget `json:"budget"`
+}
 
 // KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
 type KnowledgeSourceWorkerResourcesInput = WorkerResourcesInput
@@ -10707,49 +12269,55 @@ type KnowledgeSourceWorkerResourcesOutput = WorkerResourcesOutput
 
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput struct {
-	Org         string    `json:"org"`
-	Namespace   string    `json:"namespace"`
-	Name        string    `json:"name"`
-	Claim       string    `json:"claim"`
-	After       *string   `json:"after,omitempty"`
-	Limit       *int64    `json:"limit,omitempty"`
-	DocumentIds *[]string `json:"document_ids,omitempty"`
+	Org           string            `json:"org"`
+	Namespace     string            `json:"namespace"`
+	Name          string            `json:"name"`
+	Claim         string            `json:"claim"`
+	After         *string           `json:"after,omitempty"`
+	Limit         *int64            `json:"limit,omitempty"`
+	DocumentIds   *[]string         `json:"document_ids,omitempty"`
+	BudgetWantRps Optional[float64] `json:"budget_want_rps,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredItem is a model used by Loom operations.
 type KnowledgeSourceWorkerStoredItem struct {
-	DocumentID    string `json:"document_id"`
-	Revision      string `json:"revision"`
-	ContentSHA256 string `json:"content_sha256"`
-	Searchable    bool   `json:"searchable"`
+	DocumentID      string  `json:"document_id"`
+	Revision        string  `json:"revision"`
+	ContentSHA256   string  `json:"content_sha256"`
+	Searchable      bool    `json:"searchable"`
+	AccessCheckedAt *string `json:"access_checked_at,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredOutput struct {
-	IgnoredArgs *[]string                          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string                 `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                              `json:"mirrored,omitempty"`
-	Degraded    *[]string                          `json:"degraded,omitempty"`
-	Items       *[]KnowledgeSourceWorkerStoredItem `json:"items,omitempty"`
-	Next        *string                            `json:"next,omitempty"`
+	IgnoredArgs *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                                 `json:"mirrored,omitempty"`
+	Degraded    *[]string                             `json:"degraded,omitempty"`
+	Items       *[]KnowledgeSourceWorkerStoredItem    `json:"items,omitempty"`
+	Next        *string                               `json:"next,omitempty"`
+	Budget      Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn struct {
-	Namespace          string                       `json:"namespace"`
-	Name               string                       `json:"name"`
-	SourceID           string                       `json:"source_id"`
-	Reader             string                       `json:"reader"`
-	Ref                string                       `json:"ref"`
-	Generation         int64                        `json:"generation"`
-	ProfileDigest      string                       `json:"profile_digest"`
-	Selection          string                       `json:"selection"`
-	ChangedSince       bool                         `json:"changed_since"`
-	Items              *[]KnowledgeSourceWorkerItem `json:"items,omitempty"`
-	Full               bool                         `json:"full"`
-	Checkpoint         *string                      `json:"checkpoint,omitempty"`
-	RemainingDocuments *int64                       `json:"remaining_documents,omitempty"`
-	Excluded           *[]string                    `json:"excluded,omitempty"`
+	Namespace           string                                 `json:"namespace"`
+	Name                string                                 `json:"name"`
+	SourceID            string                                 `json:"source_id"`
+	Reader              string                                 `json:"reader"`
+	Ref                 string                                 `json:"ref"`
+	Generation          int64                                  `json:"generation"`
+	ProfileDigest       string                                 `json:"profile_digest"`
+	Selection           string                                 `json:"selection"`
+	ChangedSince        bool                                   `json:"changed_since"`
+	Items               *[]KnowledgeSourceWorkerItem           `json:"items,omitempty"`
+	Full                bool                                   `json:"full"`
+	Checkpoint          *string                                `json:"checkpoint,omitempty"`
+	RemainingDocuments  *int64                                 `json:"remaining_documents,omitempty"`
+	Excluded            *[]string                              `json:"excluded,omitempty"`
+	Access              *string                                `json:"access,omitempty"`
+	PermissionLagBoundS *int64                                 `json:"permission_lag_bound_s,omitempty"`
+	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -10757,6 +12325,14 @@ type KnowledgeSourceWorkerUnlinkInput = WorkerUnlinkInput
 
 // KnowledgeSourceWorkerUnlinkOutput is the response from knowledge.source.worker_unlink.
 type KnowledgeSourceWorkerUnlinkOutput = WorkerUnlinkOutput
+
+// KnowledgeSourceWorkerWordResult is a model used by Loom operations.
+type KnowledgeSourceWorkerWordResult struct {
+	Word    string  `json:"word"`
+	Outcome string  `json:"outcome"`
+	Reason  *string `json:"reason,omitempty"`
+	Fixture *string `json:"fixture,omitempty"`
+}
 
 // KnowledgeSuitesAddDraftInput is the request to knowledge.suites.add_draft.
 type KnowledgeSuitesAddDraftInput struct {
@@ -10794,10 +12370,11 @@ type KnowledgeSuitesDismissDraftsOutput struct {
 
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Suite     string `json:"suite"`
-	Revision  *int64 `json:"revision,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Suite          string          `json:"suite"`
+	Revision       *int64          `json:"revision,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSuitesGetOutput is the response from knowledge.suites.get.
@@ -10817,6 +12394,7 @@ type KnowledgeSuitesGetOutput struct {
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
 	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
 	Required          *bool              `json:"required,omitempty"`
+	Drifted           *[]string          `json:"drifted,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -10883,6 +12461,7 @@ type KnowledgeSuitesResultsOutput struct {
 	Passed        *int64             `json:"passed,omitempty"`
 	Failed        *int64             `json:"failed,omitempty"`
 	Unavailable   *int64             `json:"unavailable,omitempty"`
+	Drifted       *int64             `json:"drifted,omitempty"`
 	Runner        *string            `json:"runner,omitempty"`
 	Config        *map[string]string `json:"config,omitempty"`
 	RecordedAt    Optional[string]   `json:"recorded_at,omitempty"`
@@ -10915,6 +12494,7 @@ type KnowledgeSuitesSubmitResultsOutput struct {
 	Passed      int64              `json:"passed"`
 	Failed      int64              `json:"failed"`
 	Unavailable int64              `json:"unavailable"`
+	Drifted     *int64             `json:"drifted,omitempty"`
 }
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
@@ -10930,6 +12510,7 @@ type KnowledgeSynthesizeInput struct {
 	MaxWindows     *int64          `json:"max_windows,omitempty"`
 	IncludeTurns   *bool           `json:"include_turns,omitempty"`
 	IncludeHidden  *bool           `json:"include_hidden,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeSynthesizeOutput is the response from knowledge.synthesize.
@@ -10973,6 +12554,7 @@ type KnowledgeUpdateMetadataInput struct {
 	ClientChannel    *string               `json:"client_channel,omitempty"`
 	HiddenVisible    json.RawMessage       `json:"hidden_visible,omitempty"`
 	Protected        Optional[bool]        `json:"protected,omitempty"`
+	IncludePerItem   json.RawMessage       `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeUpdateMetadataOutput is the response from knowledge.update_metadata.
@@ -11024,8 +12606,10 @@ type KnowledgeUpsertInput struct {
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
+	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
+	IncludePerItem      json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeUpsertOutput is the response from knowledge.upsert.
@@ -11057,6 +12641,7 @@ type KnowledgeUpsertOutput struct {
 	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
 	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
 	LinkWarnings        *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings    *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
@@ -11109,11 +12694,13 @@ type LearningEntry struct {
 
 // LearningsListInput is the request to learnings.list.
 type LearningsListInput struct {
-	Org        string           `json:"org"`
-	Namespace  string           `json:"namespace"`
-	Status     Optional[string] `json:"status,omitempty"`
-	Limit      *int64           `json:"limit,omitempty"`
-	SourceKind Optional[string] `json:"source_kind,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Status         Optional[string] `json:"status,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	SourceKind     Optional[string] `json:"source_kind,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // LearningsListOutput is the response from learnings.list.
@@ -11127,6 +12714,7 @@ type LearningsListOutput struct {
 
 // LearningsQualityInput is the request to learnings.quality.
 type LearningsQualityInput struct {
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
 	Org        string           `json:"org"`
 	Namespace  Optional[string] `json:"namespace,omitempty"`
 	SourceKind Optional[string] `json:"source_kind,omitempty"`
@@ -11178,6 +12766,24 @@ type LearningsReviewOutput struct {
 	KnowledgeSourceURI  *string            `json:"knowledge_source_uri,omitempty"`
 	DecidedAt           string             `json:"decided_at"`
 	ReportID            *string            `json:"report_id,omitempty"`
+}
+
+// LegCoverage is a model used by Loom operations.
+type LegCoverage struct {
+	Leg            string                `json:"leg"`
+	State          string                `json:"state"`
+	Reason         Optional[string]      `json:"reason,omitempty"`
+	Hits           Optional[int64]       `json:"hits,omitempty"`
+	Ms             Optional[int64]       `json:"ms,omitempty"`
+	RetryAfterS    Optional[float64]     `json:"retry_after_s,omitempty"`
+	Namespaces     Optional[[]string]    `json:"namespaces,omitempty"`
+	NamespacesMore Optional[int64]       `json:"namespaces_more,omitempty"`
+	HeldBack       Optional[HeldBack]    `json:"held_back,omitempty"`
+	Vector         Optional[[]VectorLeg] `json:"vector,omitempty"`
+	Rerank         Optional[RerankLeg]   `json:"rerank,omitempty"`
+	Lexical        Optional[string]      `json:"lexical,omitempty"`
+	Literal        Optional[string]      `json:"literal,omitempty"`
+	Tier           Optional[string]      `json:"tier,omitempty"`
 }
 
 // LineRange is a model used by Loom operations.
@@ -11252,6 +12858,213 @@ type LinkedRun struct {
 	Decisions    Optional[[]DecisionRow]       `json:"decisions,omitempty"`
 }
 
+// ListingDecision is a model used by Loom operations.
+type ListingDecision struct {
+	At            string `json:"at"`
+	PassID        string `json:"pass_id"`
+	ListingCount  int64  `json:"listing_count"`
+	ListingDigest string `json:"listing_digest"`
+	ProfileDigest string `json:"profile_digest"`
+	Retired       int64  `json:"retired"`
+}
+
+// LiveCallEstimate is a model used by Loom operations.
+type LiveCallEstimate struct {
+	Rows           Optional[int64] `json:"rows,omitempty"`
+	Marks          Optional[int64] `json:"marks,omitempty"`
+	Parts          Optional[int64] `json:"parts,omitempty"`
+	Ceiling        int64           `json:"ceiling"`
+	Estimable      bool            `json:"estimable"`
+	CountsWithheld *bool           `json:"counts_withheld,omitempty"`
+}
+
+// LiveCallIn is a model used by Loom operations.
+type LiveCallIn struct {
+	ID           Optional[string]            `json:"id,omitempty"`
+	Op           Optional[string]            `json:"op,omitempty"`
+	Source       Optional[string]            `json:"source,omitempty"`
+	SQL          Optional[string]            `json:"sql,omitempty"`
+	Params       *map[string]json.RawMessage `json:"params,omitempty"`
+	Fields       Optional[[]string]          `json:"fields,omitempty"`
+	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
+	MaxRows      Optional[int64]             `json:"max_rows,omitempty"`
+	Format       *string                     `json:"format,omitempty"`
+	Reduce       Optional[ReducePlan]        `json:"reduce,omitempty"`
+}
+
+// LiveCallResult is a model used by Loom operations.
+type LiveCallResult struct {
+	ID               string                               `json:"id"`
+	Op               string                               `json:"op"`
+	Source           Optional[LiveCallSource]             `json:"source,omitempty"`
+	Status           string                               `json:"status"`
+	Reason           Optional[string]                     `json:"reason,omitempty"`
+	RetryAfterS      Optional[float64]                    `json:"retry_after_s,omitempty"`
+	Columns          Optional[[][2]string]                `json:"columns,omitempty"`
+	Rows             json.RawMessage                      `json:"rows,omitempty"`
+	Constants        Optional[map[string]json.RawMessage] `json:"constants,omitempty"`
+	RowCount         *int64                               `json:"row_count,omitempty"`
+	RowsTotal        Optional[int64]                      `json:"rows_total,omitempty"`
+	RowsTotalAtLeast Optional[int64]                      `json:"rows_total_at_least,omitempty"`
+	Truncated        *bool                                `json:"truncated,omitempty"`
+	Cut              Optional[Cut]                        `json:"cut,omitempty"`
+	Handle           Optional[LiveHandleRef]              `json:"handle,omitempty"`
+	AsOf             Optional[string]                     `json:"as_of,omitempty"`
+	CompleteThrough  Optional[string]                     `json:"complete_through,omitempty"`
+	Provisional      *bool                                `json:"provisional,omitempty"`
+	Stats            Optional[LiveCallStats]              `json:"stats,omitempty"`
+	Estimate         Optional[LiveCallEstimate]           `json:"estimate,omitempty"`
+	Hint             Optional[string]                     `json:"hint,omitempty"`
+	OperationDigest  Optional[string]                     `json:"operation_digest,omitempty"`
+	StatementDigest  Optional[string]                     `json:"statement_digest,omitempty"`
+	Generated        *bool                                `json:"generated,omitempty"`
+	Rewrite          Optional[map[string]json.RawMessage] `json:"rewrite,omitempty"`
+	Receipt          Optional[LiveReceipt]                `json:"receipt,omitempty"`
+}
+
+// LiveCallSource is a model used by Loom operations.
+type LiveCallSource struct {
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Engine         string  `json:"engine"`
+	CredentialMode string  `json:"credential_mode"`
+	Mode           *string `json:"mode,omitempty"`
+}
+
+// LiveCallStats is a model used by Loom operations.
+type LiveCallStats struct {
+	ElapsedMs       int64           `json:"elapsed_ms"`
+	UpstreamCalls   int64           `json:"upstream_calls"`
+	RowsRead        Optional[int64] `json:"rows_read,omitempty"`
+	BytesRead       Optional[int64] `json:"bytes_read,omitempty"`
+	CancelConfirmed Optional[bool]  `json:"cancel_confirmed,omitempty"`
+}
+
+// LiveCheckItem is a model used by Loom operations.
+type LiveCheckItem struct {
+	Item      int64   `json:"item"`
+	Code      string  `json:"code"`
+	Ok        bool    `json:"ok"`
+	Sentence  string  `json:"sentence"`
+	Statement *string `json:"statement,omitempty"`
+	Operation *string `json:"operation,omitempty"`
+	Subject   *string `json:"subject,omitempty"`
+}
+
+// LiveColumnIn is a model used by Loom operations.
+type LiveColumnIn struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// LiveHandleRef is a model used by Loom operations.
+type LiveHandleRef struct {
+	ID               string          `json:"id"`
+	ExpiresAt        string          `json:"expires_at"`
+	Bytes            int64           `json:"bytes"`
+	RowsTotal        Optional[int64] `json:"rows_total,omitempty"`
+	RowsTotalAtLeast Optional[int64] `json:"rows_total_at_least,omitempty"`
+}
+
+// LiveHeaderChange is a model used by Loom operations.
+type LiveHeaderChange struct {
+	Fields *[]string                   `json:"fields,omitempty"`
+	Before *map[string]json.RawMessage `json:"before,omitempty"`
+	After  *map[string]json.RawMessage `json:"after,omitempty"`
+}
+
+// LiveLimits is a model used by Loom operations.
+type LiveLimits struct {
+	EstimateMaxRows    *int64   `json:"estimate_max_rows,omitempty"`
+	MaxExecutionS      *float64 `json:"max_execution_s,omitempty"`
+	MaxRangeS          *float64 `json:"max_range_s,omitempty"`
+	MinStepS           *float64 `json:"min_step_s,omitempty"`
+	MaxPointsPerSeries *int64   `json:"max_points_per_series,omitempty"`
+	MaxSeries          *int64   `json:"max_series,omitempty"`
+	MaxInFlight        *int64   `json:"max_in_flight,omitempty"`
+	PermissionLagS     *float64 `json:"permission_lag_s,omitempty"`
+}
+
+// LiveOpChange is a model used by Loom operations.
+type LiveOpChange struct {
+	ID             string                               `json:"id"`
+	Change         string                               `json:"change"`
+	Fields         *[]string                            `json:"fields,omitempty"`
+	Before         Optional[map[string]json.RawMessage] `json:"before,omitempty"`
+	After          Optional[map[string]json.RawMessage] `json:"after,omitempty"`
+	WidensAudience *bool                                `json:"widens_audience,omitempty"`
+}
+
+// LiveOperationCard is a model used by Loom operations.
+type LiveOperationCard struct {
+	ID          string          `json:"id"`
+	Address     string          `json:"address"`
+	Kind        string          `json:"kind"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
+	Tags        *[]string       `json:"tags,omitempty"`
+	Params      *[]LiveParamIn  `json:"params,omitempty"`
+	Columns     *[]LiveColumnIn `json:"columns,omitempty"`
+	ProbeState  *string         `json:"probe_state,omitempty"`
+}
+
+// LiveParamIn is a model used by Loom operations.
+type LiveParamIn struct {
+	Name        string            `json:"name"`
+	Type        string            `json:"type"`
+	Required    *bool             `json:"required,omitempty"`
+	Min         Optional[float64] `json:"min,omitempty"`
+	Max         Optional[float64] `json:"max,omitempty"`
+	MaxLength   Optional[int64]   `json:"max_length,omitempty"`
+	Pattern     Optional[string]  `json:"pattern,omitempty"`
+	Values      *[]string         `json:"values,omitempty"`
+	MaxRangeS   Optional[float64] `json:"max_range_s,omitempty"`
+	Pair        Optional[string]  `json:"pair,omitempty"`
+	Narrows     *bool             `json:"narrows,omitempty"`
+	Description *string           `json:"description,omitempty"`
+}
+
+// LiveQueryInput is the request to live.query.
+type LiveQueryInput struct {
+	ReplyChars     Optional[int64]        `json:"reply_chars,omitempty"`
+	Org            string                 `json:"org"`
+	Calls          Optional[[]LiveCallIn] `json:"calls,omitempty"`
+	Handle         Optional[string]       `json:"handle,omitempty"`
+	Offset         *int64                 `json:"offset,omitempty"`
+	Limit          *int64                 `json:"limit,omitempty"`
+	Format         *string                `json:"format,omitempty"`
+	Reduce         Optional[ReducePlan]   `json:"reduce,omitempty"`
+	HandleTTLS     Optional[int64]        `json:"handle_ttl_s,omitempty"`
+	DeadlineMs     Optional[int64]        `json:"deadline_ms,omitempty"`
+	MaxAgeS        Optional[float64]      `json:"max_age_s,omitempty"`
+	IncludePerItem json.RawMessage        `json:"include_per_item,omitempty"`
+}
+
+// LiveQueryOutput is the response from live.query.
+type LiveQueryOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	RequestID             string             `json:"request_id"`
+	Calls                 []LiveCallResult   `json:"calls"`
+}
+
+// LiveReceipt is a model used by Loom operations.
+type LiveReceipt struct {
+	Digest       string                     `json:"digest"`
+	Op           string                     `json:"op"`
+	Params       map[string]json.RawMessage `json:"params"`
+	ParamsDigest string                     `json:"params_digest"`
+	Rows         int64                      `json:"rows"`
+}
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit struct {
 	ID       string  `json:"id"`
@@ -11268,6 +13081,75 @@ type LiveSearchResults struct {
 	Results *[]LiveSearchHit `json:"results,omitempty"`
 }
 
+// LiveSourceAddInput is the request to live.source.add.
+type LiveSourceAddInput struct {
+	Org             string                      `json:"org"`
+	Namespace       string                      `json:"namespace"`
+	Name            string                      `json:"name"`
+	Engine          *string                     `json:"engine,omitempty"`
+	CredentialMode  *string                     `json:"credential_mode,omitempty"`
+	Host            Optional[string]            `json:"host,omitempty"`
+	Port            Optional[int64]             `json:"port,omitempty"`
+	Secure          *bool                       `json:"secure,omitempty"`
+	Database        Optional[string]            `json:"database,omitempty"`
+	Login           Optional[string]            `json:"login,omitempty"`
+	Credential      Optional[string]            `json:"credential,omitempty"`
+	Objects         *[]string                   `json:"objects,omitempty"`
+	ReplicaHosts    *[]string                   `json:"replica_hosts,omitempty"`
+	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
+	Limits          *LiveLimits                 `json:"limits,omitempty"`
+	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
+	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
+	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+	AdHocSQL        Optional[bool]              `json:"ad_hoc_sql,omitempty"`
+	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
+}
+
+// LiveSourceAddOutput is the response from live.source.add.
+type LiveSourceAddOutput = LiveSourceRowHTTPResponse
+
+// LiveSourceApproveInput is the request to live.source.approve.
+type LiveSourceApproveInput struct {
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	Digest         string          `json:"digest"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// LiveSourceApproveOutput is the response from live.source.approve.
+type LiveSourceApproveOutput = LiveSourceRowHTTPResponse
+
+// LiveSourceCheckInput is the request to live.source.check.
+type LiveSourceCheckInput struct {
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// LiveSourceCheckOutput is the response from live.source.check.
+type LiveSourceCheckOutput = LiveSourceRowHTTPResponse
+
+// LiveSourceListInput is the request to live.source.list.
+type LiveSourceListInput struct {
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Fields         Optional[[]string] `json:"fields,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Limit          *int64             `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
+}
+
+// LiveSourceListOutput is the response from live.source.list.
+type LiveSourceListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Sources     *[]LiveSourceRow   `json:"sources,omitempty"`
+}
+
 // LiveSourceOutcome is a model used by Loom operations.
 type LiveSourceOutcome struct {
 	Namespace string  `json:"namespace"`
@@ -11281,6 +13163,135 @@ type LiveSourceOutcome struct {
 type LiveSourceRef struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
+}
+
+// LiveSourceRemoveInput is the request to live.source.remove.
+type LiveSourceRemoveInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Apply     *bool  `json:"apply,omitempty"`
+}
+
+// LiveSourceRemoveOutput is the response from live.source.remove.
+type LiveSourceRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+	DryRun      bool               `json:"dry_run"`
+	Name        string             `json:"name"`
+	Operations  *int64             `json:"operations,omitempty"`
+	Summary     string             `json:"summary"`
+}
+
+// LiveSourceRotateInput is the request to live.source.rotate.
+type LiveSourceRotateInput struct {
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Name           string           `json:"name"`
+	Credential     string           `json:"credential"`
+	Login          Optional[string] `json:"login,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// LiveSourceRotateOutput is the response from live.source.rotate.
+type LiveSourceRotateOutput = LiveSourceRowHTTPResponse
+
+// LiveSourceRow is a model used by Loom operations.
+type LiveSourceRow struct {
+	Name            *string                     `json:"name,omitempty"`
+	SourceID        *string                     `json:"source_id,omitempty"`
+	Engine          *string                     `json:"engine,omitempty"`
+	CredentialMode  *string                     `json:"credential_mode,omitempty"`
+	Generation      *int64                      `json:"generation,omitempty"`
+	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
+	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
+	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
+	Objects         *[]string                   `json:"objects,omitempty"`
+	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
+	ActiveSpec      *string                     `json:"active_spec,omitempty"`
+	PendingSpec     *string                     `json:"pending_spec,omitempty"`
+	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
+	AdHocSQL        *bool                       `json:"ad_hoc_sql,omitempty"`
+	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
+	Host            Optional[string]            `json:"host,omitempty"`
+	Login           Optional[string]            `json:"login,omitempty"`
+	Port            Optional[int64]             `json:"port,omitempty"`
+	Secure          Optional[bool]              `json:"secure,omitempty"`
+	Database        Optional[string]            `json:"database,omitempty"`
+	ReplicaHosts    Optional[[]string]          `json:"replica_hosts,omitempty"`
+	Limits          Optional[LiveLimits]        `json:"limits,omitempty"`
+	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
+	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
+	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+	AdHocSQLStored  Optional[bool]              `json:"ad_hoc_sql_stored,omitempty"`
+	AdHocSQLOff     Optional[string]            `json:"ad_hoc_sql_off,omitempty"`
+}
+
+// LiveSourceRowHTTPResponse is a model used by Loom operations.
+type LiveSourceRowHTTPResponse struct {
+	IgnoredArgs     *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                       `json:"mirrored,omitempty"`
+	Degraded        *[]string                   `json:"degraded,omitempty"`
+	Name            *string                     `json:"name,omitempty"`
+	SourceID        *string                     `json:"source_id,omitempty"`
+	Engine          *string                     `json:"engine,omitempty"`
+	CredentialMode  *string                     `json:"credential_mode,omitempty"`
+	Generation      *int64                      `json:"generation,omitempty"`
+	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
+	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
+	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
+	Objects         *[]string                   `json:"objects,omitempty"`
+	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
+	ActiveSpec      *string                     `json:"active_spec,omitempty"`
+	PendingSpec     *string                     `json:"pending_spec,omitempty"`
+	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
+	AdHocSQL        *bool                       `json:"ad_hoc_sql,omitempty"`
+	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
+	Host            Optional[string]            `json:"host,omitempty"`
+	Login           Optional[string]            `json:"login,omitempty"`
+	Port            Optional[int64]             `json:"port,omitempty"`
+	Secure          Optional[bool]              `json:"secure,omitempty"`
+	Database        Optional[string]            `json:"database,omitempty"`
+	ReplicaHosts    Optional[[]string]          `json:"replica_hosts,omitempty"`
+	Limits          Optional[LiveLimits]        `json:"limits,omitempty"`
+	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
+	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
+	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+	AdHocSQLStored  Optional[bool]              `json:"ad_hoc_sql_stored,omitempty"`
+	AdHocSQLOff     Optional[string]            `json:"ad_hoc_sql_off,omitempty"`
+}
+
+// LiveSourceSetSpecInput is the request to live.source.set_spec.
+type LiveSourceSetSpecInput struct {
+	Org       string                     `json:"org"`
+	Namespace string                     `json:"namespace"`
+	Name      string                     `json:"name"`
+	Spec      map[string]json.RawMessage `json:"spec"`
+}
+
+// LiveSourceSetSpecOutput is the response from live.source.set_spec.
+type LiveSourceSetSpecOutput struct {
+	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                      `json:"mirrored,omitempty"`
+	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Name        string                     `json:"name"`
+	Digest      string                     `json:"digest"`
+	State       string                     `json:"state"`
+	Added       *[]string                  `json:"added,omitempty"`
+	Changed     *[]string                  `json:"changed,omitempty"`
+	Removed     *[]string                  `json:"removed,omitempty"`
+	Changes     *[]LiveOpChange            `json:"changes,omitempty"`
+	Header      Optional[LiveHeaderChange] `json:"header,omitempty"`
+	HostsAdded  *[]string                  `json:"hosts_added,omitempty"`
 }
 
 // LostName is a model used by Loom operations.
@@ -11364,14 +13375,21 @@ type MarkedWrong struct {
 	At    string `json:"at"`
 }
 
+// MemoriesWrittenLeft is a model used by Loom operations.
+type MemoriesWrittenLeft struct {
+	Namespace string `json:"namespace"`
+	Memories  int64  `json:"memories"`
+}
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	SessionID  *string         `json:"session_id,omitempty"`
+	RunID      *string         `json:"run_id,omitempty"`
 }
 
 // MemoryAgentsListOutput is the response from memory.agents_list.
@@ -11385,17 +13403,19 @@ type MemoryAgentsListOutput struct {
 
 // MemoryAggregateInput is the request to memory.aggregate.
 type MemoryAggregateInput struct {
-	Org       string             `json:"org"`
-	Namespace string             `json:"namespace"`
-	Agent     string             `json:"agent"`
-	UserID    *string            `json:"user_id,omitempty"`
-	SessionID *string            `json:"session_id,omitempty"`
-	RunID     *string            `json:"run_id,omitempty"`
-	AggFunc   *string            `json:"agg_func,omitempty"`
-	AggField  *string            `json:"agg_field,omitempty"`
-	GroupBy   *[]string          `json:"group_by,omitempty"`
-	Filter    *map[string]string `json:"filter,omitempty"`
-	Limit     *int64             `json:"limit,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Agent          string             `json:"agent"`
+	UserID         *string            `json:"user_id,omitempty"`
+	SessionID      *string            `json:"session_id,omitempty"`
+	RunID          *string            `json:"run_id,omitempty"`
+	AggFunc        *string            `json:"agg_func,omitempty"`
+	AggField       *string            `json:"agg_field,omitempty"`
+	GroupBy        *[]string          `json:"group_by,omitempty"`
+	Filter         *map[string]string `json:"filter,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemoryAggregateOutput is the response from memory.aggregate.
@@ -11442,13 +13462,14 @@ type MemoryAmendOutput struct {
 
 // MemoryAppendBatchInput is the request to memory.append_batch.
 type MemoryAppendBatchInput struct {
-	Org       string             `json:"org"`
-	Namespace string             `json:"namespace"`
-	Agent     string             `json:"agent"`
-	UserID    *string            `json:"user_id,omitempty"`
-	SessionID *string            `json:"session_id,omitempty"`
-	RunID     *string            `json:"run_id,omitempty"`
-	Entries   []AppendBatchEntry `json:"entries"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Agent          string             `json:"agent"`
+	UserID         *string            `json:"user_id,omitempty"`
+	SessionID      *string            `json:"session_id,omitempty"`
+	RunID          *string            `json:"run_id,omitempty"`
+	Entries        []AppendBatchEntry `json:"entries"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemoryAppendBatchOutput is the response from memory.append_batch.
@@ -11528,6 +13549,7 @@ type MemoryApplyOutput struct {
 
 // MemoryAskInput is the request to memory.ask.
 type MemoryAskInput struct {
+	ReplyChars          Optional[int64]   `json:"reply_chars,omitempty"`
 	Org                 string            `json:"org"`
 	Namespace           string            `json:"namespace"`
 	Agent               *string           `json:"agent,omitempty"`
@@ -11583,6 +13605,7 @@ type MemoryAskInput struct {
 	RecentMessages      *[]RecentMessage  `json:"recent_messages,omitempty"`
 	ObservationDate     *string           `json:"observation_date,omitempty"`
 	GhItemsFallback     Optional[bool]    `json:"gh_items_fallback,omitempty"`
+	IncludePerItem      json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // MemoryAskOutput is the response from memory.ask.
@@ -11705,11 +13728,13 @@ type MemoryAutoRetirement struct {
 
 // MemoryAutoRetirementsInput is the request to memory.auto_retirements.
 type MemoryAutoRetirementsInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Since     Optional[string] `json:"since,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
-	Cursor    Optional[string] `json:"cursor,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryAutoRetirementsOutput is the response from memory.auto_retirements.
@@ -11724,44 +13749,50 @@ type MemoryAutoRetirementsOutput struct {
 
 // MemoryBacklinksInput is the request to memory.backlinks.
 type MemoryBacklinksInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	MemoryKey string  `json:"memory_key"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	MemoryKey      string          `json:"memory_key"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryBacklinksOutput is the response from memory.backlinks.
 type MemoryBacklinksOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	MemoryKey       string             `json:"memory_key"`
-	Found           *bool              `json:"found,omitempty"`
-	Versions        *[]BacklinkVersion `json:"versions,omitempty"`
-	Digests         *[]BacklinkDigest  `json:"digests,omitempty"`
-	LinksIn         *[]BacklinkEdge    `json:"links_in,omitempty"`
-	LinksOut        *[]BacklinkEdge    `json:"links_out,omitempty"`
-	DependentsTotal *int64             `json:"dependents_total,omitempty"`
-	EvidenceCount   *int64             `json:"evidence_count,omitempty"`
-	Related         *[]BacklinkRelated `json:"related,omitempty"`
+	IgnoredArgs           *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                 `json:"mirrored,omitempty"`
+	Degraded              *[]string             `json:"degraded,omitempty"`
+	MemoryKey             string                `json:"memory_key"`
+	Found                 *bool                 `json:"found,omitempty"`
+	Versions              *[]BacklinkVersion    `json:"versions,omitempty"`
+	Digests               *[]BacklinkDigest     `json:"digests,omitempty"`
+	LinksIn               *[]BacklinkEdge       `json:"links_in,omitempty"`
+	LinksOut              *[]BacklinkEdge       `json:"links_out,omitempty"`
+	DependentsTotal       *int64                `json:"dependents_total,omitempty"`
+	EvidenceCount         *int64                `json:"evidence_count,omitempty"`
+	Related               *[]BacklinkRelated    `json:"related,omitempty"`
+	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
+	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
 }
 
 // MemoryBriefInput is the request to memory.brief.
 type MemoryBriefInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Agent     string    `json:"agent"`
-	UserID    *string   `json:"user_id,omitempty"`
-	SessionID *string   `json:"session_id,omitempty"`
-	RunID     *string   `json:"run_id,omitempty"`
-	Query     string    `json:"query"`
-	TopK      *int64    `json:"top_k,omitempty"`
-	Tags      *[]string `json:"tags,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Query          string          `json:"query"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	Tags           *[]string       `json:"tags,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryBriefOutput is the response from memory.brief.
@@ -11781,6 +13812,7 @@ type MemoryBriefOutput struct {
 
 // MemoryBulkGetInput is the request to memory.bulk_get.
 type MemoryBulkGetInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Agent           string           `json:"agent"`
@@ -11792,6 +13824,7 @@ type MemoryBulkGetInput struct {
 	KnownAsOf       Optional[string] `json:"known_as_of,omitempty"`
 	AsOf            Optional[string] `json:"as_of,omitempty"`
 	StatedDatesOnly *bool            `json:"stated_dates_only,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryBulkGetOutput is the response from memory.bulk_get.
@@ -11807,15 +13840,16 @@ type MemoryBulkGetOutput struct {
 
 // MemoryBulkSetInput is the request to memory.bulk_set.
 type MemoryBulkSetInput struct {
-	Org           string         `json:"org"`
-	Namespace     string         `json:"namespace"`
-	Agent         string         `json:"agent"`
-	UserID        *string        `json:"user_id,omitempty"`
-	SessionID     *string        `json:"session_id,omitempty"`
-	RunID         *string        `json:"run_id,omitempty"`
-	Entries       []BulkSetEntry `json:"entries"`
-	Contextualize *bool          `json:"contextualize,omitempty"`
-	DetectUpdates Optional[bool] `json:"detect_updates,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Entries        []BulkSetEntry  `json:"entries"`
+	Contextualize  *bool           `json:"contextualize,omitempty"`
+	DetectUpdates  Optional[bool]  `json:"detect_updates,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryBulkSetOutput is the response from memory.bulk_set.
@@ -11842,6 +13876,32 @@ type MemoryBulkSetOutput struct {
 	StageMs               *map[string]float64 `json:"stage_ms,omitempty"`
 }
 
+// MemoryChainInput is the request to memory.chain.
+type MemoryChainInput struct {
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	MemoryKey      string          `json:"memory_key"`
+	Direction      *string         `json:"direction,omitempty"`
+	Depth          *int64          `json:"depth,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// MemoryChainOutput is the response from memory.chain.
+type MemoryChainOutput struct {
+	IgnoredArgs  *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                 `json:"mirrored,omitempty"`
+	Degraded     *[]string             `json:"degraded,omitempty"`
+	Seed         string                `json:"seed"`
+	SeedDecision Optional[DecisionRow] `json:"seed_decision,omitempty"`
+	Nodes        []ChainNode           `json:"nodes"`
+	Edges        []ChainEdge           `json:"edges"`
+	Suggested    *[]ChainSuggestion    `json:"suggested,omitempty"`
+	NotShown     *int64                `json:"not_shown,omitempty"`
+	Cut          *bool                 `json:"cut,omitempty"`
+}
+
 // MemoryChange is a model used by Loom operations.
 type MemoryChange struct {
 	Agent             string           `json:"agent"`
@@ -11865,16 +13925,18 @@ type MemoryChange struct {
 
 // MemoryChangesInput is the request to memory.changes.
 type MemoryChangesInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Since     string           `json:"since"`
-	Until     Optional[string] `json:"until,omitempty"`
-	Agent     Optional[string] `json:"agent,omitempty"`
-	UserID    Optional[string] `json:"user_id,omitempty"`
-	SessionID Optional[string] `json:"session_id,omitempty"`
-	Kinds     *[]string        `json:"kinds,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
-	Cursor    Optional[string] `json:"cursor,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Since          string           `json:"since"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Agent          Optional[string] `json:"agent,omitempty"`
+	UserID         Optional[string] `json:"user_id,omitempty"`
+	SessionID      Optional[string] `json:"session_id,omitempty"`
+	Kinds          *[]string        `json:"kinds,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryChangesOutput is the response from memory.changes.
@@ -11935,16 +13997,17 @@ type MemoryConsolidateApplyOutput struct {
 
 // MemoryConsolidateInput is the request to memory.consolidate.
 type MemoryConsolidateInput struct {
-	Org                 string   `json:"org"`
-	Namespace           string   `json:"namespace"`
-	Agent               string   `json:"agent"`
-	UserID              *string  `json:"user_id,omitempty"`
-	SessionID           *string  `json:"session_id,omitempty"`
-	RunID               *string  `json:"run_id,omitempty"`
-	Limit               *int64   `json:"limit,omitempty"`
-	SimilarityThreshold *float64 `json:"similarity_threshold,omitempty"`
-	MinAgeSeconds       *int64   `json:"min_age_seconds,omitempty"`
-	DryRun              *bool    `json:"dry_run,omitempty"`
+	Org                 string          `json:"org"`
+	Namespace           string          `json:"namespace"`
+	Agent               string          `json:"agent"`
+	UserID              *string         `json:"user_id,omitempty"`
+	SessionID           *string         `json:"session_id,omitempty"`
+	RunID               *string         `json:"run_id,omitempty"`
+	Limit               *int64          `json:"limit,omitempty"`
+	SimilarityThreshold *float64        `json:"similarity_threshold,omitempty"`
+	MinAgeSeconds       *int64          `json:"min_age_seconds,omitempty"`
+	DryRun              *bool           `json:"dry_run,omitempty"`
+	IncludePerItem      json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryConsolidateOutput is the response from memory.consolidate.
@@ -11993,9 +14056,10 @@ type MemoryCopyRuleDeleteOutput struct {
 
 // MemoryCopyRuleListInput is the request to memory.copy_rule.list.
 type MemoryCopyRuleListInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	RuleID    Optional[string] `json:"rule_id,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        string           `json:"org"`
+	Namespace  string           `json:"namespace"`
+	RuleID     Optional[string] `json:"rule_id,omitempty"`
 }
 
 // MemoryCopyRuleListOutput is the response from memory.copy_rule.list.
@@ -12188,9 +14252,11 @@ type MemoryDedupResolveOutput struct {
 
 // MemoryDefinitionsDisputesInput is the request to memory.definitions.disputes.
 type MemoryDefinitionsDisputesInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Term      Optional[string] `json:"term,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Term           Optional[string] `json:"term,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
@@ -12209,9 +14275,10 @@ type MemoryDefinitionsDisputesOutput struct {
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
 type MemoryDefinitionsListInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	KnownAsOf      Optional[string] `json:"known_as_of,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryDefinitionsListOutput is the response from memory.definitions.list.
@@ -12246,6 +14313,7 @@ type MemoryDeleteOutput struct {
 	Tombstoned           bool               `json:"tombstoned"`
 	Version              int64              `json:"version"`
 	Found                *bool              `json:"found,omitempty"`
+	Next                 *string            `json:"next,omitempty"`
 	DependentsTombstoned *int64             `json:"dependents_tombstoned,omitempty"`
 	DependentsDowngraded *int64             `json:"dependents_downgraded,omitempty"`
 }
@@ -12278,16 +14346,18 @@ type MemoryDeleteVersionOutput struct {
 
 // MemoryDemonstrateInput is the request to memory.demonstrate.
 type MemoryDemonstrateInput struct {
-	Org            string   `json:"org"`
-	Namespace      string   `json:"namespace"`
-	Agent          *string  `json:"agent,omitempty"`
-	Query          string   `json:"query"`
-	K              *int64   `json:"k,omitempty"`
-	ExampleTag     *string  `json:"example_tag,omitempty"`
-	LabelPrefix    *string  `json:"label_prefix,omitempty"`
-	NamespaceScope *string  `json:"namespace_scope,omitempty"`
-	MinMargin      *float64 `json:"min_margin,omitempty"`
-	MaxBlockChars  *int64   `json:"max_block_chars,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	Query          string          `json:"query"`
+	K              *int64          `json:"k,omitempty"`
+	ExampleTag     *string         `json:"example_tag,omitempty"`
+	LabelPrefix    *string         `json:"label_prefix,omitempty"`
+	NamespaceScope *string         `json:"namespace_scope,omitempty"`
+	MinMargin      *float64        `json:"min_margin,omitempty"`
+	MaxBlockChars  *int64          `json:"max_block_chars,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryDemonstrateOutput is the response from memory.demonstrate.
@@ -12329,13 +14399,15 @@ type MemoryDemoteOutput struct {
 
 // MemoryDigestsInput is the request to memory.digests.
 type MemoryDigestsInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryDigestsOutput is the response from memory.digests.
@@ -12350,14 +14422,16 @@ type MemoryDigestsOutput struct {
 
 // MemoryEvidenceInput is the request to memory.evidence.
 type MemoryEvidenceInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	MemoryKey string  `json:"memory_key"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	MemoryKey      string          `json:"memory_key"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryEvidenceItem is a model used by Loom operations.
@@ -12399,13 +14473,16 @@ type MemoryEvidenceOutput struct {
 
 // MemoryExportEvidenceInput is the request to memory.export_evidence.
 type MemoryExportEvidenceInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Kind        *string `json:"kind,omitempty"`
-	SessionID   *string `json:"session_id,omitempty"`
-	Limit       *int64  `json:"limit,omitempty"`
-	Cursor      *string `json:"cursor,omitempty"`
-	IncludeHigh *bool   `json:"include_high,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Kind           *string         `json:"kind,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Cursor         *string         `json:"cursor,omitempty"`
+	IncludeHigh    *bool           `json:"include_high,omitempty"`
+	Own            *bool           `json:"own,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryExportEvidenceOutput is the response from memory.export_evidence.
@@ -12420,6 +14497,7 @@ type MemoryExportEvidenceOutput struct {
 	HasMore     *bool              `json:"has_more,omitempty"`
 	NextCursor  *string            `json:"next_cursor,omitempty"`
 	HeldHigh    *int64             `json:"held_high,omitempty"`
+	Own         *bool              `json:"own,omitempty"`
 }
 
 // MemoryExposureSummaryInput is the request to memory.exposure_summary.
@@ -12450,22 +14528,24 @@ type MemoryExtractionRetryMineOutput struct {
 
 // MemoryExtractionStatusInput is the request to memory.extraction_status.
 type MemoryExtractionStatusInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	QueueID   *string `json:"queue_id,omitempty"`
-	Status    *string `json:"status,omitempty"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	SessionID  *string         `json:"session_id,omitempty"`
+	RunID      *string         `json:"run_id,omitempty"`
+	QueueID    *string         `json:"queue_id,omitempty"`
+	Status     *string         `json:"status,omitempty"`
+	Limit      *int64          `json:"limit,omitempty"`
 }
 
 // MemoryExtractionStatusMineInput is the request to memory.extraction_status_mine.
 type MemoryExtractionStatusMineInput struct {
-	Org       string   `json:"org"`
-	Namespace string   `json:"namespace"`
-	QueueIds  []string `json:"queue_ids"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	QueueIds   []string        `json:"queue_ids"`
 }
 
 // MemoryExtractionStatusMineOutput is the response from memory.extraction_status_mine.
@@ -12538,18 +14618,20 @@ type MemoryForFileHit struct {
 
 // MemoryForFileInput is the request to memory.for_file.
 type MemoryForFileInput struct {
-	Org                   string    `json:"org"`
-	Namespace             string    `json:"namespace"`
-	Path                  string    `json:"path"`
-	Tags                  *[]string `json:"tags,omitempty"`
-	TopK                  *int64    `json:"top_k,omitempty"`
-	TokenBudget           *int64    `json:"token_budget,omitempty"`
-	IncludeConflicted     *bool     `json:"include_conflicted,omitempty"`
-	ExtraNamespaces       *[]string `json:"extra_namespaces,omitempty"`
-	IncludeTakenUp        *bool     `json:"include_taken_up,omitempty"`
-	IncludeDocuments      *bool     `json:"include_documents,omitempty"`
-	DocumentTokenBudget   *int64    `json:"document_token_budget,omitempty"`
-	SessionDocumentTokens *int64    `json:"session_document_tokens,omitempty"`
+	ReplyChars            Optional[int64] `json:"reply_chars,omitempty"`
+	Org                   string          `json:"org"`
+	Namespace             string          `json:"namespace"`
+	Path                  string          `json:"path"`
+	Tags                  *[]string       `json:"tags,omitempty"`
+	TopK                  *int64          `json:"top_k,omitempty"`
+	TokenBudget           *int64          `json:"token_budget,omitempty"`
+	IncludeConflicted     *bool           `json:"include_conflicted,omitempty"`
+	ExtraNamespaces       *[]string       `json:"extra_namespaces,omitempty"`
+	IncludeTakenUp        *bool           `json:"include_taken_up,omitempty"`
+	IncludeDocuments      *bool           `json:"include_documents,omitempty"`
+	DocumentTokenBudget   *int64          `json:"document_token_budget,omitempty"`
+	SessionDocumentTokens *int64          `json:"session_document_tokens,omitempty"`
+	IncludePerItem        json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryForFileOutput is the response from memory.for_file.
@@ -12591,6 +14673,7 @@ type MemoryForFilePrintedRow struct {
 
 // MemoryGetByIDInput is the request to memory.get_by_id.
 type MemoryGetByIDInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	MemoryID        string           `json:"memory_id"`
 	KnownAsOf       Optional[string] `json:"known_as_of,omitempty"`
@@ -12598,6 +14681,7 @@ type MemoryGetByIDInput struct {
 	StatedDatesOnly *bool            `json:"stated_dates_only,omitempty"`
 	OmitHighValue   *bool            `json:"omit_high_value,omitempty"`
 	IncludeReviews  *bool            `json:"include_reviews,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryGetByIDOutput is the response from memory.get_by_id.
@@ -12662,13 +14746,15 @@ type MemoryGetByIDOutput struct {
 	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
 	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
 	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
 }
 
 // MemoryGetInput is the request to memory.get.
 type MemoryGetInput struct {
+	ReplyChars             Optional[int64]  `json:"reply_chars,omitempty"`
 	Org                    string           `json:"org"`
 	Namespace              string           `json:"namespace"`
-	Agent                  string           `json:"agent"`
+	Agent                  *string          `json:"agent,omitempty"`
 	UserID                 *string          `json:"user_id,omitempty"`
 	SessionID              *string          `json:"session_id,omitempty"`
 	RunID                  *string          `json:"run_id,omitempty"`
@@ -12682,6 +14768,8 @@ type MemoryGetInput struct {
 	Fields                 *[]string        `json:"fields,omitempty"`
 	Follow                 *bool            `json:"follow,omitempty"`
 	IncludeReviews         *bool            `json:"include_reviews,omitempty"`
+	IncludeShared          *bool            `json:"include_shared,omitempty"`
+	IncludePerItem         json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryGetOutput is the response from memory.get.
@@ -12705,6 +14793,7 @@ type MemoryGetOutput struct {
 	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
 	Withheld            Optional[string]            `json:"withheld,omitempty"`
 	Found               *bool                       `json:"found,omitempty"`
+	Next                *string                     `json:"next,omitempty"`
 	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged           *bool                       `json:"unchanged,omitempty"`
 	MemoryID            *string                     `json:"memory_id,omitempty"`
@@ -12744,6 +14833,7 @@ type MemoryGetOutput struct {
 	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
 	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
 	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
 	SupersededBy        *string                     `json:"superseded_by,omitempty"`
 	DuplicateOf         *string                     `json:"duplicate_of,omitempty"`
 	ConflictVerdict     *string                     `json:"conflict_verdict,omitempty"`
@@ -12772,6 +14862,7 @@ type MemoryGetOutput struct {
 	LockedBy            *string                     `json:"locked_by,omitempty"`
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
+	Shared              Optional[bool]              `json:"shared,omitempty"`
 }
 
 // MemoryHealthFootprint is a model used by Loom operations.
@@ -12794,16 +14885,18 @@ type MemoryHealthIdentity struct {
 
 // MemoryHealthInput is the request to memory.health.
 type MemoryHealthInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           *string `json:"agent,omitempty"`
-	UserID          *string `json:"user_id,omitempty"`
-	SessionID       *string `json:"session_id,omitempty"`
-	RunID           *string `json:"run_id,omitempty"`
-	SilentAfterDays *int64  `json:"silent_after_days,omitempty"`
-	TopK            *int64  `json:"top_k,omitempty"`
-	EventsOnly      *bool   `json:"events_only,omitempty"`
-	CorrectionWeeks *int64  `json:"correction_weeks,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	Agent           *string         `json:"agent,omitempty"`
+	UserID          *string         `json:"user_id,omitempty"`
+	SessionID       *string         `json:"session_id,omitempty"`
+	RunID           *string         `json:"run_id,omitempty"`
+	SilentAfterDays *int64          `json:"silent_after_days,omitempty"`
+	TopK            *int64          `json:"top_k,omitempty"`
+	EventsOnly      *bool           `json:"events_only,omitempty"`
+	CorrectionWeeks *int64          `json:"correction_weeks,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryHealthOutput is the response from memory.health.
@@ -12877,17 +14970,19 @@ type MemoryHealthTypeRow struct {
 
 // MemoryHistoryInput is the request to memory.history.
 type MemoryHistoryInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Agent     string           `json:"agent,omitempty"`
-	UserID    *string          `json:"user_id,omitempty"`
-	SessionID *string          `json:"session_id,omitempty"`
-	RunID     *string          `json:"run_id,omitempty"`
-	MemoryKey string           `json:"memory_key"`
-	Limit     *int64           `json:"limit,omitempty"`
-	Since     Optional[string] `json:"since,omitempty"`
-	Until     Optional[string] `json:"until,omitempty"`
-	Cursor    Optional[string] `json:"cursor,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          string           `json:"agent,omitempty"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	RunID          *string          `json:"run_id,omitempty"`
+	MemoryKey      string           `json:"memory_key"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryHistoryOutput is the response from memory.history.
@@ -12940,12 +15035,13 @@ type MemoryHistoryRow struct {
 
 // MemoryImportCuratedInput is the request to memory.import_curated.
 type MemoryImportCuratedInput struct {
-	Org          string    `json:"org"`
-	Namespace    string    `json:"namespace"`
-	Content      string    `json:"content"`
-	SourceURI    *string   `json:"source_uri,omitempty"`
-	HeadingLevel *int64    `json:"heading_level,omitempty"`
-	ExtraTags    *[]string `json:"extra_tags,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Content        string          `json:"content"`
+	SourceURI      *string         `json:"source_uri,omitempty"`
+	HeadingLevel   *int64          `json:"heading_level,omitempty"`
+	ExtraTags      *[]string       `json:"extra_tags,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryImportCuratedOutput is the response from memory.import_curated.
@@ -13052,12 +15148,14 @@ type MemoryImportTotals struct {
 
 // MemoryInspectInput is the request to memory.inspect.
 type MemoryInspectInput struct {
-	Org           string `json:"org"`
-	Namespace     string `json:"namespace"`
-	Subject       string `json:"subject"`
-	ID            string `json:"id"`
-	SampleLimit   *int64 `json:"sample_limit,omitempty"`
-	WindowSeconds *int64 `json:"window_seconds,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Subject        string          `json:"subject"`
+	ID             string          `json:"id"`
+	SampleLimit    *int64          `json:"sample_limit,omitempty"`
+	WindowSeconds  *int64          `json:"window_seconds,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryInspectOutput is the response from memory.inspect.
@@ -13100,9 +15198,11 @@ type MemoryKeyRef struct {
 
 // MemoryKeysInput is the request to memory.keys.
 type MemoryKeysInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Limit     *int64 `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryKeysOutput is the response from memory.keys.
@@ -13117,15 +15217,17 @@ type MemoryKeysOutput struct {
 
 // MemoryLineageInput is the request to memory.lineage.
 type MemoryLineageInput struct {
-	Org                   string  `json:"org"`
-	Namespace             string  `json:"namespace"`
-	Agent                 string  `json:"agent"`
-	UserID                *string `json:"user_id,omitempty"`
-	SessionID             *string `json:"session_id,omitempty"`
-	RunID                 *string `json:"run_id,omitempty"`
-	MemoryKey             string  `json:"memory_key"`
-	Scope                 *string `json:"scope,omitempty"`
-	CandidateMatchWindowS *int64  `json:"candidate_match_window_s,omitempty"`
+	ReplyChars            Optional[int64] `json:"reply_chars,omitempty"`
+	Org                   string          `json:"org"`
+	Namespace             string          `json:"namespace"`
+	Agent                 string          `json:"agent"`
+	UserID                *string         `json:"user_id,omitempty"`
+	SessionID             *string         `json:"session_id,omitempty"`
+	RunID                 *string         `json:"run_id,omitempty"`
+	MemoryKey             string          `json:"memory_key"`
+	Scope                 *string         `json:"scope,omitempty"`
+	CandidateMatchWindowS *int64          `json:"candidate_match_window_s,omitempty"`
+	IncludePerItem        json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryLineageOutput is the response from memory.lineage.
@@ -13185,6 +15287,9 @@ type MemoryLinkOutput struct {
 	UpstreamUnknown   *bool                 `json:"upstream_unknown,omitempty"`
 	RepointedTo       Optional[string]      `json:"repointed_to,omitempty"`
 	KeptOldEdge       Optional[KeptOldEdge] `json:"kept_old_edge,omitempty"`
+	StatusSet         *[]StatusSet          `json:"status_set,omitempty"`
+	StatusDeferred    *bool                 `json:"status_deferred,omitempty"`
+	OtherAuthors      *int64                `json:"other_authors,omitempty"`
 }
 
 // MemoryListEntry is a model used by Loom operations.
@@ -13246,6 +15351,7 @@ type MemoryListEntry struct {
 
 // MemoryListInput is the request to memory.list.
 type MemoryListInput struct {
+	ReplyChars        Optional[int64]            `json:"reply_chars,omitempty"`
 	Org               string                     `json:"org"`
 	Namespace         string                     `json:"namespace"`
 	Agent             string                     `json:"agent"`
@@ -13280,6 +15386,7 @@ type MemoryListInput struct {
 	UndecidedOnly     *bool                      `json:"undecided_only,omitempty"`
 	Fields            *[]string                  `json:"fields,omitempty"`
 	KnownVersion      json.RawMessage            `json:"known_version,omitempty"`
+	IncludePerItem    json.RawMessage            `json:"include_per_item,omitempty"`
 }
 
 // MemoryListOutput is the response from memory.list.
@@ -13352,6 +15459,7 @@ type MemoryMoveInput struct {
 	KeepRedirect     *bool              `json:"keep_redirect,omitempty"`
 	IfMatchSHA256    *string            `json:"if_match_sha256,omitempty"`
 	DryRun           *bool              `json:"dry_run,omitempty"`
+	IncludePerItem   json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemoryMoveOutput is the response from memory.move.
@@ -13426,15 +15534,17 @@ type MemoryOutcomeRunOutput struct {
 
 // MemoryOutlineInput is the request to memory.outline.
 type MemoryOutlineInput struct {
-	Org              string  `json:"org"`
-	Namespace        string  `json:"namespace"`
-	Agent            string  `json:"agent"`
-	UserID           *string `json:"user_id,omitempty"`
-	SessionID        *string `json:"session_id,omitempty"`
-	RunID            *string `json:"run_id,omitempty"`
-	SessionsLimit    *int64  `json:"sessions_limit,omitempty"`
-	HubsLimit        *int64  `json:"hubs_limit,omitempty"`
-	CommunitiesLimit *int64  `json:"communities_limit,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	Org              string          `json:"org"`
+	Namespace        string          `json:"namespace"`
+	Agent            string          `json:"agent"`
+	UserID           *string         `json:"user_id,omitempty"`
+	SessionID        *string         `json:"session_id,omitempty"`
+	RunID            *string         `json:"run_id,omitempty"`
+	SessionsLimit    *int64          `json:"sessions_limit,omitempty"`
+	HubsLimit        *int64          `json:"hubs_limit,omitempty"`
+	CommunitiesLimit *int64          `json:"communities_limit,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryOutlineOutput is the response from memory.outline.
@@ -13453,6 +15563,7 @@ type MemoryOutlineOutput struct {
 
 // MemoryOwnerReportInput is the request to memory.owner_report.
 type MemoryOwnerReportInput struct {
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
 	Org        string           `json:"org"`
 	UserID     Optional[string] `json:"user_id,omitempty"`
 	Namespace  Optional[string] `json:"namespace,omitempty"`
@@ -13575,24 +15686,27 @@ type MemoryProposalDecision struct {
 	Reason        *string                         `json:"reason,omitempty"`
 	Code          *string                         `json:"code,omitempty"`
 	MemoryID      *string                         `json:"memory_id,omitempty"`
+	SelfAccepted  *bool                           `json:"self_accepted,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
 
 // MemoryProposalsInput is the request to memory.proposals.
 type MemoryProposalsInput struct {
-	Org           string           `json:"org"`
-	Namespace     string           `json:"namespace"`
-	Prefix        *string          `json:"prefix,omitempty"`
-	Tags          *[]string        `json:"tags,omitempty"`
-	MemoryKeys    *[]string        `json:"memory_keys,omitempty"`
-	Only          *string          `json:"only,omitempty"`
-	Limit         *int64           `json:"limit,omitempty"`
-	Order         *string          `json:"order,omitempty"`
-	Cursor        *string          `json:"cursor,omitempty"`
-	CountOnly     *bool            `json:"count_only,omitempty"`
-	Mine          *bool            `json:"mine,omitempty"`
-	OfferedBefore Optional[string] `json:"offered_before,omitempty"`
-	Corrected     *bool            `json:"corrected,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Prefix         *string          `json:"prefix,omitempty"`
+	Tags           *[]string        `json:"tags,omitempty"`
+	MemoryKeys     *[]string        `json:"memory_keys,omitempty"`
+	Only           *string          `json:"only,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Order          *string          `json:"order,omitempty"`
+	Cursor         *string          `json:"cursor,omitempty"`
+	CountOnly      *bool            `json:"count_only,omitempty"`
+	Mine           *bool            `json:"mine,omitempty"`
+	OfferedBefore  Optional[string] `json:"offered_before,omitempty"`
+	Corrected      *bool            `json:"corrected,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryProposalsOutput is the response from memory.proposals.
@@ -13613,13 +15727,15 @@ type MemoryProposalsOutput struct {
 
 // MemoryProvenanceInput is the request to memory.provenance.
 type MemoryProvenanceInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	MemoryKey string  `json:"memory_key"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	MemoryKey      string          `json:"memory_key"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryProvenanceLink is a model used by Loom operations.
@@ -13637,47 +15753,52 @@ type MemoryProvenanceLink struct {
 
 // MemoryProvenanceOutput is the response from memory.provenance.
 type MemoryProvenanceOutput struct {
-	IgnoredArgs      *[]string               `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string      `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                   `json:"mirrored,omitempty"`
-	Degraded         *[]string               `json:"degraded,omitempty"`
-	Found            bool                    `json:"found"`
-	SourceTrace      *string                 `json:"source_trace,omitempty"`
-	SourceKind       *string                 `json:"source_kind,omitempty"`
-	Actor            *string                 `json:"actor,omitempty"`
-	SourceClass      *string                 `json:"source_class,omitempty"`
-	SourceLabel      *string                 `json:"source_label,omitempty"`
-	ThreadID         *string                 `json:"thread_id,omitempty"`
-	ThreadExists     *bool                   `json:"thread_exists,omitempty"`
-	ThreadTitle      *string                 `json:"thread_title,omitempty"`
-	Agent            *string                 `json:"agent,omitempty"`
-	SessionID        *string                 `json:"session_id,omitempty"`
-	RunID            *string                 `json:"run_id,omitempty"`
-	WrittenAt        *string                 `json:"written_at,omitempty"`
-	SourceResourceID *string                 `json:"source_resource_id,omitempty"`
-	Links            *[]MemoryProvenanceLink `json:"links,omitempty"`
+	IgnoredArgs         *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                   `json:"mirrored,omitempty"`
+	Degraded            *[]string               `json:"degraded,omitempty"`
+	Found               bool                    `json:"found"`
+	SourceTrace         *string                 `json:"source_trace,omitempty"`
+	SourceKind          *string                 `json:"source_kind,omitempty"`
+	Actor               *string                 `json:"actor,omitempty"`
+	SourceClass         *string                 `json:"source_class,omitempty"`
+	SourceLabel         *string                 `json:"source_label,omitempty"`
+	ThreadID            *string                 `json:"thread_id,omitempty"`
+	ThreadExists        *bool                   `json:"thread_exists,omitempty"`
+	ThreadTitle         *string                 `json:"thread_title,omitempty"`
+	Agent               *string                 `json:"agent,omitempty"`
+	SessionID           *string                 `json:"session_id,omitempty"`
+	RunID               *string                 `json:"run_id,omitempty"`
+	WrittenAt           *string                 `json:"written_at,omitempty"`
+	SourceResourceID    *string                 `json:"source_resource_id,omitempty"`
+	Links               *[]MemoryProvenanceLink `json:"links,omitempty"`
+	CopiedFromNamespace *string                 `json:"copied_from_namespace,omitempty"`
+	CopiedFromMemoryID  *string                 `json:"copied_from_memory_id,omitempty"`
+	CopiedFromKey       *string                 `json:"copied_from_key,omitempty"`
 }
 
 // MemoryRecallInput is the request to memory.recall.
 type MemoryRecallInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Agent     string           `json:"agent"`
-	UserID    *string          `json:"user_id,omitempty"`
-	SessionID *string          `json:"session_id,omitempty"`
-	RunID     *string          `json:"run_id,omitempty"`
-	Query     *string          `json:"query,omitempty"`
-	Since     Optional[string] `json:"since,omitempty"`
-	Until     Optional[string] `json:"until,omitempty"`
-	Thread    *string          `json:"thread,omitempty"`
-	Role      *string          `json:"role,omitempty"`
-	Match     *string          `json:"match,omitempty"`
-	Order     *string          `json:"order,omitempty"`
-	TopK      *int64           `json:"top_k,omitempty"`
-	Cursor    *string          `json:"cursor,omitempty"`
-	Offset    *int64           `json:"offset,omitempty"`
-	MaxChars  *int64           `json:"max_chars,omitempty"`
-	ReadScope *string          `json:"read_scope,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          string           `json:"agent"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	RunID          *string          `json:"run_id,omitempty"`
+	Query          *string          `json:"query,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Thread         *string          `json:"thread,omitempty"`
+	Role           *string          `json:"role,omitempty"`
+	Match          *string          `json:"match,omitempty"`
+	Order          *string          `json:"order,omitempty"`
+	TopK           *int64           `json:"top_k,omitempty"`
+	Cursor         *string          `json:"cursor,omitempty"`
+	Offset         *int64           `json:"offset,omitempty"`
+	MaxChars       *int64           `json:"max_chars,omitempty"`
+	ReadScope      *string          `json:"read_scope,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryRecallOutput is the response from memory.recall.
@@ -13714,12 +15835,14 @@ type MemoryRecordConflictRow struct {
 
 // MemoryRecordConflictsInput is the request to memory.record.conflicts.
 type MemoryRecordConflictsInput struct {
-	Org        string  `json:"org"`
-	Namespace  string  `json:"namespace"`
-	SchemaName *string `json:"schema_name,omitempty"`
-	MemoryKey  *string `json:"memory_key,omitempty"`
-	OpenOnly   *bool   `json:"open_only,omitempty"`
-	Limit      *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	SchemaName     *string         `json:"schema_name,omitempty"`
+	MemoryKey      *string         `json:"memory_key,omitempty"`
+	OpenOnly       *bool           `json:"open_only,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryRecordConflictsOutput is the response from memory.record.conflicts.
@@ -13734,10 +15857,12 @@ type MemoryRecordConflictsOutput struct {
 
 // MemoryRecordHistoryInput is the request to memory.record.history.
 type MemoryRecordHistoryInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	RecordID  string `json:"record_id"`
-	Limit     *int64 `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	RecordID       string          `json:"record_id"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryRecordHistoryOutput is the response from memory.record.history.
@@ -13751,14 +15876,16 @@ type MemoryRecordHistoryOutput struct {
 
 // MemoryRecordQueryInput is the request to memory.record.query.
 type MemoryRecordQueryInput struct {
-	Org        string             `json:"org"`
-	Namespace  string             `json:"namespace"`
-	SchemaName string             `json:"schema_name"`
-	Filters    *map[string]string `json:"filters,omitempty"`
-	Predicates *[]RecordPredicate `json:"predicates,omitempty"`
-	AsOf       Optional[string]   `json:"as_of,omitempty"`
-	KnownAsOf  Optional[string]   `json:"known_as_of,omitempty"`
-	Limit      *int64             `json:"limit,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	SchemaName     string             `json:"schema_name"`
+	Filters        *map[string]string `json:"filters,omitempty"`
+	Predicates     *[]RecordPredicate `json:"predicates,omitempty"`
+	AsOf           Optional[string]   `json:"as_of,omitempty"`
+	KnownAsOf      Optional[string]   `json:"known_as_of,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemoryRecordQueryOutput is the response from memory.record.query.
@@ -13791,17 +15918,18 @@ type MemoryRecordRow struct {
 
 // MemoryRecordWriteInput is the request to memory.record.write.
 type MemoryRecordWriteInput struct {
-	Org        string                      `json:"org"`
-	Namespace  string                      `json:"namespace"`
-	SchemaName string                      `json:"schema_name"`
-	MemoryKey  *string                     `json:"memory_key,omitempty"`
-	MemoryID   Optional[string]            `json:"memory_id,omitempty"`
-	Agent      *string                     `json:"agent,omitempty"`
-	UserID     *string                     `json:"user_id,omitempty"`
-	SessionID  *string                     `json:"session_id,omitempty"`
-	Fields     map[string]RecordFieldInput `json:"fields"`
-	ValidAt    Optional[string]            `json:"valid_at,omitempty"`
-	ValidTo    Optional[string]            `json:"valid_to,omitempty"`
+	Org            string                      `json:"org"`
+	Namespace      string                      `json:"namespace"`
+	SchemaName     string                      `json:"schema_name"`
+	MemoryKey      *string                     `json:"memory_key,omitempty"`
+	MemoryID       Optional[string]            `json:"memory_id,omitempty"`
+	Agent          *string                     `json:"agent,omitempty"`
+	UserID         *string                     `json:"user_id,omitempty"`
+	SessionID      *string                     `json:"session_id,omitempty"`
+	Fields         map[string]RecordFieldInput `json:"fields"`
+	ValidAt        Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo        Optional[string]            `json:"valid_to,omitempty"`
+	IncludePerItem json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // MemoryRecordWriteOutput is the response from memory.record.write.
@@ -13901,15 +16029,17 @@ type MemoryRelatedHit struct {
 
 // MemoryRelatedInput is the request to memory.related.
 type MemoryRelatedInput struct {
-	Org        string  `json:"org"`
-	Namespace  string  `json:"namespace"`
-	Agent      string  `json:"agent"`
-	UserID     *string `json:"user_id,omitempty"`
-	SessionID  *string `json:"session_id,omitempty"`
-	RunID      *string `json:"run_id,omitempty"`
-	MemoryKey  string  `json:"memory_key"`
-	TopK       *int64  `json:"top_k,omitempty"`
-	MinOverlap *int64  `json:"min_overlap,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	MemoryKey      string          `json:"memory_key"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	MinOverlap     *int64          `json:"min_overlap,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryRelatedOutput is the response from memory.related.
@@ -13999,10 +16129,12 @@ type MemorySchemaDecisionOutput struct {
 
 // MemorySchemaListInput is the request to memory_schema.list.
 type MemorySchemaListInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	IncludeProposed *bool  `json:"include_proposed,omitempty"`
-	Limit           *int64 `json:"limit,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	IncludeProposed *bool           `json:"include_proposed,omitempty"`
+	Limit           *int64          `json:"limit,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemorySchemaListOutput is the response from memory_schema.list.
@@ -14132,6 +16264,7 @@ type MemorySearchHit struct {
 
 // MemorySearchInput is the request to memory.search.
 type MemorySearchInput struct {
+	ReplyChars                    Optional[int64]    `json:"reply_chars,omitempty"`
 	Org                           string             `json:"org"`
 	Namespace                     string             `json:"namespace"`
 	Agent                         *string            `json:"agent,omitempty"`
@@ -14139,6 +16272,8 @@ type MemorySearchInput struct {
 	Query                         string             `json:"query"`
 	MemoryType                    Optional[string]   `json:"memory_type,omitempty"`
 	Tags                          *[]string          `json:"tags,omitempty"`
+	TagsEvery                     *bool              `json:"tags_every,omitempty"`
+	ExcludeTags                   *[]string          `json:"exclude_tags,omitempty"`
 	Scope                         *string            `json:"scope,omitempty"`
 	NamespaceScope                Optional[string]   `json:"namespace_scope,omitempty"`
 	SearchMode                    *string            `json:"search_mode,omitempty"`
@@ -14214,6 +16349,8 @@ type MemorySearchInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	Coverage                      *string            `json:"coverage,omitempty"`
+	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemorySearchOutput is the response from memory.search.
@@ -14272,6 +16409,7 @@ type MemorySearchOutput struct {
 
 // MemorySearchTraceInput is the request to memory.search_trace.
 type MemorySearchTraceInput struct {
+	ReplyChars                    Optional[int64]    `json:"reply_chars,omitempty"`
 	Org                           string             `json:"org"`
 	Namespace                     string             `json:"namespace"`
 	Agent                         *string            `json:"agent,omitempty"`
@@ -14279,6 +16417,8 @@ type MemorySearchTraceInput struct {
 	Query                         string             `json:"query"`
 	MemoryType                    Optional[string]   `json:"memory_type,omitempty"`
 	Tags                          *[]string          `json:"tags,omitempty"`
+	TagsEvery                     *bool              `json:"tags_every,omitempty"`
+	ExcludeTags                   *[]string          `json:"exclude_tags,omitempty"`
 	Scope                         *string            `json:"scope,omitempty"`
 	NamespaceScope                Optional[string]   `json:"namespace_scope,omitempty"`
 	SearchMode                    *string            `json:"search_mode,omitempty"`
@@ -14354,6 +16494,7 @@ type MemorySearchTraceInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemorySearchTraceLogInput is the request to memory.search_trace_log.
@@ -14374,6 +16515,32 @@ type MemorySearchTraceOutput struct {
 	QuerySpellings        *map[string]string `json:"query_spellings,omitempty"`
 	QuerySpellingsSkipped *bool              `json:"query_spellings_skipped,omitempty"`
 	StaleDropped          *int64             `json:"stale_dropped,omitempty"`
+}
+
+// MemorySetAsideInput is the request to memory.set_aside.
+type MemorySetAsideInput struct {
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          string           `json:"agent"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	MemoryKey      string           `json:"memory_key"`
+	Reason         Optional[string] `json:"reason,omitempty"`
+	Note           *string          `json:"note,omitempty"`
+	Restore        *bool            `json:"restore,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// MemorySetAsideOutput is the response from memory.set_aside.
+type MemorySetAsideOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	MemoryKey    string             `json:"memory_key"`
+	Rows         []SetAsideRow      `json:"rows"`
+	KindState    KindState          `json:"kind_state"`
+	NotesSettled *[]SettledNote     `json:"notes_settled,omitempty"`
 }
 
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
@@ -14407,6 +16574,7 @@ type MemorySetFromMessagesInput struct {
 	PipelineSteps          *[]map[string]json.RawMessage        `json:"pipeline_steps,omitempty"`
 	ValidAt                Optional[string]                     `json:"valid_at,omitempty"`
 	Defer                  *bool                                `json:"defer,omitempty"`
+	IncludePerItem         json.RawMessage                      `json:"include_per_item,omitempty"`
 }
 
 // MemorySetFromMessagesOutput is the response from memory.set_from_messages.
@@ -14483,6 +16651,7 @@ type MemorySetInput struct {
 	DryRun           *bool              `json:"dry_run,omitempty"`
 	Proposed         *bool              `json:"proposed,omitempty"`
 	Citations        *[]Citation        `json:"citations,omitempty"`
+	IncludePerItem   json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // MemorySetOutput is the response from memory.set.
@@ -14521,19 +16690,21 @@ type MemorySetPeer struct {
 
 // MemoryStackInput is the request to memory.stack.
 type MemoryStackInput struct {
-	Org              string  `json:"org"`
-	Namespace        string  `json:"namespace"`
-	Agent            string  `json:"agent"`
-	UserID           *string `json:"user_id,omitempty"`
-	SessionID        *string `json:"session_id,omitempty"`
-	RunID            *string `json:"run_id,omitempty"`
-	TokenBudget      *int64  `json:"token_budget,omitempty"`
-	PinnedLimit      *int64  `json:"pinned_limit,omitempty"`
-	RecentLimit      *int64  `json:"recent_limit,omitempty"`
-	IncludeKnowledge *bool   `json:"include_knowledge,omitempty"`
-	KnowledgeTopK    *int64  `json:"knowledge_top_k,omitempty"`
-	SeedQuery        *string `json:"seed_query,omitempty"`
-	ProcedureLimit   *int64  `json:"procedure_limit,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	Org              string          `json:"org"`
+	Namespace        string          `json:"namespace"`
+	Agent            string          `json:"agent"`
+	UserID           *string         `json:"user_id,omitempty"`
+	SessionID        *string         `json:"session_id,omitempty"`
+	RunID            *string         `json:"run_id,omitempty"`
+	TokenBudget      *int64          `json:"token_budget,omitempty"`
+	PinnedLimit      *int64          `json:"pinned_limit,omitempty"`
+	RecentLimit      *int64          `json:"recent_limit,omitempty"`
+	IncludeKnowledge *bool           `json:"include_knowledge,omitempty"`
+	KnowledgeTopK    *int64          `json:"knowledge_top_k,omitempty"`
+	SeedQuery        *string         `json:"seed_query,omitempty"`
+	ProcedureLimit   *int64          `json:"procedure_limit,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // MemoryStackOutput is the response from memory.stack.
@@ -14559,9 +16730,10 @@ type MemoryStatus struct {
 
 // MemoryStatusesInput is the request to memory.statuses.
 type MemoryStatusesInput struct {
-	Org       string   `json:"org"`
-	Namespace string   `json:"namespace"`
-	MemoryIds []string `json:"memory_ids"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	MemoryIds  []string        `json:"memory_ids"`
 }
 
 // MemoryStatusesOutput is the response from memory.statuses.
@@ -14571,6 +16743,55 @@ type MemoryStatusesOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Rows        *[]MemoryStatus    `json:"rows,omitempty"`
+}
+
+// MemorySuggestionDecideInput is the request to memory.suggestion_decide.
+type MemorySuggestionDecideInput struct {
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Ids            []string           `json:"ids"`
+	Decision       string             `json:"decision"`
+	UserID         *string            `json:"user_id,omitempty"`
+	ApprovedSHA256 *map[string]string `json:"approved_sha256,omitempty"`
+	Note           *string            `json:"note,omitempty"`
+}
+
+// MemorySuggestionDecideOutput is the response from memory.suggestion_decide.
+type MemorySuggestionDecideOutput struct {
+	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored    *bool               `json:"mirrored,omitempty"`
+	Degraded    *[]string           `json:"degraded,omitempty"`
+	Results     []SuggestionDecided `json:"results"`
+}
+
+// MemorySuggestionsInput is the request to memory.suggestions.
+type MemorySuggestionsInput struct {
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Mine           *bool            `json:"mine,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	MemoryKeys     *[]string        `json:"memory_keys,omitempty"`
+	Workstream     *string          `json:"workstream,omitempty"`
+	CountOnly      *bool            `json:"count_only,omitempty"`
+	Fresh          *bool            `json:"fresh,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         *string          `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// MemorySuggestionsOutput is the response from memory.suggestions.
+type MemorySuggestionsOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Suggestions  *[]Suggestion      `json:"suggestions,omitempty"`
+	Total        *int64             `json:"total,omitempty"`
+	NextCursor   *string            `json:"next_cursor,omitempty"`
+	Hidden       *int64             `json:"hidden,omitempty"`
+	PausedReason Optional[string]   `json:"paused_reason,omitempty"`
 }
 
 // MemorySweepExpiredInput is the request to memory.sweep_expired.
@@ -14613,6 +16834,7 @@ type MemoryTimelineEntry struct {
 
 // MemoryTimelineInput is the request to memory.timeline.
 type MemoryTimelineInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Agent           string           `json:"agent"`
@@ -14626,6 +16848,7 @@ type MemoryTimelineInput struct {
 	Until           Optional[string] `json:"until,omitempty"`
 	TopK            *int64           `json:"top_k,omitempty"`
 	Order           *string          `json:"order,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryTimelineOutput is the response from memory.timeline.
@@ -14741,16 +16964,17 @@ type MemoryUpdateByIDInput struct {
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
 type MemoryUpdateByIDOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Updated         bool               `json:"updated"`
-	NewVersion      *int64             `json:"new_version,omitempty"`
-	ContentSHA256   *string            `json:"content_sha256,omitempty"`
-	ConflictVerdict *string            `json:"conflict_verdict,omitempty"`
-	ConflictPeers   *int64             `json:"conflict_peers,omitempty"`
-	DuplicateOf     *string            `json:"duplicate_of,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Updated          bool               `json:"updated"`
+	NewVersion       *int64             `json:"new_version,omitempty"`
+	ContentSHA256    *string            `json:"content_sha256,omitempty"`
+	ConflictVerdict  *string            `json:"conflict_verdict,omitempty"`
+	ConflictPeers    *int64             `json:"conflict_peers,omitempty"`
+	DuplicateOf      *string            `json:"duplicate_of,omitempty"`
+	IdempotentReplay *string            `json:"idempotent_replay,omitempty"`
 }
 
 // MemoryUpdateCandidate is a model used by Loom operations.
@@ -14786,20 +17010,21 @@ type MemoryUpdateInput struct {
 
 // MemoryUpdateOutput is the response from memory.update.
 type MemoryUpdateOutput struct {
-	IgnoredArgs     *[]string                `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string       `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                    `json:"mirrored,omitempty"`
-	Degraded        *[]string                `json:"degraded,omitempty"`
-	Updated         bool                     `json:"updated"`
-	MemoryID        *string                  `json:"memory_id,omitempty"`
-	MemoryKey       *string                  `json:"memory_key,omitempty"`
-	NewVersion      *int64                   `json:"new_version,omitempty"`
-	ContentSHA256   *string                  `json:"content_sha256,omitempty"`
-	Reason          *string                  `json:"reason,omitempty"`
-	Candidates      *[]MemoryUpdateCandidate `json:"candidates,omitempty"`
-	ConflictVerdict *string                  `json:"conflict_verdict,omitempty"`
-	ConflictPeers   *int64                   `json:"conflict_peers,omitempty"`
-	DuplicateOf     *string                  `json:"duplicate_of,omitempty"`
+	IgnoredArgs      *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                    `json:"mirrored,omitempty"`
+	Degraded         *[]string                `json:"degraded,omitempty"`
+	Updated          bool                     `json:"updated"`
+	MemoryID         *string                  `json:"memory_id,omitempty"`
+	MemoryKey        *string                  `json:"memory_key,omitempty"`
+	NewVersion       *int64                   `json:"new_version,omitempty"`
+	ContentSHA256    *string                  `json:"content_sha256,omitempty"`
+	Reason           *string                  `json:"reason,omitempty"`
+	Candidates       *[]MemoryUpdateCandidate `json:"candidates,omitempty"`
+	ConflictVerdict  *string                  `json:"conflict_verdict,omitempty"`
+	ConflictPeers    *int64                   `json:"conflict_peers,omitempty"`
+	DuplicateOf      *string                  `json:"duplicate_of,omitempty"`
+	IdempotentReplay *string                  `json:"idempotent_replay,omitempty"`
 }
 
 // MemoryUserCorrectionsAcceptInput is the request to memory.user_corrections.accept.
@@ -14873,10 +17098,11 @@ type MentorAdoption struct {
 
 // MentorBriefInput is the request to mentor.brief.
 type MentorBriefInput struct {
-	Org           string  `json:"org"`
-	Namespace     string  `json:"namespace"`
-	Agent         *string `json:"agent,omitempty"`
-	WindowSeconds *int64  `json:"window_seconds,omitempty"`
+	ReplyChars    Optional[int64] `json:"reply_chars,omitempty"`
+	Org           string          `json:"org"`
+	Namespace     string          `json:"namespace"`
+	Agent         *string         `json:"agent,omitempty"`
+	WindowSeconds *int64          `json:"window_seconds,omitempty"`
 }
 
 // MentorBriefOutput is the response from mentor.brief.
@@ -14907,8 +17133,9 @@ type MentorBriefOutput struct {
 
 // MentorGuideInput is the request to mentor.guide.
 type MentorGuideInput struct {
-	Org  *string `json:"org,omitempty"`
-	Part *string `json:"part,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Part       *string         `json:"part,omitempty"`
 }
 
 // MentorGuideOutput is the response from mentor.guide.
@@ -14954,6 +17181,7 @@ type Message struct {
 type MineEntry struct {
 	Namespace          string           `json:"namespace"`
 	Role               string           `json:"role"`
+	TokenRole          Optional[string] `json:"token_role,omitempty"`
 	Status             *string          `json:"status,omitempty"`
 	PendingRole        Optional[string] `json:"pending_role,omitempty"`
 	PendingSince       Optional[string] `json:"pending_since,omitempty"`
@@ -14968,6 +17196,15 @@ type MineEntry struct {
 	InSessions         Optional[bool]   `json:"in_sessions,omitempty"`
 	OpenDocumentDrafts Optional[int64]  `json:"open_document_drafts,omitempty"`
 	OpenMarks          Optional[int64]  `json:"open_marks,omitempty"`
+}
+
+// ModeView is a model used by Loom operations.
+type ModeView struct {
+	Computed          RungView           `json:"computed"`
+	CapabilityCeiling RungView           `json:"capability_ceiling"`
+	TermsCeiling      RungView           `json:"terms_ceiling"`
+	AdminChoice       Optional[RungView] `json:"admin_choice,omitempty"`
+	Missing           *[]string          `json:"missing,omitempty"`
 }
 
 // ModelCodeRepoRemoveOutput is a model used by Loom operations.
@@ -15002,6 +17239,7 @@ type ModelMemoryGetOutput struct {
 	RedactionReason     Optional[string]            `json:"redaction_reason,omitempty"`
 	Withheld            Optional[string]            `json:"withheld,omitempty"`
 	Found               *bool                       `json:"found,omitempty"`
+	Next                *string                     `json:"next,omitempty"`
 	Coverage            Optional[Coverage]          `json:"coverage,omitempty"`
 	Unchanged           *bool                       `json:"unchanged,omitempty"`
 	MemoryID            *string                     `json:"memory_id,omitempty"`
@@ -15041,6 +17279,7 @@ type ModelMemoryGetOutput struct {
 	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
 	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
 	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
 	SupersededBy        *string                     `json:"superseded_by,omitempty"`
 	DuplicateOf         *string                     `json:"duplicate_of,omitempty"`
 	ConflictVerdict     *string                     `json:"conflict_verdict,omitempty"`
@@ -15069,6 +17308,7 @@ type ModelMemoryGetOutput struct {
 	LockedBy            *string                     `json:"locked_by,omitempty"`
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
+	Shared              Optional[bool]              `json:"shared,omitempty"`
 }
 
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
@@ -15101,6 +17341,12 @@ type NameMember struct {
 	Hidden *bool  `json:"hidden,omitempty"`
 }
 
+// NamespaceAccessibleEntry is a model used by Loom operations.
+type NamespaceAccessibleEntry struct {
+	Namespace string `json:"namespace"`
+	Role      string `json:"role"`
+}
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding struct {
 	Kind            string                        `json:"kind"`
@@ -15125,10 +17371,11 @@ type NamespaceAuditFinding struct {
 
 // NamespaceAuditInput is the request to namespace.audit.
 type NamespaceAuditInput struct {
-	Org           string `json:"org"`
-	Namespace     string `json:"namespace"`
-	WindowSeconds *int64 `json:"window_seconds,omitempty"`
-	SampleLimit   *int64 `json:"sample_limit,omitempty"`
+	ReplyChars    Optional[int64] `json:"reply_chars,omitempty"`
+	Org           string          `json:"org"`
+	Namespace     string          `json:"namespace"`
+	WindowSeconds *int64          `json:"window_seconds,omitempty"`
+	SampleLimit   *int64          `json:"sample_limit,omitempty"`
 }
 
 // NamespaceAuditOutput is the response from namespace.audit.
@@ -15171,11 +17418,13 @@ type NamespaceAuditSummary struct {
 
 // NamespaceBrowseInput is the request to namespace.browse.
 type NamespaceBrowseInput struct {
-	Org           string    `json:"org"`
-	Query         *string   `json:"query,omitempty"`
-	Limit         *int64    `json:"limit,omitempty"`
-	IncludeClosed *bool     `json:"include_closed,omitempty"`
-	Kinds         *[]string `json:"kinds,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Query          *string         `json:"query,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludeClosed  *bool           `json:"include_closed,omitempty"`
+	Kinds          *[]string       `json:"kinds,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceBrowseOutput is the response from namespace.browse.
@@ -15204,6 +17453,31 @@ type NamespaceCancelRequestOutput struct {
 	Namespace   string             `json:"namespace"`
 	ClearedRole Optional[string]   `json:"cleared_role,omitempty"`
 	CancelledAt Optional[string]   `json:"cancelled_at,omitempty"`
+}
+
+// NamespaceConfirmOntologyInput is the request to namespace.confirm_ontology.
+type NamespaceConfirmOntologyInput struct {
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Kind           string          `json:"kind"`
+	Name           string          `json:"name"`
+	SeenCommits    []string        `json:"seen_commits"`
+	Note           *string         `json:"note,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
+}
+
+// NamespaceConfirmOntologyOutput is the response from namespace.confirm_ontology.
+type NamespaceConfirmOntologyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Confirmed   bool               `json:"confirmed"`
+	Kind        string             `json:"kind"`
+	Name        string             `json:"name"`
+	Commits     *[]string          `json:"commits,omitempty"`
+	Cleared     *int64             `json:"cleared,omitempty"`
+	Refs        *[]OntologyRef     `json:"refs,omitempty"`
 }
 
 // NamespaceDeleteInput is the request to namespace.delete.
@@ -15245,15 +17519,17 @@ type NamespaceEntry struct {
 	ReviewPolicy         *string           `json:"review_policy,omitempty"`
 	UserCorrections      Optional[bool]    `json:"user_corrections,omitempty"`
 	LinkSuggestions      Optional[bool]    `json:"link_suggestions,omitempty"`
+	Classification       *string           `json:"classification,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
 }
 
 // NamespaceFindingsHistoryInput is the request to namespace.findings_history.
 type NamespaceFindingsHistoryInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Days      *int64 `json:"days,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Days       *int64          `json:"days,omitempty"`
 }
 
 // NamespaceFindingsHistoryOutput is the response from namespace.findings_history.
@@ -15274,8 +17550,10 @@ type NamespaceFindingsHistoryOutput struct {
 
 // NamespaceGetInput is the request to namespace.get.
 type NamespaceGetInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceGetOutput is the response from namespace.get.
@@ -15296,6 +17574,7 @@ type NamespaceGetOutput struct {
 	LoggingNeverSet                     *bool                                  `json:"logging_never_set,omitempty"`
 	Own                                 *bool                                  `json:"own,omitempty"`
 	OwnWithPersonalToken                *bool                                  `json:"own_with_personal_token,omitempty"`
+	CompletesRegistration               *bool                                  `json:"completes_registration,omitempty"`
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
 	UserCorrections                     Optional[bool]                         `json:"user_corrections,omitempty"`
@@ -15329,16 +17608,22 @@ type NamespaceGetOutput struct {
 	GuideSummary                        Optional[string]                       `json:"guide_summary,omitempty"`
 	DocumentRules                       Optional[DocumentRulesOut]             `json:"document_rules,omitempty"`
 	DocumentRulesNote                   *string                                `json:"document_rules_note,omitempty"`
+	ArchivedOn                          Optional[string]                       `json:"archived_on,omitempty"`
+	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
 
 // NamespaceGuideGetInput is the request to namespace.guide_get.
 type NamespaceGuideGetInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Revision  *int64           `json:"revision,omitempty"`
-	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Revision       *int64           `json:"revision,omitempty"`
+	KnownAsOf      Optional[string] `json:"known_as_of,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // NamespaceGuideGetOutput is the response from namespace.guide_get.
@@ -15361,9 +17646,11 @@ type NamespaceGuideGetOutput struct {
 
 // NamespaceGuideHistoryInput is the request to namespace.guide_history.
 type NamespaceGuideHistoryInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Limit     *int64 `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceGuideHistoryOutput is the response from namespace.guide_history.
@@ -15383,6 +17670,7 @@ type NamespaceGuideSetInput struct {
 	Summary          Optional[string] `json:"summary,omitempty"`
 	ExpectedRevision int64            `json:"expected_revision"`
 	Note             *string          `json:"note,omitempty"`
+	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // NamespaceGuideSetOutput is the response from namespace.guide_set.
@@ -15399,12 +17687,13 @@ type NamespaceGuideSetOutput struct {
 
 // NamespaceHistoryCoverageInput is the request to namespace.history_coverage.
 type NamespaceHistoryCoverageInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	KnownAsOf Optional[string] `json:"known_as_of,omitempty"`
-	AsOf      Optional[string] `json:"as_of,omitempty"`
-	Since     Optional[string] `json:"since,omitempty"`
-	Until     Optional[string] `json:"until,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        string           `json:"org"`
+	Namespace  string           `json:"namespace"`
+	KnownAsOf  Optional[string] `json:"known_as_of,omitempty"`
+	AsOf       Optional[string] `json:"as_of,omitempty"`
+	Since      Optional[string] `json:"since,omitempty"`
+	Until      Optional[string] `json:"until,omitempty"`
 }
 
 // NamespaceHistoryCoverageOutput is the response from namespace.history_coverage.
@@ -15420,6 +17709,7 @@ type NamespaceHistoryCoverageOutput struct {
 
 // NamespaceInventoryInput is the request to namespace.inventory.
 type NamespaceInventoryInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	ReadScope       *string          `json:"read_scope,omitempty"`
@@ -15482,10 +17772,28 @@ type NamespaceLeaveOutput struct {
 	LeftAt      Optional[string]   `json:"left_at,omitempty"`
 }
 
+// NamespaceListAccessibleInput is the request to namespace.list_accessible.
+type NamespaceListAccessibleInput struct {
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+}
+
+// NamespaceListAccessibleOutput is the response from namespace.list_accessible.
+type NamespaceListAccessibleOutput struct {
+	IgnoredArgs  *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                      `json:"mirrored,omitempty"`
+	Degraded     *[]string                  `json:"degraded,omitempty"`
+	Rows         []NamespaceAccessibleEntry `json:"rows"`
+	WildcardRole Optional[string]           `json:"wildcard_role,omitempty"`
+}
+
 // NamespaceListCategoriesInput is the request to namespace.list_categories.
 type NamespaceListCategoriesInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceListCategoriesOutput is the response from namespace.list_categories.
@@ -15499,46 +17807,56 @@ type NamespaceListCategoriesOutput struct {
 
 // NamespaceListInput is the request to namespace.list.
 type NamespaceListInput struct {
-	Org        string           `json:"org"`
-	ActiveOnly *bool            `json:"active_only,omitempty"`
-	Tags       *[]string        `json:"tags,omitempty"`
-	Limit      *int64           `json:"limit,omitempty"`
-	Cursor     Optional[string] `json:"cursor,omitempty"`
+	Org            string           `json:"org"`
+	ActiveOnly     *bool            `json:"active_only,omitempty"`
+	Tags           *[]string        `json:"tags,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // NamespaceListMineInput is the request to namespace.list_mine.
 type NamespaceListMineInput struct {
+	ReplyChars          Optional[int64]  `json:"reply_chars,omitempty"`
 	Org                 string           `json:"org"`
 	Subject             Optional[string] `json:"subject,omitempty"`
 	IncludeReviewCounts *bool            `json:"include_review_counts,omitempty"`
+	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // NamespaceListMineOutput is the response from namespace.list_mine.
 type NamespaceListMineOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []MineEntry        `json:"rows"`
+	IgnoredArgs           *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored              *bool               `json:"mirrored,omitempty"`
+	Degraded              *[]string           `json:"degraded,omitempty"`
+	Rows                  []MineEntry         `json:"rows"`
+	TokenRolesRead        *bool               `json:"token_roles_read,omitempty"`
+	CompletesRegistration *[]CompletableEntry `json:"completes_registration,omitempty"`
 }
 
 // NamespaceListOntologyInput is the request to namespace.list_ontology.
 type NamespaceListOntologyInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Kind      Optional[string] `json:"kind,omitempty"`
-	Status    Optional[string] `json:"status,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Kind           Optional[string] `json:"kind,omitempty"`
+	Status         Optional[string] `json:"status,omitempty"`
+	Origin         Optional[string] `json:"origin,omitempty"`
+	Names          *[]string        `json:"names,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
 type NamespaceListOntologyOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Entries     []OntologyEntry    `json:"entries"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Entries     []OntologyEntry              `json:"entries"`
+	Org         string                       `json:"org"`
+	Namespace   string                       `json:"namespace"`
+	Delivery    Optional[VocabularyDelivery] `json:"delivery,omitempty"`
 }
 
 // NamespaceListOutput is the response from namespace.list.
@@ -15604,7 +17922,8 @@ type NamespaceRegisterInput struct {
 	OwnerEmail                 string                               `json:"owner_email"`
 	Description                Optional[string]                     `json:"description,omitempty"`
 	Kind                       Optional[string]                     `json:"kind,omitempty"`
-	Tags                       *[]string                            `json:"tags,omitempty"`
+	Tags                       Optional[[]string]                   `json:"tags,omitempty"`
+	Classification             Optional[string]                     `json:"classification,omitempty"`
 	TrafficClass               Optional[string]                     `json:"traffic_class,omitempty"`
 	Active                     Optional[bool]                       `json:"active,omitempty"`
 	ConversationLoggingEnabled Optional[bool]                       `json:"conversation_logging_enabled,omitempty"`
@@ -15640,46 +17959,68 @@ type NamespaceRegisterInput struct {
 	CodeChangePolicy           Optional[string]                     `json:"code_change_policy,omitempty"`
 	CuratorMode                Optional[string]                     `json:"curator_mode,omitempty"`
 	ReviewPolicy               Optional[string]                     `json:"review_policy,omitempty"`
+	ArchivedOn                 Optional[string]                     `json:"archived_on,omitempty"`
+	PreferredNamespaces        Optional[[]string]                   `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
+	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
+	DryRun                     *bool                                `json:"dry_run,omitempty"`
+	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
 type NamespaceRegisterOntologyInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Kind        string  `json:"kind"`
-	Name        string  `json:"name"`
-	Description *string `json:"description,omitempty"`
-	Status      *string `json:"status,omitempty"`
-	Cardinality *string `json:"cardinality,omitempty"`
+	Org            string                          `json:"org"`
+	Namespace      string                          `json:"namespace"`
+	Kind           string                          `json:"kind"`
+	Name           string                          `json:"name"`
+	Description    *string                         `json:"description,omitempty"`
+	UsageNotes     Optional[string]                `json:"usage_notes,omitempty"`
+	CodeRefs       Optional[[]string]              `json:"code_refs,omitempty"`
+	Transitive     Optional[bool]                  `json:"transitive,omitempty"`
+	Status         *string                         `json:"status,omitempty"`
+	Cardinality    *string                         `json:"cardinality,omitempty"`
+	Inverse        Optional[string]                `json:"inverse,omitempty"`
+	Direction      Optional[string]                `json:"direction,omitempty"`
+	AuthorityClass Optional[string]                `json:"authority_class,omitempty"`
+	FromTypes      Optional[[]string]              `json:"from_types,omitempty"`
+	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
+	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
+	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
+	IncludePerItem json.RawMessage                 `json:"include_per_item,omitempty"`
 }
 
 // NamespaceRegisterOntologyOutput is the response from namespace.register_ontology.
 type NamespaceRegisterOntologyOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Registered  bool               `json:"registered"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	Kind        string             `json:"kind"`
-	Name        string             `json:"name"`
-	Status      string             `json:"status"`
+	IgnoredArgs *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                   `json:"mirrored,omitempty"`
+	Degraded    *[]string               `json:"degraded,omitempty"`
+	Registered  bool                    `json:"registered"`
+	Org         string                  `json:"org"`
+	Namespace   string                  `json:"namespace"`
+	Kind        string                  `json:"kind"`
+	Name        string                  `json:"name"`
+	Status      string                  `json:"status"`
+	Previous    Optional[OntologyEntry] `json:"previous,omitempty"`
+	Entry       Optional[OntologyEntry] `json:"entry,omitempty"`
 }
 
 // NamespaceRegisterOutput is the response from namespace.register.
 type NamespaceRegisterOutput struct {
-	IgnoredArgs        *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean         *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored           *bool                      `json:"mirrored,omitempty"`
-	Degraded           *[]string                  `json:"degraded,omitempty"`
-	Registered         bool                       `json:"registered"`
-	Namespace          string                     `json:"namespace"`
-	UpdatedAt          string                     `json:"updated_at"`
-	Visibility         *string                    `json:"visibility,omitempty"`
-	RetentionAppliesBy Optional[string]           `json:"retention_applies_by,omitempty"`
-	ReviewPolicy       *string                    `json:"review_policy,omitempty"`
-	DocumentRules      Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	IgnoredArgs        *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                        `json:"mirrored,omitempty"`
+	Degraded           *[]string                    `json:"degraded,omitempty"`
+	Registered         bool                         `json:"registered"`
+	Namespace          string                       `json:"namespace"`
+	UpdatedAt          string                       `json:"updated_at"`
+	Visibility         *string                      `json:"visibility,omitempty"`
+	Classification     *string                      `json:"classification,omitempty"`
+	RetentionAppliesBy Optional[string]             `json:"retention_applies_by,omitempty"`
+	ReviewPolicy       *string                      `json:"review_policy,omitempty"`
+	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`
+	AttributionPreview Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.
@@ -15749,10 +18090,12 @@ type NamespaceRollbackOutput struct {
 
 // NamespaceSearchCategoriesInput is the request to namespace.search_categories.
 type NamespaceSearchCategoriesInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Query     string `json:"query"`
-	TopK      *int64 `json:"top_k,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Query          string          `json:"query"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceSearchCategoriesOutput is the response from namespace.search_categories.
@@ -15766,10 +18109,11 @@ type NamespaceSearchCategoriesOutput struct {
 
 // NamespaceSnapshotInput is the request to namespace.snapshot.
 type NamespaceSnapshotInput struct {
-	Org               string `json:"org"`
-	Namespace         string `json:"namespace"`
-	IncludeEmbeddings *bool  `json:"include_embeddings,omitempty"`
-	IncludeAuditTailN *int64 `json:"include_audit_tail_n,omitempty"`
+	Org               string          `json:"org"`
+	Namespace         string          `json:"namespace"`
+	IncludeEmbeddings *bool           `json:"include_embeddings,omitempty"`
+	IncludeAuditTailN *int64          `json:"include_audit_tail_n,omitempty"`
+	IncludePerItem    json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceSnapshotOutput is the response from namespace.snapshot.
@@ -15800,10 +18144,12 @@ type NamespaceSnapshotPayload struct {
 
 // NamespaceSummaryInput is the request to namespace.summary.
 type NamespaceSummaryInput struct {
-	Org              string `json:"org"`
-	Namespace        string `json:"namespace"`
-	TopEntitiesLimit *int64 `json:"top_entities_limit,omitempty"`
-	ActivitySeconds  *int64 `json:"activity_seconds,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	Org              string          `json:"org"`
+	Namespace        string          `json:"namespace"`
+	TopEntitiesLimit *int64          `json:"top_entities_limit,omitempty"`
+	ActivitySeconds  *int64          `json:"activity_seconds,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceSummaryOutput is the response from namespace.summary.
@@ -15826,11 +18172,13 @@ type NamespaceSummaryOutput struct {
 
 // NamespaceTaxonomyInput is the request to namespace.taxonomy.
 type NamespaceTaxonomyInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	TopNTags        *int64 `json:"top_n_tags,omitempty"`
-	TopNEntities    *int64 `json:"top_n_entities,omitempty"`
-	TopNCommunities *int64 `json:"top_n_communities,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	TopNTags        *int64          `json:"top_n_tags,omitempty"`
+	TopNEntities    *int64          `json:"top_n_entities,omitempty"`
+	TopNCommunities *int64          `json:"top_n_communities,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceTaxonomyOutput is the response from namespace.taxonomy.
@@ -15851,6 +18199,39 @@ type NamespaceTaxonomyOutput struct {
 type NamespaceTopEntity struct {
 	Entity string `json:"entity"`
 	Degree int64  `json:"degree"`
+}
+
+// NamespaceTryOntologyInput is the request to namespace.try_ontology.
+type NamespaceTryOntologyInput struct {
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Prompt         *string            `json:"prompt,omitempty"`
+	FilePath       *string            `json:"file_path,omitempty"`
+	Repo           *string            `json:"repo,omitempty"`
+	Seen           *[]string          `json:"seen,omitempty"`
+	Entry          Optional[TryEntry] `json:"entry,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
+}
+
+// NamespaceTryOntologyOutput is the response from namespace.try_ontology.
+type NamespaceTryOntologyOutput struct {
+	IgnoredArgs  *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                `json:"mirrored,omitempty"`
+	Degraded     *[]string            `json:"degraded,omitempty"`
+	Matched      *[]TriedEntry        `json:"matched,omitempty"`
+	Skipped      *[]SkippedEntry      `json:"skipped,omitempty"`
+	Text         *string              `json:"text,omitempty"`
+	Tokens       *int64               `json:"tokens,omitempty"`
+	FileMatched  *[]TriedEntry        `json:"file_matched,omitempty"`
+	FileText     *string              `json:"file_text,omitempty"`
+	FileTokens   *int64               `json:"file_tokens,omitempty"`
+	Enabled      bool                 `json:"enabled"`
+	Entries      *int64               `json:"entries,omitempty"`
+	Capped       *int64               `json:"capped,omitempty"`
+	BudgetTokens *int64               `json:"budget_tokens,omitempty"`
+	Preview      Optional[TryPreview] `json:"preview,omitempty"`
 }
 
 // NamespaceTuneApplyInput is the request to namespace.tune_apply.
@@ -15879,14 +18260,19 @@ type NamespaceTuneApplyOutput struct {
 
 // NamespaceTuneInput is the request to namespace.tune.
 type NamespaceTuneInput struct {
-	Org                  string `json:"org"`
-	Namespace            string `json:"namespace"`
-	WindowSeconds        *int64 `json:"window_seconds,omitempty"`
-	SampleLimit          *int64 `json:"sample_limit,omitempty"`
-	MinRows              *int64 `json:"min_rows,omitempty"`
-	MaxCategoryProposals *int64 `json:"max_category_proposals,omitempty"`
-	MaxOntologyProposals *int64 `json:"max_ontology_proposals,omitempty"`
-	DraftEntityTypes     *bool  `json:"draft_entity_types,omitempty"`
+	ReplyChars           Optional[int64] `json:"reply_chars,omitempty"`
+	Org                  string          `json:"org"`
+	Namespace            string          `json:"namespace"`
+	WindowSeconds        *int64          `json:"window_seconds,omitempty"`
+	SampleLimit          *int64          `json:"sample_limit,omitempty"`
+	MinRows              *int64          `json:"min_rows,omitempty"`
+	MaxCategoryProposals *int64          `json:"max_category_proposals,omitempty"`
+	MaxOntologyProposals *int64          `json:"max_ontology_proposals,omitempty"`
+	DraftEntityTypes     *bool           `json:"draft_entity_types,omitempty"`
+	Sources              *[]string       `json:"sources,omitempty"`
+	MaxCodeProposals     *int64          `json:"max_code_proposals,omitempty"`
+	CodeRepos            *[]string       `json:"code_repos,omitempty"`
+	IncludePerItem       json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceTuneOutput is the response from namespace.tune.
@@ -15905,6 +18291,7 @@ type NamespaceTuneOutput struct {
 	ExtractionPolicyUnavailable *string                  `json:"extraction_policy_unavailable,omitempty"`
 	Chunking                    Optional[ChunkingSample] `json:"chunking,omitempty"`
 	Skipped                     *[]string                `json:"skipped,omitempty"`
+	CodeSkipped                 *[]TuneCodeSkip          `json:"code_skipped,omitempty"`
 	ModelUsed                   *bool                    `json:"model_used,omitempty"`
 }
 
@@ -15945,14 +18332,16 @@ type NamespaceValidateFinding struct {
 
 // NamespaceValidateInput is the request to namespace.validate.
 type NamespaceValidateInput struct {
-	Org                string    `json:"org"`
-	Namespace          string    `json:"namespace"`
-	SampleLimit        *int64    `json:"sample_limit,omitempty"`
-	ConflictAgeSeconds *int64    `json:"conflict_age_seconds,omitempty"`
-	ConfidenceFloor    *float64  `json:"confidence_floor,omitempty"`
-	EmbedGraceSeconds  *int64    `json:"embed_grace_seconds,omitempty"`
-	Strict             *bool     `json:"strict,omitempty"`
-	Keys               *[]string `json:"keys,omitempty"`
+	ReplyChars         Optional[int64] `json:"reply_chars,omitempty"`
+	Org                string          `json:"org"`
+	Namespace          string          `json:"namespace"`
+	SampleLimit        *int64          `json:"sample_limit,omitempty"`
+	ConflictAgeSeconds *int64          `json:"conflict_age_seconds,omitempty"`
+	ConfidenceFloor    *float64        `json:"confidence_floor,omitempty"`
+	EmbedGraceSeconds  *int64          `json:"embed_grace_seconds,omitempty"`
+	Strict             *bool           `json:"strict,omitempty"`
+	Keys               *[]string       `json:"keys,omitempty"`
+	IncludePerItem     json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // NamespaceValidateOutput is the response from namespace.validate.
@@ -15976,13 +18365,16 @@ type NamespaceValidateOutput struct {
 
 // NamespaceWorklistInput is the request to namespace.worklist.
 type NamespaceWorklistInput struct {
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	WindowDays  *int64             `json:"window_days,omitempty"`
-	Limit       *int64             `json:"limit,omitempty"`
-	Kinds       Optional[[]string] `json:"kinds,omitempty"`
-	UpstreamKey Optional[string]   `json:"upstream_key,omitempty"`
-	CountOnly   *bool              `json:"count_only,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	WindowDays     *int64             `json:"window_days,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	Kinds          Optional[[]string] `json:"kinds,omitempty"`
+	UpstreamKey    Optional[string]   `json:"upstream_key,omitempty"`
+	CountOnly      *bool              `json:"count_only,omitempty"`
+	Fresh          *bool              `json:"fresh,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
@@ -16007,6 +18399,12 @@ type NamespaceWorklistOutput struct {
 	GradedCovers    *string              `json:"graded_covers,omitempty"`
 	FallbackSteward Optional[string]     `json:"fallback_steward,omitempty"`
 	FallbackProblem Optional[string]     `json:"fallback_problem,omitempty"`
+}
+
+// NextCall is a model used by Loom operations.
+type NextCall struct {
+	Op        string                      `json:"op"`
+	Arguments *map[string]json.RawMessage `json:"arguments,omitempty"`
 }
 
 // NoLongerCurrent is a model used by Loom operations.
@@ -16061,6 +18459,7 @@ type ObserveRecordInput struct {
 	ActionType      *string                     `json:"action_type,omitempty"`
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	ObservedAt      *string                     `json:"observed_at,omitempty"`
+	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // ObserveRecordOutput is the response from observe.record.
@@ -16083,13 +18482,49 @@ type ObserveRecordOutput struct {
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry struct {
-	Kind        string  `json:"kind"`
-	Name        string  `json:"name"`
-	Status      string  `json:"status"`
-	Description string  `json:"description"`
-	Cardinality *string `json:"cardinality,omitempty"`
-	CreatedBy   string  `json:"created_by"`
-	UpdatedAt   string  `json:"updated_at"`
+	Kind             string               `json:"kind"`
+	Name             string               `json:"name"`
+	Status           string               `json:"status"`
+	Description      string               `json:"description"`
+	Cardinality      *string              `json:"cardinality,omitempty"`
+	CreatedBy        string               `json:"created_by"`
+	UpdatedAt        string               `json:"updated_at"`
+	Inverse          *string              `json:"inverse,omitempty"`
+	Direction        *string              `json:"direction,omitempty"`
+	AuthorityClass   *string              `json:"authority_class,omitempty"`
+	FromTypes        *[]string            `json:"from_types,omitempty"`
+	ToTypes          *[]string            `json:"to_types,omitempty"`
+	Attributes       *[]RelationAttribute `json:"attributes,omitempty"`
+	Aliases          *[]string            `json:"aliases,omitempty"`
+	Origin           *string              `json:"origin,omitempty"`
+	UsageNotes       *string              `json:"usage_notes,omitempty"`
+	CodeRefs         *[]string            `json:"code_refs,omitempty"`
+	CodeRefsDeclared *[]string            `json:"code_refs_declared,omitempty"`
+	CodeRefsHidden   *int64               `json:"code_refs_hidden,omitempty"`
+	Transitive       *bool                `json:"transitive,omitempty"`
+	Refs             *[]OntologyRef       `json:"refs,omitempty"`
+	PossiblyStale    *bool                `json:"possibly_stale,omitempty"`
+	StaleHidden      *bool                `json:"stale_hidden,omitempty"`
+	Rejected         *bool                `json:"rejected,omitempty"`
+	Delivered        *bool                `json:"delivered,omitempty"`
+}
+
+// OntologyRef is a model used by Loom operations.
+type OntologyRef struct {
+	Ref             string           `json:"ref"`
+	Declared        string           `json:"declared"`
+	State           string           `json:"state"`
+	Now             *string          `json:"now,omitempty"`
+	Change          *string          `json:"change,omitempty"`
+	Commit          *string          `json:"commit,omitempty"`
+	SignatureBefore *string          `json:"signature_before,omitempty"`
+	SignatureNow    *string          `json:"signature_now,omitempty"`
+	MembersBefore   *[]string        `json:"members_before,omitempty"`
+	MembersNow      *[]string        `json:"members_now,omitempty"`
+	Since           Optional[string] `json:"since,omitempty"`
+	ConfirmedBy     *string          `json:"confirmed_by,omitempty"`
+	ConfirmedAt     Optional[string] `json:"confirmed_at,omitempty"`
+	ConfirmedNote   *string          `json:"confirmed_note,omitempty"`
 }
 
 // OpCapability is a model used by Loom operations.
@@ -16104,10 +18539,17 @@ type OpCapability struct {
 	HeldBudgetMs       *int64            `json:"held_budget_ms,omitempty"`
 	HeldShapeBudgetsMs *map[string]int64 `json:"held_shape_budgets_ms,omitempty"`
 	Idempotent         bool              `json:"idempotent"`
+	Replays            Optional[bool]    `json:"replays,omitempty"`
 	Audit              bool              `json:"audit"`
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
+}
+
+// OpCount is a model used by Loom operations.
+type OpCount struct {
+	Op string `json:"op"`
+	N  int64  `json:"n"`
 }
 
 // OpenDraftOut is a model used by Loom operations.
@@ -16125,8 +18567,10 @@ type OpenDraftOut struct {
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
 type OpsCapabilitiesInput struct {
-	Org      *string `json:"org,omitempty"`
-	Consumer *string `json:"consumer,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        *string          `json:"org,omitempty"`
+	Consumer   *string          `json:"consumer,omitempty"`
+	Cursor     Optional[string] `json:"cursor,omitempty"`
 }
 
 // OpsCapabilitiesOutput is the response from ops.capabilities.
@@ -16138,9 +18582,13 @@ type OpsCapabilitiesOutput struct {
 	BuildCommit         *string            `json:"build_commit,omitempty"`
 	SchemaVersion       *string            `json:"schema_version,omitempty"`
 	Ops                 *[]OpCapability    `json:"ops,omitempty"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
 	ConsumerField       *string            `json:"consumer_field,omitempty"`
 	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
+	Egress              *string            `json:"egress,omitempty"`
+	AccessLists         *string            `json:"access_lists,omitempty"`
+	BotFlags            *string            `json:"bot_flags,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.
@@ -16187,14 +18635,17 @@ type OpsIncident struct {
 
 // OpsIncidentSources is a model used by Loom operations.
 type OpsIncidentSources struct {
-	Failing *int64              `json:"failing,omitempty"`
-	Sample  *[]OpsFailingSource `json:"sample,omitempty"`
-	Read    *string             `json:"read,omitempty"`
+	Failing             *int64              `json:"failing,omitempty"`
+	Sample              *[]OpsFailingSource `json:"sample,omitempty"`
+	NoticeWaiting       *int64              `json:"notice_waiting,omitempty"`
+	NoticeWaitingSample *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
+	Read                *string             `json:"read,omitempty"`
 }
 
 // OpsIncidentsInput is the request to ops.incidents.
 type OpsIncidentsInput struct {
-	Org *string `json:"org,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
 }
 
 // OpsIncidentsOutput is the response from ops.incidents.
@@ -16209,6 +18660,16 @@ type OpsIncidentsOutput struct {
 	Requests      string                   `json:"requests"`
 	Sources       *OpsIncidentSources      `json:"sources,omitempty"`
 	Objectives    Optional[[]OpsObjective] `json:"objectives,omitempty"`
+}
+
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting struct {
+	Namespace    string  `json:"namespace"`
+	Name         string  `json:"name"`
+	ChannelID    string  `json:"channel_id"`
+	ChannelName  string  `json:"channel_name"`
+	WaitingSince string  `json:"waiting_since"`
+	Status       *string `json:"status,omitempty"`
 }
 
 // OpsObjective is a model used by Loom operations.
@@ -16239,6 +18700,12 @@ type OpsProjectionFailuresRetryInput = ProjectionFailureRetryInput
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = ProjectionFailureRetryOutput
 
+// OptOutEntryOut is a model used by Loom operations.
+type OptOutEntryOut struct {
+	Hint    string `json:"hint"`
+	AddedAt string `json:"added_at"`
+}
+
 // Org is a model used by Loom operations.
 type Org struct {
 	Name                string           `json:"name"`
@@ -16257,6 +18724,35 @@ type Org struct {
 	DeletingAt          Optional[string] `json:"deleting_at,omitempty"`
 	DeletedAt           Optional[string] `json:"deleted_at,omitempty"`
 }
+
+// OrgAdminAddInput is the request to org.admin.add.
+type OrgAdminAddInput = OrgAdminChangeInput
+
+// OrgAdminAddOutput is the response from org.admin.add.
+type OrgAdminAddOutput = OrgAdminChangeOutput
+
+// OrgAdminChangeInput is a model used by Loom operations.
+type OrgAdminChangeInput struct {
+	Org     string `json:"org"`
+	Subject string `json:"subject"`
+}
+
+// OrgAdminChangeOutput is a model used by Loom operations.
+type OrgAdminChangeOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Subject     string             `json:"subject"`
+	IsOrgAdmin  bool               `json:"is_org_admin"`
+}
+
+// OrgAdminRemoveInput is the request to org.admin.remove.
+type OrgAdminRemoveInput = OrgAdminChangeInput
+
+// OrgAdminRemoveOutput is the response from org.admin.remove.
+type OrgAdminRemoveOutput = OrgAdminChangeOutput
 
 // OrgClaimed is a model used by Loom operations.
 type OrgClaimed struct {
@@ -16408,11 +18904,12 @@ type OrgHTTPResponse struct {
 
 // OrgIssuer is a model used by Loom operations.
 type OrgIssuer struct {
-	Issuer    string   `json:"issuer"`
-	JwksURL   string   `json:"jwks_url"`
-	Audiences []string `json:"audiences"`
-	Enabled   bool     `json:"enabled"`
-	Version   int64    `json:"version"`
+	Issuer         string                      `json:"issuer"`
+	JwksURL        string                      `json:"jwks_url"`
+	Audiences      []string                    `json:"audiences"`
+	Enabled        bool                        `json:"enabled"`
+	Version        int64                       `json:"version"`
+	RequiredClaims Optional[map[string]string] `json:"required_claims,omitempty"`
 }
 
 // OrgIssuersDeleteInput is the request to org.issuers.delete.
@@ -16452,11 +18949,12 @@ type OrgIssuersOutput struct {
 
 // OrgIssuersSetInput is the request to org.issuers.set.
 type OrgIssuersSetInput struct {
-	Org       string             `json:"org"`
-	Issuer    string             `json:"issuer"`
-	JwksURL   Optional[string]   `json:"jwks_url,omitempty"`
-	Audiences Optional[[]string] `json:"audiences,omitempty"`
-	Enabled   Optional[bool]     `json:"enabled,omitempty"`
+	Org            string                      `json:"org"`
+	Issuer         string                      `json:"issuer"`
+	JwksURL        Optional[string]            `json:"jwks_url,omitempty"`
+	Audiences      Optional[[]string]          `json:"audiences,omitempty"`
+	Enabled        Optional[bool]              `json:"enabled,omitempty"`
+	RequiredClaims Optional[map[string]string] `json:"required_claims,omitempty"`
 }
 
 // OrgIssuersSetOutput is the response from org.issuers.set.
@@ -16474,17 +18972,30 @@ type OrgListInput struct {
 
 // OrgListOutput is the response from org.list.
 type OrgListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Orgs        []Org              `json:"orgs"`
-	NextCursor  string             `json:"next_cursor"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Orgs         []Org              `json:"orgs"`
+	NextCursor   string             `json:"next_cursor"`
+	Unregistered *[]string          `json:"unregistered,omitempty"`
+}
+
+// OrgLiveRow is a model used by Loom operations.
+type OrgLiveRow struct {
+	Namespace   string            `json:"namespace"`
+	Name        string            `json:"name"`
+	Engine      string            `json:"engine"`
+	Breaker     string            `json:"breaker"`
+	OpenedAt    Optional[string]  `json:"opened_at,omitempty"`
+	Outcomes24H *map[string]int64 `json:"outcomes_24h,omitempty"`
+	OrgCap      *int64            `json:"org_cap,omitempty"`
 }
 
 // OrgModelCallsInput is the request to org.model_calls.
 type OrgModelCallsInput struct {
-	Org string `json:"org"`
+	Org            string          `json:"org"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // OrgModelCallsOutput is the response from org.model_calls.
@@ -16520,12 +19031,45 @@ type OrgRetentionOutput struct {
 	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
 }
 
+// OrgScimIssueInput is the request to org.scim.issue.
+type OrgScimIssueInput struct {
+	Org string `json:"org"`
+}
+
+// OrgScimIssueOutput is the response from org.scim.issue.
+type OrgScimIssueOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Token       string             `json:"token"`
+	TokenID     string             `json:"token_id"`
+	ScimURL     string             `json:"scim_url"`
+}
+
+// OrgScimRevokeInput is the request to org.scim.revoke.
+type OrgScimRevokeInput struct {
+	Org     string  `json:"org"`
+	TokenID *string `json:"token_id,omitempty"`
+}
+
+// OrgScimRevokeOutput is the response from org.scim.revoke.
+type OrgScimRevokeOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Revoked     int64              `json:"revoked"`
+}
+
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput struct {
-	Org     string         `json:"org"`
-	Enabled bool           `json:"enabled"`
-	Reason  *string        `json:"reason,omitempty"`
-	Locked  Optional[bool] `json:"locked,omitempty"`
+	Org            string          `json:"org"`
+	Enabled        bool            `json:"enabled"`
+	Reason         *string         `json:"reason,omitempty"`
+	Locked         Optional[bool]  `json:"locked,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
@@ -16539,6 +19083,19 @@ type OrgSetRetentionInput struct {
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = OrgRetentionOutput
+
+// OrgSourceRow is a model used by Loom operations.
+type OrgSourceRow struct {
+	Namespace    string                        `json:"namespace"`
+	Name         string                        `json:"name"`
+	Kind         string                        `json:"kind"`
+	State        *string                       `json:"state,omitempty"`
+	LastSyncedAt Optional[string]              `json:"last_synced_at,omitempty"`
+	LagBoundS    Optional[int64]               `json:"lag_bound_s,omitempty"`
+	Detail       *string                       `json:"detail,omitempty"`
+	Rate         Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	CanRetry     *bool                         `json:"can_retry,omitempty"`
+}
 
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection struct {
@@ -16621,6 +19178,7 @@ type OrgUpdateInput struct {
 	DisplayName       Optional[string] `json:"display_name,omitempty"`
 	ReissueOwnerClaim *bool            `json:"reissue_owner_claim,omitempty"`
 	State             Optional[string] `json:"state,omitempty"`
+	AddOrgAdmin       *string          `json:"add_org_admin,omitempty"`
 	RemoveOrgAdmin    *string          `json:"remove_org_admin,omitempty"`
 }
 
@@ -16792,6 +19350,25 @@ type PathEdge struct {
 	ValidTo   Optional[string] `json:"valid_to,omitempty"`
 }
 
+// PathsHeader is a model used by Loom operations.
+type PathsHeader struct {
+	FormatVersion  int64              `json:"format_version"`
+	CommitSHA      string             `json:"commit_sha"`
+	BaseSHA        *string            `json:"base_sha,omitempty"`
+	Complete       *bool              `json:"complete,omitempty"`
+	TotalParts     int64              `json:"total_parts"`
+	Paths          int64              `json:"paths"`
+	Build          string             `json:"build"`
+	ExtractorStamp string             `json:"extractor_stamp"`
+	StageStamps    map[string]string  `json:"stage_stamps"`
+	LanguageStamps map[string]string  `json:"language_stamps"`
+	Shape          map[string]string  `json:"shape"`
+	Settings       map[string]string  `json:"settings"`
+	RemoteHead     *string            `json:"remote_head,omitempty"`
+	Ahead          *int64             `json:"ahead,omitempty"`
+	Chain          *[]json.RawMessage `json:"chain,omitempty"`
+}
+
 // PendingChange is a model used by Loom operations.
 type PendingChange struct {
 	ID          string                               `json:"id"`
@@ -16815,6 +19392,44 @@ type PendingForMeEntry struct {
 	HasAdmin      *bool            `json:"has_admin,omitempty"`
 }
 
+// PendingItem is a model used by Loom operations.
+type PendingItem struct {
+	Namespace    string           `json:"namespace"`
+	Source       string           `json:"source"`
+	ItemKey      string           `json:"item_key"`
+	Name         string           `json:"name"`
+	Private      *bool            `json:"private,omitempty"`
+	PendingSince Optional[string] `json:"pending_since,omitempty"`
+	AgeS         Optional[int64]  `json:"age_s,omitempty"`
+}
+
+// PersonAlias is a model used by Loom operations.
+type PersonAlias struct {
+	AliasID  string           `json:"alias_id"`
+	Address  string           `json:"address"`
+	State    string           `json:"state"`
+	Origin   string           `json:"origin"`
+	ProvedAt Optional[string] `json:"proved_at,omitempty"`
+}
+
+// PersonAliasAddInput is the request to person.alias_add.
+type PersonAliasAddInput = AliasAddInput
+
+// PersonAliasAddOutput is the response from person.alias_add.
+type PersonAliasAddOutput = AliasAddOutput
+
+// PersonAliasConfirmInput is the request to person.alias_confirm.
+type PersonAliasConfirmInput = AliasConfirmInput
+
+// PersonAliasConfirmOutput is the response from person.alias_confirm.
+type PersonAliasConfirmOutput = AliasConfirmOutput
+
+// PersonAliasRemoveInput is the request to person.alias_remove.
+type PersonAliasRemoveInput = AliasRemoveInput
+
+// PersonAliasRemoveOutput is the response from person.alias_remove.
+type PersonAliasRemoveOutput = AliasRemoveOutput
+
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef struct {
 	DecisionID string `json:"decision_id"`
@@ -16833,15 +19448,16 @@ type PlaceOut struct {
 
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput struct {
-	Org       string                                 `json:"org"`
-	Namespace string                                 `json:"namespace"`
-	Operation string                                 `json:"operation"`
-	Agent     *string                                `json:"agent,omitempty"`
-	UserID    *string                                `json:"user_id,omitempty"`
-	SessionID *string                                `json:"session_id,omitempty"`
-	Args      *map[string]json.RawMessage            `json:"args,omitempty"`
-	At        Optional[string]                       `json:"at,omitempty"`
-	Rules     Optional[[]map[string]json.RawMessage] `json:"rules,omitempty"`
+	ReplyChars Optional[int64]                        `json:"reply_chars,omitempty"`
+	Org        string                                 `json:"org"`
+	Namespace  string                                 `json:"namespace"`
+	Operation  string                                 `json:"operation"`
+	Agent      *string                                `json:"agent,omitempty"`
+	UserID     *string                                `json:"user_id,omitempty"`
+	SessionID  *string                                `json:"session_id,omitempty"`
+	Args       *map[string]json.RawMessage            `json:"args,omitempty"`
+	At         Optional[string]                       `json:"at,omitempty"`
+	Rules      Optional[[]map[string]json.RawMessage] `json:"rules,omitempty"`
 }
 
 // PolicyCheckOutput is the response from policy.check.
@@ -16850,6 +19466,7 @@ type PolicyCheckOutput struct {
 	DidYouMean       *map[string]string           `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                        `json:"mirrored,omitempty"`
 	Degraded         *[]string                    `json:"degraded,omitempty"`
+	Judged           *bool                        `json:"judged,omitempty"`
 	Decision         string                       `json:"decision"`
 	WouldEnforce     bool                         `json:"would_enforce"`
 	Mode             string                       `json:"mode"`
@@ -16878,10 +19495,11 @@ type PolicyDecisionRow struct {
 
 // PolicyDecisionsInput is the request to policy.decisions.
 type PolicyDecisionsInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Decision  Optional[string] `json:"decision,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
+	Org        string           `json:"org"`
+	Namespace  string           `json:"namespace"`
+	Decision   Optional[string] `json:"decision,omitempty"`
+	Limit      *int64           `json:"limit,omitempty"`
 }
 
 // PolicyDecisionsOutput is the response from policy.decisions.
@@ -16913,9 +19531,11 @@ type PolicyDeleteOutput struct {
 
 // PolicyListInput is the request to policy.list.
 type PolicyListInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	IncludeDisabled *bool  `json:"include_disabled,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	IncludeDisabled *bool           `json:"include_disabled,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // PolicyListOutput is the response from policy.list.
@@ -16943,30 +19563,32 @@ type PolicyPayload struct {
 
 // PolicyRuleOut is a model used by Loom operations.
 type PolicyRuleOut struct {
-	PolicyID    string                     `json:"policy_id"`
-	Effect      string                     `json:"effect"`
-	Actions     []string                   `json:"actions"`
-	Condition   map[string]json.RawMessage `json:"condition"`
-	Description string                     `json:"description"`
-	Enabled     bool                       `json:"enabled"`
-	Mode        *string                    `json:"mode,omitempty"`
-	CreatedBy   string                     `json:"created_by"`
-	CreatedAt   Optional[string]           `json:"created_at,omitempty"`
-	UpdatedAt   Optional[string]           `json:"updated_at,omitempty"`
+	PolicyID        string                     `json:"policy_id"`
+	Effect          string                     `json:"effect"`
+	Actions         []string                   `json:"actions"`
+	UnjudgedActions *[]string                  `json:"unjudged_actions,omitempty"`
+	Condition       map[string]json.RawMessage `json:"condition"`
+	Description     string                     `json:"description"`
+	Enabled         bool                       `json:"enabled"`
+	Mode            *string                    `json:"mode,omitempty"`
+	CreatedBy       string                     `json:"created_by"`
+	CreatedAt       Optional[string]           `json:"created_at,omitempty"`
+	UpdatedAt       Optional[string]           `json:"updated_at,omitempty"`
 }
 
 // PolicySetInput is the request to policy.set.
 type PolicySetInput struct {
-	Org         string                     `json:"org"`
-	Namespace   string                     `json:"namespace"`
-	PolicyID    string                     `json:"policy_id"`
-	Effect      string                     `json:"effect"`
-	Actions     []string                   `json:"actions"`
-	Condition   map[string]json.RawMessage `json:"condition"`
-	Description *string                    `json:"description,omitempty"`
-	Enabled     *bool                      `json:"enabled,omitempty"`
-	Mode        *string                    `json:"mode,omitempty"`
-	CreatedBy   *string                    `json:"created_by,omitempty"`
+	Org            string                     `json:"org"`
+	Namespace      string                     `json:"namespace"`
+	PolicyID       string                     `json:"policy_id"`
+	Effect         string                     `json:"effect"`
+	Actions        []string                   `json:"actions"`
+	Condition      map[string]json.RawMessage `json:"condition"`
+	Description    *string                    `json:"description,omitempty"`
+	Enabled        *bool                      `json:"enabled,omitempty"`
+	Mode           *string                    `json:"mode,omitempty"`
+	CreatedBy      *string                    `json:"created_by,omitempty"`
+	IncludePerItem json.RawMessage            `json:"include_per_item,omitempty"`
 }
 
 // PolicySetOutput is the response from policy.set.
@@ -17067,6 +19689,13 @@ type Principal struct {
 	Listed         *bool            `json:"listed,omitempty"`
 }
 
+// ProbeView is a model used by Loom operations.
+type ProbeView struct {
+	RanAt    string           `json:"ran_at"`
+	Failing  bool             `json:"failing"`
+	Examples *[]ExampleResult `json:"examples,omitempty"`
+}
+
 // ProcedureAddInput is the request to procedure.add.
 type ProcedureAddInput struct {
 	Org       string                               `json:"org"`
@@ -17112,6 +19741,7 @@ type ProcedureEvolveInput struct {
 	StrikeLimit        Optional[int64] `json:"strike_limit,omitempty"`
 	GateCostTolerance  *float64        `json:"gate_cost_tolerance,omitempty"`
 	GateCostMinSamples Optional[int64] `json:"gate_cost_min_samples,omitempty"`
+	IncludePerItem     json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ProcedureEvolveOutput is the response from procedure.evolve.
@@ -17145,16 +19775,17 @@ type ProcedureEvolveOutput struct {
 
 // ProcedureForkInput is the request to procedure.fork.
 type ProcedureForkInput struct {
-	Org           string  `json:"org"`
-	Namespace     string  `json:"namespace"`
-	Agent         *string `json:"agent,omitempty"`
-	UserID        *string `json:"user_id,omitempty"`
-	SessionID     *string `json:"session_id,omitempty"`
-	FromNamespace string  `json:"from_namespace"`
-	FromOrg       *string `json:"from_org,omitempty"`
-	MemoryKey     string  `json:"memory_key"`
-	NewName       *string `json:"new_name,omitempty"`
-	Reason        *string `json:"reason,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	FromNamespace  string          `json:"from_namespace"`
+	FromOrg        *string         `json:"from_org,omitempty"`
+	MemoryKey      string          `json:"memory_key"`
+	NewName        *string         `json:"new_name,omitempty"`
+	Reason         *string         `json:"reason,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ProcedureForkOutput is the response from procedure.fork.
@@ -17172,14 +19803,16 @@ type ProcedureForkOutput struct {
 
 // ProcedureListInput is the request to procedure.list.
 type ProcedureListInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Agent     *string   `json:"agent,omitempty"`
-	UserID    *string   `json:"user_id,omitempty"`
-	SessionID *string   `json:"session_id,omitempty"`
-	Prefix    *string   `json:"prefix,omitempty"`
-	Tags      *[]string `json:"tags,omitempty"`
-	Limit     *int64    `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	Prefix         *string         `json:"prefix,omitempty"`
+	Tags           *[]string       `json:"tags,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ProcedureListOutput is the response from procedure.list.
@@ -17193,17 +19826,19 @@ type ProcedureListOutput struct {
 
 // ProcedureLocateInput is the request to procedure.locate.
 type ProcedureLocateInput struct {
-	Org          string    `json:"org"`
-	Namespace    string    `json:"namespace"`
-	Agent        *string   `json:"agent,omitempty"`
-	UserID       *string   `json:"user_id,omitempty"`
-	SessionID    *string   `json:"session_id,omitempty"`
-	MemoryKey    string    `json:"memory_key"`
-	At           *string   `json:"at,omitempty"`
-	RecentPath   *[]string `json:"recent_path,omitempty"`
-	Hops         *int64    `json:"hops,omitempty"`
-	IncludeNotes *bool     `json:"include_notes,omitempty"`
-	MaxNotes     *int64    `json:"max_notes,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	MemoryKey      string          `json:"memory_key"`
+	At             *string         `json:"at,omitempty"`
+	RecentPath     *[]string       `json:"recent_path,omitempty"`
+	Hops           *int64          `json:"hops,omitempty"`
+	IncludeNotes   *bool           `json:"include_notes,omitempty"`
+	MaxNotes       *int64          `json:"max_notes,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ProcedureLocateOutput is the response from procedure.locate.
@@ -17259,6 +19894,7 @@ type ProcedureMatch struct {
 
 // ProcedureMatchInput is the request to procedure.match.
 type ProcedureMatchInput struct {
+	ReplyChars         Optional[int64]   `json:"reply_chars,omitempty"`
 	Org                string            `json:"org"`
 	Namespace          string            `json:"namespace"`
 	Agent              *string           `json:"agent,omitempty"`
@@ -17275,6 +19911,7 @@ type ProcedureMatchInput struct {
 	ToolBoost          *float64          `json:"tool_boost,omitempty"`
 	UtilityWeight      Optional[float64] `json:"utility_weight,omitempty"`
 	Goal               Optional[string]  `json:"goal,omitempty"`
+	IncludePerItem     json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // ProcedureMatchOutput is the response from procedure.match.
@@ -17319,15 +19956,16 @@ type ProcedureRecordRunOutput struct {
 
 // ProcedureReviseInput is the request to procedure.revise.
 type ProcedureReviseInput struct {
-	Org       string                     `json:"org"`
-	Namespace string                     `json:"namespace"`
-	Agent     *string                    `json:"agent,omitempty"`
-	UserID    *string                    `json:"user_id,omitempty"`
-	SessionID *string                    `json:"session_id,omitempty"`
-	MemoryKey string                     `json:"memory_key"`
-	Graph     map[string]json.RawMessage `json:"graph"`
-	Reason    *string                    `json:"reason,omitempty"`
-	Force     *bool                      `json:"force,omitempty"`
+	Org            string                     `json:"org"`
+	Namespace      string                     `json:"namespace"`
+	Agent          *string                    `json:"agent,omitempty"`
+	UserID         *string                    `json:"user_id,omitempty"`
+	SessionID      *string                    `json:"session_id,omitempty"`
+	MemoryKey      string                     `json:"memory_key"`
+	Graph          map[string]json.RawMessage `json:"graph"`
+	Reason         *string                    `json:"reason,omitempty"`
+	Force          *bool                      `json:"force,omitempty"`
+	IncludePerItem json.RawMessage            `json:"include_per_item,omitempty"`
 }
 
 // ProcedureReviseOutput is the response from procedure.revise.
@@ -17364,13 +20002,14 @@ type ProfileActivityEntry struct {
 
 // ProfileActivityInput is the request to profile.activity.
 type ProfileActivityInput struct {
-	Org          string  `json:"org"`
-	Namespace    string  `json:"namespace"`
-	Agent        string  `json:"agent"`
-	UserID       *string `json:"user_id,omitempty"`
-	SessionID    *string `json:"session_id,omitempty"`
-	RunID        *string `json:"run_id,omitempty"`
-	LookbackDays *int64  `json:"lookback_days,omitempty"`
+	ReplyChars   Optional[int64] `json:"reply_chars,omitempty"`
+	Org          string          `json:"org"`
+	Namespace    string          `json:"namespace"`
+	Agent        string          `json:"agent"`
+	UserID       *string         `json:"user_id,omitempty"`
+	SessionID    *string         `json:"session_id,omitempty"`
+	RunID        *string         `json:"run_id,omitempty"`
+	LookbackDays *int64          `json:"lookback_days,omitempty"`
 }
 
 // ProfileActivityOutput is the response from profile.activity.
@@ -17415,16 +20054,18 @@ type ProfileMutationOutput struct {
 
 // ProfileRenderInput is the request to profile.render.
 type ProfileRenderInput struct {
-	Org       string             `json:"org"`
-	Namespace string             `json:"namespace"`
-	Agent     string             `json:"agent"`
-	UserID    *string            `json:"user_id,omitempty"`
-	SessionID *string            `json:"session_id,omitempty"`
-	RunID     *string            `json:"run_id,omitempty"`
-	Format    *string            `json:"format,omitempty"`
-	Labels    Optional[[]string] `json:"labels,omitempty"`
-	Scope     *string            `json:"scope,omitempty"`
-	ReadScope *string            `json:"read_scope,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Agent          string             `json:"agent"`
+	UserID         *string            `json:"user_id,omitempty"`
+	SessionID      *string            `json:"session_id,omitempty"`
+	RunID          *string            `json:"run_id,omitempty"`
+	Format         *string            `json:"format,omitempty"`
+	Labels         Optional[[]string] `json:"labels,omitempty"`
+	Scope          *string            `json:"scope,omitempty"`
+	ReadScope      *string            `json:"read_scope,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // ProfileRenderOutput is the response from profile.render.
@@ -17456,22 +20097,23 @@ type ProfileReplaceInput struct {
 type ProfileReplaceOutput = ProfileMutationOutput
 
 // ProfileSchemaClearInput is the request to profile_schema.clear.
-type ProfileSchemaClearInput = ProfileSchemaInput
+type ProfileSchemaClearInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
 
 // ProfileSchemaClearOutput is the response from profile_schema.clear.
 type ProfileSchemaClearOutput = ProfileSchemaOutput
 
 // ProfileSchemaGetInput is the request to profile_schema.get.
-type ProfileSchemaGetInput = ProfileSchemaInput
+type ProfileSchemaGetInput struct {
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+}
 
 // ProfileSchemaGetOutput is the response from profile_schema.get.
 type ProfileSchemaGetOutput = ProfileSchemaOutput
-
-// ProfileSchemaInput is a model used by Loom operations.
-type ProfileSchemaInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-}
 
 // ProfileSchemaOutput is a model used by Loom operations.
 type ProfileSchemaOutput struct {
@@ -17516,13 +20158,15 @@ type ProfileSetOutput = ProfileMutationOutput
 
 // ProfileStructuredInput is the request to profile.structured.
 type ProfileStructuredInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	ReadScope *string `json:"read_scope,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	ReadScope      *string         `json:"read_scope,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // ProfileStructuredOutput is the response from profile.structured.
@@ -17542,11 +20186,12 @@ type ProfileStructuredOutput struct {
 
 // ProjectionFailureListInput is a model used by Loom operations.
 type ProjectionFailureListInput struct {
-	Org        string           `json:"org"`
-	Namespace  Optional[string] `json:"namespace,omitempty"`
-	Projection *string          `json:"projection,omitempty"`
-	Status     *string          `json:"status,omitempty"`
-	Limit      *int64           `json:"limit,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      Optional[string] `json:"namespace,omitempty"`
+	Projection     *string          `json:"projection,omitempty"`
+	Status         *string          `json:"status,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ProjectionFailureListOutput is a model used by Loom operations.
@@ -17638,6 +20283,7 @@ type ProposalChecks struct {
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
 	Required    *bool  `json:"required,omitempty"`
+	Drifted     *int64 `json:"drifted,omitempty"`
 }
 
 // ProposalCitationCheck is a model used by Loom operations.
@@ -17719,6 +20365,14 @@ type PushStatusOutput struct {
 	Channels             *int64             `json:"channels,omitempty"`
 	ExpiresAt            *float64           `json:"expires_at,omitempty"`
 	LastDeliveryAt       *string            `json:"last_delivery_at,omitempty"`
+}
+
+// PushedSet is a model used by Loom operations.
+type PushedSet struct {
+	Namespace string `json:"namespace"`
+	Tag       string `json:"tag"`
+	Documents int64  `json:"documents"`
+	NewestAt  string `json:"newest_at"`
 }
 
 // QueryAggregate is a model used by Loom operations.
@@ -17894,13 +20548,14 @@ type QuestionAnswer struct {
 
 // QuestionAnswerInput is the request to question.answer.
 type QuestionAnswerInput struct {
-	Org        string  `json:"org"`
-	Namespace  string  `json:"namespace"`
-	Agent      *string `json:"agent,omitempty"`
-	QuestionID string  `json:"question_id"`
-	Choice     string  `json:"choice"`
-	Text       *string `json:"text,omitempty"`
-	Note       *string `json:"note,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	QuestionID     string          `json:"question_id"`
+	Choice         string          `json:"choice"`
+	Text           *string         `json:"text,omitempty"`
+	Note           *string         `json:"note,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // QuestionAnswerOutput is the response from question.answer.
@@ -17933,6 +20588,7 @@ type QuestionAskInput struct {
 	QuestionID        *string           `json:"question_id,omitempty"`
 	IdempotencyKey    *string           `json:"idempotency_key,omitempty"`
 	WaitSeconds       *int64            `json:"wait_seconds,omitempty"`
+	IncludePerItem    json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // QuestionAskOutput is the response from question.ask.
@@ -18046,27 +20702,28 @@ type QueueQuote struct {
 
 // QueueRow is a model used by Loom operations.
 type QueueRow struct {
-	Origin            *string              `json:"origin,omitempty"`
-	Confirmation      *Confirmation        `json:"confirmation,omitempty"`
-	CheckFlags        *[]CheckFlagOut      `json:"check_flags,omitempty"`
-	MemoryID          string               `json:"memory_id"`
-	Namespace         string               `json:"namespace"`
-	MemoryKey         string               `json:"memory_key"`
-	Sensitivity       *string              `json:"sensitivity,omitempty"`
-	ContentSHA256     string               `json:"content_sha256"`
-	Version           int64                `json:"version"`
-	Outcome           string               `json:"outcome"`
-	Category          string               `json:"category"`
-	Scenario          string               `json:"scenario"`
-	Item              QueueItem            `json:"item"`
-	Quote             Optional[QueueQuote] `json:"quote,omitempty"`
-	MoreQuotesCount   *int64               `json:"more_quotes_count,omitempty"`
-	MoreQuotes        *[]QuoteOut          `json:"more_quotes,omitempty"`
-	ReviewActions     *[]string            `json:"review_actions,omitempty"`
-	ReviewRefusals    *map[string]string   `json:"review_refusals,omitempty"`
-	ReviewRefusalText *map[string]string   `json:"review_refusal_text,omitempty"`
-	CallerParticipant *bool                `json:"caller_participant,omitempty"`
-	CallerReview      *string              `json:"caller_review,omitempty"`
+	Origin            *string               `json:"origin,omitempty"`
+	Confirmation      *Confirmation         `json:"confirmation,omitempty"`
+	CheckFlags        *[]CheckFlagOut       `json:"check_flags,omitempty"`
+	MemoryID          string                `json:"memory_id"`
+	Namespace         string                `json:"namespace"`
+	MemoryKey         string                `json:"memory_key"`
+	Sensitivity       *string               `json:"sensitivity,omitempty"`
+	ContentSHA256     string                `json:"content_sha256"`
+	Version           int64                 `json:"version"`
+	Outcome           string                `json:"outcome"`
+	Category          string                `json:"category"`
+	Scenario          string                `json:"scenario"`
+	Item              QueueItem             `json:"item"`
+	Quote             Optional[QueueQuote]  `json:"quote,omitempty"`
+	MoreQuotesCount   *int64                `json:"more_quotes_count,omitempty"`
+	MoreQuotes        *[]QuoteOut           `json:"more_quotes,omitempty"`
+	ReviewActions     *[]string             `json:"review_actions,omitempty"`
+	ReviewRefusals    *map[string]string    `json:"review_refusals,omitempty"`
+	ReviewRefusalText *map[string]string    `json:"review_refusal_text,omitempty"`
+	CallerParticipant *bool                 `json:"caller_participant,omitempty"`
+	CallerReview      *string               `json:"caller_review,omitempty"`
+	UseGuidance       Optional[UseGuidance] `json:"use_guidance,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.
@@ -18147,6 +20804,26 @@ type RecordPredicate struct {
 	ValueState Optional[string]  `json:"value_state,omitempty"`
 }
 
+// ReduceAggregate is a model used by Loom operations.
+type ReduceAggregate struct {
+	Fn     string           `json:"fn"`
+	Column Optional[string] `json:"column,omitempty"`
+}
+
+// ReduceOrder is a model used by Loom operations.
+type ReduceOrder struct {
+	Column string `json:"column"`
+	Desc   *bool  `json:"desc,omitempty"`
+}
+
+// ReducePlan is a model used by Loom operations.
+type ReducePlan struct {
+	GroupBy    *[]string          `json:"group_by,omitempty"`
+	Aggregates *[]ReduceAggregate `json:"aggregates,omitempty"`
+	Order      *[]ReduceOrder     `json:"order,omitempty"`
+	Limit      *int64             `json:"limit,omitempty"`
+}
+
 // RefusedFact is a model used by Loom operations.
 type RefusedFact struct {
 	MemoryKey string `json:"memory_key"`
@@ -18173,11 +20850,33 @@ type RelatedGrepEvidence struct {
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
 }
 
+// RelationAttribute is a model used by Loom operations.
+type RelationAttribute struct {
+	Name     string    `json:"name"`
+	Type     string    `json:"type"`
+	Enum     *[]string `json:"enum,omitempty"`
+	Required *bool     `json:"required,omitempty"`
+}
+
+// RelationAttributeIn is a model used by Loom operations.
+type RelationAttributeIn struct {
+	Name     string    `json:"name"`
+	Type     string    `json:"type"`
+	Enum     *[]string `json:"enum,omitempty"`
+	Required *bool     `json:"required,omitempty"`
+}
+
 // RemovalEffect is a model used by Loom operations.
 type RemovalEffect struct {
 	SourceURI         string `json:"source_uri"`
 	DecisionsUnfrozen int64  `json:"decisions_unfrozen"`
 	DecisionsFrozen   int64  `json:"decisions_frozen"`
+}
+
+// RemovalTarget is a model used by Loom operations.
+type RemovalTarget struct {
+	SourceURI *string `json:"source_uri,omitempty"`
+	MemoryID  *string `json:"memory_id,omitempty"`
 }
 
 // RenameCandidate is a model used by Loom operations.
@@ -18303,6 +21002,48 @@ type Requirement struct {
 	Text *string `json:"text,omitempty"`
 }
 
+// RequirementRecordInput is the request to requirement.record.
+type RequirementRecordInput struct {
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          string           `json:"agent"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	RunID          *string          `json:"run_id,omitempty"`
+	MemoryKey      *string          `json:"memory_key,omitempty"`
+	Name           string           `json:"name"`
+	DependsOn      *[]string        `json:"depends_on,omitempty"`
+	Tags           *[]string        `json:"tags,omitempty"`
+	Sensitivity    Optional[string] `json:"sensitivity,omitempty"`
+	Statement      string           `json:"statement"`
+	Rationale      *string          `json:"rationale,omitempty"`
+	Source         *string          `json:"source,omitempty"`
+	Exception      *string          `json:"exception,omitempty"`
+	DerivedFrom    *[]string        `json:"derived_from,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// RequirementRecordOutput is the response from requirement.record.
+type RequirementRecordOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	MemoryID         string             `json:"memory_id"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	KindState        KindState          `json:"kind_state"`
+	StatusSet        *[]StatusSet       `json:"status_set,omitempty"`
+	Next             *string            `json:"next,omitempty"`
+}
+
 // RequirementView is a model used by Loom operations.
 type RequirementView struct {
 	ID      string  `json:"id"`
@@ -18310,10 +21051,31 @@ type RequirementView struct {
 	Covered *bool   `json:"covered,omitempty"`
 }
 
+// RerankLeg is a model used by Loom operations.
+type RerankLeg struct {
+	Endpoint string           `json:"endpoint"`
+	State    string           `json:"state"`
+	Reason   Optional[string] `json:"reason,omitempty"`
+}
+
+// ResolutionActionWire is a model used by Loom operations.
+type ResolutionActionWire struct {
+	Kind   string  `json:"kind"`
+	Ref    *string `json:"ref,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+}
+
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
+}
+
+// RestingDocumentOut is a model used by Loom operations.
+type RestingDocumentOut struct {
+	Namespace string `json:"namespace"`
+	SourceURI string `json:"source_uri"`
+	Title     string `json:"title"`
 }
 
 // RestsOnOut is a model used by Loom operations.
@@ -18347,6 +21109,15 @@ type RetentionByType struct {
 type RetentionValues struct {
 	RetentionDays  int64  `json:"retention_days"`
 	RetentionScope string `json:"retention_scope"`
+	FollowStore    *bool  `json:"follow_store,omitempty"`
+}
+
+// RetirementCount is a model used by Loom operations.
+type RetirementCount struct {
+	Mechanism string `json:"mechanism"`
+	Cause     string `json:"cause"`
+	Count     int64  `json:"count"`
+	LastAt    string `json:"last_at"`
 }
 
 // ReviewEntry is a model used by Loom operations.
@@ -18365,8 +21136,60 @@ type ReviewEntry struct {
 	Withdraws   *string          `json:"withdraws,omitempty"`
 }
 
+// RuleInput is a model used by Loom operations.
+type RuleInput struct {
+	Kind      string            `json:"kind"`
+	Value     map[string]string `json:"value"`
+	Note      *string           `json:"note,omitempty"`
+	Reason    Optional[string]  `json:"reason,omitempty"`
+	Requester *string           `json:"requester,omitempty"`
+}
+
+// RuleOut is a model used by Loom operations.
+type RuleOut struct {
+	RuleID        string            `json:"rule_id"`
+	Kind          string            `json:"kind"`
+	Value         map[string]string `json:"value"`
+	Note          *string           `json:"note,omitempty"`
+	CreatedBy     *string           `json:"created_by,omitempty"`
+	CreatedAt     Optional[string]  `json:"created_at,omitempty"`
+	Removed       *int64            `json:"removed,omitempty"`
+	Excluded      *int64            `json:"excluded,omitempty"`
+	Unchecked     *int64            `json:"unchecked,omitempty"`
+	PendingChange *string           `json:"pending_change,omitempty"`
+}
+
+// RulePreview is a model used by Loom operations.
+type RulePreview struct {
+	Index     Optional[int64] `json:"index,omitempty"`
+	RuleID    *string         `json:"rule_id,omitempty"`
+	Kind      *string         `json:"kind,omitempty"`
+	Matches   int64           `json:"matches"`
+	Partial   *int64          `json:"partial,omitempty"`
+	Sample    *[]RuleSample   `json:"sample,omitempty"`
+	Unchecked *RuleUnchecked  `json:"unchecked,omitempty"`
+	Warnings  *[]string       `json:"warnings,omitempty"`
+	MeetingID *string         `json:"meeting_id,omitempty"`
+}
+
+// RuleSample is a model used by Loom operations.
+type RuleSample struct {
+	Title        string           `json:"title"`
+	FirstLine    *string          `json:"first_line,omitempty"`
+	ItemTime     Optional[string] `json:"item_time,omitempty"`
+	MatchedField string           `json:"matched_field"`
+	MatchedText  string           `json:"matched_text"`
+}
+
+// RuleUnchecked is a model used by Loom operations.
+type RuleUnchecked struct {
+	Count  *int64  `json:"count,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+}
+
 // RunActiveInput is the request to run.active.
 type RunActiveInput struct {
+	ReplyChars          Optional[int64] `json:"reply_chars,omitempty"`
 	Org                 string          `json:"org"`
 	Namespace           string          `json:"namespace"`
 	Namespaces          *[]string       `json:"namespaces,omitempty"`
@@ -18382,6 +21205,7 @@ type RunActiveInput struct {
 	ClosedWithinSeconds *int64          `json:"closed_within_seconds,omitempty"`
 	StuckIdleSeconds    Optional[int64] `json:"stuck_idle_seconds,omitempty"`
 	Limit               *int64          `json:"limit,omitempty"`
+	IncludePerItem      json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // RunActiveOutput is the response from run.active.
@@ -18468,6 +21292,7 @@ type RunCompareRevisionsCost struct {
 
 // RunCompareRevisionsInput is the request to run.compare_revisions.
 type RunCompareRevisionsInput struct {
+	ReplyChars    Optional[int64]             `json:"reply_chars,omitempty"`
 	Org           string                      `json:"org"`
 	Namespace     string                      `json:"namespace"`
 	Kind          *string                     `json:"kind,omitempty"`
@@ -18613,6 +21438,7 @@ type RunCompleteOutput struct {
 	RunID                 string             `json:"run_id"`
 	Status                string             `json:"status"`
 	DurationMs            int64              `json:"duration_ms"`
+	AlreadyClosed         *bool              `json:"already_closed,omitempty"`
 	UsedApplied           *int64             `json:"used_applied,omitempty"`
 	Undelivered           *int64             `json:"undelivered,omitempty"`
 	EvidenceApplied       *int64             `json:"evidence_applied,omitempty"`
@@ -18632,41 +21458,42 @@ type RunCompleteOutput struct {
 
 // RunGetInput is the request to run.get.
 type RunGetInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	RunID     string `json:"run_id"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	RunID          string          `json:"run_id"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // RunGetOutput is the response from run.get.
 type RunGetOutput struct {
-	IgnoredArgs     *[]string              `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string     `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                  `json:"mirrored,omitempty"`
-	Degraded        *[]string              `json:"degraded,omitempty"`
-	Found           bool                   `json:"found"`
-	Run             Optional[RunRow]       `json:"run,omitempty"`
-	Recalled        *int64                 `json:"recalled,omitempty"`
-	RecalledKeys    *[]string              `json:"recalled_keys,omitempty"`
-	MemoriesWritten *[]string              `json:"memories_written,omitempty"`
-	Observations    *int64                 `json:"observations,omitempty"`
-	Turns           *int64                 `json:"turns,omitempty"`
-	UnpricedTurns   *int64                 `json:"unpriced_turns,omitempty"`
-	CostUsd         *float64               `json:"cost_usd,omitempty"`
-	ElapsedSeconds  *int64                 `json:"elapsed_seconds,omitempty"`
-	OverBudget      *[]string              `json:"over_budget,omitempty"`
-	Summary         Optional[RunSummary]   `json:"summary,omitempty"`
-	Requirements    *[]RequirementView     `json:"requirements,omitempty"`
-	Decisions       *[]DecisionRow         `json:"decisions,omitempty"`
-	State           Optional[RunStateView] `json:"state,omitempty"`
-	Own             *bool                  `json:"own,omitempty"`
-	Checks          *[]CheckSummaryView    `json:"checks,omitempty"`
-	CheckRuns       *[]CheckRowView        `json:"check_runs,omitempty"`
-	Intents         *[]IntentView          `json:"intents,omitempty"`
-	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
-	Code            *RunCode               `json:"code,omitempty"`
-	Questions       *[]QuestionSummary     `json:"questions,omitempty"`
-	VisibleTo       Optional[[]VisibleTo]  `json:"visible_to,omitempty"`
-	Cwd             Optional[string]       `json:"cwd,omitempty"`
+	IgnoredArgs    *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                  `json:"mirrored,omitempty"`
+	Degraded       *[]string              `json:"degraded,omitempty"`
+	Found          bool                   `json:"found"`
+	Run            Optional[RunRow]       `json:"run,omitempty"`
+	Recalled       *int64                 `json:"recalled,omitempty"`
+	RecalledKeys   *[]string              `json:"recalled_keys,omitempty"`
+	Observations   *int64                 `json:"observations,omitempty"`
+	Turns          *int64                 `json:"turns,omitempty"`
+	UnpricedTurns  *int64                 `json:"unpriced_turns,omitempty"`
+	CostUsd        *float64               `json:"cost_usd,omitempty"`
+	ElapsedSeconds *int64                 `json:"elapsed_seconds,omitempty"`
+	OverBudget     *[]string              `json:"over_budget,omitempty"`
+	Summary        Optional[RunSummary]   `json:"summary,omitempty"`
+	Requirements   *[]RequirementView     `json:"requirements,omitempty"`
+	Decisions      *[]DecisionRow         `json:"decisions,omitempty"`
+	State          Optional[RunStateView] `json:"state,omitempty"`
+	Own            *bool                  `json:"own,omitempty"`
+	Checks         *[]CheckSummaryView    `json:"checks,omitempty"`
+	CheckRuns      *[]CheckRowView        `json:"check_runs,omitempty"`
+	Intents        *[]IntentView          `json:"intents,omitempty"`
+	IntentsExpired *bool                  `json:"intents_expired,omitempty"`
+	Code           *RunCode               `json:"code,omitempty"`
+	Questions      *[]QuestionSummary     `json:"questions,omitempty"`
+	VisibleTo      Optional[[]VisibleTo]  `json:"visible_to,omitempty"`
+	Cwd            Optional[string]       `json:"cwd,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -18705,20 +21532,21 @@ type RunGradeProposal struct {
 
 // RunIntentInput is the request to run.intent.
 type RunIntentInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Agent     *string   `json:"agent,omitempty"`
-	UserID    *string   `json:"user_id,omitempty"`
-	SessionID *string   `json:"session_id,omitempty"`
-	RunID     *string   `json:"run_id,omitempty"`
-	Repo      *string   `json:"repo,omitempty"`
-	Branch    *string   `json:"branch,omitempty"`
-	Paths     *[]string `json:"paths,omitempty"`
-	Symbols   *[]string `json:"symbols,omitempty"`
-	Diff      *string   `json:"diff,omitempty"`
-	Summary   *string   `json:"summary,omitempty"`
-	Source    *string   `json:"source,omitempty"`
-	Subagent  *string   `json:"subagent,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Repo           *string         `json:"repo,omitempty"`
+	Branch         *string         `json:"branch,omitempty"`
+	Paths          *[]string       `json:"paths,omitempty"`
+	Symbols        *[]string       `json:"symbols,omitempty"`
+	Diff           *string         `json:"diff,omitempty"`
+	Summary        *string         `json:"summary,omitempty"`
+	Source         *string         `json:"source,omitempty"`
+	Subagent       *string         `json:"subagent,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // RunIntentOutput is the response from run.intent.
@@ -18737,6 +21565,7 @@ type RunIntentOutput struct {
 
 // RunListInput is the request to run.list.
 type RunListInput struct {
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
 	Org            string             `json:"org"`
 	Namespace      string             `json:"namespace"`
 	Agent          *string            `json:"agent,omitempty"`
@@ -18751,6 +21580,7 @@ type RunListInput struct {
 	ServedKey      *string            `json:"served_key,omitempty"`
 	ServedKind     *string            `json:"served_kind,omitempty"`
 	Fields         Optional[[]string] `json:"fields,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // RunListOutput is the response from run.list.
@@ -18831,13 +21661,15 @@ type RunReflection struct {
 
 // RunRelianceInput is the request to run.reliance.
 type RunRelianceInput struct {
-	Org            string    `json:"org"`
-	Namespace      string    `json:"namespace"`
-	RunID          *string   `json:"run_id,omitempty"`
-	RequestID      *string   `json:"request_id,omitempty"`
-	Namespaces     *[]string `json:"namespaces,omitempty"`
-	IncludeContent *bool     `json:"include_content,omitempty"`
-	Keys           *[]string `json:"keys,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	RunID          *string         `json:"run_id,omitempty"`
+	RequestID      *string         `json:"request_id,omitempty"`
+	Namespaces     *[]string       `json:"namespaces,omitempty"`
+	IncludeContent *bool           `json:"include_content,omitempty"`
+	Keys           *[]string       `json:"keys,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // RunRelianceItem is a model used by Loom operations.
@@ -18940,6 +21772,7 @@ type RunRevisionRunsFlag struct {
 
 // RunRevisionRunsInput is the request to run.revision_runs.
 type RunRevisionRunsInput struct {
+	ReplyChars    Optional[int64]  `json:"reply_chars,omitempty"`
 	Org           string           `json:"org"`
 	Namespace     string           `json:"namespace"`
 	Kind          *string          `json:"kind,omitempty"`
@@ -19086,6 +21919,13 @@ type RunSummary struct {
 	Dropped *[]string `json:"dropped,omitempty"`
 }
 
+// RungView is a model used by Loom operations.
+type RungView struct {
+	Name string          `json:"name"`
+	Days Optional[int64] `json:"days,omitempty"`
+	TTLS Optional[int64] `json:"ttl_s,omitempty"`
+}
+
 // SQLAccessGrant is a model used by Loom operations.
 type SQLAccessGrant struct {
 	User      Optional[string]   `json:"user,omitempty"`
@@ -19121,6 +21961,7 @@ type SchemaCheckFinding struct {
 
 // SchemaCheckGetInput is a model used by Loom operations.
 type SchemaCheckGetInput struct {
+	ReplyChars Optional[int64]  `json:"reply_chars,omitempty"`
 	Org        string           `json:"org"`
 	Namespace  string           `json:"namespace"`
 	TargetKind string           `json:"target_kind"`
@@ -19169,9 +22010,10 @@ type SchemaCheckLastResult struct {
 
 // SchemaCheckListInput is a model used by Loom operations.
 type SchemaCheckListInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	State     *[]string `json:"state,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	State      *[]string       `json:"state,omitempty"`
 }
 
 // SchemaCheckListOutput is a model used by Loom operations.
@@ -19298,6 +22140,15 @@ type ScopedEnded struct {
 
 // SearchHit is a model used by Loom operations.
 type SearchHit struct {
+	Ref                *string                              `json:"ref,omitempty"`
+	CreatedAt          Optional[string]                     `json:"created_at,omitempty"`
+	Authority          *string                              `json:"authority,omitempty"`
+	Evidence           *string                              `json:"evidence,omitempty"`
+	MatchedBy          *[]string                            `json:"matched_by,omitempty"`
+	TextRange          Optional[TextRange]                  `json:"text_range,omitempty"`
+	RerankScore        Optional[float64]                    `json:"rerank_score,omitempty"`
+	RankedBy           Optional[string]                     `json:"ranked_by,omitempty"`
+	Next               Optional[NextCall]                   `json:"next,omitempty"`
 	UseGuidance        Optional[UseGuidance]                `json:"use_guidance,omitempty"`
 	SourceURI          string                               `json:"source_uri"`
 	ChunkIdx           int64                                `json:"chunk_idx"`
@@ -19331,6 +22182,7 @@ type SearchHit struct {
 	KeysMatched        *[]string                            `json:"keys_matched,omitempty"`
 	GlossaryName       *string                              `json:"glossary_name,omitempty"`
 	Noise              *bool                                `json:"noise,omitempty"`
+	HiddenSpans        *int64                               `json:"hidden_spans,omitempty"`
 	SyncedFrom         Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 	CodeState          *string                              `json:"code_state,omitempty"`
 	CodeChangedSince   *string                              `json:"code_changed_since,omitempty"`
@@ -19352,44 +22204,57 @@ type SearchHit struct {
 
 // SearchInput is a model used by Loom operations.
 type SearchInput struct {
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Agent          *string          `json:"agent,omitempty"`
-	Query          string           `json:"query"`
-	Phrase         Optional[string] `json:"phrase,omitempty"`
-	TopK           *int64           `json:"top_k,omitempty"`
-	Tags           *[]string        `json:"tags,omitempty"`
-	KindsFirst     *[]string        `json:"kinds_first,omitempty"`
-	NamespaceScope Optional[string] `json:"namespace_scope,omitempty"`
-	KnownAsOf      Optional[string] `json:"known_as_of,omitempty"`
-	AsOf           Optional[string] `json:"as_of,omitempty"`
-	Since          Optional[string] `json:"since,omitempty"`
-	Until          Optional[string] `json:"until,omitempty"`
-	Recipe         *string          `json:"recipe,omitempty"`
-	Bodies         *string          `json:"bodies,omitempty"`
-	Explain        *bool            `json:"explain,omitempty"`
-	Live           *bool            `json:"live,omitempty"`
-	ReviewedOnly   *bool            `json:"reviewed_only,omitempty"`
-	IncludeScoped  *bool            `json:"include_scoped,omitempty"`
-	Page           *string          `json:"page,omitempty"`
-	IncludeTurns   *bool            `json:"include_turns,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Agent          *string            `json:"agent,omitempty"`
+	Query          string             `json:"query"`
+	Contains       Optional[string]   `json:"contains,omitempty"`
+	ContainsWhole  *bool              `json:"contains_whole,omitempty"`
+	Match          *string            `json:"match,omitempty"`
+	URIPrefix      *[]string          `json:"uri_prefix,omitempty"`
+	Literal        *string            `json:"literal,omitempty"`
+	MinSimilarity  Optional[float64]  `json:"min_similarity,omitempty"`
+	TopK           *int64             `json:"top_k,omitempty"`
+	Tags           *[]string          `json:"tags,omitempty"`
+	TagsEvery      *bool              `json:"tags_every,omitempty"`
+	ExcludeTags    *[]string          `json:"exclude_tags,omitempty"`
+	KindsFirst     *[]string          `json:"kinds_first,omitempty"`
+	NamespaceScope Optional[string]   `json:"namespace_scope,omitempty"`
+	KnownAsOf      Optional[string]   `json:"known_as_of,omitempty"`
+	AsOf           Optional[string]   `json:"as_of,omitempty"`
+	Since          Optional[string]   `json:"since,omitempty"`
+	Until          Optional[string]   `json:"until,omitempty"`
+	Recipe         *string            `json:"recipe,omitempty"`
+	Bodies         *string            `json:"bodies,omitempty"`
+	Explain        *bool              `json:"explain,omitempty"`
+	Live           *bool              `json:"live,omitempty"`
+	LiveDeadlineMs Optional[int64]    `json:"live_deadline_ms,omitempty"`
+	ReviewedOnly   *bool              `json:"reviewed_only,omitempty"`
+	IncludeScoped  *bool              `json:"include_scoped,omitempty"`
+	Page           *string            `json:"page,omitempty"`
+	IncludeTurns   *bool              `json:"include_turns,omitempty"`
+	Sections       Optional[[]string] `json:"sections,omitempty"`
+	Coverage       *string            `json:"coverage,omitempty"`
+	Lifecycle      *string            `json:"lifecycle,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.
 type SearchOutput struct {
-	IgnoredArgs       *[]string                            `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string                   `json:"did_you_mean,omitempty"`
-	Mirrored          *bool                                `json:"mirrored,omitempty"`
-	Degraded          *[]string                            `json:"degraded,omitempty"`
-	Coverage          Optional[Coverage]                   `json:"coverage,omitempty"`
-	Tracker           Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
-	Live              Optional[LiveSearchResults]          `json:"live,omitempty"`
-	Memory            *SearchSection                       `json:"memory,omitempty"`
-	Knowledge         *SearchSection                       `json:"knowledge,omitempty"`
-	Profile           *map[string]json.RawMessage          `json:"profile,omitempty"`
-	Conversations     *map[string]json.RawMessage          `json:"conversations,omitempty"`
-	Withheld          Optional[map[string]json.RawMessage] `json:"withheld,omitempty"`
-	NamespacesSkipped *[]string                            `json:"namespaces_skipped,omitempty"`
+	IgnoredArgs   *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                                `json:"mirrored,omitempty"`
+	Degraded      *[]string                            `json:"degraded,omitempty"`
+	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
+	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
+	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Applied       *[]Applied                           `json:"applied,omitempty"`
+	AbstainCode   Optional[string]                     `json:"abstain_code,omitempty"`
+	Memory        *SearchSection                       `json:"memory,omitempty"`
+	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
+	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
+	Conversations *map[string]json.RawMessage          `json:"conversations,omitempty"`
 }
 
 // SearchQueryInput is the request to search.query.
@@ -19420,12 +22285,14 @@ type SearchTraceHit struct {
 
 // SearchTraceLogInput is a model used by Loom operations.
 type SearchTraceLogInput struct {
-	Org        string  `json:"org"`
-	Namespace  string  `json:"namespace"`
-	SinceHours *int64  `json:"since_hours,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
-	RunID      *string `json:"run_id,omitempty"`
-	Limit      *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	SinceHours     *int64          `json:"since_hours,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // SearchTraceLogOutput is a model used by Loom operations.
@@ -19524,19 +22391,21 @@ type SessionBriefDeleteOutput struct {
 
 // SessionBriefGetInput is the request to session.brief_get.
 type SessionBriefGetInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           string  `json:"agent"`
-	UserID          *string `json:"user_id,omitempty"`
-	SessionID       *string `json:"session_id,omitempty"`
-	RunID           *string `json:"run_id,omitempty"`
-	BriefKey        *string `json:"brief_key,omitempty"`
-	FromSession     *string `json:"from_session,omitempty"`
-	Project         *string `json:"project,omitempty"`
-	Revision        *int64  `json:"revision,omitempty"`
-	SnapshotID      *string `json:"snapshot_id,omitempty"`
-	IncludeSections *bool   `json:"include_sections,omitempty"`
-	Full            *bool   `json:"full,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	Agent           string          `json:"agent"`
+	UserID          *string         `json:"user_id,omitempty"`
+	SessionID       *string         `json:"session_id,omitempty"`
+	RunID           *string         `json:"run_id,omitempty"`
+	BriefKey        *string         `json:"brief_key,omitempty"`
+	FromSession     *string         `json:"from_session,omitempty"`
+	Project         *string         `json:"project,omitempty"`
+	Revision        *int64          `json:"revision,omitempty"`
+	SnapshotID      *string         `json:"snapshot_id,omitempty"`
+	IncludeSections *bool           `json:"include_sections,omitempty"`
+	Full            *bool           `json:"full,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // SessionBriefGetOutput is the response from session.brief_get.
@@ -19574,21 +22443,23 @@ type SessionBriefGetOutput struct {
 
 // SessionBriefListInput is the request to session.brief_list.
 type SessionBriefListInput struct {
-	Org             string    `json:"org"`
-	Namespace       string    `json:"namespace"`
-	Agent           string    `json:"agent"`
-	UserID          *string   `json:"user_id,omitempty"`
-	SessionID       *string   `json:"session_id,omitempty"`
-	RunID           *string   `json:"run_id,omitempty"`
-	Project         *string   `json:"project,omitempty"`
-	MineOnly        *bool     `json:"mine_only,omitempty"`
-	FromSession     *string   `json:"from_session,omitempty"`
-	Limit           *int64    `json:"limit,omitempty"`
-	KeyPrefixes     *[]string `json:"key_prefixes,omitempty"`
-	State           *string   `json:"state,omitempty"`
-	Repo            *string   `json:"repo,omitempty"`
-	Branch          *string   `json:"branch,omitempty"`
-	SavedWithinDays *int64    `json:"saved_within_days,omitempty"`
+	ReplyChars      Optional[int64] `json:"reply_chars,omitempty"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	Agent           string          `json:"agent"`
+	UserID          *string         `json:"user_id,omitempty"`
+	SessionID       *string         `json:"session_id,omitempty"`
+	RunID           *string         `json:"run_id,omitempty"`
+	Project         *string         `json:"project,omitempty"`
+	MineOnly        *bool           `json:"mine_only,omitempty"`
+	FromSession     *string         `json:"from_session,omitempty"`
+	Limit           *int64          `json:"limit,omitempty"`
+	KeyPrefixes     *[]string       `json:"key_prefixes,omitempty"`
+	State           *string         `json:"state,omitempty"`
+	Repo            *string         `json:"repo,omitempty"`
+	Branch          *string         `json:"branch,omitempty"`
+	SavedWithinDays *int64          `json:"saved_within_days,omitempty"`
+	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // SessionBriefListOutput is the response from session.brief_list.
@@ -19603,24 +22474,25 @@ type SessionBriefListOutput struct {
 
 // SessionBriefSaveInput is the request to session.brief_save.
 type SessionBriefSaveInput struct {
-	Org         string                  `json:"org"`
-	Namespace   string                  `json:"namespace"`
-	Agent       string                  `json:"agent"`
-	UserID      *string                 `json:"user_id,omitempty"`
-	SessionID   *string                 `json:"session_id,omitempty"`
-	RunID       *string                 `json:"run_id,omitempty"`
-	BriefKey    *string                 `json:"brief_key,omitempty"`
-	Project     *string                 `json:"project,omitempty"`
-	Repo        *string                 `json:"repo,omitempty"`
-	Branch      *string                 `json:"branch,omitempty"`
-	HeadSHA     *string                 `json:"head_sha,omitempty"`
-	Checkout    Optional[BriefCheckout] `json:"checkout,omitempty"`
-	Trigger     *string                 `json:"trigger,omitempty"`
-	Events      *[]BriefEvent           `json:"events,omitempty"`
-	Sections    Optional[BriefSections] `json:"sections,omitempty"`
-	EventCursor *string                 `json:"event_cursor,omitempty"`
-	IfRevision  Optional[int64]         `json:"if_revision,omitempty"`
-	UseLLM      Optional[bool]          `json:"use_llm,omitempty"`
+	Org            string                  `json:"org"`
+	Namespace      string                  `json:"namespace"`
+	Agent          string                  `json:"agent"`
+	UserID         *string                 `json:"user_id,omitempty"`
+	SessionID      *string                 `json:"session_id,omitempty"`
+	RunID          *string                 `json:"run_id,omitempty"`
+	BriefKey       *string                 `json:"brief_key,omitempty"`
+	Project        *string                 `json:"project,omitempty"`
+	Repo           *string                 `json:"repo,omitempty"`
+	Branch         *string                 `json:"branch,omitempty"`
+	HeadSHA        *string                 `json:"head_sha,omitempty"`
+	Checkout       Optional[BriefCheckout] `json:"checkout,omitempty"`
+	Trigger        *string                 `json:"trigger,omitempty"`
+	Events         *[]BriefEvent           `json:"events,omitempty"`
+	Sections       Optional[BriefSections] `json:"sections,omitempty"`
+	EventCursor    *string                 `json:"event_cursor,omitempty"`
+	IfRevision     Optional[int64]         `json:"if_revision,omitempty"`
+	UseLLM         Optional[bool]          `json:"use_llm,omitempty"`
+	IncludePerItem json.RawMessage         `json:"include_per_item,omitempty"`
 }
 
 // SessionBriefSaveOutput is the response from session.brief_save.
@@ -19709,6 +22581,15 @@ type SetAside struct {
 	On     string  `json:"on"`
 }
 
+// SetAsideRow is a model used by Loom operations.
+type SetAsideRow struct {
+	MemoryID  string `json:"memory_id"`
+	Agent     string `json:"agent"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+	Changed   bool   `json:"changed"`
+}
+
 // SettledNote is a model used by Loom operations.
 type SettledNote struct {
 	UpstreamKey string       `json:"upstream_key"`
@@ -19734,12 +22615,14 @@ type SkillBinding struct {
 
 // SkillCheckInput is the request to skill.check.
 type SkillCheckInput struct {
-	Org          string            `json:"org"`
-	Namespace    string            `json:"namespace"`
-	Files        []SkillFile       `json:"files"`
-	FromMemories *[]SkillMemoryRef `json:"from_memories,omitempty"`
-	Name         *string           `json:"name,omitempty"`
-	Description  *string           `json:"description,omitempty"`
+	ReplyChars     Optional[int64]   `json:"reply_chars,omitempty"`
+	Org            string            `json:"org"`
+	Namespace      string            `json:"namespace"`
+	Files          []SkillFile       `json:"files"`
+	FromMemories   *[]SkillMemoryRef `json:"from_memories,omitempty"`
+	Name           *string           `json:"name,omitempty"`
+	Description    *string           `json:"description,omitempty"`
+	IncludePerItem json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
 // SkillCheckOutput is the response from skill.check.
@@ -19770,13 +22653,15 @@ type SkillCurrent struct {
 
 // SkillDecideInput is the request to skill.decide.
 type SkillDecideInput struct {
-	Org            string  `json:"org"`
-	Namespace      string  `json:"namespace"`
-	Name           string  `json:"name"`
-	Decision       string  `json:"decision"`
-	Revision       *int64  `json:"revision,omitempty"`
-	ApprovedSHA256 *string `json:"approved_sha256,omitempty"`
-	Note           *string `json:"note,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Name           string          `json:"name"`
+	Decision       string          `json:"decision"`
+	Revision       *int64          `json:"revision,omitempty"`
+	ApprovedSHA256 *string         `json:"approved_sha256,omitempty"`
+	Note           *string         `json:"note,omitempty"`
+	DryRun         *bool           `json:"dry_run,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // SkillDecideOutput is the response from skill.decide.
@@ -19794,6 +22679,8 @@ type SkillDecideOutput struct {
 	RevisionState     *string            `json:"revision_state,omitempty"`
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
 	Operations        *[]SkillOperation  `json:"operations,omitempty"`
+	SelfPublished     *bool              `json:"self_published,omitempty"`
+	DryRun            *bool              `json:"dry_run,omitempty"`
 }
 
 // SkillDeleteInput is the request to skill.delete.
@@ -19874,12 +22761,13 @@ type SkillFileEntry struct {
 
 // SkillForkInput is the request to skill.fork.
 type SkillForkInput struct {
-	Org              string  `json:"org"`
-	Namespace        string  `json:"namespace"`
-	FromNamespace    string  `json:"from_namespace"`
-	Name             string  `json:"name"`
-	ExpectedRevision *int64  `json:"expected_revision,omitempty"`
-	Note             *string `json:"note,omitempty"`
+	Org              string          `json:"org"`
+	Namespace        string          `json:"namespace"`
+	FromNamespace    string          `json:"from_namespace"`
+	Name             string          `json:"name"`
+	ExpectedRevision *int64          `json:"expected_revision,omitempty"`
+	Note             *string         `json:"note,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // SkillForkOutput is the response from skill.fork.
@@ -19900,6 +22788,9 @@ type SkillForkOutput struct {
 	Operations    *[]SkillOperation         `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
 	NoPublisher   *string                   `json:"no_publisher,omitempty"`
+	SelfPublish   *bool                     `json:"self_publish,omitempty"`
+	Publishers    *[]string                 `json:"publishers,omitempty"`
+	Next          *string                   `json:"next,omitempty"`
 	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
 }
 
@@ -19913,6 +22804,7 @@ type SkillForkedFrom struct {
 
 // SkillGetInput is the request to skill.get.
 type SkillGetInput struct {
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
 	Name            string           `json:"name"`
@@ -19923,6 +22815,7 @@ type SkillGetInput struct {
 	History         *bool            `json:"history,omitempty"`
 	KnownAsOf       Optional[string] `json:"known_as_of,omitempty"`
 	IncludeEvidence *bool            `json:"include_evidence,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // SkillGetOutput is the response from skill.get.
@@ -19957,6 +22850,7 @@ type SkillGetOutput struct {
 	OpenDraft        Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations       *[]SkillOperation           `json:"operations,omitempty"`
 	NoPublisher      *string                     `json:"no_publisher,omitempty"`
+	SelfPublish      *bool                       `json:"self_publish,omitempty"`
 	Forked           *bool                       `json:"forked,omitempty"`
 	ForkedFrom       Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	EvidenceCount    *int64                      `json:"evidence_count,omitempty"`
@@ -19981,16 +22875,18 @@ type SkillHistoryEntry struct {
 
 // SkillListInput is the request to skill.list.
 type SkillListInput struct {
-	Org            string  `json:"org"`
-	Namespace      string  `json:"namespace"`
-	NamespaceScope *string `json:"namespace_scope,omitempty"`
-	Kind           *string `json:"kind,omitempty"`
-	State          *string `json:"state,omitempty"`
-	OpenDraftOnly  *bool   `json:"open_draft_only,omitempty"`
-	Query          *string `json:"query,omitempty"`
-	Limit          *int64  `json:"limit,omitempty"`
-	Cursor         *string `json:"cursor,omitempty"`
-	CountOnly      *bool   `json:"count_only,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	NamespaceScope *string         `json:"namespace_scope,omitempty"`
+	Kind           *string         `json:"kind,omitempty"`
+	State          *string         `json:"state,omitempty"`
+	OpenDraftOnly  *bool           `json:"open_draft_only,omitempty"`
+	Query          *string         `json:"query,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	Cursor         *string         `json:"cursor,omitempty"`
+	CountOnly      *bool           `json:"count_only,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // SkillListOutput is the response from skill.list.
@@ -20002,7 +22898,7 @@ type SkillListOutput struct {
 	Skills              *[]SkillRow        `json:"skills,omitempty"`
 	Total               *int64             `json:"total,omitempty"`
 	NextCursor          *string            `json:"next_cursor,omitempty"`
-	NamespacesSkipped   *[]string          `json:"namespaces_skipped,omitempty"`
+	Coverage            Optional[Coverage] `json:"coverage,omitempty"`
 	NamespacesNotListed *[]string          `json:"namespaces_not_listed,omitempty"`
 }
 
@@ -20071,6 +22967,7 @@ type SkillSaveInput struct {
 	Source           *SkillSource     `json:"source,omitempty"`
 	SourceClass      Optional[string] `json:"source_class,omitempty"`
 	Evidence         *[]SkillEvidence `json:"evidence,omitempty"`
+	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // SkillSaveOutput is the response from skill.save.
@@ -20091,6 +22988,9 @@ type SkillSaveOutput struct {
 	Operations    *[]SkillOperation      `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent] `json:"current,omitempty"`
 	NoPublisher   *string                `json:"no_publisher,omitempty"`
+	SelfPublish   *bool                  `json:"self_publish,omitempty"`
+	Publishers    *[]string              `json:"publishers,omitempty"`
+	Next          *string                `json:"next,omitempty"`
 }
 
 // SkillSource is a model used by Loom operations.
@@ -20114,11 +23014,12 @@ type SkillUsage struct {
 
 // SkillUsageInput is the request to skill.usage.
 type SkillUsageInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Name      *string `json:"name,omitempty"`
-	Days      *int64  `json:"days,omitempty"`
-	BySubject *bool   `json:"by_subject,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
+	Name       *string         `json:"name,omitempty"`
+	Days       *int64          `json:"days,omitempty"`
+	BySubject  *bool           `json:"by_subject,omitempty"`
 }
 
 // SkillUsageOutput is the response from skill.usage.
@@ -20130,6 +23031,15 @@ type SkillUsageOutput struct {
 	WindowDays  int64              `json:"window_days"`
 	Statement   string             `json:"statement"`
 	Skills      *[]SkillUsage      `json:"skills,omitempty"`
+}
+
+// SkippedEntry is a model used by Loom operations.
+type SkippedEntry struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Reason   string  `json:"reason"`
+	Why      *string `json:"why,omitempty"`
+	CodeOnly *bool   `json:"code_only,omitempty"`
 }
 
 // SnapshotAuditRow is a model used by Loom operations.
@@ -20219,6 +23129,29 @@ type SnapshotTypeRow struct {
 	ConflictPolicy *string           `json:"conflict_policy,omitempty"`
 }
 
+// SourceCardSummary is a model used by Loom operations.
+type SourceCardSummary struct {
+	Description      Optional[string]              `json:"description,omitempty"`
+	Tags             *[]string                     `json:"tags,omitempty"`
+	ItemDescriptions Optional[map[string]string]   `json:"item_descriptions,omitempty"`
+	ItemTags         Optional[map[string][]string] `json:"item_tags,omitempty"`
+	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
+	Authority        *string                       `json:"authority,omitempty"`
+	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
+	Examples         *[]CardExample                `json:"examples,omitempty"`
+	Lifecycle        Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
+}
+
+// SourceCoverage is a model used by Loom operations.
+type SourceCoverage struct {
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	Mode         Optional[string] `json:"mode,omitempty"`
+	State        string           `json:"state"`
+	LastSyncedAt Optional[string] `json:"last_synced_at,omitempty"`
+	LagBoundS    Optional[int64]  `json:"lag_bound_s,omitempty"`
+}
+
 // SourceDecisions is a model used by Loom operations.
 type SourceDecisions struct {
 	Unfrozen *int64 `json:"unfrozen,omitempty"`
@@ -20236,6 +23169,38 @@ type SourceJobs struct {
 	Replaced        *bool     `json:"replaced,omitempty"`
 }
 
+// SourceListOrgInput is a model used by Loom operations.
+type SourceListOrgInput struct {
+	Org      string           `json:"org"`
+	Rows     *string          `json:"rows,omitempty"`
+	PageSize *int64           `json:"page_size,omitempty"`
+	Cursor   Optional[string] `json:"cursor,omitempty"`
+}
+
+// SourceListOrgOutput is a model used by Loom operations.
+type SourceListOrgOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Sources               *[]OrgSourceRow    `json:"sources,omitempty"`
+	Live                  *[]OrgLiveRow      `json:"live,omitempty"`
+	Next                  Optional[NextCall] `json:"next,omitempty"`
+}
+
+// SourceNote is a model used by Loom operations.
+type SourceNote struct {
+	Name      string           `json:"name"`
+	Namespace string           `json:"namespace"`
+	Link      Optional[string] `json:"link,omitempty"`
+}
+
 // SourceRef is a model used by Loom operations.
 type SourceRef struct {
 	MemoryKey string `json:"memory_key"`
@@ -20246,6 +23211,14 @@ type SourceRef struct {
 type SourceRetentionInput struct {
 	RetentionDays  Optional[int64]  `json:"retention_days,omitempty"`
 	RetentionScope Optional[string] `json:"retention_scope,omitempty"`
+	FollowStore    Optional[bool]   `json:"follow_store,omitempty"`
+}
+
+// SourceRetirements is a model used by Loom operations.
+type SourceRetirements struct {
+	Days        int64                     `json:"days"`
+	Counts      *[]RetirementCount        `json:"counts,omitempty"`
+	LastListing Optional[ListingDecision] `json:"last_listing,omitempty"`
 }
 
 // SourceWithoutReader is a model used by Loom operations.
@@ -20253,6 +23226,145 @@ type SourceWithoutReader struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Kind      string `json:"kind"`
+}
+
+// SpeakerCodeRow is a model used by Loom operations.
+type SpeakerCodeRow struct {
+	Repository string           `json:"repository"`
+	Number     int64            `json:"number"`
+	RowKind    string           `json:"row_kind"`
+	Time       Optional[string] `json:"time,omitempty"`
+}
+
+// SpeakerHeld is a model used by Loom operations.
+type SpeakerHeld struct {
+	SourceURI string   `json:"source_uri"`
+	HoldIds   []string `json:"hold_ids"`
+}
+
+// SpeakerIdentifiersInput is a model used by Loom operations.
+type SpeakerIdentifiersInput struct {
+	Emails              *[]string `json:"emails,omitempty"`
+	SlackUserIds        *[]string `json:"slack_user_ids,omitempty"`
+	SpeakerNames        *[]string `json:"speaker_names,omitempty"`
+	UpstreamIds         *[]string `json:"upstream_ids,omitempty"`
+	LeftOutSlackUserIds *[]string `json:"left_out_slack_user_ids,omitempty"`
+}
+
+// SpeakerMatchedID is a model used by Loom operations.
+type SpeakerMatchedID struct {
+	Kind          string    `json:"kind"`
+	ID            string    `json:"id"`
+	IDSHA256      string    `json:"id_sha256"`
+	Step          string    `json:"step"`
+	DisplayNames  *[]string `json:"display_names,omitempty"`
+	CurrentName   *string   `json:"current_name,omitempty"`
+	NoDisplayName *bool     `json:"no_display_name,omitempty"`
+}
+
+// SpeakerMirrorLine is a model used by Loom operations.
+type SpeakerMirrorLine struct {
+	Code     string          `json:"code"`
+	Sources  []string        `json:"sources"`
+	Retiring *[]string       `json:"retiring,omitempty"`
+	Count    Optional[int64] `json:"count,omitempty"`
+}
+
+// SpeakerNameSuggestion is a model used by Loom operations.
+type SpeakerNameSuggestion struct {
+	Label      string                    `json:"label"`
+	Sources    []SpeakerSuggestionSource `json:"sources"`
+	SampleTurn string                    `json:"sample_turn"`
+}
+
+// SpeakerNamingDecision is a model used by Loom operations.
+type SpeakerNamingDecision struct {
+	MemoryID  string `json:"memory_id"`
+	Namespace string `json:"namespace"`
+	Outcome   string `json:"outcome"`
+}
+
+// SpeakerPreviewDocument is a model used by Loom operations.
+type SpeakerPreviewDocument struct {
+	SourceURI       string           `json:"source_uri"`
+	Title           string           `json:"title"`
+	ItemTime        Optional[string] `json:"item_time,omitempty"`
+	ItemType        string           `json:"item_type"`
+	SourceName      *string          `json:"source_name,omitempty"`
+	Revision        int64            `json:"revision"`
+	MatchedNames    []string         `json:"matched_names"`
+	SelectedNames   []string         `json:"selected_names"`
+	MatchBasis      string           `json:"match_basis"`
+	Turns           int64            `json:"turns"`
+	TurnSha256S     []string         `json:"turn_sha256s"`
+	ParticipantOnly *bool            `json:"participant_only,omitempty"`
+	OnHold          *bool            `json:"on_hold,omitempty"`
+	HoldIds         *[]string        `json:"hold_ids,omitempty"`
+	Deleted         *bool            `json:"deleted,omitempty"`
+	DeletedAt       Optional[string] `json:"deleted_at,omitempty"`
+	Role            *string          `json:"role,omitempty"`
+}
+
+// SpeakerPreviewNamespace is a model used by Loom operations.
+type SpeakerPreviewNamespace struct {
+	Namespace             string                   `json:"namespace"`
+	Documents             []SpeakerPreviewDocument `json:"documents"`
+	DocumentsMore         *int64                   `json:"documents_more,omitempty"`
+	Unchecked             []SpeakerUnchecked       `json:"unchecked"`
+	Resolved              []SpeakerResolved        `json:"resolved"`
+	NameSuggestions       []SpeakerNameSuggestion  `json:"name_suggestions"`
+	TitlesNaming          []SpeakerTitle           `json:"titles_naming"`
+	Held                  []SpeakerHeld            `json:"held"`
+	DecisionsQuoting      []SpeakerQuotingDecision `json:"decisions_quoting"`
+	DecisionsNaming       []SpeakerNamingDecision  `json:"decisions_naming"`
+	DecisionsOutsideScope *int64                   `json:"decisions_outside_scope,omitempty"`
+	Mentions              int64                    `json:"mentions"`
+	Changes               []string                 `json:"changes"`
+	MatchedIds            *[]SpeakerMatchedID      `json:"matched_ids,omitempty"`
+	CodeRows              *[]SpeakerCodeRow        `json:"code_rows,omitempty"`
+	CodeRowsMore          *int64                   `json:"code_rows_more,omitempty"`
+	Mirrors               *[]SpeakerMirrorLine     `json:"mirrors,omitempty"`
+}
+
+// SpeakerQuotingDecision is a model used by Loom operations.
+type SpeakerQuotingDecision struct {
+	MemoryID  string  `json:"memory_id"`
+	Namespace string  `json:"namespace"`
+	MemoryKey string  `json:"memory_key"`
+	Outcome   string  `json:"outcome"`
+	Frozen    bool    `json:"frozen"`
+	FrozenBy  *string `json:"frozen_by,omitempty"`
+	SourceURI *string `json:"source_uri,omitempty"`
+}
+
+// SpeakerResolved is a model used by Loom operations.
+type SpeakerResolved struct {
+	Email     string   `json:"email"`
+	Workspace string   `json:"workspace"`
+	MemberIds []string `json:"member_ids"`
+}
+
+// SpeakerSuggestionSource is a model used by Loom operations.
+type SpeakerSuggestionSource struct {
+	Name  string `json:"name"`
+	Items int64  `json:"items"`
+}
+
+// SpeakerTitle is a model used by Loom operations.
+type SpeakerTitle struct {
+	SourceURI       string `json:"source_uri"`
+	Title           string `json:"title"`
+	MatchedText     string `json:"matched_text"`
+	CanRetitle      bool   `json:"can_retitle"`
+	DecisionsCiting *int64 `json:"decisions_citing,omitempty"`
+}
+
+// SpeakerUnchecked is a model used by Loom operations.
+type SpeakerUnchecked struct {
+	SourceName string          `json:"source_name"`
+	Documents  Optional[int64] `json:"documents,omitempty"`
+	Reason     string          `json:"reason"`
+	Hint       string          `json:"hint"`
 }
 
 // StackEntry is a model used by Loom operations.
@@ -20275,6 +23387,18 @@ type StackEntry struct {
 	Event          Optional[EventFlag]      `json:"event,omitempty"`
 }
 
+// StatusSet is a model used by Loom operations.
+type StatusSet struct {
+	MemoryKey string  `json:"memory_key"`
+	MemoryID  string  `json:"memory_id"`
+	Agent     string  `json:"agent"`
+	UserID    string  `json:"user_id"`
+	SessionID string  `json:"session_id"`
+	Status    string  `json:"status"`
+	StatusBy  *string `json:"status_by,omitempty"`
+	StatusOn  *string `json:"status_on,omitempty"`
+}
+
 // StewardshipAssignInput is the request to stewardship.assign.
 type StewardshipAssignInput struct {
 	Org             string           `json:"org"`
@@ -20284,6 +23408,7 @@ type StewardshipAssignInput struct {
 	Agent           *string          `json:"agent,omitempty"`
 	Steward         Optional[string] `json:"steward,omitempty"`
 	ReviewEveryDays Optional[int64]  `json:"review_every_days,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // StewardshipAssignOutput is the response from stewardship.assign.
@@ -20306,11 +23431,13 @@ type StewardshipCounts struct {
 
 // StewardshipGetInput is the request to stewardship.get.
 type StewardshipGetInput struct {
-	Org        string  `json:"org"`
-	Namespace  string  `json:"namespace"`
-	TargetKind string  `json:"target_kind"`
-	TargetKey  *string `json:"target_key,omitempty"`
-	Agent      *string `json:"agent,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	TargetKind     string          `json:"target_kind"`
+	TargetKey      *string         `json:"target_key,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // StewardshipGetOutput is the response from stewardship.get.
@@ -20345,13 +23472,15 @@ type StewardshipItem struct {
 
 // StewardshipListInput is the request to stewardship.list.
 type StewardshipListInput struct {
-	Org          string             `json:"org"`
-	Namespace    string             `json:"namespace"`
-	State        *[]string          `json:"state,omitempty"`
-	ProblemsOnly *bool              `json:"problems_only,omitempty"`
-	Mine         *bool              `json:"mine,omitempty"`
-	Limit        *int64             `json:"limit,omitempty"`
-	Fields       Optional[[]string] `json:"fields,omitempty"`
+	ReplyChars     Optional[int64]    `json:"reply_chars,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	State          *[]string          `json:"state,omitempty"`
+	ProblemsOnly   *bool              `json:"problems_only,omitempty"`
+	Mine           *bool              `json:"mine,omitempty"`
+	Limit          *int64             `json:"limit,omitempty"`
+	Fields         Optional[[]string] `json:"fields,omitempty"`
+	IncludePerItem json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // StewardshipListOutput is the response from stewardship.list.
@@ -20379,13 +23508,14 @@ type StewardshipReview struct {
 
 // StewardshipReviewInput is the request to stewardship.review.
 type StewardshipReviewInput struct {
-	Org           string  `json:"org"`
-	Namespace     string  `json:"namespace"`
-	TargetKind    string  `json:"target_kind"`
-	TargetKey     *string `json:"target_key,omitempty"`
-	Agent         *string `json:"agent,omitempty"`
-	Result        string  `json:"result"`
-	IfMatchSHA256 string  `json:"if_match_sha256"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	TargetKind     string          `json:"target_kind"`
+	TargetKey      *string         `json:"target_key,omitempty"`
+	Agent          *string         `json:"agent,omitempty"`
+	Result         string          `json:"result"`
+	IfMatchSHA256  string          `json:"if_match_sha256"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // StewardshipReviewOutput is the response from stewardship.review.
@@ -20412,6 +23542,19 @@ type StewardshipReviewRow struct {
 type StillHeld struct {
 	HoldID    string `json:"hold_id"`
 	Documents int64  `json:"documents"`
+}
+
+// StoreCheck is a model used by Loom operations.
+type StoreCheck struct {
+	State          string           `json:"state"`
+	CheckID        *string          `json:"check_id,omitempty"`
+	Checked        *int64           `json:"checked,omitempty"`
+	Total          *int64           `json:"total,omitempty"`
+	MissingAtStore *int64           `json:"missing_at_store,omitempty"`
+	StartedAt      Optional[string] `json:"started_at,omitempty"`
+	FinishedAt     Optional[string] `json:"finished_at,omitempty"`
+	UsableUntil    Optional[string] `json:"usable_until,omitempty"`
+	Error          *string          `json:"error,omitempty"`
 }
 
 // StoredFindingCode is a model used by Loom operations.
@@ -20445,6 +23588,51 @@ type SuccessorRef struct {
 	SessionID string `json:"session_id"`
 }
 
+// Suggestion is a model used by Loom operations.
+type Suggestion struct {
+	ID              string           `json:"id"`
+	ContentSHA256   string           `json:"content_sha256"`
+	Type            string           `json:"type"`
+	MemoryKey       string           `json:"memory_key"`
+	MemoryExcerpt   *string          `json:"memory_excerpt,omitempty"`
+	SuggestedKind   *string          `json:"suggested_kind,omitempty"`
+	SuggestedStatus *string          `json:"suggested_status,omitempty"`
+	Relation        *string          `json:"relation,omitempty"`
+	Direction       Optional[string] `json:"direction,omitempty"`
+	TargetKey       *string          `json:"target_key,omitempty"`
+	TargetExcerpt   *string          `json:"target_excerpt,omitempty"`
+	TargetKind      *string          `json:"target_kind,omitempty"`
+	TargetStatus    *string          `json:"target_status,omitempty"`
+	TargetSetAside  *string          `json:"target_set_aside,omitempty"`
+	Reason          string           `json:"reason"`
+	Quote           *string          `json:"quote,omitempty"`
+	SaidBy          string           `json:"said_by"`
+	SaidByPerson    *string          `json:"said_by_person,omitempty"`
+	SaidByYou       *bool            `json:"said_by_you,omitempty"`
+	Workstream      *string          `json:"workstream,omitempty"`
+	Held            *bool            `json:"held,omitempty"`
+	NeedsKind       *[]string        `json:"needs_kind,omitempty"`
+	SuggestedAt     string           `json:"suggested_at"`
+	ExpiresAt       string           `json:"expires_at"`
+}
+
+// SuggestionDecided is a model used by Loom operations.
+type SuggestionDecided struct {
+	ID           string                   `json:"id"`
+	Decided      bool                     `json:"decided"`
+	State        *string                  `json:"state,omitempty"`
+	Code         *string                  `json:"code,omitempty"`
+	Edge         Optional[SuggestionEdge] `json:"edge,omitempty"`
+	RecordedKind *string                  `json:"recorded_kind,omitempty"`
+}
+
+// SuggestionEdge is a model used by Loom operations.
+type SuggestionEdge struct {
+	FromKey  string `json:"from_key"`
+	ToKey    string `json:"to_key"`
+	Relation string `json:"relation"`
+}
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase struct {
 	CaseID      string         `json:"case_id"`
@@ -20453,6 +23641,7 @@ type SuiteCase struct {
 	Expectation *string        `json:"expectation,omitempty"`
 	Withdrawn   *string        `json:"withdrawn,omitempty"`
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+	Pins        *[]SuitePin    `json:"pins,omitempty"`
 }
 
 // SuiteCaseDraft is a model used by Loom operations.
@@ -20478,6 +23667,7 @@ type SuiteCaseResult struct {
 	Baseline  string `json:"baseline"`
 	Candidate string `json:"candidate"`
 	Change    string `json:"change"`
+	Drifted   *bool  `json:"drifted,omitempty"`
 }
 
 // SuiteDraft is a model used by Loom operations.
@@ -20510,9 +23700,50 @@ type SuiteOrigin struct {
 	ReportID  *string `json:"report_id,omitempty"`
 }
 
+// SuitePin is a model used by Loom operations.
+type SuitePin struct {
+	Kind      string  `json:"kind"`
+	Namespace *string `json:"namespace,omitempty"`
+	Key       *string `json:"key,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	Revision  *string `json:"revision,omitempty"`
+	Digest    *string `json:"digest,omitempty"`
+}
+
+// SupersedeSkipped is a model used by Loom operations.
+type SupersedeSkipped struct {
+	Key     string `json:"key"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// SuppressionEntryOut is a model used by Loom operations.
+type SuppressionEntryOut struct {
+	EntryID          string                      `json:"entry_id"`
+	Identifiers      SuppressionIdentifierCounts `json:"identifiers"`
+	ErasureID        string                      `json:"erasure_id"`
+	Reference        string                      `json:"reference"`
+	CreatedAt        string                      `json:"created_at"`
+	Requester        *string                     `json:"requester,omitempty"`
+	TurnsDropped     int64                       `json:"turns_dropped"`
+	CommentsDropped  *int64                      `json:"comments_dropped,omitempty"`
+	DocumentsDropped int64                       `json:"documents_dropped"`
+	LastDroppedAt    Optional[string]            `json:"last_dropped_at,omitempty"`
+	RetitleLater     bool                        `json:"retitle_later"`
+}
+
+// SuppressionIdentifierCounts is a model used by Loom operations.
+type SuppressionIdentifierCounts struct {
+	Emails       int64  `json:"emails"`
+	SlackUserIds int64  `json:"slack_user_ids"`
+	SpeakerNames int64  `json:"speaker_names"`
+	UpstreamIds  *int64 `json:"upstream_ids,omitempty"`
+}
+
 // SyncedFrom is a model used by Loom operations.
 type SyncedFrom struct {
 	Name       *string `json:"name,omitempty"`
+	Kind       *string `json:"kind,omitempty"`
 	DocumentID *string `json:"document_id,omitempty"`
 	SyncedAt   *string `json:"synced_at,omitempty"`
 	UploadedBy *string `json:"uploaded_by,omitempty"`
@@ -20534,17 +23765,19 @@ type SynthesizeCalculation struct {
 type TargetCoverage struct {
 	Target    string `json:"target"`
 	Documents int64  `json:"documents"`
+	Mirrored  *bool  `json:"mirrored,omitempty"`
 }
 
 // TaskAcceptInput is the request to task.accept.
 type TaskAcceptInput struct {
-	Org         string           `json:"org"`
-	Namespace   string           `json:"namespace"`
-	Agent       *string          `json:"agent,omitempty"`
-	TaskID      string           `json:"task_id"`
-	Priority    Optional[int64]  `json:"priority,omitempty"`
-	Constraints Optional[string] `json:"constraints,omitempty"`
-	Note        *string          `json:"note,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          *string          `json:"agent,omitempty"`
+	TaskID         string           `json:"task_id"`
+	Priority       Optional[int64]  `json:"priority,omitempty"`
+	Constraints    Optional[string] `json:"constraints,omitempty"`
+	Note           *string          `json:"note,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // TaskAcceptOutput is the response from task.accept.
@@ -20552,13 +23785,14 @@ type TaskAcceptOutput = TaskOutput
 
 // TaskBlockInput is the request to task.block.
 type TaskBlockInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
-	Fence     int64   `json:"fence"`
-	Reason    string  `json:"reason"`
-	BlockedOn *string `json:"blocked_on,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Fence          int64           `json:"fence"`
+	Reason         string          `json:"reason"`
+	BlockedOn      *string         `json:"blocked_on,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskBlockOutput is the response from task.block.
@@ -20572,11 +23806,12 @@ type TaskCancelOutput = TaskOutput
 
 // TaskClaimInput is the request to task.claim.
 type TaskClaimInput struct {
-	Org          string          `json:"org"`
-	Namespace    string          `json:"namespace"`
-	Agent        *string         `json:"agent,omitempty"`
-	TaskID       string          `json:"task_id"`
-	LeaseSeconds Optional[int64] `json:"lease_seconds,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	LeaseSeconds   Optional[int64] `json:"lease_seconds,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskClaimOutput is the response from task.claim.
@@ -20584,13 +23819,14 @@ type TaskClaimOutput = TaskOutput
 
 // TaskCompleteInput is the request to task.complete.
 type TaskCompleteInput struct {
-	Org       string                      `json:"org"`
-	Namespace string                      `json:"namespace"`
-	Agent     *string                     `json:"agent,omitempty"`
-	TaskID    string                      `json:"task_id"`
-	Fence     int64                       `json:"fence"`
-	Outcome   *map[string]json.RawMessage `json:"outcome,omitempty"`
-	Note      *string                     `json:"note,omitempty"`
+	Org            string                      `json:"org"`
+	Namespace      string                      `json:"namespace"`
+	Agent          *string                     `json:"agent,omitempty"`
+	TaskID         string                      `json:"task_id"`
+	Fence          int64                       `json:"fence"`
+	Outcome        *map[string]json.RawMessage `json:"outcome,omitempty"`
+	Note           *string                     `json:"note,omitempty"`
+	IncludePerItem json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // TaskCompleteOutput is the response from task.complete.
@@ -20598,11 +23834,13 @@ type TaskCompleteOutput = TaskOutput
 
 // TaskCountsInput is the request to task.counts.
 type TaskCountsInput struct {
+	ReplyChars         Optional[int64]  `json:"reply_chars,omitempty"`
 	Org                string           `json:"org"`
 	Namespace          string           `json:"namespace"`
 	Agent              *string          `json:"agent,omitempty"`
 	Inbox              Optional[string] `json:"inbox,omitempty"`
 	QuestionNamespaces *[]string        `json:"question_namespaces,omitempty"`
+	IncludePerItem     json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // TaskCountsOutput is the response from task.counts.
@@ -20633,6 +23871,7 @@ type TaskCreateInput struct {
 	ParentTaskID   Optional[string]            `json:"parent_task_id,omitempty"`
 	IdempotencyKey *string                     `json:"idempotency_key,omitempty"`
 	FromSubject    *string                     `json:"from_subject,omitempty"`
+	IncludePerItem json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // TaskCreateOutput is the response from task.create.
@@ -20649,13 +23888,14 @@ type TaskCreateOutput struct {
 
 // TaskDeferInput is the request to task.defer.
 type TaskDeferInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Agent     *string          `json:"agent,omitempty"`
-	TaskID    string           `json:"task_id"`
-	Fence     int64            `json:"fence"`
-	Reason    string           `json:"reason"`
-	ResumeAt  Optional[string] `json:"resume_at,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          *string          `json:"agent,omitempty"`
+	TaskID         string           `json:"task_id"`
+	Fence          int64            `json:"fence"`
+	Reason         string           `json:"reason"`
+	ResumeAt       Optional[string] `json:"resume_at,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // TaskDeferOutput is the response from task.defer.
@@ -20681,13 +23921,14 @@ type TaskEventPayload struct {
 
 // TaskFailInput is the request to task.fail.
 type TaskFailInput struct {
-	Org       string                      `json:"org"`
-	Namespace string                      `json:"namespace"`
-	Agent     *string                     `json:"agent,omitempty"`
-	TaskID    string                      `json:"task_id"`
-	Fence     int64                       `json:"fence"`
-	Reason    string                      `json:"reason"`
-	Outcome   *map[string]json.RawMessage `json:"outcome,omitempty"`
+	Org            string                      `json:"org"`
+	Namespace      string                      `json:"namespace"`
+	Agent          *string                     `json:"agent,omitempty"`
+	TaskID         string                      `json:"task_id"`
+	Fence          int64                       `json:"fence"`
+	Reason         string                      `json:"reason"`
+	Outcome        *map[string]json.RawMessage `json:"outcome,omitempty"`
+	IncludePerItem json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // TaskFailOutput is the response from task.fail.
@@ -20695,10 +23936,12 @@ type TaskFailOutput = TaskOutput
 
 // TaskGetInput is the request to task.get.
 type TaskGetInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskGetOutput is the response from task.get.
@@ -20713,12 +23956,13 @@ type TaskGetOutput struct {
 
 // TaskHeartbeatInput is the request to task.heartbeat.
 type TaskHeartbeatInput struct {
-	Org          string          `json:"org"`
-	Namespace    string          `json:"namespace"`
-	Agent        *string         `json:"agent,omitempty"`
-	TaskID       string          `json:"task_id"`
-	Fence        int64           `json:"fence"`
-	LeaseSeconds Optional[int64] `json:"lease_seconds,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Fence          int64           `json:"fence"`
+	LeaseSeconds   Optional[int64] `json:"lease_seconds,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskHeartbeatOutput is the response from task.heartbeat.
@@ -20726,11 +23970,13 @@ type TaskHeartbeatOutput = TaskOutput
 
 // TaskHistoryInput is the request to task.history.
 type TaskHistoryInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskHistoryOutput is the response from task.history.
@@ -20745,19 +23991,21 @@ type TaskHistoryOutput struct {
 
 // TaskListInput is the request to task.list.
 type TaskListInput struct {
-	Org         string           `json:"org"`
-	Namespace   string           `json:"namespace"`
-	Agent       *string          `json:"agent,omitempty"`
-	Inbox       Optional[string] `json:"inbox,omitempty"`
-	PostedByMe  *bool            `json:"posted_by_me,omitempty"`
-	PostedBy    Optional[string] `json:"posted_by,omitempty"`
-	Statuses    *[]string        `json:"statuses,omitempty"`
-	Kinds       *[]string        `json:"kinds,omitempty"`
-	Owner       Optional[string] `json:"owner,omitempty"`
-	Limit       *int64           `json:"limit,omitempty"`
-	Fields      *[]string        `json:"fields,omitempty"`
-	NewestFirst *bool            `json:"newest_first,omitempty"`
-	ForMe       *bool            `json:"for_me,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          *string          `json:"agent,omitempty"`
+	Inbox          Optional[string] `json:"inbox,omitempty"`
+	PostedByMe     *bool            `json:"posted_by_me,omitempty"`
+	PostedBy       Optional[string] `json:"posted_by,omitempty"`
+	Statuses       *[]string        `json:"statuses,omitempty"`
+	Kinds          *[]string        `json:"kinds,omitempty"`
+	Owner          Optional[string] `json:"owner,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Fields         *[]string        `json:"fields,omitempty"`
+	NewestFirst    *bool            `json:"newest_first,omitempty"`
+	ForMe          *bool            `json:"for_me,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // TaskListOutput is the response from task.list.
@@ -20815,12 +24063,13 @@ type TaskPayload struct {
 
 // TaskProgressInput is the request to task.progress.
 type TaskProgressInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
-	Fence     int64   `json:"fence"`
-	Note      string  `json:"note"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Fence          int64           `json:"fence"`
+	Note           string          `json:"note"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskProgressOutput is the response from task.progress.
@@ -20828,15 +24077,16 @@ type TaskProgressOutput = TaskOutput
 
 // TaskPullInput is the request to task.pull.
 type TaskPullInput struct {
-	Org          string          `json:"org"`
-	Namespace    string          `json:"namespace"`
-	Agent        *string         `json:"agent,omitempty"`
-	Inbox        string          `json:"inbox"`
-	Kinds        *[]string       `json:"kinds,omitempty"`
-	Limit        *int64          `json:"limit,omitempty"`
-	WaitSeconds  *int64          `json:"wait_seconds,omitempty"`
-	LeaseSeconds Optional[int64] `json:"lease_seconds,omitempty"`
-	Status       *string         `json:"status,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	Inbox          string          `json:"inbox"`
+	Kinds          *[]string       `json:"kinds,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	WaitSeconds    *int64          `json:"wait_seconds,omitempty"`
+	LeaseSeconds   Optional[int64] `json:"lease_seconds,omitempty"`
+	Status         *string         `json:"status,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskPullOutput is the response from task.pull.
@@ -20853,22 +24103,24 @@ type TaskPullOutput struct {
 
 // TaskReasonInput is a model used by Loom operations.
 type TaskReasonInput struct {
-	Org       string          `json:"org"`
-	Namespace string          `json:"namespace"`
-	Agent     *string         `json:"agent,omitempty"`
-	TaskID    string          `json:"task_id"`
-	Reason    string          `json:"reason"`
-	Fence     Optional[int64] `json:"fence,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Reason         string          `json:"reason"`
+	Fence          Optional[int64] `json:"fence,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskReassignInput is the request to task.reassign.
 type TaskReassignInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
-	ToInbox   string  `json:"to_inbox"`
-	Reason    string  `json:"reason"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	ToInbox        string          `json:"to_inbox"`
+	Reason         string          `json:"reason"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskReassignOutput is the response from task.reassign.
@@ -20889,11 +24141,12 @@ type TaskReopenOutput = TaskOutput
 
 // TaskResumeInput is the request to task.resume.
 type TaskResumeInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
-	Note      *string `json:"note,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Note           *string         `json:"note,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskResumeOutput is the response from task.resume.
@@ -20901,11 +24154,12 @@ type TaskResumeOutput = TaskOutput
 
 // TaskUnblockInput is the request to task.unblock.
 type TaskUnblockInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     *string `json:"agent,omitempty"`
-	TaskID    string  `json:"task_id"`
-	Note      *string `json:"note,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          *string         `json:"agent,omitempty"`
+	TaskID         string          `json:"task_id"`
+	Note           *string         `json:"note,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TaskUnblockOutput is the response from task.unblock.
@@ -20926,6 +24180,7 @@ type TaskUpdateInput struct {
 	ClearDeadline  *bool                                `json:"clear_deadline,omitempty"`
 	ClearNotBefore *bool                                `json:"clear_not_before,omitempty"`
 	Note           *string                              `json:"note,omitempty"`
+	IncludePerItem json.RawMessage                      `json:"include_per_item,omitempty"`
 }
 
 // TaskUpdateOutput is the response from task.update.
@@ -20941,14 +24196,16 @@ type TaskUpdateOutput struct {
 
 // TaskUpdatesInput is the request to task.updates.
 type TaskUpdatesInput struct {
-	Org         string           `json:"org"`
-	Namespace   string           `json:"namespace"`
-	Agent       *string          `json:"agent,omitempty"`
-	SinceSeq    *int64           `json:"since_seq,omitempty"`
-	Inbox       Optional[string] `json:"inbox,omitempty"`
-	Limit       *int64           `json:"limit,omitempty"`
-	WaitSeconds *int64           `json:"wait_seconds,omitempty"`
-	FromSubject *string          `json:"from_subject,omitempty"`
+	ReplyChars     Optional[int64]  `json:"reply_chars,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          *string          `json:"agent,omitempty"`
+	SinceSeq       *int64           `json:"since_seq,omitempty"`
+	Inbox          Optional[string] `json:"inbox,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	WaitSeconds    *int64           `json:"wait_seconds,omitempty"`
+	FromSubject    *string          `json:"from_subject,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // TaskUpdatesOutput is the response from task.updates.
@@ -20982,6 +24239,23 @@ type TaxonomyEntry struct {
 	Count int64  `json:"count"`
 }
 
+// TemplateReadiness is a model used by Loom operations.
+type TemplateReadiness struct {
+	Template         string               `json:"template"`
+	Access           string               `json:"access"`
+	Status           string               `json:"status"`
+	NotProvided      *[]string            `json:"not_provided,omitempty"`
+	PartsNotProvided *map[string][]string `json:"parts_not_provided,omitempty"`
+	WhenNotProvided  *map[string][]string `json:"when_not_provided,omitempty"`
+	Inputs           *[]string            `json:"inputs,omitempty"`
+}
+
+// TestedHypothesis is a model used by Loom operations.
+type TestedHypothesis struct {
+	Key     string `json:"key"`
+	Outcome string `json:"outcome"`
+}
+
 // TextOwner is a model used by Loom operations.
 type TextOwner struct {
 	Kind       string  `json:"kind"`
@@ -20991,6 +24265,21 @@ type TextOwner struct {
 	Link       *string `json:"link,omitempty"`
 	SourceName *string `json:"source_name,omitempty"`
 	SourceLink *string `json:"source_link,omitempty"`
+	Redraft    *string `json:"redraft,omitempty"`
+}
+
+// TextRange is a model used by Loom operations.
+type TextRange struct {
+	CharStart int64           `json:"char_start"`
+	CharEnd   int64           `json:"char_end"`
+	LineStart Optional[int64] `json:"line_start,omitempty"`
+	LineEnd   Optional[int64] `json:"line_end,omitempty"`
+}
+
+// TierFilter is a model used by Loom operations.
+type TierFilter struct {
+	Column string   `json:"column"`
+	Keep   []string `json:"keep"`
 }
 
 // TimelineStep is a model used by Loom operations.
@@ -21040,12 +24329,14 @@ type TouchedSet struct {
 
 // TrackerAnswerInput is the request to tracker.answer.
 type TrackerAnswerInput struct {
-	Org         *string                     `json:"org,omitempty"`
-	Namespace   string                      `json:"namespace"`
-	Question    *string                     `json:"question,omitempty"`
-	Anchors     *map[string]json.RawMessage `json:"anchors,omitempty"`
-	Limit       *int64                      `json:"limit,omitempty"`
-	ExplainOnly *bool                       `json:"explain_only,omitempty"`
+	ReplyChars     Optional[int64]             `json:"reply_chars,omitempty"`
+	Org            *string                     `json:"org,omitempty"`
+	Namespace      string                      `json:"namespace"`
+	Question       *string                     `json:"question,omitempty"`
+	Anchors        *map[string]json.RawMessage `json:"anchors,omitempty"`
+	Limit          *int64                      `json:"limit,omitempty"`
+	ExplainOnly    *bool                       `json:"explain_only,omitempty"`
+	IncludePerItem json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // TrackerAnswerOutput is the response from tracker.answer.
@@ -21065,8 +24356,9 @@ type TrackerAnswerOutput struct {
 
 // TrackerBindingInput is the request to tracker.binding.
 type TrackerBindingInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace string  `json:"namespace"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  string          `json:"namespace"`
 }
 
 // TrackerBindingOutput is the response from tracker.binding.
@@ -21085,10 +24377,12 @@ type TrackerBindingOutput struct {
 
 // TrackerComponentInput is the request to tracker.component.
 type TrackerComponentInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace string  `json:"namespace"`
-	Component string  `json:"component"`
-	Limit     *int64  `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	Component      string          `json:"component"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerComponentOutput is the response from tracker.component.
@@ -21106,8 +24400,11 @@ type TrackerComponentOutput struct {
 
 // TrackerContractInput is the request to tracker.contract.
 type TrackerContractInput struct {
-	Org      string  `json:"org"`
-	Database *string `json:"database,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Database       *string         `json:"database,omitempty"`
+	Source         *string         `json:"source,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerContractOutput is the response from tracker.contract.
@@ -21119,26 +24416,31 @@ type TrackerContractOutput struct {
 	Database    string                        `json:"database"`
 	Tables      *[]map[string]json.RawMessage `json:"tables,omitempty"`
 	Templates   *map[string]string            `json:"templates,omitempty"`
+	Readiness   *[]TemplateReadiness          `json:"readiness,omitempty"`
+	Current     *[]CurrentRuleView            `json:"current,omitempty"`
+	VersionRule *string                       `json:"version_rule,omitempty"`
 }
 
 // TrackerDuplicateCheckInput is the request to tracker.duplicate_check.
 type TrackerDuplicateCheckInput struct {
-	Org         *string   `json:"org,omitempty"`
-	Namespace   string    `json:"namespace"`
-	Title       *string   `json:"title,omitempty"`
-	Body        *string   `json:"body,omitempty"`
-	Frames      *[]string `json:"frames,omitempty"`
-	Component   *string   `json:"component,omitempty"`
-	Version     *string   `json:"version,omitempty"`
-	Mentions    *[]int64  `json:"mentions,omitempty"`
-	Paths       *[]string `json:"paths,omitempty"`
-	Symbols     *[]string `json:"symbols,omitempty"`
-	IssueNumber *int64    `json:"issue_number,omitempty"`
-	TopK        *int64    `json:"top_k,omitempty"`
-	AsOf        *string   `json:"as_of,omitempty"`
-	Namespaces  *[]string `json:"namespaces,omitempty"`
-	RelatedPrs  *bool     `json:"related_prs,omitempty"`
-	Rerank      *bool     `json:"rerank,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	Title          *string         `json:"title,omitempty"`
+	Body           *string         `json:"body,omitempty"`
+	Frames         *[]string       `json:"frames,omitempty"`
+	Component      *string         `json:"component,omitempty"`
+	Version        *string         `json:"version,omitempty"`
+	Mentions       *[]int64        `json:"mentions,omitempty"`
+	Paths          *[]string       `json:"paths,omitempty"`
+	Symbols        *[]string       `json:"symbols,omitempty"`
+	IssueNumber    *int64          `json:"issue_number,omitempty"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	AsOf           *string         `json:"as_of,omitempty"`
+	Namespaces     *[]string       `json:"namespaces,omitempty"`
+	RelatedPrs     *bool           `json:"related_prs,omitempty"`
+	Rerank         *bool           `json:"rerank,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerDuplicateCheckOutput is the response from tracker.duplicate_check.
@@ -21173,12 +24475,14 @@ type TrackerDuplicateCheckOutput struct {
 
 // TrackerFlakyInput is the request to tracker.flaky.
 type TrackerFlakyInput struct {
-	Org           *string `json:"org,omitempty"`
-	Namespace     string  `json:"namespace"`
-	TestName      string  `json:"test_name"`
-	Limit         *int64  `json:"limit,omitempty"`
-	IncludeSignal *bool   `json:"include_signal,omitempty"`
-	WindowDays    *int64  `json:"window_days,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	TestName       string          `json:"test_name"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludeSignal  *bool           `json:"include_signal,omitempty"`
+	WindowDays     *int64          `json:"window_days,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerFlakyOutput is the response from tracker.flaky.
@@ -21198,9 +24502,11 @@ type TrackerFlakyOutput struct {
 
 // TrackerItemInput is the request to tracker.item.
 type TrackerItemInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace string  `json:"namespace"`
-	Numbers   []int64 `json:"numbers"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	Numbers        []int64         `json:"numbers"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerItemOutput is the response from tracker.item.
@@ -21228,12 +24534,14 @@ type TrackerLegStatus struct {
 
 // TrackerLinksInput is the request to tracker.links.
 type TrackerLinksInput struct {
-	Org           *string `json:"org,omitempty"`
-	Namespace     string  `json:"namespace"`
-	IssueNumber   *int64  `json:"issue_number,omitempty"`
-	PrNumber      *int64  `json:"pr_number,omitempty"`
-	Limit         *int64  `json:"limit,omitempty"`
-	IncludeRecord *bool   `json:"include_record,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	IssueNumber    *int64          `json:"issue_number,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludeRecord  *bool           `json:"include_record,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerLinksOutput is the response from tracker.links.
@@ -21253,9 +24561,11 @@ type TrackerLinksOutput struct {
 
 // TrackerReleaseInput is the request to tracker.release.
 type TrackerReleaseInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace string  `json:"namespace"`
-	Version   string  `json:"version"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	Version        string          `json:"version"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerReleaseOutput is the response from tracker.release.
@@ -21273,14 +24583,16 @@ type TrackerReleaseOutput struct {
 
 // TrackerSimilarInput is the request to tracker.similar.
 type TrackerSimilarInput struct {
-	Org         *string   `json:"org,omitempty"`
-	Namespace   string    `json:"namespace"`
-	Text        *string   `json:"text,omitempty"`
-	IssueNumber *int64    `json:"issue_number,omitempty"`
-	Frames      *[]string `json:"frames,omitempty"`
-	Kinds       *[]string `json:"kinds,omitempty"`
-	TopK        *int64    `json:"top_k,omitempty"`
-	Legs        *[]string `json:"legs,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	Text           *string         `json:"text,omitempty"`
+	IssueNumber    *int64          `json:"issue_number,omitempty"`
+	Frames         *[]string       `json:"frames,omitempty"`
+	Kinds          *[]string       `json:"kinds,omitempty"`
+	TopK           *int64          `json:"top_k,omitempty"`
+	Legs           *[]string       `json:"legs,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerSimilarOutput is the response from tracker.similar.
@@ -21328,12 +24640,14 @@ type TrackerSourceAddOutput struct {
 	DryRun        *bool                         `json:"dry_run,omitempty"`
 	Written       *bool                         `json:"written,omitempty"`
 	ViewTemplates *map[string]string            `json:"view_templates,omitempty"`
+	Audiences     *[]AudienceCheck              `json:"audiences,omitempty"`
 }
 
 // TrackerSourceCheckInput is the request to tracker.source.check.
 type TrackerSourceCheckInput struct {
-	Org  string `json:"org"`
-	Name string `json:"name"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Name       string          `json:"name"`
 }
 
 // TrackerSourceCheckOutput is the response from tracker.source.check.
@@ -21347,19 +24661,25 @@ type TrackerSourceCheckOutput struct {
 	Reachable     *bool                       `json:"reachable,omitempty"`
 	Contract      *map[string]json.RawMessage `json:"contract,omitempty"`
 	ViewTemplates *map[string]string          `json:"view_templates,omitempty"`
+	Audiences     *[]AudienceCheck            `json:"audiences,omitempty"`
+	Readiness     *[]TemplateReadiness        `json:"readiness,omitempty"`
+	IDBasis       *string                     `json:"id_basis,omitempty"`
+	IDNote        *string                     `json:"id_note,omitempty"`
+	DanglingEdges Optional[DanglingEdges]     `json:"dangling_edges,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.
 type TrackerSourceInspectInput struct {
-	Org      string    `json:"org"`
-	Name     *string   `json:"name,omitempty"`
-	Host     *string   `json:"host,omitempty"`
-	Port     *int64    `json:"port,omitempty"`
-	Secure   *bool     `json:"secure,omitempty"`
-	Database *string   `json:"database,omitempty"`
-	User     *string   `json:"user,omitempty"`
-	Password *string   `json:"password,omitempty"`
-	Repos    *[]string `json:"repos,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Name       *string         `json:"name,omitempty"`
+	Host       *string         `json:"host,omitempty"`
+	Port       *int64          `json:"port,omitempty"`
+	Secure     *bool           `json:"secure,omitempty"`
+	Database   *string         `json:"database,omitempty"`
+	User       *string         `json:"user,omitempty"`
+	Password   *string         `json:"password,omitempty"`
+	Repos      *[]string       `json:"repos,omitempty"`
 }
 
 // TrackerSourceInspectOutput is the response from tracker.source.inspect.
@@ -21377,8 +24697,9 @@ type TrackerSourceInspectOutput struct {
 
 // TrackerSourceListInput is the request to tracker.source.list.
 type TrackerSourceListInput struct {
-	Org   string `json:"org"`
-	Fresh *bool  `json:"fresh,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Fresh      *bool           `json:"fresh,omitempty"`
 }
 
 // TrackerSourceListOutput is the response from tracker.source.list.
@@ -21393,10 +24714,11 @@ type TrackerSourceListOutput struct {
 
 // TrackerSourceNamespaceSpec is a model used by Loom operations.
 type TrackerSourceNamespaceSpec struct {
-	Namespace  string           `json:"namespace"`
-	Repos      *[]string        `json:"repos,omitempty"`
-	Restricted *bool            `json:"restricted,omitempty"`
-	JoinPolicy Optional[string] `json:"join_policy,omitempty"`
+	Namespace  string             `json:"namespace"`
+	Repos      *[]string          `json:"repos,omitempty"`
+	Restricted *bool              `json:"restricted,omitempty"`
+	JoinPolicy Optional[string]   `json:"join_policy,omitempty"`
+	Audience   Optional[Audience] `json:"audience,omitempty"`
 }
 
 // TrackerSourceRemoveInput is the request to tracker.source.remove.
@@ -21437,6 +24759,29 @@ type TrackerSourceRotateOutput struct {
 	RotatedAt   *string                     `json:"rotated_at,omitempty"`
 }
 
+// TrackerSourceSetAudienceInput is the request to tracker.source.set_audience.
+type TrackerSourceSetAudienceInput struct {
+	Org       string             `json:"org"`
+	Name      string             `json:"name"`
+	Namespace string             `json:"namespace"`
+	Audience  Optional[Audience] `json:"audience,omitempty"`
+	DryRun    *bool              `json:"dry_run,omitempty"`
+}
+
+// TrackerSourceSetAudienceOutput is the response from tracker.source.set_audience.
+type TrackerSourceSetAudienceOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	Namespace   string             `json:"namespace"`
+	Audience    Optional[Audience] `json:"audience,omitempty"`
+	Check       AudienceCheck      `json:"check"`
+	DryRun      *bool              `json:"dry_run,omitempty"`
+	Written     *bool              `json:"written,omitempty"`
+}
+
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.
 type TrackerSourceSetMappingInput struct {
 	Org     string                               `json:"org"`
@@ -21459,14 +24804,16 @@ type TrackerSourceSetMappingOutput struct {
 
 // TrackerTestSignalInput is the request to tracker.test_signal.
 type TrackerTestSignalInput struct {
-	Org           *string `json:"org,omitempty"`
-	Namespace     string  `json:"namespace"`
-	TestName      string  `json:"test_name"`
-	WindowDays    *int64  `json:"window_days,omitempty"`
-	CodeNamespace *string `json:"code_namespace,omitempty"`
-	IncludeChurn  *bool   `json:"include_churn,omitempty"`
-	PrNumber      *int64  `json:"pr_number,omitempty"`
-	IncludeSmells *bool   `json:"include_smells,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            *string         `json:"org,omitempty"`
+	Namespace      string          `json:"namespace"`
+	TestName       string          `json:"test_name"`
+	WindowDays     *int64          `json:"window_days,omitempty"`
+	CodeNamespace  *string         `json:"code_namespace,omitempty"`
+	IncludeChurn   *bool           `json:"include_churn,omitempty"`
+	PrNumber       *int64          `json:"pr_number,omitempty"`
+	IncludeSmells  *bool           `json:"include_smells,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // TrackerTestSignalOutput is the response from tracker.test_signal.
@@ -21496,6 +24843,13 @@ type TrackerTestSignalOutput struct {
 	Candidates         *[]map[string]json.RawMessage `json:"candidates,omitempty"`
 	CandidateMatches   *int64                        `json:"candidate_matches,omitempty"`
 	ResolvedFrom       *string                       `json:"resolved_from,omitempty"`
+}
+
+// TranscribedByOut is a model used by Loom operations.
+type TranscribedByOut struct {
+	Backend string    `json:"backend"`
+	Model   string    `json:"model"`
+	Lost    *[]string `json:"lost,omitempty"`
 }
 
 // Transfer is a model used by Loom operations.
@@ -21588,6 +24942,16 @@ type TraversalNode struct {
 	ValidTo          *string         `json:"valid_to,omitempty"`
 	CommunityID      Optional[int64] `json:"community_id,omitempty"`
 	Path             *[]string       `json:"path,omitempty"`
+	Chain            *[]PathEdge     `json:"chain,omitempty"`
+}
+
+// TriedEntry is a model used by Loom operations.
+type TriedEntry struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Why    string `json:"why"`
+	Line   string `json:"line"`
+	Tokens int64  `json:"tokens"`
 }
 
 // TrunkChange is a model used by Loom operations.
@@ -21595,6 +24959,32 @@ type TrunkChange struct {
 	Path     string  `json:"path"`
 	PrNumber *int64  `json:"pr_number,omitempty"`
 	MergedAt *string `json:"merged_at,omitempty"`
+}
+
+// TryEntry is a model used by Loom operations.
+type TryEntry struct {
+	Kind        string             `json:"kind"`
+	Name        string             `json:"name"`
+	Status      Optional[string]   `json:"status,omitempty"`
+	Description Optional[string]   `json:"description,omitempty"`
+	UsageNotes  Optional[string]   `json:"usage_notes,omitempty"`
+	CodeRefs    Optional[[]string] `json:"code_refs,omitempty"`
+	Transitive  Optional[bool]     `json:"transitive,omitempty"`
+	Aliases     Optional[[]string] `json:"aliases,omitempty"`
+}
+
+// TryPreview is a model used by Loom operations.
+type TryPreview struct {
+	Line             string    `json:"line"`
+	Tokens           int64     `json:"tokens"`
+	Code             string    `json:"code"`
+	FileLine         string    `json:"file_line"`
+	FileTokens       int64     `json:"file_tokens"`
+	Delivered        bool      `json:"delivered"`
+	Why              *string   `json:"why,omitempty"`
+	CodeOnly         *bool     `json:"code_only,omitempty"`
+	CodeRefs         *[]string `json:"code_refs,omitempty"`
+	CodeRefsDeclared *[]string `json:"code_refs_declared,omitempty"`
 }
 
 // TuneApply is a model used by Loom operations.
@@ -21625,6 +25015,21 @@ type TuneApplyResult struct {
 	Undo     Optional[TuneUndo] `json:"undo,omitempty"`
 }
 
+// TuneCodeSkip is a model used by Loom operations.
+type TuneCodeSkip struct {
+	Reason string  `json:"reason"`
+	Repo   *string `json:"repo,omitempty"`
+}
+
+// TuneCodeSymbol is a model used by Loom operations.
+type TuneCodeSymbol struct {
+	Repo          string `json:"repo"`
+	Path          string `json:"path"`
+	QualifiedName string `json:"qualified_name"`
+	Kind          string `json:"kind"`
+	Uses          int64  `json:"uses"`
+}
+
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence struct {
 	FindingCodes    *[]string          `json:"finding_codes,omitempty"`
@@ -21632,6 +25037,8 @@ type TuneEvidence struct {
 	Supporting      *[]FindingEvidence `json:"supporting,omitempty"`
 	CounterCount    Optional[int64]    `json:"counter_count,omitempty"`
 	Documents       *[]string          `json:"documents,omitempty"`
+	CodeSymbols     *[]TuneCodeSymbol  `json:"code_symbols,omitempty"`
+	CodeOnly        *bool              `json:"code_only,omitempty"`
 }
 
 // TuneProposal is a model used by Loom operations.
@@ -21668,6 +25075,7 @@ type TuneUndo struct {
 type Turn struct {
 	TurnID        int64             `json:"turn_id"`
 	Speaker       *string           `json:"speaker,omitempty"`
+	AuthorKind    *string           `json:"author_kind,omitempty"`
 	OffsetStartMs Optional[int64]   `json:"offset_start_ms,omitempty"`
 	OffsetEndMs   Optional[int64]   `json:"offset_end_ms,omitempty"`
 	RecordingFile *int64            `json:"recording_file,omitempty"`
@@ -21688,6 +25096,8 @@ type TurnUsage struct {
 	CacheCreation1HTokens *int64  `json:"cache_creation_1h_tokens,omitempty"`
 	OutputTokens          *int64  `json:"output_tokens,omitempty"`
 	TurnAt                *string `json:"turn_at,omitempty"`
+	PromptID              *string `json:"prompt_id,omitempty"`
+	ReasoningTokens       *int64  `json:"reasoning_tokens,omitempty"`
 }
 
 // UIVitalsInput is the request to ui.vitals.
@@ -21727,25 +25137,34 @@ type UpgradeSeparated struct {
 	Restored        Optional[PersonDecisionRef] `json:"restored,omitempty"`
 }
 
+// UpstreamCause is a model used by Loom operations.
+type UpstreamCause struct {
+	Kind          string           `json:"kind"`
+	ExperimentKey *string          `json:"experiment_key,omitempty"`
+	Reason        Optional[string] `json:"reason,omitempty"`
+	Note          *string          `json:"note,omitempty"`
+}
+
 // UpstreamChange is a model used by Loom operations.
 type UpstreamChange struct {
-	Key                     string                 `json:"key"`
-	MemoryID                string                 `json:"memory_id"`
-	Agent                   string                 `json:"agent"`
-	UserID                  string                 `json:"user_id"`
-	SessionID               string                 `json:"session_id"`
-	Relation                string                 `json:"relation"`
-	Change                  string                 `json:"change"`
-	ChangedAt               string                 `json:"changed_at"`
-	ChangedBy               Optional[string]       `json:"changed_by,omitempty"`
-	Successor               Optional[SuccessorRef] `json:"successor,omitempty"`
-	Since                   string                 `json:"since"`
-	VersionThen             Optional[string]       `json:"version_then,omitempty"`
-	VersionThenAt           Optional[string]       `json:"version_then_at,omitempty"`
-	VersionThenBy           Optional[string]       `json:"version_then_by,omitempty"`
-	VersionNow              Optional[string]       `json:"version_now,omitempty"`
-	AlsoSettlesOtherWriters *int64                 `json:"also_settles_other_writers,omitempty"`
-	KeepCall                Optional[KeepCall]     `json:"keep_call,omitempty"`
+	Key                     string                  `json:"key"`
+	MemoryID                string                  `json:"memory_id"`
+	Agent                   string                  `json:"agent"`
+	UserID                  string                  `json:"user_id"`
+	SessionID               string                  `json:"session_id"`
+	Relation                string                  `json:"relation"`
+	Change                  string                  `json:"change"`
+	ChangedAt               string                  `json:"changed_at"`
+	ChangedBy               Optional[string]        `json:"changed_by,omitempty"`
+	Cause                   Optional[UpstreamCause] `json:"cause,omitempty"`
+	Successor               Optional[SuccessorRef]  `json:"successor,omitempty"`
+	Since                   string                  `json:"since"`
+	VersionThen             Optional[string]        `json:"version_then,omitempty"`
+	VersionThenAt           Optional[string]        `json:"version_then_at,omitempty"`
+	VersionThenBy           Optional[string]        `json:"version_then_by,omitempty"`
+	VersionNow              Optional[string]        `json:"version_now,omitempty"`
+	AlsoSettlesOtherWriters *int64                  `json:"also_settles_other_writers,omitempty"`
+	KeepCall                Optional[KeepCall]      `json:"keep_call,omitempty"`
 }
 
 // UpstreamFlag is a model used by Loom operations.
@@ -21945,13 +25364,15 @@ type UserCorrectionsDismissOutput struct {
 
 // UserCorrectionsListInput is a model used by Loom operations.
 type UserCorrectionsListInput struct {
-	Org              string  `json:"org"`
-	Namespace        string  `json:"namespace"`
-	Scope            *string `json:"scope,omitempty"`
-	Weeks            *int64  `json:"weeks,omitempty"`
-	IncludeDismissed *bool   `json:"include_dismissed,omitempty"`
-	Limit            *int64  `json:"limit,omitempty"`
-	OffersOnly       *bool   `json:"offers_only,omitempty"`
+	ReplyChars       Optional[int64] `json:"reply_chars,omitempty"`
+	Org              string          `json:"org"`
+	Namespace        string          `json:"namespace"`
+	Scope            *string         `json:"scope,omitempty"`
+	Weeks            *int64          `json:"weeks,omitempty"`
+	IncludeDismissed *bool           `json:"include_dismissed,omitempty"`
+	Limit            *int64          `json:"limit,omitempty"`
+	OffersOnly       *bool           `json:"offers_only,omitempty"`
+	IncludePerItem   json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // UserCorrectionsListOutput is a model used by Loom operations.
@@ -21995,12 +25416,15 @@ type UserNamespaceGrant struct {
 
 // UserSummary is a model used by Loom operations.
 type UserSummary struct {
-	Subject         string               `json:"subject"`
-	ContactEmail    string               `json:"contact_email"`
-	Grants          []UserNamespaceGrant `json:"grants"`
-	IsPlatformAdmin bool                 `json:"is_platform_admin"`
-	LastActive      Optional[string]     `json:"last_active,omitempty"`
-	HasPasswordAuth *bool                `json:"has_password_auth,omitempty"`
+	Subject          string               `json:"subject"`
+	ContactEmail     string               `json:"contact_email"`
+	Grants           []UserNamespaceGrant `json:"grants"`
+	IsPlatformAdmin  bool                 `json:"is_platform_admin"`
+	IsOrgAdmin       Optional[bool]       `json:"is_org_admin,omitempty"`
+	LastActive       Optional[string]     `json:"last_active,omitempty"`
+	HasPasswordAuth  *bool                `json:"has_password_auth,omitempty"`
+	IsServiceAccount Optional[bool]       `json:"is_service_account,omitempty"`
+	Aliases          *[]PersonAlias       `json:"aliases,omitempty"`
 }
 
 // ValidBasis is a model used by Loom operations.
@@ -22010,10 +25434,24 @@ type ValidBasis struct {
 	FirstWrite *int64 `json:"first_write,omitempty"`
 }
 
+// VectorClassDefault is a model used by Loom operations.
+type VectorClassDefault struct {
+	VectorClass string    `json:"vector_class"`
+	Method      string    `json:"method"`
+	ExactTables *[]string `json:"exact_tables,omitempty"`
+}
+
 // VectorIndexSkip is a model used by Loom operations.
 type VectorIndexSkip struct {
 	Namespace string `json:"namespace"`
 	Reason    string `json:"reason"`
+}
+
+// VectorLeg is a model used by Loom operations.
+type VectorLeg struct {
+	Namespace string           `json:"namespace"`
+	Method    string           `json:"method"`
+	Skipped   Optional[string] `json:"skipped,omitempty"`
 }
 
 // VectorSearchEstimate is a model used by Loom operations.
@@ -22043,71 +25481,117 @@ type VectorSearchSetInput struct {
 
 // VectorSearchSetOutput is a model used by Loom operations.
 type VectorSearchSetOutput struct {
-	IgnoredArgs    *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                           `json:"mirrored,omitempty"`
-	Degraded       *[]string                       `json:"degraded,omitempty"`
-	Method         string                          `json:"method"`
-	State          string                          `json:"state"`
-	Serving        bool                            `json:"serving"`
-	Reason         *string                         `json:"reason,omitempty"`
-	Detail         *string                         `json:"detail,omitempty"`
-	EmbeddingModel string                          `json:"embedding_model"`
-	EmbeddingDim   int64                           `json:"embedding_dim"`
-	ChunksLive     int64                           `json:"chunks_live"`
-	ChunksIndexed  *int64                          `json:"chunks_indexed,omitempty"`
-	DeadShare      *float64                        `json:"dead_share,omitempty"`
-	Parts          *int64                          `json:"parts,omitempty"`
-	CheckedRecall  Optional[float64]               `json:"checked_recall,omitempty"`
-	BuiltAt        Optional[string]                `json:"built_at,omitempty"`
-	VerifiedAt     Optional[string]                `json:"verified_at,omitempty"`
-	IndexBytes     *int64                          `json:"index_bytes,omitempty"`
-	MemoryBytes    *int64                          `json:"memory_bytes,omitempty"`
-	Estimate       VectorSearchEstimate            `json:"estimate"`
-	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
-	Eligible       bool                            `json:"eligible"`
-	Refusal        *string                         `json:"refusal,omitempty"`
-	Changed        *bool                           `json:"changed,omitempty"`
+	IgnoredArgs     *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                           `json:"mirrored,omitempty"`
+	Degraded        *[]string                       `json:"degraded,omitempty"`
+	Method          string                          `json:"method"`
+	State           string                          `json:"state"`
+	Serving         bool                            `json:"serving"`
+	Reason          *string                         `json:"reason,omitempty"`
+	Detail          *string                         `json:"detail,omitempty"`
+	EmbeddingModel  string                          `json:"embedding_model"`
+	EmbeddingDim    int64                           `json:"embedding_dim"`
+	ChunksLive      int64                           `json:"chunks_live"`
+	ChunksIndexed   *int64                          `json:"chunks_indexed,omitempty"`
+	DeadShare       *float64                        `json:"dead_share,omitempty"`
+	Parts           *int64                          `json:"parts,omitempty"`
+	CheckedRecall   Optional[float64]               `json:"checked_recall,omitempty"`
+	BuiltAt         Optional[string]                `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]                `json:"verified_at,omitempty"`
+	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
+	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
+	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Estimate        VectorSearchEstimate            `json:"estimate"`
+	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
+	Eligible        bool                            `json:"eligible"`
+	Refusal         *string                         `json:"refusal,omitempty"`
+	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Changed         *bool                           `json:"changed,omitempty"`
 }
 
 // VectorSearchStatusInput is a model used by Loom operations.
 type VectorSearchStatusInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
+	Namespace  string          `json:"namespace"`
 }
 
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput struct {
-	IgnoredArgs    *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                           `json:"mirrored,omitempty"`
-	Degraded       *[]string                       `json:"degraded,omitempty"`
-	Method         string                          `json:"method"`
-	State          string                          `json:"state"`
-	Serving        bool                            `json:"serving"`
-	Reason         *string                         `json:"reason,omitempty"`
-	Detail         *string                         `json:"detail,omitempty"`
-	EmbeddingModel string                          `json:"embedding_model"`
-	EmbeddingDim   int64                           `json:"embedding_dim"`
-	ChunksLive     int64                           `json:"chunks_live"`
-	ChunksIndexed  *int64                          `json:"chunks_indexed,omitempty"`
-	DeadShare      *float64                        `json:"dead_share,omitempty"`
-	Parts          *int64                          `json:"parts,omitempty"`
-	CheckedRecall  Optional[float64]               `json:"checked_recall,omitempty"`
-	BuiltAt        Optional[string]                `json:"built_at,omitempty"`
-	VerifiedAt     Optional[string]                `json:"verified_at,omitempty"`
-	IndexBytes     *int64                          `json:"index_bytes,omitempty"`
-	MemoryBytes    *int64                          `json:"memory_bytes,omitempty"`
-	Estimate       VectorSearchEstimate            `json:"estimate"`
-	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
-	Eligible       bool                            `json:"eligible"`
-	Refusal        *string                         `json:"refusal,omitempty"`
+	IgnoredArgs     *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                           `json:"mirrored,omitempty"`
+	Degraded        *[]string                       `json:"degraded,omitempty"`
+	Method          string                          `json:"method"`
+	State           string                          `json:"state"`
+	Serving         bool                            `json:"serving"`
+	Reason          *string                         `json:"reason,omitempty"`
+	Detail          *string                         `json:"detail,omitempty"`
+	EmbeddingModel  string                          `json:"embedding_model"`
+	EmbeddingDim    int64                           `json:"embedding_dim"`
+	ChunksLive      int64                           `json:"chunks_live"`
+	ChunksIndexed   *int64                          `json:"chunks_indexed,omitempty"`
+	DeadShare       *float64                        `json:"dead_share,omitempty"`
+	Parts           *int64                          `json:"parts,omitempty"`
+	CheckedRecall   Optional[float64]               `json:"checked_recall,omitempty"`
+	BuiltAt         Optional[string]                `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]                `json:"verified_at,omitempty"`
+	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
+	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
+	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Estimate        VectorSearchEstimate            `json:"estimate"`
+	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
+	Eligible        bool                            `json:"eligible"`
+	Refusal         *string                         `json:"refusal,omitempty"`
+	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.
 type VisibleTo struct {
 	Kind string  `json:"kind"`
 	Name *string `json:"name,omitempty"`
+}
+
+// VocabularyDelivery is a model used by Loom operations.
+type VocabularyDelivery struct {
+	Enabled     bool  `json:"enabled"`
+	Deliverable int64 `json:"deliverable"`
+	Capped      int64 `json:"capped"`
+}
+
+// VocabularyKey is a model used by Loom operations.
+type VocabularyKey struct {
+	Rest     []string `json:"rest"`
+	CodeOnly bool     `json:"code_only"`
+	Entry    int64    `json:"entry"`
+	Alias    *string  `json:"alias,omitempty"`
+}
+
+// VocabularyManifest is a model used by Loom operations.
+type VocabularyManifest struct {
+	Version       *int64                     `json:"version,omitempty"`
+	Label         string                     `json:"label"`
+	Lead          string                     `json:"lead"`
+	Entries       []VocabularyManifestEntry  `json:"entries"`
+	First         map[string][]VocabularyKey `json:"first"`
+	Paths         map[string][]int64         `json:"paths"`
+	Complete      bool                       `json:"complete"`
+	LinesComplete bool                       `json:"lines_complete"`
+	PathsComplete bool                       `json:"paths_complete"`
+	PromptTokens  int64                      `json:"prompt_tokens"`
+}
+
+// VocabularyManifestEntry is a model used by Loom operations.
+type VocabularyManifestEntry struct {
+	ID         string  `json:"id"`
+	HasRefs    bool    `json:"has_refs"`
+	Line       *string `json:"line,omitempty"`
+	FileLine   *string `json:"file_line,omitempty"`
+	Tokens     *int64  `json:"tokens,omitempty"`
+	FileTokens *int64  `json:"file_tokens,omitempty"`
 }
 
 // WaitingErasure is a model used by Loom operations.
@@ -22230,6 +25714,14 @@ type WhyPr struct {
 	MergeSHA    *string `json:"merge_sha,omitempty"`
 }
 
+// WordView is a model used by Loom operations.
+type WordView struct {
+	Declared bool             `json:"declared"`
+	Proven   bool             `json:"proven"`
+	ProvenAt Optional[string] `json:"proven_at,omitempty"`
+	Reason   *string          `json:"reason,omitempty"`
+}
+
 // WorkerAccountChoice is a model used by Loom operations.
 type WorkerAccountChoice struct {
 	WorkerID             string           `json:"worker_id"`
@@ -22246,10 +25738,11 @@ type WorkerAccountChoice struct {
 
 // WorkerAccountsInput is a model used by Loom operations.
 type WorkerAccountsInput struct {
-	Org       string                        `json:"org"`
-	Namespace string                        `json:"namespace"`
-	Limit     *int64                        `json:"limit,omitempty"`
-	After     Optional[WorkerProfileCursor] `json:"after,omitempty"`
+	ReplyChars Optional[int64]               `json:"reply_chars,omitempty"`
+	Org        string                        `json:"org"`
+	Namespace  string                        `json:"namespace"`
+	Limit      *int64                        `json:"limit,omitempty"`
+	After      Optional[WorkerProfileCursor] `json:"after,omitempty"`
 }
 
 // WorkerAccountsOutput is a model used by Loom operations.
@@ -22286,11 +25779,12 @@ type WorkerApproveOutput struct {
 
 // WorkerCapabilitiesInput is a model used by Loom operations.
 type WorkerCapabilitiesInput struct {
-	Org           string `json:"org"`
-	Namespace     string `json:"namespace"`
-	WorkerID      string `json:"worker_id"`
-	ProfileDigest string `json:"profile_digest"`
-	ConnectionID  string `json:"connection_id"`
+	ReplyChars    Optional[int64] `json:"reply_chars,omitempty"`
+	Org           string          `json:"org"`
+	Namespace     string          `json:"namespace"`
+	WorkerID      string          `json:"worker_id"`
+	ProfileDigest string          `json:"profile_digest"`
+	ConnectionID  string          `json:"connection_id"`
 }
 
 // WorkerCapabilitiesOutput is a model used by Loom operations.
@@ -22410,21 +25904,28 @@ type WorkerPreviewOutput struct {
 
 // WorkerProfileChoice is a model used by Loom operations.
 type WorkerProfileChoice struct {
-	WorkerID              string       `json:"worker_id"`
-	ProfileDigest         string       `json:"profile_digest"`
-	ProvisionedModes      []WorkerMode `json:"provisioned_modes"`
-	ApprovedModes         []WorkerMode `json:"approved_modes"`
-	ProvisionedTeamAccess bool         `json:"provisioned_team_access"`
-	ApprovedTeamAccess    bool         `json:"approved_team_access"`
-	EnrollmentConfigured  bool         `json:"enrollment_configured"`
-	ApprovalActive        bool         `json:"approval_active"`
-	ApprovalGeneration    string       `json:"approval_generation"`
+	WorkerID              string                        `json:"worker_id"`
+	ProfileDigest         string                        `json:"profile_digest"`
+	ProvisionedModes      []WorkerMode                  `json:"provisioned_modes"`
+	ApprovedModes         []WorkerMode                  `json:"approved_modes"`
+	ProvisionedTeamAccess bool                          `json:"provisioned_team_access"`
+	ApprovedTeamAccess    bool                          `json:"approved_team_access"`
+	EnrollmentConfigured  bool                          `json:"enrollment_configured"`
+	ApprovalActive        bool                          `json:"approval_active"`
+	ApprovalGeneration    string                        `json:"approval_generation"`
+	Fields                Optional[WorkerProfileFields] `json:"fields,omitempty"`
 }
 
 // WorkerProfileCursor is a model used by Loom operations.
 type WorkerProfileCursor struct {
 	WorkerID      string `json:"worker_id"`
 	ProfileDigest string `json:"profile_digest"`
+}
+
+// WorkerProfileFields is a model used by Loom operations.
+type WorkerProfileFields struct {
+	Keep   []string `json:"keep"`
+	Redact []string `json:"redact"`
 }
 
 // WorkerProfilesInput is a model used by Loom operations.
@@ -22484,13 +25985,14 @@ type WorkerResourceChoice struct {
 
 // WorkerResourcesInput is a model used by Loom operations.
 type WorkerResourcesInput struct {
-	Org           string           `json:"org"`
-	Namespace     string           `json:"namespace"`
-	WorkerID      string           `json:"worker_id"`
-	ProfileDigest string           `json:"profile_digest"`
-	ConnectionID  string           `json:"connection_id"`
-	Query         *string          `json:"query,omitempty"`
-	Cursor        Optional[string] `json:"cursor,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	WorkerID       string           `json:"worker_id"`
+	ProfileDigest  string           `json:"profile_digest"`
+	ConnectionID   string           `json:"connection_id"`
+	Query          *string          `json:"query,omitempty"`
+	Cursor         Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // WorkerResourcesOutput is a model used by Loom operations.
@@ -22570,13 +26072,15 @@ type WorkingMemoryDeleteOutput struct {
 
 // WorkingMemoryGetInput is the request to working_memory.get.
 type WorkingMemoryGetInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	BlockKey       *string         `json:"block_key,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // WorkingMemoryGetOutput is the response from working_memory.get.
@@ -22609,15 +26113,17 @@ type WorkingMemoryMutationOutput struct {
 
 // WorkingMemoryRenderInput is the request to working_memory.render.
 type WorkingMemoryRenderInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Agent     string    `json:"agent"`
-	UserID    *string   `json:"user_id,omitempty"`
-	SessionID *string   `json:"session_id,omitempty"`
-	RunID     *string   `json:"run_id,omitempty"`
-	BlockKeys *[]string `json:"block_keys,omitempty"`
-	Format    *string   `json:"format,omitempty"`
-	Limit     *int64    `json:"limit,omitempty"`
+	ReplyChars     Optional[int64] `json:"reply_chars,omitempty"`
+	Org            string          `json:"org"`
+	Namespace      string          `json:"namespace"`
+	Agent          string          `json:"agent"`
+	UserID         *string         `json:"user_id,omitempty"`
+	SessionID      *string         `json:"session_id,omitempty"`
+	RunID          *string         `json:"run_id,omitempty"`
+	BlockKeys      *[]string       `json:"block_keys,omitempty"`
+	Format         *string         `json:"format,omitempty"`
+	Limit          *int64          `json:"limit,omitempty"`
+	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
 // WorkingMemoryRenderOutput is the response from working_memory.render.
@@ -22683,6 +26189,8 @@ type WorklistEntry struct {
 	Upstream                  Optional[UpstreamChange] `json:"upstream,omitempty"`
 	UpstreamChangedRows       Optional[int64]          `json:"upstream_changed_rows,omitempty"`
 	UpstreamDependentsFlagged Optional[int64]          `json:"upstream_dependents_flagged,omitempty"`
+	DependentKind             Optional[string]         `json:"dependent_kind,omitempty"`
+	DependentState            Optional[string]         `json:"dependent_state,omitempty"`
 	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 
@@ -22723,15 +26231,17 @@ type WorklistItem struct {
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind struct {
-	Kind        string          `json:"kind"`
-	Total       int64           `json:"total"`
-	Truncated   bool            `json:"truncated"`
-	Reason      string          `json:"reason"`
-	SettleOp    string          `json:"settle_op"`
-	SettleRole  string          `json:"settle_role"`
-	ListingRole *string         `json:"listing_role,omitempty"`
-	Capped      *bool           `json:"capped,omitempty"`
-	GroupsTotal Optional[int64] `json:"groups_total,omitempty"`
+	Kind          string           `json:"kind"`
+	Total         int64            `json:"total"`
+	Truncated     bool             `json:"truncated"`
+	Reason        string           `json:"reason"`
+	SettleOp      string           `json:"settle_op"`
+	SettleRole    string           `json:"settle_role"`
+	ListingRole   *string          `json:"listing_role,omitempty"`
+	Capped        *bool            `json:"capped,omitempty"`
+	GroupsTotal   Optional[int64]  `json:"groups_total,omitempty"`
+	OpenConflicts Optional[int64]  `json:"open_conflicts,omitempty"`
+	PausedReason  Optional[string] `json:"paused_reason,omitempty"`
 }
 
 // WorklistNotListed is a model used by Loom operations.
@@ -22744,17 +26254,20 @@ type WorklistNotListed struct {
 
 // WouldDelete is a model used by Loom operations.
 type WouldDelete struct {
-	Documents        int64           `json:"documents"`
-	ByType           RetentionByType `json:"by_type"`
-	DecisionsDeleted int64           `json:"decisions_deleted"`
-	Restorable       *bool           `json:"restorable,omitempty"`
-	DecisionsKept    int64           `json:"decisions_kept"`
-	DecisionsExact   *bool           `json:"decisions_exact,omitempty"`
-	DocumentsOnHold  Optional[int64] `json:"documents_on_hold,omitempty"`
-	UnknownTime      int64           `json:"unknown_time"`
-	AsOf             string          `json:"as_of"`
-	ExpiresAt        string          `json:"expires_at"`
-	PreviewSHA256    *string         `json:"preview_sha256,omitempty"`
+	Documents        int64                `json:"documents"`
+	ByType           RetentionByType      `json:"by_type"`
+	DecisionsDeleted int64                `json:"decisions_deleted"`
+	Restorable       *bool                `json:"restorable,omitempty"`
+	DecisionsKept    int64                `json:"decisions_kept"`
+	DecisionsExact   *bool                `json:"decisions_exact,omitempty"`
+	DocumentsOnHold  Optional[int64]      `json:"documents_on_hold,omitempty"`
+	UnknownTime      int64                `json:"unknown_time"`
+	Shortened        *int64               `json:"shortened,omitempty"`
+	ShortenedOnHold  Optional[int64]      `json:"shortened_on_hold,omitempty"`
+	AsOf             string               `json:"as_of"`
+	ExpiresAt        string               `json:"expires_at"`
+	PreviewSHA256    *string              `json:"preview_sha256,omitempty"`
+	StoreCheck       Optional[StoreCheck] `json:"store_check,omitempty"`
 }
 
 // WouldRun is a model used by Loom operations.

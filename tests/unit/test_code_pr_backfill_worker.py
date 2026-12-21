@@ -192,6 +192,23 @@ async def test_each_walk_steps_trailer_counts_reach_the_pass() -> None:
 
 
 @pytest.mark.asyncio
+async def test_each_walk_steps_queue_counts_reach_the_pass() -> None:
+    """The descriptions each day queued for read-back, and those it held already, are the
+    pass's `pr_reads_queued` and `prs_unchanged`; the queue sees the day's PRs."""
+    repo, _ = _repo(_indexed("code-a"))
+    read: list[list[int]] = []
+
+    async def queue(cfg: Any, prs: list[Any]) -> Any:
+        read.append([pr.number for pr in prs])
+        return w.pr_decision_queue.Queued(queued=1, unchanged=len(prs) - 1)
+
+    with patch.object(w.pr_decision_queue, "enqueue_reads", queue):
+        result = await _pass([_entry("code-a")], repo, _two_a_day([]))
+    assert read == [[1000, 1001], [1002, 1003], [1004]]
+    assert (result.pr_reads_queued, result.prs_unchanged) == (3, 2)
+
+
+@pytest.mark.asyncio
 async def test_a_rate_limit_stops_the_walk_on_that_token_only() -> None:
     state = _indexed("code-a", "code-b", "code-c")
     repo, written = _repo(state)
@@ -482,7 +499,9 @@ async def test_the_sync_answers_false_when_github_does_not_answer() -> None:
     repo, _ = _repo({})
     for exc in (RateLimited("rate limited until 1796210000"), GitHubError("GET /pulls -> 502")):
         with patch.object(w, "_merged_prs", AsyncMock(side_effect=exc)):
-            assert await w._sync_repo(_entry("code-a"), repo, w.CodePrHistoryResult()) is False
+            cfg = _entry("code-a")
+            result = w.CodePrHistoryResult()
+            assert await w._sync_repo(cfg, repo, result, w.KeepOut(cfg, w.WORKER_ACTOR)) is False
 
 
 @pytest.mark.asyncio

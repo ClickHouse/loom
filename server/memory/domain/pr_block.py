@@ -484,6 +484,13 @@ def block_claims(found: Found) -> tuple[str, ...]:
     return tuple(claims)
 
 
+def unedited_claims(body: str) -> tuple[str, ...]:
+    """`block_claims` of the block in a PR description; empty when it holds no
+    well-formed block or the block was edited by hand."""
+    found = find_block(body)
+    return block_claims(found) if isinstance(found, Found) else ()
+
+
 def preview(entries: Sequence[BlockEntry], kept: Sequence[SentEntry], footer: str) -> str:
     """The block as plain text with every decision expanded: fields cut and masked as in
     the block, with no entities and no escapes. A kept fold shows its line alone."""

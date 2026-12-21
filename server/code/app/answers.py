@@ -46,12 +46,14 @@ from server.code.app.answers_entry import (
     cache_key_for,
     cache_namespace_ok,
 )
+from server.code.app.common import AsOfAcross
+from server.code.app.history import holds_tracker_records
 from server.code.app.search import CodeSearchResult
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.errors import error_kind
 from server.embedding.embedder import served_model_label
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain import served_label
 from server.observability import degradations
@@ -89,6 +91,7 @@ async def ask(
     allow_synthesis: bool = True,
     no_cache: bool = False,
     index_head: str = "",
+    across: AsOfAcross | None = None,
 ) -> AskResult:
     """Answer `question` from the cache, else retrieve and synthesize.
 
@@ -98,7 +101,9 @@ async def ask(
     `index_head`; a release branch reuses its trunk's entry when the files agree.
     `no_cache` skips the reads (the fresh answer still refreshes the entry); an
     unresolved namespace, or a caller whose memory read is narrowed, skips reads and
-    writes."""
+    writes. `across`: the block of an entry another Loom instance indexes, across the
+    answer's reads. The abstain is then kept under the shipment applied last before them
+    as well, and an answer read while a shipment was applied is not stored."""
     from server.llm.cache import exact_cache_scope
 
     qvec: list[float] = []
@@ -123,6 +128,7 @@ async def ask(
         index_head=(index_head or "").strip(),
         started=time.monotonic(),
         cost_at_start=_request_cost(),
+        across=across,
     )
     cacheable = bool(qvec) and cache_namespace_ok(ns) and not _memory_read_narrowed()
     outcome = "bypassed"
@@ -197,7 +203,7 @@ async def _answer_fresh(
     # side section only code.search callers see. A number question with no anchored code
     # excerpt is still answerable from them, so an empty unit list abstains only when
     # the history is empty too.
-    history = history_lines(getattr(retrieval, "history", None) or {})
+    history = history_lines(retrieval.history or {})
     # NONE is only a proposal, not stronger evidence than the repository index. This
     # extra check costs retrieval only for suspected off-repository questions and keeps
     # a repository-specific expansion prompt from rejecting another indexed stack.
@@ -239,13 +245,21 @@ async def _grounded_answer(
         units = units + await _expand_mechanism(repo, org, ns, question, units, ctx.model)
     memory = await _inject_memory_context(question, _asking_org(org))
     try:
-        synthesis = await _synthesize(
-            llm,
-            question,
-            units,
-            memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
-            history=history,
-        )
+        # Judged by the namespace of each unit a search over several namespaces served, by
+        # the bound memory namespace its excerpts come from, and by the tracker the history
+        # lines' records were read from.
+        with (
+            endpoint_posture.carrying(u.namespace for u in units),
+            endpoint_posture.carrying([(memory.org, memory.namespace)] if memory.items else []),
+            endpoint_posture.carrying(_tracker_scope(org, retrieval)),
+        ):
+            synthesis = await _synthesize(
+                llm,
+                question,
+                units,
+                memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
+                history=history,
+            )
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — return cited evidence when synthesis is unavailable
@@ -301,6 +315,9 @@ async def _grounded_answer(
     result.memoize = (
         not result.partial
         and result.coverage != "none"
+        # a history of numbered items is read under this caller's grant on the tracker,
+        # records or none, and the cache is served to every reader of the code namespace
+        and not retrieval.history_as_caller
         and await _memory_context_cacheable(org, memory)
     )
     return result
@@ -471,6 +488,16 @@ def history_lines(history: dict[str, Any]) -> list[str]:
             if line:
                 out.append(line)
     return out[:12]
+
+
+def _tracker_scope(org: str, retrieval: CodeSearchResult) -> list[tuple[str, str]]:
+    """The tracker whose records the search's history section holds beside its items:
+    the namespace they were read from (`history_tracker`), never the binding as it stands
+    now, which may have changed since; [] when no item holds one. Records with no
+    namespace named are judged restricted."""
+    if not holds_tracker_records(retrieval.history):
+        return []
+    return [(org, retrieval.history_tracker or endpoint_posture.UNNAMED)]
 
 
 class _SynthesisResult(NamedTuple):

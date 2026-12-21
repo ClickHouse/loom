@@ -62,8 +62,8 @@ def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str])
 
     async def guidance(
         org: str, rows: list[dict[str, Any]]
-    ) -> tuple[list[None], list[None], list[None]]:
-        return [None] * len(rows), [None] * len(rows), [None] * len(rows)
+    ) -> tuple[list[None], list[None], list[None], list[None]]:
+        return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
 
     monkeypatch.setattr(for_file.pg, "enabled", lambda: True)
     monkeypatch.setattr(for_file.memory_reads, "guidance_heads", heads)

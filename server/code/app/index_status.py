@@ -5,6 +5,7 @@ snapshot that keep those reads cheap."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -33,18 +34,26 @@ from server.code.api.models_status import (
     CodeTierHealth,
     CodeWorkerStatus,
 )
-from server.code.app import groups
+from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
+from server.code.app.stable_head import unread
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index import repo_documents
-from server.code.domain.index.compiler_tiers import TierSpec, state_value
-from server.code.domain.index.state import IndexState, shown_detail
-from server.code.store.index import CodeRepo, counts_kept_s
+from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.repos import externally_indexed
+from server.code.domain.index.state import (
+    SHIPMENT_KEY,
+    IndexState,
+    shipment_unfinished,
+    shown_detail,
+)
+from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
-from server.core.ttl_cache import TtlCache
+from server.core.ch import sequential_reads
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -59,11 +68,12 @@ logger = logging.getLogger(__name__)
 # (org, namespace) serves every caller for `code_status_ttl_s`, and a cold listing computes
 # the misses concurrently under a small semaphore instead of in series. The entry keeps the
 # notes of the reads its status fell back on, and each answer it serves names them again.
-# A stale answer is served while it refreshes, so an entry has no expiry. The cap bounds
-# memory, since a whole status is up to about 235 KiB: a listing of more entries than it
-# holds reads each status once, from the cache, a published row or a computation.
+# A stale answer is served while it refreshes, so an entry expires only at the server
+# caches' erasure bound, which each refresh starts again. The cap bounds memory, since a
+# whole status is up to about 235 KiB: a listing of more entries than it holds reads each
+# status once, from the cache, a published row or a computation.
 _status_cache: TtlCache[tuple[str, str], tuple[float, CodeIndexStatusOutput, list[str]]] = TtlCache(
-    math.inf, name="code.repo_status", maxsize=4096
+    ENTRY_LIFE_MAX_S, name="code.repo_status", maxsize=4096
 )
 _status_sem = asyncio.Semaphore(8)
 
@@ -78,7 +88,16 @@ async def _repo_status_cached(
     """Fresh within `max_age_s`: the cached answer. Stale: the cached answer NOW, and one
     background refresh so the next caller gets a fresh one — a listing is never slower than a
     dict read once the cache is warm (a lapsed 30 s window would otherwise make a page load pay
-    a cold `code.repos`). Missing: compute."""
+    a cold `code.repos`). Missing: compute.
+
+    An entry another Loom instance indexes is never kept: its status is built from the
+    state read for this call (`state`, else one read here), which another process's
+    apply moves."""
+    if externally_indexed(cfg):
+        async with _status_sem:
+            return await (
+                _repo_status(cfg, state=state) if state is not None else _repo_status(cfg)
+            )
     if max_age_s is None:
         max_age_s = settings.code_status_ttl_s
     key = (cfg.org, cfg.namespace)
@@ -142,11 +161,18 @@ _SNAPSHOT_EXCLUDE = frozenset(
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
 # The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
-# repository's file documents option and what its last pass left); the rest of the map is
-# code.index_status's, which never reads a published row. Slim rows that kept the whole
-# map were still ~10 KiB each.
+# repository's file documents option and what its last pass left, its PR decision
+# switches); the rest of the map is code.index_status's, which never reads a published row.
+# Slim rows that kept the whole map were still ~10 KiB each.
 _SNAPSHOT_STATE_KEYS = frozenset(
-    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+    {
+        "git_head",
+        "bootstrap_stage",
+        "clone_head",
+        repo_documents.STATE_KEY,
+        repo_documents.HEAD_KEY,
+        pr_decisions_state.STATE_KEY,
+    }
 )
 
 
@@ -320,10 +346,40 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
     ]
 
 
-def published_lags(state: IndexState, marks: dict[str, str], clone_head: str) -> dict[str, int]:
+def published_lags(
+    state: IndexState, marks: dict[str, str], clone_head: str, *, shipped: bool = False
+) -> dict[str, int]:
     """The lags another process published in its status snapshot, for each watermark
     whose commit (and the clone tip) are still the ones it counted from: what a host
-    without the mirror reports. -1 for the rest."""
+    without the mirror reports. -1 for the rest. For an entry another Loom instance
+    indexes (`shipped`) the `git_head` lag is the one its last shipment carried
+    (`_shipped_lag`), and -1 while its state names an unfinished shipment: the rows are
+    then of two commits."""
+    out = _snapshot_lags(state, marks, clone_head)
+    if shipped and marks.get("git_head"):
+        unfinished = shipment_unfinished(state, external=True)
+        out["git_head"] = -1 if unfinished else _shipped_lag(state, marks["git_head"], clone_head)
+    return out
+
+
+def _shipped_lag(state: IndexState, git_head: str, clone_head: str) -> int:
+    """How far the remote tip was ahead of the indexed commit when the entry's last
+    shipment was built, as the `index_shipment` row keeps it: its `ahead`, while the row
+    is of the commit asked about and of the tip `clone_head`. -1 for any other commit or
+    tip, with no shipment, and when the indexer could not count."""
+    try:
+        shipped = json.loads(_s((state.get(SHIPMENT_KEY) or {}).get("detail")) or "{}")
+        if not isinstance(shipped, dict) or not clone_head:
+            return -1
+        if (shipped.get("commit"), shipped.get("remote_head")) != (git_head, clone_head):
+            return -1
+        return max(-1, int(shipped.get("ahead", -1)))
+    except (ValueError, TypeError):
+        return -1
+
+
+def _snapshot_lags(state: IndexState, marks: dict[str, str], clone_head: str) -> dict[str, int]:
+    """`published_lags` from the status snapshot alone."""
     out = dict.fromkeys(marks, -1)
     row = state.get(STATUS_SNAPSHOT_KEY)
     if not isinstance(row, dict) or not row.get("value"):
@@ -353,18 +409,26 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
 
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
+    shipped = externally_indexed(cfg)
     if state is None:
-        state = await repo.all_state(org, ns)
+        # an entry another Loom instance indexes: another process applies its shipments
+        with sequential_reads() if shipped else contextlib.nullcontext():
+            state = await repo.all_state(org, ns)
     # counts are change-driven: cached while the watermarks in `state` match
     from server.code.store.index import counts_fingerprint
 
-    counts = await repo.table_counts(
-        org,
-        ns,
-        fingerprint=counts_fingerprint(state),
-        max_age_s=_counts_max_age_s(state),
-        shared_state=state.get("table_counts"),
-    )
+    if shipped:
+        # what its last shipment published; never counted here, where a scan over a
+        # half-applied shipment would count rows of two commits
+        counts = parse_shared_counts(state.get("table_counts")) or {}
+    else:
+        counts = await repo.table_counts(
+            org,
+            ns,
+            fingerprint=counts_fingerprint(state),
+            max_age_s=_counts_max_age_s(state),
+            shared_state=state.get("table_counts"),
+        )
 
     def val(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
@@ -380,6 +444,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     clone_fetched_at, fetch_overdue = fetch_freshness(
         (state.get("clone_head") or {}).get("updated_at"),
         indexed_at=(state.get("git_head") or {}).get("updated_at"),
+        external=shipped,
     )
 
     # keyed by state key; -1 = unset watermark or unreadable clone
@@ -390,7 +455,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         # No mirror here (yet): the counts another process published, for the same
         # commits, so every replica answers alike.
         clone_head = published_clone_head(state, cfg.git_branch)
-        lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
+        lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head, shipped=shipped))
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
     # The entry's own tier is the headline; every tier with a watermark is
@@ -520,23 +585,22 @@ async def _index_quality(
     fetch_overdue: bool,
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
-    from server.code.app.index.tier_health import RECORDED_BY
     from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.repos import externally_indexed
     from server.workers.registry import enabled_worker_names
 
+    if externally_indexed(cfg):
+        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
+        # one gap to name is an index that has not arrived.
+        if git_head:
+            return [], []
+        return [], ["No index of this entry has been received from its indexer yet."]
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — diagnostics must not break status
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
-    if externally_indexed(cfg):
-        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
-        # one gap to name is an index that has not arrived.
-        if git_head:
-            return candidates, []
-        return candidates, ["No index of this entry has been received from its indexer yet."]
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
@@ -546,9 +610,8 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
-    enabled = enabled_worker_names()
     # code_scip_apply moves a tier's watermark when it applies an upload for it
-    applies_uploads = "code_scip_apply" in enabled
+    applies_uploads = "code_scip_apply" in enabled_worker_names()
     switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
@@ -564,33 +627,16 @@ async def _index_quality(
         elif producer in switched_off:
             # with uploads applied, no watermark means no upload has been applied yet
             warnings.append(switched_off[producer])
-        elif spec.off_note and RECORDED_BY[producer] not in enabled:
-            # a server's switched_off is empty, but its web pods read the switches the
-            # workers pods run with: the chart gives both the same settings
-            warnings.append(_off_note(spec, applies_uploads=applies_uploads))
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
 
 
-def _off_note(spec: TierSpec, *, applies_uploads: bool) -> str:
-    """The text of a tier whose worker is off on purpose (`TierSpec.off_note`), which asks
-    for no switch; where code_scip_apply runs, it adds that an uploaded index still
-    applies."""
-    if not applies_uploads:
-        return spec.off_note
-    return (
-        f"{spec.off_note} An index uploaded through code.scip_ingest still applies "
-        "(code.scip_status shows a batch already sent)."
-    )
-
-
 def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
     With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
-    it names code.scip_ingest and code.scip_status beside the switch. A tier whose worker is
-    off on purpose gets its own text (`_off_note`)."""
+    it names code.scip_ingest and code.scip_status beside the switch."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
 
@@ -601,9 +647,6 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     for spec in TIERS:
         tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
         if off.issuperset(tiers):
-            if spec.off_note:
-                notes[spec.producer] = _off_note(spec, applies_uploads=applies_uploads)
-                continue
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
             if applies_uploads:
                 switch = "the switches" if len(tiers) > 1 else "the switch"
@@ -764,14 +807,24 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     entry = repo_for_namespace(org, ns)
     cfg = entry or _adhoc_repo(org, ns)
 
-    # The same 30 s status `code.repos` serves, on
-    # a copy — the fields below are this call's, not the cached row's.
-    st = (await _repo_status_cached(cfg)).model_copy()
+    external = externally_indexed(entry)
+    read = await _state_for_status(org, ns)
+    if external:
+        if read is None:
+            # the whole status is this one read's: no head, counts or shipment are known
+            raise unread()
+        # another process applies the shipments
+        st = await _repo_status(entry, state=read)
+    else:
+        # The same 30 s status `code.repos` serves, on
+        # a copy — the fields below are this call's, not the cached row's.
+        st = (await _repo_status_cached(cfg)).model_copy()
+    state = read or {}
+    unfinished = shipment_unfinished(state, external=external)
     # The two stats fields come from the rows the
     # graph-stats pass published (a few kB of state), not from two FINAL
     # counts over the large tables; a namespace without a row counts once
     # and publishes for everyone.
-    state = await _state_for_status(org, ns)
     st.symbol_stats_rows, st.symbol_stats_at = await symbol_stats_summary_cached(
         org, ns, published=state.get("symbol_stats_summary")
     )
@@ -806,6 +859,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
             [t.model_dump() for t in st.compiler_tiers],
             paths=list(input.paths or []),
             gap=gap,
+            unfinished=unfinished,
         )
         st.commit_coverage = CodeCommitCoverage(**cov)
     brief = input.brief if input.brief is not None else bool(input.commit)
@@ -816,7 +870,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
-        stale=st.fast_tier_lag > settings.code_stale_after_commits,
+        stale=unfinished or st.fast_tier_lag > settings.code_stale_after_commits,
         tier="scip" if st.scip_commit else "treesitter",
         consumer=input.consumer,
     )
@@ -852,16 +906,21 @@ def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
             tier.updated_at = str((state.get(tier.watermark_key) or {}).get("updated_at") or "")
 
 
-async def _state_for_status(org: str, ns: str) -> dict[str, Any]:
-    """The namespace's `code_index_state` rows for `code.index_status`; {}
+async def _state_for_status(org: str, ns: str) -> IndexState | None:
+    """The namespace's `code_index_state` rows for `code.index_status`; None
     when the read fails, noted: a commit is then judged against the cached status's
-    heads, and the summaries count."""
+    heads, and the summaries count. For an entry another Loom instance indexes the
+    read is sequentially consistent and its status is built from it alone."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    external = externally_indexed(repo_for_namespace(org, ns))
     try:
-        return await CodeRepo().all_state(org, ns)
+        with sequential_reads() if external else contextlib.nullcontext():
+            return await CodeRepo().all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — status never fails on its state read
         degradations.partial("code_index", "state_unread", e)
         logger.debug("code.index_status: state read failed for %s: %s", ns, e)
-        return {}
+        return None
 
 
 async def symbol_stats_summary_cached(

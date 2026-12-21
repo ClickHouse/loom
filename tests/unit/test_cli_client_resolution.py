@@ -30,8 +30,15 @@ import httpx
 import pytest
 
 from server.cli import _client
-from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
-from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, UNAPPLIED, in_calls
+from tests.unit.login_session import (
+    TOKEN_SOURCES,
+    bearer_server,
+    empty_home,
+    refreshes,
+    sign_in,
+    token_at,
+)
 from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
@@ -77,9 +84,45 @@ def test_token_file_and_config_file_overrides(tmp_path: Path) -> None:
     assert _client.resolve_token(None, home, env) == ("alt", str(tmp_path / "alt.tok"))
     env["LOOM_CONFIG_FILE"] = str(tmp_path / "alt.json")
     assert _client.resolve_token(None, home, env) == ("alt", str(tmp_path / "alt.tok"))
-    assert _client.resolve_server_url(None, home, env) == ("https://alt", _client.CONFIG_SOURCE)
+    assert _client.resolve_server_url(None, home, env) == (
+        "https://alt",
+        str(tmp_path / "alt.json"),
+    )
     (tmp_path / "alt.tok").write_text("\n")
-    assert _client.resolve_token(None, home, env) == ("alt-cfg", _client.CONFIG_SOURCE)
+    assert _client.resolve_token(None, home, env) == ("alt-cfg", str(tmp_path / "alt.json"))
+
+
+def test_a_value_read_from_the_file_loom_config_file_names_is_said_to_come_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a line names `~/.loom/config.json` as the source of a token or an
+    address read from the file `LOOM_CONFIG_FILE` names: the person is sent to a file
+    the run did not read."""
+    from server.cli import workers_cmd
+
+    home = empty_home(monkeypatch, tmp_path)
+    work = tmp_path / "work.json"
+    work.write_text(json.dumps({"token": "sk-made\tup-key", "url": "https://alt.example/"}))
+    env = {"LOOM_CONFIG_FILE": str(work)}
+    assert _client.resolve_server_url(None, home, env) == ("https://alt.example", str(work))
+    assert _client.found_token(None, home, env) == ("sk-made\tup-key", str(work))
+    monkeypatch.setenv("LOOM_CONFIG_FILE", str(work))
+    args = argparse.Namespace(server_url=None, token=None, profile=None, worker=None)
+    with pytest.raises(SystemExit) as refused:
+        workers_cmd._cmd_status(args)
+    assert refused.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"the token from {work} must be printable ASCII")
+    assert _client.CONFIG_SOURCE not in err
+
+
+def test_a_value_read_from_the_home_config_file_keeps_its_label(tmp_path: Path) -> None:
+    """Fails when the config file of the home is named by anything but `CONFIG_SOURCE`
+    while `LOOM_CONFIG_FILE` is unset or empty."""
+    home = _home(tmp_path, config={"token": "cfg", "url": "https://cfg/"})
+    for env in ({}, {"LOOM_CONFIG_FILE": ""}):
+        assert _client.resolve_server_url(None, home, env)[1] == _client.CONFIG_SOURCE
+        assert _client.found_token(None, home, env) == ("cfg", _client.CONFIG_SOURCE)
 
 
 def test_server_url_order(tmp_path: Path) -> None:
@@ -385,6 +428,29 @@ def test_a_server_that_cannot_be_parsed_matches_no_session(home: Path) -> None:
     assert refused.value.code == 2
 
 
+@pytest.mark.parametrize("raised", [httpx.InvalidURL, ValueError])
+def test_a_server_the_sdk_raises_for_matches_no_session(
+    home: Path, monkeypatch: pytest.MonkeyPatch, raised: type[Exception]
+) -> None:
+    """Fails when an installed SDK whose `same_server` raises for a server address ends
+    the command with that error: such a server is no session's, so the saved token is
+    taken, and `--profile` beside it is refused with exit 2."""
+    from loom import credentials
+
+    def same_server(a: str, b: str) -> bool:
+        raise raised("not an address")
+
+    # `stored_login` reads the same name, so both guards of the client module are met.
+    monkeypatch.setattr(credentials, "same_server", same_server)
+    sign_in(home, default=(SESSION, "T1"), staging=(SESSION, "S1"))
+    _saved(home, token="file.tok")
+    args = _ns(server_url="http://[::1")
+    assert _client.connect(args)[0] == "file.tok" and _client._session is None
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(server_url="http://[::1", profile="staging"))
+    assert refused.value.code == 2
+
+
 def test_an_agent_takes_no_session(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sign_in(home, default=(SESSION, "T1"))
     _saved(home, config={"url": "https://cfg.example", "token": "cfg.tok"})
@@ -437,6 +503,11 @@ _REFUSED_AT = {
 _SIGN_IN_AT = (
     "not signed in (profile 'staging'); "
     "run `loom login --server https://staging.example --profile staging`"
+)
+# What the SDK raises for the default profile's session at `SESSION` once it ended.
+_ENDED = (
+    "the session for profile 'default' ended (expired); "
+    f"run `loom login --server {SESSION} --profile default`"
 )
 
 
@@ -545,7 +616,7 @@ def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
     sign_in(home, default=(SESSION, "T1"))
     _saved(home, config={"token": "cfg.tok"}, token="file.tok")
     why = {
-        "AuthInvalid": "the session for profile 'default' ended (expired); run `loom login`",
+        "AuthInvalid": _ENDED,
         "BackendUnavailable": f"cannot reach {SESSION}: ConnectError",
     }[error]
 
@@ -557,6 +628,25 @@ def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
         _client.connect(_ns())
     assert ended.value.code == 1
     assert capsys.readouterr().err == why + "\n"
+    assert _client._session is None
+
+
+@pytest.mark.parametrize("flags", [{}, {"profile": "default"}], ids=["no flag", "--profile"])
+def test_a_session_stored_under_an_address_no_request_goes_to_ends_the_command(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: dict[str, str]
+) -> None:
+    """Fails when a command whose session is stored under an address that holds a
+    `user:password@` goes on with that session's token or with a saved one, or ends
+    other than with exit 1 and the line that names the sign-in to run."""
+    sign_in(home, default=("https://ci:made-up@session.example", "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    with pytest.raises(SystemExit) as ended:
+        _client.connect(_ns(**flags))
+    assert ended.value.code == 1
+    assert capsys.readouterr().err == (
+        "the session for profile 'default' is stored under an address the client does not "
+        f"send to; run `loom login --server {SESSION} --profile default`\n"
+    )
     assert _client._session is None
 
 
@@ -624,7 +714,7 @@ def test_a_failed_refresh_fails_closed_and_says_why_once(
 
     args, token = _connected(home)
     _saved(home, config={"token": "cfg.tok"}, token="file.tok")
-    why = "the session for profile 'default' ended (expired); run `loom login`"
+    why = _ENDED
     asked = refreshes(monkeypatch, AuthInvalid(why))
     seen = bearer_server(monkeypatch, {"T2", "cfg.tok", "file.tok"})
     assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
@@ -632,6 +722,47 @@ def test_a_failed_refresh_fails_closed_and_says_why_once(
     assert [bearer for _url, bearer in seen] == ["T1", "T1"] and len(asked) == 1
     assert capsys.readouterr().err == why + "\n"
     assert _client._session is None
+
+
+def test_a_refused_refresh_prints_the_sign_in_at_the_session_s_server(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a client command whose session the server ended prints another line
+    than the SDK raises, or a sign-in that leaves out the server or the profile of the
+    session: the SDK drops the stored entry before it raises, so the line alone says
+    where to sign in again."""
+    from loom import credentials
+
+    args, token = _connected(home)
+
+    def sign_in_server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            # Marked as this build's answer: one without the mark is a previous build's.
+            mark = {"Loom-Sessions": "1"}
+            return httpx.Response(400, json={"error": "invalid_grant"}, headers=mark)
+        return httpx.Response(
+            200,
+            json={
+                name: f"{SESSION}/oauth/{route}"
+                for name, route in (
+                    ("device_authorization_endpoint", "device_authorization"),
+                    ("token_endpoint", "token"),
+                    ("revocation_endpoint", "revoke"),
+                )
+            },
+        )
+
+    real = httpx.Client
+
+    def client(*given: Any, **kw: Any) -> httpx.Client:
+        return real(*given, transport=httpx.MockTransport(sign_in_server), **kw)
+
+    monkeypatch.setattr(credentials.httpx, "Client", client)
+    seen = bearer_server(monkeypatch, set())
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert [bearer for _url, bearer in seen] == ["T1"]
+    assert capsys.readouterr().err == _ENDED + "\n"
+    assert _client._session is None and credentials.signed_in_server() is None
 
 
 def test_a_refresh_is_not_asked_for_another_server(
@@ -868,6 +999,147 @@ def test_an_sdk_without_the_header_rule_ends_the_command_before_a_token_is_read(
     assert no_part("".join(traceback.format_exception(ended.value)))
     assert asked == [] and stored.read_bytes() == as_stored
     assert _client._session is None
+
+
+# ---- a token that is no session, as a header carries it -------------------------------
+
+_BY_SOURCE = pytest.mark.parametrize("source", TOKEN_SOURCES)
+
+
+@_BY_SOURCE
+def test_a_token_a_header_cannot_carry_is_refused_where_it_is_resolved(
+    home: Path, capsys: pytest.CaptureFixture[str], source: str
+) -> None:
+    """Fails when `resolve_token` answers, from any of its sources, a token that holds a
+    character outside printable ASCII, or ends other than with exit 1 and the one line
+    that names the source; or when `found_token`, whose callers compare the token or
+    judge it themselves, refuses it or prints."""
+    token = "sk-made\nup-key"
+    explicit, env, named = token_at(source, token, home)
+    assert _client.found_token(explicit, home, env) == (token, named)
+    quiet = capsys.readouterr()
+    assert quiet.out == quiet.err == ""
+    with pytest.raises(SystemExit) as refused:
+        _client.resolve_token(explicit, home, env)
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from {named} {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err)
+
+
+def test_a_refused_flag_token_reads_no_session_token_and_no_saved_token(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `connect`, given a `--token` a header cannot carry, reads the stored
+    session's token or goes on with it or with a saved one."""
+    from loom import credentials
+
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+
+    def access_token(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("the session's token was read")
+
+    monkeypatch.setattr(credentials, "access_token", access_token)
+    token = "sk-made\nup-key"
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(token=token))
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from --token {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert _client._session is None
+
+
+def test_without_the_sdk_the_refusal_is_the_same(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal reads the SDK's rule: an install without the SDK, whose
+    only credential is a token that is no session, would send what the SDK refuses."""
+    monkeypatch.setitem(sys.modules, "loom", None)
+    monkeypatch.setitem(sys.modules, "loom.credentials", None)
+    token = "sk-made\nup-key"
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns())
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from LOOM_API_KEY {NOT_HEADER_TEXT}\n" and out.out == ""
+
+
+def test_the_rule_and_the_words_of_the_refusal_are_the_sdks() -> None:
+    """Fails when this package, which installs without the SDK and so holds the rule
+    itself, refuses a token the SDK sends, sends one the SDK refuses, or words the
+    refusal other than the SDK does."""
+    from loom import credentials
+    from loom.errors import AuthInvalid
+
+    for point in (*range(0x250), 0x2028, 0x20AC, 0xFEFF, 0x1F600):
+        for value in (chr(point), f"sk-made{chr(point)}up-key"):
+            carried = _client.token_refusal(value, "LOOM_API_KEY") == ""
+            assert carried == credentials._header_text(value), hex(point)
+    stored = "word-a\nword-b"
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.header_token("work", stored)
+    assert _client.token_refusal(stored, "login:work") == str(refused.value)
+
+
+def test_only_the_callers_that_compare_or_judge_a_token_read_one_unjudged() -> None:
+    """Fails when a module of `server/cli` other than the one that defines it and the
+    two whose callers compare a token or judge it themselves reads one through
+    `found_token`, which refuses nothing: that module could put on a header a token
+    nothing judged."""
+    root = Path(_client.__file__).parent
+    named = set()
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = getattr(node, "id", None) or getattr(node, "attr", None)
+            if isinstance(node, (ast.alias, ast.FunctionDef)):
+                name = node.name
+            if name == "found_token":
+                named.add(str(path.relative_to(root)))
+    assert named == {"_client.py", "install.py", "doctor_client.py"}
+
+
+def test_a_saved_token_a_header_cannot_carry_is_never_the_runs(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the end of a printed `loom install` line, which only compares the
+    run's token with the saved one, ends the command on a saved token a header cannot
+    carry, prints, or leaves the option out."""
+    from server.cli import install
+
+    token = "sk-made\nup-key"
+    _saved(home, token=token)
+    assert install.printed_token("clean") == ["--token", "<token>"]
+    out = capsys.readouterr()
+    assert out.out == out.err == ""
+
+
+def test_a_token_of_printable_ascii_is_answered_without_its_ends(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal judges a token before its ends are stripped, or refuses a
+    space inside one."""
+    assert _client.resolve_token("  sk-madeup-key\n", home, {}) == ("sk-madeup-key", "--token")
+    assert _client.resolve_token("sk-made up-key", home, {}) == ("sk-made up-key", "--token")
+    assert capsys.readouterr().err == ""
+
+
+@_BY_SOURCE
+def test_a_padded_token_is_sent_without_the_white_space_at_its_ends(
+    home: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Fails when `connect` refuses, from any of its sources, a token that is printable
+    ASCII once its ends are stripped, or a request carries the white space."""
+    flag, env, named = token_at(source, "  sk-madeup-key\n", home)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    args = _ns(server_url=SESSION, token=flag)
+    token, found_in = _client.connect(args)
+    assert (token, found_in) == ("sk-madeup-key", named)
+    seen = bearer_server(monkeypatch, {"sk-madeup-key"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token) == (200, {"ok": True})
+    assert seen == [(_MEMORY_GET, "sk-madeup-key")]
 
 
 # ---- the three flags, on every client command -----------------------------------------
@@ -1144,6 +1416,186 @@ def test_notes_are_the_sdk_packages_lines() -> None:
         "degraded: line\\u2028break",
     ]
     assert _client.notes(NOTED) == NOTES.splitlines()
+
+
+def test_the_not_applied_line_is_the_sdk_packages(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the server package words a field it sent and the server did not apply
+    otherwise than the SDK's commands do, reports a field it did not send, exits other than
+    1, or tells the person to resend a write the server stored."""
+    from loom import cli_output
+
+    assert _client.NOT_APPLIED_LINE == cli_output.NOT_APPLIED_LINE
+    assert _client.THEN_RETRY == cli_output.THEN_RETRY
+    for fields in ([], ["retention"], ["retention", "recording_links"]):
+        assert _client.not_applied_line(fields) == cli_output.not_applied_line(fields)
+        assert _client.stored_without(fields) == cli_output.stored_without(fields)
+        assert _client.stored_without(fields, "the source") == cli_output.stored_without(
+            fields, "the source"
+        )
+    for answer in [*_NOTED_ANSWERS, UNAPPLIED]:
+        sent = ["retention", "zz_field", "nam", "seven"]
+        assert _client.unapplied(answer, sent) == cli_output.unapplied(answer, sent), answer
+    assert _client.unapplied({"ignored_args": ["b", "a"]}, ["a", "b", "c"]) == ["a", "b"]
+
+    stored = _client.stored_without(["retention"], "the source")
+    for refuse in (_client.refuse_unapplied, cli_output.refuse_unapplied):
+        assert refuse(UNAPPLIED, ["retention"]) == 1
+        assert capsys.readouterr() == (
+            "",
+            "not applied by this server: retention; try again after the upgrade\n",
+        )
+        assert refuse(UNAPPLIED, ["retention"], then=stored) == 1
+        assert capsys.readouterr().err == (
+            "not applied by this server: retention; the server stored the source without it\n"
+        )
+        assert refuse(UNAPPLIED, ["members_notified"]) is None
+        assert refuse(None, ["retention"]) is None
+        assert capsys.readouterr() == ("", "")
+
+
+# ---- a refusal's line -------------------------------------------------------------------
+# An op answers a refused body with an object: its code, a fixed message, the errors it
+# lists and the count of those it left out. A route that is not an op answers the list.
+
+_INVALID = {"code": "VALIDATION_FAILED", "message": "Input validation failed"}
+_WRONG = "Input should be a valid string"
+
+
+def _wrong_tags(n: int) -> list[dict[str, Any]]:
+    return [{"type": "string_type", "loc": ["tags", i], "msg": _WRONG} for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    ("detail", "line"),
+    [
+        (
+            {**_INVALID, "errors": _wrong_tags(20), "errors_more": 5},
+            f"HTTP 422 VALIDATION_FAILED: tags.0: {_WRONG}; and 24 more not listed",
+        ),
+        (
+            {
+                **_INVALID,
+                "errors": [{"loc": ["limit"], "msg": "Input should be less than or equal to 100"}],
+            },
+            "HTTP 422 VALIDATION_FAILED: limit: Input should be less than or equal to 100",
+        ),
+        # A server one release behind lists every error and sends no count.
+        (
+            {**_INVALID, "errors": _wrong_tags(3)},
+            f"HTTP 422 VALIDATION_FAILED: tags.0: {_WRONG}; and 2 more not listed",
+        ),
+        # An error that names no field is its message alone.
+        (
+            {**_INVALID, "errors": [{"loc": [], "msg": "Value error, pick one"}], "errors_more": 1},
+            "HTTP 422 VALIDATION_FAILED: Value error, pick one; and 1 more not listed",
+        ),
+        (
+            [{"loc": ["body", c], "msg": "Field required"} for c in "abc"],
+            "HTTP 422 validation_error: body.a: Field required; and 2 more not listed",
+        ),
+    ],
+)
+def test_a_refusal_that_lists_its_errors_names_the_first_and_counts_the_others(
+    detail: Any, line: str
+) -> None:
+    """Fails when the line of an op's validation refusal is the fixed message and names no
+    field, or when a line that names one error says nothing of the others."""
+    assert _client.detail_line(422, "Unprocessable Entity", detail) == line
+    raw = json.dumps({"detail": detail}).encode()
+    assert _client.error_line(422, "Unprocessable Entity", raw) == line
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "line"),
+    [
+        (
+            422,
+            [{"loc": ["body", "a"], "msg": "Field required"}],
+            "HTTP 422 validation_error: body.a: Field required",
+        ),
+        # A count that is no whole number of 1 or more counts nothing.
+        *(
+            (
+                422,
+                {**_INVALID, "errors": _wrong_tags(1), "errors_more": n},
+                f"HTTP 422 VALIDATION_FAILED: tags.0: {_WRONG}",
+            )
+            for n in (0, -1, True, "5", 2.5, None)
+        ),
+        # A policy refusal whose check could not run lists texts.
+        (
+            403,
+            {
+                "code": "POLICY_FORBIDDEN",
+                "message": "the history policy could not be checked",
+                "errors": ["policy gate: x"],
+            },
+            "HTTP 403 POLICY_FORBIDDEN: the history policy could not be checked",
+        ),
+        (
+            422,
+            {
+                "code": "BAD_LINK",
+                "message": "unreadable links: x",
+                "errors": [{"loc": ["links", 0], "msg": "not a link"}],
+                "errors_more": 3,
+            },
+            "HTTP 422 BAD_LINK: unreadable links: x",
+        ),
+        # An entry that says nothing never takes the message's place.
+        (
+            422,
+            {**_INVALID, "errors": [{}, *_wrong_tags(2)], "errors_more": 5},
+            "HTTP 422 VALIDATION_FAILED: Input validation failed",
+        ),
+        (
+            422,
+            {**_INVALID, "errors": ["a text", *_wrong_tags(2)]},
+            "HTTP 422 VALIDATION_FAILED: Input validation failed",
+        ),
+        (422, {**_INVALID, "errors": []}, "HTTP 422 VALIDATION_FAILED: Input validation failed"),
+        (422, {**_INVALID, "errors": "x"}, "HTTP 422 VALIDATION_FAILED: Input validation failed"),
+        (422, [{}, {"loc": ["a"], "msg": "b"}], "HTTP 422 validation_error"),
+        (422, ["a text"], "HTTP 422 Unprocessable Entity"),
+        (422, [], "HTTP 422 Unprocessable Entity"),
+        (502, "upstream said no", "HTTP 502 Bad Gateway: upstream said no"),
+        (502, None, "HTTP 502 Bad Gateway"),
+    ],
+)
+def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: str) -> None:
+    """Fails when a detail that lists no error an object names loses its message, gains a
+    count, or raises."""
+    reason = {422: "Unprocessable Entity", 403: "Forbidden", 502: "Bad Gateway"}[status]
+    assert _client.detail_line(status, reason, detail) == line
+
+
+def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
+    """Fails when the count is lost to the 200-character cut, or when a character of the
+    server's text that is not printable reaches the terminal as it is."""
+    long = {**_INVALID, "errors": [{"loc": ["value"], "msg": "x" * 300}], "errors_more": 2}
+    assert _client.detail_line(422, "", long) == (
+        f"HTTP 422 VALIDATION_FAILED: value: {'x' * 193}; and 2 more not listed"
+    )
+    listed = [{"loc": ["value"], "msg": "x" * 300}, {"loc": ["b"], "msg": "y"}]
+    assert _client.detail_line(422, "", listed) == (
+        f"HTTP 422 validation_error: value: {'x' * 193}; and 1 more not listed"
+    )
+    hostile = [{"loc": ["ta\x1b[2Jgs", 0], "msg": "red \x1b[31m\nsecond line"}]
+    shown = "ta\\x1b[2Jgs.0: red \\x1b[31m\\nsecond line"
+    assert _client.detail_line(422, "", {**_INVALID, "errors": hostile}) == (
+        f"HTTP 422 VALIDATION_FAILED: {shown}"
+    )
+    assert _client.detail_line(422, "", hostile) == f"HTTP 422 validation_error: {shown}"
+
+
+def test_every_surface_counts_the_errors_left_out_in_the_same_words() -> None:
+    """Fails when the `loom` command line, a client command of this package and the
+    dashboard count the errors a refusal leaves out in different words."""
+    from loom.cli_docs import CLI_TEXT
+
+    assert _client.MORE_ERRORS == CLI_TEXT["cli.refused_more"].strip() == "and {n} more not listed"
+    dashboard = Path(__file__).resolve().parents[2] / "frontend/src/lib/errorWords.ts"
+    assert f'const MORE_ERRORS = "{_client.MORE_ERRORS}";' in dashboard.read_text(encoding="utf-8")
 
 
 def test_print_notes_prints_each_line_once_after_the_output(

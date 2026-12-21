@@ -20,8 +20,9 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from server.code.domain.anchor import bare_name
+from server.code.domain.extract.context_text import module_of
 from server.code.domain.index import repo_documents
-from server.code.domain.index.remote import host_owner_name
+from server.code.domain.index.remote import entry_host_owner_name
 from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
@@ -29,6 +30,10 @@ PurposeFrom = Literal["docstring", "readme", "model", "none"]
 PublicHeading = Literal["Public symbols", "Top-level symbols"]
 # What a call does with one document: write a draft, or answer why it writes none.
 Step = Literal["unchanged", "skipped", "edited_since_draft", "write"]
+# A scope Explore offers to draft for a file: its directory, or the module above it.
+DraftTargetKind = Literal["directory", "module"]
+DOC_TAG = "source-kind:code_doc"  # on every document drafted from code, with repo:<id>
+INDEX_PREFIX = "code-doc-index:"  # a tree's index page's address
 
 # The sections in the order a document prints them.
 SECTIONS: tuple[Section, ...] = ("entry_points", "public", "called_by", "calls_into", "tests")
@@ -277,6 +282,21 @@ def scope_of(path: str, file_at_path: bool) -> Scope:
     """The file at `path` when one lives there, else the directory; the root is always
     a directory."""
     return Scope(path, is_dir=not (file_at_path and path))
+
+
+def targets_of(path: str) -> list[tuple[str, DraftTargetKind]]:
+    """The scopes Explore offers to draft for the file at `path` (normalized, not the
+    root): its directory, then its module (`module_of`, the first two segments, as
+    code_files.module stores it) when that is a directory above the file's.
+    `src/pkg/storage/s3.py` gives `src/pkg/storage` and `src/pkg`; `src/pkg/x.py` gives
+    `src/pkg`; `src/a.py` gives `src` (its module is the file itself); `a.py` gives the
+    root, ''."""
+    directory = path.rpartition("/")[0]
+    module = module_of(path)
+    out: list[tuple[str, DraftTargetKind]] = [(directory, "directory")]
+    if directory.startswith(f"{module}/"):
+        out.append((module, "module"))
+    return out
 
 
 def all_names(symbols: Sequence[Mapping[str, Any]]) -> frozenset[str] | None:
@@ -599,8 +619,11 @@ def citation_link(
 ) -> Callable[[str, int, int], str | None]:
     """A citation's link: the repository's link template at the indexed commit (which
     fills `{branch}` too), plus the line anchor GitHub and Forgejo read. None without a
-    template."""
+    template, and for one that names `{doc_path}`: it links a rendered documentation
+    site, which holds no source file."""
     lines = forge in ("github", "forgejo")
+    if repo_documents.DOC_PATH in template:
+        template = ""
 
     def link(path: str, start: int, end: int) -> str | None:
         url = repo_documents.link(template, branch=commit, path=path, commit=commit)
@@ -659,7 +682,7 @@ def next_step(
     again: bool,
     replace_edits: bool,
 ) -> Step:
-    """What a call does with a document whose inputs digest to `digest` (N3.9):
+    """What a call does with a document whose inputs digest to `digest`:
     `unchanged` when an open draft or the live document was drafted at it, so nothing is
     asked of a model and nothing is written; `skipped` when a person rejected the last
     draft at it, unless `again`; `edited_since_draft` when people edited the live text
@@ -700,7 +723,7 @@ def model_sentences(answer: str) -> tuple[list[Fact], int]:
 def cited_within(path: str, start: int, end: int, given: Sequence[Fact]) -> bool:
     """Whether a model sentence's citation copies one of the facts it was given: the same
     path, and its lines inside that fact's. A line the verifier would resolve but no given
-    fact cites does not hold: the model saw only the facts (N3.5)."""
+    fact cites does not hold: the model saw only the facts."""
     return any(f.path == path and f.start <= start and end <= f.end for f in given)
 
 
@@ -710,10 +733,12 @@ def publisher(*, in_trunk: bool, repo_label: str, namespace: str) -> str:
     return f"a maintainer of {repo_label}" if in_trunk else f"a writer of {namespace}"
 
 
-def repo_ref(git_remote: str, repo_id: str) -> str:
+def repo_ref(git_remote: str, repo: str, repo_id: str) -> str:
     """How a document names its repository (`loom-repo`, and its address outside the
-    trunk): `host/owner/name` of the remote, else `repo:<id>`."""
-    return host_owner_name(git_remote) or f"repo:{repo_id}"
+    trunk): `host/owner/name` of the entry `repo` fetched from `git_remote`, else
+    `repo:<id>` where the entry names no host, owner and name. An entry whose remote is
+    a path on the machine is named by its name, never by the folders of a path."""
+    return entry_host_owner_name(git_remote, repo) or f"repo:{repo_id}"
 
 
 def address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
@@ -724,10 +749,11 @@ def address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
 
 def index_address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
     """The index page's address, by `address`'s rule."""
-    return _address("code-doc-index:", scope, in_trunk, repo_ref)
+    return _address(INDEX_PREFIX, scope, in_trunk, repo_ref)
 
 
 def library_path(namespace: str, source_uri: str) -> str:
+    # every build serves /library; the page moves it to /documents
     return "/library?" + urlencode({"namespace": namespace, "doc": source_uri})
 
 

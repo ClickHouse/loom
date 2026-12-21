@@ -2,7 +2,8 @@
 (`audited_decision` on an audited read), noted in the request's own context: a shape
 noted inside a task the handler gathers would be lost to the transport. A recorded
 decision reads its review records alone, no edge; `include_reviews` is priced as
-`decision_reviews`; a read whose `fields` want no trust field keeps the plain shape."""
+`decision_reviews`; a read whose `fields` want no trust field keeps the plain shape. The
+decision's `use_guidance` is decided with the upstream state the same answer read."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from server.auth import authz
 from server.core import pg
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput
 from server.memory.app import decision_trust, handlers, query
+from server.memory.app.upstream import RowUpstream
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import pg_memory
 from server.observability import audit
@@ -188,3 +190,40 @@ async def test_a_get_whose_fields_want_no_trust_field_keeps_its_shape(
     noted, out = await _get(head, fields=["value"])
     assert noted == ""
     assert head["_edge_calls"] == []
+
+
+def _upstream_changed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The read's upstream read answers `changed`; each call names its op."""
+    ops: list[str] = []
+
+    async def changed(*_: Any, op: str, **__: Any) -> RowUpstream:
+        ops.append(op)
+        return RowUpstream([], 0, "changed")
+
+    monkeypatch.setattr(handlers, "upstream_changes", changed)
+    return ops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [_get, _get_by_id], ids=["get", "get_by_id"])
+async def test_a_decision_whose_upstream_changed_is_guided_to_recheck_it(
+    head: dict[str, Any], read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a single-row read decides its `use_guidance` without the upstream state
+    its own `upstream_changes` read: the answer would list changes beside guidance that
+    does not ask for the recheck its search hit asks for."""
+    _upstream_changed(monkeypatch)
+    _, out = await read(head)
+    g = out.use_guidance
+    assert g is not None and g.freshness.upstream == "changed"
+    assert "upstream_recheck_needed" in g.reasons
+
+
+@pytest.mark.asyncio
+async def test_a_get_that_wants_only_the_guidance_reads_the_upstream_state(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops = _upstream_changed(monkeypatch)
+    _, out = await _get(head, fields=["use_guidance"])
+    assert ops == ["memory.get"]
+    assert out.use_guidance is not None and "upstream_recheck_needed" in out.use_guidance.reasons

@@ -1,10 +1,11 @@
 """The lease a Postgres-authority commit holds while it is published to ClickHouse.
 
-Its publisher (the writer, or for memory its process's publication batch) sends nothing
-once the lease is about to end, and every insert it sends starts within the transit
-allowance of that end (`rmt_carry.under_lease`): an erasure that removed the delivery
-waits out the lease (`pg.wait_out`) and then finds every copy the publisher could land.
-Past it, the delivery worker publishes the committed rows, and a write still waiting for
+Its publisher (for memory a publication lane, or a writer that sends rows of its own; for
+knowledge the writer) sends nothing once the lease is about to end, and every insert it
+sends starts within the transit allowance of that end (`rmt_carry.under_lease`): an
+erasure that removed the delivery waits out the lease (`pg.wait_out`) and then finds
+every copy the publisher could land.
+Past it, another holder publishes the committed rows, and a write still waiting for
 them answers PUBLICATION_PENDING (the memory writes that answer at their commit:
 docs/architecture/storage-authority.md, "Publication"). Shared by the memory and
 knowledge authorities.
@@ -15,7 +16,8 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from server.core import pg, rmt_carry
 from server.core.error_summary import error_summary
@@ -24,8 +26,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The `last_error` of a delivery `loom reconcile` holds parked until the erasures it
-# predates ran again (memory's and knowledge's alike).
+# The `last_error` of a knowledge delivery `loom reconcile` holds parked until the erasures
+# it predates ran again.
 HELD_BY_RECONCILE = "held by loom reconcile"
 
 
@@ -37,21 +39,23 @@ class PublicationPending(LoomServerError):
     code = "PUBLICATION_PENDING"
     status_code = 503
 
-    def __init__(self) -> None:
+    def __init__(self, **extra: Any) -> None:
         super().__init__(
             "the write is committed; do not repeat it. Its ClickHouse rows follow shortly",
             committed=True,
             retry_after_s=1,
+            **extra,
         )
 
     @classmethod
-    def after(cls, cause: BaseException) -> PublicationPending:
-        """The answer to a committed write whose publication failed, the cause logged."""
+    def after(cls, cause: BaseException, **extra: Any) -> PublicationPending:
+        """The answer to a committed write whose publication failed, the cause logged;
+        `extra` names what the write made (a record write's `record_id`)."""
         log.warning(
             "a committed write's publication is left to the delivery worker: %s",
             error_summary(cause),
         )
-        return cls()
+        return cls(**extra)
 
 
 def lease_deadline(lease_seconds: float, started: float) -> float:
@@ -72,14 +76,14 @@ def check_lease_after_durable_read(deadline: float) -> None:
 
 
 @contextlib.contextmanager
-def leased(deadline: float | None) -> Iterator[None]:
-    """ClickHouse writes made under the lease ending at `deadline` (None: under none):
-    refused once the lease is about to end, and every insert they send starts within
-    the transit allowance of that end however long it waits (`rmt_carry.under_lease`),
-    which an erasure waits out."""
+def leased(deadline: float | Callable[[], float] | None) -> Iterator[None]:
+    """ClickHouse writes made under the lease ending at `deadline` (None: under none; a
+    callable, read at each send, for a lease its holder renews): refused once the lease is
+    about to end, and every insert they send starts within the transit allowance of that
+    end however long it waits (`rmt_carry.under_lease`), which an erasure waits out."""
     if deadline is None:
         yield
         return
-    check_lease(deadline)
+    check_lease(deadline() if callable(deadline) else deadline)
     with rmt_carry.under_lease(deadline):
         yield

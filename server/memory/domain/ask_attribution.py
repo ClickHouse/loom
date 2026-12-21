@@ -23,8 +23,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from contextvars import ContextVar
-from functools import lru_cache
 from typing import Any
+
+from server.core.ttl_cache import memo
 
 # "fired" when the last synthesis call carried the note, "" otherwise.
 LAST_ATTRIBUTION: ContextVar[str] = ContextVar("loom_ask_attribution", default="")
@@ -90,10 +91,11 @@ def roster(memories: list[Any]) -> set[str]:
     return out
 
 
-@lru_cache(maxsize=1024)
+@memo(maxsize=1024)
 def _whole_word(name: str) -> re.Pattern[str]:
     """The compiled whole-word, case-blind pattern for one speaker name. Names
-    come from row text (any `Capitalised:` line start), so the cache is bounded."""
+    come from row text (any `Capitalised:` line start), so the memo is bounded in
+    size and, as a `memo`, in age."""
     return re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
 
 

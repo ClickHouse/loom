@@ -20,9 +20,10 @@ hand is not replaced without `--overwrite`. Text outside the block never changes
 no open PR for the branch, or on a host other than github.com, it prints the block to
 paste. `--json` prints the server's answer in place of the lines.
 
-Exit 0 when the block is shown, applied or already current, or there is nothing to add.
-Exit 1 when nothing is written: no run found, a part of the decisions could not be read,
-the description's block is broken or leaves no room, the block changed since it was
+Exit 0 when the block is shown, applied or already current, there is nothing to add, or
+the repository's maintainers turned decisions blocks off. Exit 1 when nothing is written:
+no run found, the repository's switch or a part of the decisions could not be read, the
+description's block is broken or leaves no room, the block changed since it was
 shown or was edited by hand, or `--apply` has no PR on github.com to write. Exit 2 when
 the command could not run: no repository you can read, gh missing or signed out, a
 failed gh call, no branch to look a PR up by (outside a checkout or on a detached HEAD),
@@ -84,6 +85,11 @@ _FIELDS: Final = "body,url,headRefName,files,changedFiles"
 # Degraded parts of the sent description, each with a line of its own.
 _BODY_PARTS: Final = frozenset({"block_markers_broken", "body_too_long"})
 _PR_PATH = re.compile(r"/pull/\d+/?$")
+# What the command says of a `--repo`, and of an origin, that `_checkout.unnamed` holds
+# back: neither line holds a part of the value, and each names what `--repo` takes here.
+_TAKEN: Final = f"a {_checkout.HOSTED}; loom pr decisions takes no other name."
+REPO_NOT_NAMED: Final = f"--repo names no repository: pass {_TAKEN}"
+ORIGIN_NOT_NAMED: Final = f"this checkout's origin names no repository: pass --repo with {_TAKEN}"
 
 
 def _pr_number(text: str) -> int:
@@ -228,8 +234,17 @@ def _gh(
 def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -> str:
     """The repository to act on, host/owner/name: `--repo`, else gh's default repository
     of a checkout of a github.com repository (a fork's names its upstream), else the
-    checkout's origin; '' with not_readable printed when none is named."""
+    checkout's origin; '' with a line printed when none is named: not_readable, or for a
+    `--repo` or an origin that `_checkout.unnamed` holds back the line that prints none
+    of it."""
     if args.repo:
+        if _checkout.unnamed(args.repo):
+            _fail(REPO_NOT_NAMED)
+            return ""
+        # The reduction for every value: the command compares it with the URL of the
+        # pull request, hands its owner and name to gh, and sends it to
+        # `decision.pr_block`, a read that derives the repository's id from it and
+        # stores nothing.
         repo = _checkout.canonical_remote(args.repo)
         named = args.repo
     else:
@@ -241,8 +256,13 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
         full = _checkout.canonical_remote(viewed) or _checkout.canonical_remote(
             f"{GITHUB}/{viewed}"
         )
-        repo = full or (checkout.remote if checkout else "")
+        # The host/owner/name: the first three parts of a checkout's remote, which holds
+        # every part of its origin's path.
+        repo = full or ("/".join(checkout.remote.split("/")[:3]) if checkout else "")
         named = viewed or PR_LINES["this_directory"]
+        if not repo and checkout and _checkout.unnamed(_checkout.origin_repo(checkout.root)):
+            _fail(ORIGIN_NOT_NAMED)
+            return ""
     if not repo:
         _fail(PR_LINES["not_readable"].format(repo=named))
     return repo
@@ -277,9 +297,10 @@ def _github_pr(
         # `--head` matches the branch name alone, which a PR from any fork may share: the
         # newest whose head owner owns the remote the branch is pushed to, as gh's own
         # lookup reads it (else origin's owner, else `repo`'s). `_run` refused no number
-        # outside a checkout.
+        # outside a checkout. Each is a host, an owner and a name or more parts: the owner
+        # is the second.
         pushed = checkout and (_checkout.push_remote(checkout.root, branch) or checkout.remote)
-        owner = _checkout.owner_name(pushed or repo).split("/")[0]
+        owner = (pushed or repo).split("/")[1]
         view = next((pr for pr in view if _head_owner(pr) == owner), None)
     if not isinstance(view, Mapping):
         if args.apply:
@@ -349,8 +370,10 @@ def _outcome(
 ) -> tuple[list[str], list[str], int]:
     """What the answer prints as text, the notes that follow it on standard error, and
     the exit code; with `--apply`, the write, whose failure is printed here. The first
-    row that holds decides: the states that show nothing come before any block, paste
-    line or apply command."""
+    row that holds decides: the maintainers' switch first, then the states that show
+    nothing, all before any block, paste line or apply command."""
+    if "offers_off" in (answer.get("inactive_because") or []):
+        return [PR_LINES["offers_off"].format(repo_name=ask.repo_name)], [], EXIT_OK
     head = (
         PR_LINES["head"].format(repo_name=ask.repo_name, n=ask.pr.number)
         if ask.pr.number
@@ -358,6 +381,8 @@ def _outcome(
     )
     degraded = [str(d) for d in answer.get("degraded") or []]
     if unread := [d for d in degraded if d not in _BODY_PARTS]:
+        if "switch_unread" in unread:
+            return [head + PR_LINES["switch_unread"]], [], EXIT_NEGATIVE
         return [head + PR_LINES["degraded"].format(part=_parts(unread))], [], EXIT_NEGATIVE
     if not answer.get("runs"):
         lacking = "no_run" if ask.pr.branch else "no_run_no_branch"

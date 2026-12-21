@@ -159,10 +159,21 @@ public class LoomClientTests
         Assert.Equal("2030-01-01T00:00:00.000000Z", _stub.Seen[0].Body.GetProperty("known_as_of").GetString());
         Assert.False(_stub.Seen[0].Body.TryGetProperty("as_of", out _));
 
-        _stub.Answer(200, """{"found":false,"verdict":"no_recorded_assertion","coverage":{"complete":true}}""");
+        _stub.Answer(200, """{"found":false,"verdict":"no_recorded_assertion","coverage":{"clock":"record","complete":true}}""");
         var r = await Client().GetAsync("seat_pref", null, at);
         Assert.False(r.Found);
         Assert.Equal("no_recorded_assertion", r.Raw.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public async Task APresentTimeBlockDoesNotAnswerATimeField()
+    {
+        // search.query answers a coverage block on every request; with no clock it is today's.
+        _stub.Answer(200, """{"results":[],"coverage":{"complete":true,"summary":"x"}}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().CallAsync(
+            "search.query",
+            new Dictionary<string, object?> { ["query"] = "q", ["as_of"] = "2030-01-01T00:00:00Z" }));
+        Assert.Equal(LoomClient.PastTimeNotAnswered, e.Code);
     }
 
     [Fact]
@@ -196,6 +207,21 @@ public class LoomClientTests
         Assert.Equal(new[] { "a", "b" }, r.Hits.Select(h => h.MemoryKey));
         Assert.Equal(0.9, r.Hits[0].Similarity);
         Assert.Equal(0.4, r.Hits[1].RankScore);
+    }
+
+    [Fact]
+    public async Task EveryAgentReadsSendEveryAgentUnlessTheCallNamesOne()
+    {
+        _stub.Answer(200, """{"results":[]}""");
+        await Client().SearchAsync("which seat?", 5);
+        Assert.Equal("*", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+        await Client().SearchAsync("which seat?", 5, new Dictionary<string, object?> { ["agent"] = "planner" });
+        Assert.Equal("planner", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+        await Client().CallAsync("procedure.list");
+        Assert.Equal("*", _stub.Seen[^1].Body.GetProperty("agent").GetString());
+        // A read of the caller's own rows keeps the bound agent.
+        await Client().CallAsync("memory.list");
+        Assert.Equal("dotnet-test", _stub.Seen[^1].Body.GetProperty("agent").GetString());
     }
 
     [Fact]
@@ -342,7 +368,7 @@ public class LoomClientTests
         var deep = Arrays(511);
         _stub.Answer(
             200,
-            """{"found":true,"tombstoned":true,"version":7,"memory_id":"m-1","results":[],"coverage":{},"deep":""" + deep + "}");
+            """{"found":true,"tombstoned":true,"version":7,"memory_id":"m-1","results":[],"coverage":{"clock":"record"},"deep":""" + deep + "}");
         var client = Client();
 
         var set = await client.SetAsync("k", "v");
@@ -681,6 +707,87 @@ public class LoomClientTests
         Assert.IsAssignableFrom<JsonException>(e.InnerException);
     }
 
+    // The shared op name vectors, the file the other clients read: a name the table marks as sent is posted to
+    // /v1/<op>, and any other name is refused with the vector's text before a request is built. A failure names
+    // the vector, never its op.
+    [Fact]
+    public async Task ACallByNameGivesEachSharedOpNameVectorItsOutcome()
+    {
+        var file = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "op_name_vectors.json"));
+        using var document = JsonDocument.Parse(file);
+        var vectors = document.RootElement.GetProperty("vectors").EnumerateArray().ToList();
+        var store = new RecordingStore();
+        (string Name, LoomClient Client)[] clients = [("no store", Client()), ("automatic", ClientWith(store).WithAutomaticCapture())];
+        var failures = new List<string>();
+        var sent = 0;
+
+        foreach (var vector in vectors)
+        {
+            var name = vector.GetProperty("name").GetString()!;
+            var op = vector.GetProperty("op").GetString()!;
+            if (vector.GetProperty("sent").GetBoolean())
+            {
+                sent++;
+                await Client().CallAsync(op);
+                if (_stub.Seen[^1].Method != HttpMethod.Post || _stub.Seen[^1].Url != $"http://loom.test/v1/{op}")
+                {
+                    failures.Add($"{name}: went elsewhere");
+                }
+                continue;
+            }
+            var text = vector.GetProperty("text").GetString()!;
+            foreach (var (label, client) in clients)
+            {
+                if (await WrongOpNameRefusalAsync(client, op, text) is { } wrong)
+                {
+                    failures.Add($"{name}, {label}: {wrong}");
+                }
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+        // A table without rows of both outcomes would pass the loop.
+        Assert.InRange(sent, 1, vectors.Count - 1);
+        Assert.Equal(sent, _stub.Seen.Count);
+        Assert.Equal((0, 0), (store.Reads, store.Marks));
+    }
+
+    // What is wrong with the refusal of `op`, or null. CallAsync is not async: the refusal leaves the call itself.
+    private async Task<string?> WrongOpNameRefusalAsync(LoomClient client, string op, string text)
+    {
+        var before = _stub.Seen.Count;
+        Task<JsonElement> pending;
+        try
+        {
+            pending = client.CallAsync(op);
+        }
+        catch (ArgumentException e)
+        {
+            if (e.GetType() != typeof(ArgumentException))
+            {
+                return $"threw {e.GetType().Name}";
+            }
+            if (e.ParamName != "op" || e.Message != $"{text} (Parameter 'op')")
+            {
+                return "said another text";
+            }
+            if (e.InnerException is not null)
+            {
+                return "has a cause";
+            }
+            return _stub.Seen.Count == before ? null : "was requested";
+        }
+        try
+        {
+            await pending;
+        }
+        catch (Exception e)
+        {
+            return _stub.Seen.Count == before ? $"failed in its task with {e.GetType().Name}" : "was sent";
+        }
+        return _stub.Seen.Count == before ? "returned a task" : "was sent";
+    }
+
     // A send that needed more stack than a small thread has would end the test process here.
     [Fact]
     public async Task TheDeepestArgumentIsSentOnASmallStack()
@@ -789,6 +896,148 @@ public class LoomClientTests
         Assert.Equal(307, e.Status);
         Assert.Single(loom.Requests);
         Assert.Empty(elsewhere.Requests);
+    }
+
+    private const string RedirectSentence =
+        "the server answered a redirect, which the client does not follow: set BaseUrl to the address it redirects to";
+
+    [Theory]
+    [InlineData(301)]
+    [InlineData(302)]
+    [InlineData(303)]
+    [InlineData(307)]
+    [InlineData(308)]
+    public async Task ARedirectIsNamedInAFixedSentenceAndSentOnce(int status)
+    {
+        // A page, an error body that names a code, a category, a retry and a wait, a plain detail, and nothing.
+        string[] bodies =
+        [
+            "moved to https://other.example/x",
+            """{"detail":{"code":"RATE_LIMITED","message":"word-a","category":"capacity","retryable":true,"retry_after_s":9,"current_sha256":"key-1"}}""",
+            """{"detail":"word-a"}""",
+            "",
+        ];
+        foreach (var body in bodies)
+        {
+            _stub.Answer(status, body, ("Location", "https://other.example/x"), ("Retry-After", "7"));
+            var e = await Assert.ThrowsAsync<LoomException>(() => Client("tok").SetAsync("k", "word-b"));
+            Assert.Equal(RedirectSentence, e.Message);
+            Assert.Equal("memory.set", e.Op);
+            Assert.Equal(status, e.Status);
+            Assert.Equal("", e.Code);
+            Assert.Equal("input", e.Category);
+            Assert.False(e.Retryable);
+            Assert.Equal(7.0, e.RetryAfterSeconds);
+            Assert.Equal("{}", e.Detail.GetRawText());
+            Assert.Null(e.InnerException);
+            foreach (var part in new[] { "word-a", "moved", "other.example", "RATE_LIMITED", "key-1" })
+            {
+                Assert.DoesNotContain(part, e.ToString());
+            }
+        }
+        Assert.Equal(bodies.Length, _stub.Seen.Count);
+
+        // With a store, a redirect whose body is a JSON object is observed and then named the same,
+        // and one the client cannot check is withheld and marks the store.
+        var store = new RecordingStore();
+        using var stored = new LoomClient(Protection.Options(store), new HttpClient(_stub));
+        _stub.Answer(status, """{"detail":{"code":"RATE_LIMITED","message":"word-a"}}""");
+        var observed = await Assert.ThrowsAsync<LoomException>(() => stored.SetAsync("k", "word-b"));
+        Assert.Equal(RedirectSentence, observed.Message);
+        Assert.Equal("", observed.Code);
+        Assert.Equal(0, store.Marks);
+        _stub.Answer(status, "");
+        await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => stored.SetAsync("k", "word-b"));
+        Assert.Equal(1, store.Marks);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(400)]
+    public async Task AnAnswerThatIsNoRedirectKeepsItsBody(int status)
+    {
+        _stub.Answer(status, """{"detail":{"code":"VALIDATION","message":"word-a"}}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().GetAsync("k"));
+        Assert.Equal("VALIDATION", e.Code);
+        Assert.Equal("word-a", e.Message);
+    }
+
+    private const string AddressRefusal = "BaseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host";
+
+    private const string UserInformationRefusal = "BaseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@";
+
+    private const string AtInPathRefusal = UserInformationRefusal + "; an @ in its path is written %40";
+
+    private static LoomClientOptions OnAddress(string address, string token = "") =>
+        new() { BaseUrl = address, Token = token, Org = "dev", Namespace = "local", Agent = "dotnet-test" };
+
+    // The constructor refuses address with the text given, with and without a token, and nothing is sent.
+    private void AssertAddressRefused(string refusal, string address)
+    {
+        foreach (var token in new[] { "", "tok" })
+        {
+            var e = Assert.Throws<ArgumentException>(() => new LoomClient(OnAddress(address, token), new HttpClient(_stub)));
+            Assert.Equal("options", e.ParamName);
+            Assert.Equal(refusal + " (Parameter 'options')", e.Message);
+            Assert.Null(e.InnerException);
+            Assert.Empty(e.Data);
+            // The whole printed exception holds no part of the made-up addresses.
+            foreach (var part in new[] { "ci:", "made-up", "key=word", "#frag", "loom.example", "127.0.0.1", "/base" })
+            {
+                Assert.DoesNotContain(part, e.ToString());
+            }
+        }
+        Assert.Empty(_stub.Seen);
+    }
+
+    [Theory]
+    [InlineData("ftp://loom.example/base")]
+    [InlineData("ftp://ci:made-up@loom.example/base?key=word#frag")]
+    [InlineData("loom.example/base?key=word#frag")]
+    [InlineData("localhost:7777")]
+    [InlineData("ci:made-up@loom.example")]
+    [InlineData("/base")]
+    [InlineData("http://")]
+    [InlineData("https://")]
+    [InlineData("http://ci%40127.0.0.1:7777")]
+    [InlineData("http://ci:made-up@loom.example:port")]
+    [InlineData("http://loom.test /")]
+    public void AnAddressThatIsNoHttpUrlWithAHostIsRefusedWhenTheClientIsBuilt(string address) =>
+        AssertAddressRefused(AddressRefusal, address);
+
+    [Theory]
+    [InlineData("http://ci:made-up@127.0.0.1:7777")]
+    [InlineData("http://ci:made-up@127.0.0.1:7777/")]
+    [InlineData("https://made-up@loom.example/base")]
+    [InlineData("http://@loom.example")]
+    [InlineData("http://:@loom.example")]
+    [InlineData("HTTPS://ci:made-up@loom.example/base?key=word#frag")]
+    [InlineData("https://ci:made-up@loom.example/base/ci@made-up")]
+    public void AnAddressWithUserInformationIsRefusedWhenTheClientIsBuilt(string address) =>
+        AssertAddressRefused(UserInformationRefusal, address);
+
+    [Theory]
+    [InlineData("https://loom.example/base/ci@made-up")]
+    [InlineData("https://loom.example/base?key=ci@made-up")]
+    [InlineData("https://loom.example/base#ci@made-up")]
+    public void AnAddressWithAnAtInItsPathIsRefusedWhenTheClientIsBuilt(string address) =>
+        AssertAddressRefused(AtInPathRefusal, address);
+
+    [Theory]
+    [InlineData("http://loom.test", "http://loom.test/v1/memory.get")]
+    [InlineData("HTTP://loom.test/", "http://loom.test/v1/memory.get")]
+    [InlineData("http://[::1]:7777", "http://[::1]:7777/v1/memory.get")]
+    [InlineData("https://loom.test/%40team", "https://loom.test/%40team/v1/memory.get")]
+    [InlineData("http://loom.test \n", "http://loom.test/v1/memory.get")]
+    public async Task AnAddressTheClientSendsToIsSentToAsGiven(string address, string url)
+    {
+        _stub.Answer(200, """{"found":false}""");
+        using var client = new LoomClient(OnAddress(address, "tok"), new HttpClient(_stub));
+        Assert.False((await client.GetAsync("k")).Found);
+        var s = _stub.Seen.Single();
+        Assert.Equal(HttpMethod.Post, s.Method);
+        Assert.Equal(url, s.Url);
+        Assert.Equal("Bearer tok", s.Header("Authorization"));
     }
 
     [Fact]
@@ -930,6 +1179,26 @@ public class FromEnvironmentTests
             Environment.SetEnvironmentVariable("LOOM_API_KEY", null);
         }
         Assert.Contains("\r\nAuthorization: Bearer env-token\r\n", server.Requests.Single());
+    }
+
+    [Fact]
+    public void AnAddressOfTheEnvironmentIsRefusedAsTheOptionIs()
+    {
+        try
+        {
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", "http://ci:made-up@127.0.0.1:7777");
+            var e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
+            Assert.Equal(
+                "BaseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@ (Parameter 'options')",
+                e.Message);
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", "localhost:7777");
+            e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
+            Assert.Equal("BaseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host (Parameter 'options')", e.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", null);
+        }
     }
 
     [Fact]

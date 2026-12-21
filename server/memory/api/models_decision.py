@@ -3,15 +3,13 @@
 `decision.record` writes a typed `decision` record (built-in schema), a
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
-within a category. `decision.chain` walks caused / influenced / derived_from /
-depends_on edges upstream (what led here or what it rests on) and downstream (what
-this led to or what rests on it).
-`decision.outcome` records what actually happened and credits the memories
-the deciding run relied on. `decision.review` is a person's confirmation, correction or
-mark of a decision, or its withdrawal; `decision.review_queue` lists the meeting and chat
-decisions that wait for one, and the decisions marked wrong. Handlers:
-server/memory/app/decision.py, server/memory/app/decision_review.py for decision.review
-and server/memory/app/review_queue.py for decision.review_queue.
+within a category. `decision.outcome` records what actually happened and credits
+the memories the deciding run relied on. `decision.review` is a person's
+confirmation, correction or mark of a decision, or its withdrawal;
+`decision.review_queue` lists the meeting and chat decisions that wait for one, and
+the decisions marked wrong. Handlers: server/memory/app/decision.py,
+server/memory/app/decision_review.py for decision.review and
+server/memory/app/review_queue.py for decision.review_queue.
 """
 
 from __future__ import annotations
@@ -21,19 +19,23 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import FileRefs, IdentityName
+from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
 from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
+from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class DecisionRecordInput(BaseModel):
+class DecisionRecordInput(PerItemInput):
     org: str
     namespace: str
     agent: str
@@ -82,8 +84,8 @@ class DecisionRecordInput(BaseModel):
     # Extra tags on the memory row, beside `decision` and `decision:category:<category>`;
     # a `decision:proposed` tag here is dropped (set it with `stage`).
     tags: list[str] = Field(default_factory=list, max_length=16)
-    # Real-world time the decision took effect; None = now.
-    valid_at: datetime | None = None
+    # Real-world time the decision took effect, between 1970 and 2106; None = now.
+    valid_at: RecordTime | None = None
     # The repo files this decision governs (repo-relative path or bare filename);
     # memory.for_file serves it before an edit of them. Unset = detected from the
     # decision's text; a rewrite that detects none keeps the row's; [] clears.
@@ -97,11 +99,36 @@ class DecisionRecordInput(BaseModel):
     # How the person answered, `in_session` for a question your person answered in this
     # session (needs your own run in `run_id`); any other value is not stored as given.
     answered_via: str = Field(default="", max_length=32, json_schema_extra=MCP_HIDDEN)
+    # Keys of decisions in this namespace that this one replaces, at most 5: each leaves
+    # `superseded` with this decision as its successor, unless `supersedes_skipped` names
+    # it; refused with stage `proposed` (422 `supersedes_proposed`).
+    supersedes: list[str] = Field(default_factory=list, max_length=5)
+
+
+class SupersedeSkipped(BaseModel):
+    """A `supersedes` key left as it was, with why."""
+
+    key: str
+    # `unknown` (no live decision you can read at the key), `same_key` (the key this call
+    # records) or `not_permitted` (a decision of another person or session, a pinned,
+    # locked or more trusted one, or this decision waits for review).
+    reason: Literal["unknown", "same_key", "not_permitted"]
+    # The reason in words.
+    message: str
+
+
+class RestingDocumentOut(BaseModel):
+    """A document resting on a decision, as you may read it."""
+
+    namespace: str
+    source_uri: str
+    # Its title, else its source_uri.
+    title: str
 
 
 class DecisionRecordOutput(BaseModel):
     # The decision's key, derived from category + scenario; pass it to
-    # `decision.outcome` and `decision.chain`.
+    # `decision.outcome` and `memory.chain`.
     memory_key: str
     # The id of the `decision` record version written.
     record_id: str
@@ -133,6 +160,17 @@ class DecisionRecordOutput(BaseModel):
     # The person the decision is for, set by the server (the run's person for an
     # `in_session` decision); '' for anyone.
     addressed_to: str = ""
+    # The `supersedes` keys superseded behind this decision, in the order sent; the same
+    # call sent again answers them here again.
+    superseded_keys: list[str] = Field(default_factory=list)
+    # The `supersedes` keys not superseded, each with why.
+    supersedes_skipped: list[SupersedeSkipped] = Field(default_factory=list)
+    # Documents you can read that rest on a decision this call changed (one it superseded,
+    # or this key when its claims changed). At most 20.
+    resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
+    # How many you can read of the first 1000 documents resting on those decisions, in
+    # (namespace, source_uri) order.
+    resting_documents_total: int = 0
     # Request fields not applied: `answered_via` when it was not stored as sent.
     ignored_args: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
@@ -152,14 +190,14 @@ class DecisionRow(DecisionTrustOut):
     # edge holds no quote).
     quote: QuoteOut | None = None
     category: str = ""
-    scenario: str = ""
-    reasoning: str = ""
-    outcome: str = ""
-    alternatives: list[str] = Field(default_factory=list)
+    scenario: Annotated[str, CONTENT] = ""
+    reasoning: Annotated[str, CONTENT] = ""
+    outcome: Annotated[str, CONTENT] = ""
+    alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
     decision_maker: str = ""
     run_id: str = ""
-    realized_outcome: str = ""
+    realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None
     # When the decision was made, ISO 8601: its valid_at (for a decision mined from a
     # meeting or a chat, when its outcome was said), else when it was recorded.
@@ -181,7 +219,7 @@ class DecisionRow(DecisionTrustOut):
     record_id: str = ""
 
 
-class DecisionPrecedentsInput(BaseModel):
+class DecisionPrecedentsInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -205,40 +243,7 @@ class DecisionPrecedentsOutput(BaseModel):
     embedding_model: str = ""
 
 
-class DecisionChainInput(BaseModel):
-    org: str
-    namespace: str
-    # The key to start the walk from, usually a decision's.
-    memory_key: str = Field(min_length=1)
-    # `upstream` follows what led here and what it rests on, `downstream` what it led to
-    # and what rests on it, `both` walks each.
-    direction: Literal["upstream", "downstream", "both"] = "both"
-    # How many edges away to walk, 1-4.
-    max_hops: int = Field(default=3, ge=1, le=4)
-
-
-class ChainNodeRow(BaseModel):
-    memory_key: str
-    hop: int
-    relation: str
-    direction: str
-    via: str
-    # Populated when the node is itself a decision.
-    decision: DecisionRow | None = None
-
-
-class DecisionChainOutput(BaseModel):
-    # The starting key, echoed.
-    seed: str
-    # The seed's decision record; null when the seed is not an active decision.
-    seed_decision: DecisionRow | None = None
-    # Every key reached over `caused`, `influenced`, `derived_from` or `depends_on` edges,
-    # each once, nearest hop first. Upstream of a `derived_from` or `depends_on` edge is
-    # its to_key: the memory the from_key rests on.
-    nodes: list[ChainNodeRow]
-
-
-class DecisionOutcomeInput(BaseModel):
+class DecisionOutcomeInput(PerItemInput):
     org: str
     namespace: str
     # The active decision to update; answers 404 when there is none, or when the record's
@@ -259,6 +264,14 @@ class DecisionOutcomeOutput(BaseModel):
     updated: bool
     # memories credited through the run ledger (run.complete memories_used).
     memories_credited: int = 0
+    # Documents you can read that rest on this decision, when the recorded outcome changed.
+    # At most 20.
+    resting_documents: list[RestingDocumentOut] = Field(default_factory=list)
+    # How many you can read of the first 1000 documents resting on this decision, in
+    # (namespace, source_uri) order.
+    resting_documents_total: int = 0
+    # Plain-text hint naming the documents that rest on this decision, '' when none.
+    next: str = ""
 
 
 class CorrectFields(BaseModel):
@@ -335,7 +348,7 @@ class DecisionReviewOutput(BaseModel):
     as_admin: bool = False
 
 
-class DecisionReviewQueueInput(BaseModel):
+class DecisionReviewQueueInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # meeting or chat; unset lists both (with marked_wrong, every origin).
@@ -375,7 +388,7 @@ class QueueItem(BaseModel):
     # The meeting's or conversation's title; '' when its document cannot be read.
     title: str
     # The meeting's topic as its store names it; '' when unknown.
-    topic: str = ""
+    topic: Annotated[str, CONTENT] = ""
     # When the meeting started or the conversation was held, UTC; null when unknown.
     item_time: datetime | None = None
     # The document's address; '' for a recorded decision.
@@ -394,8 +407,8 @@ class QueueQuote(QuoteOut):
     low_confidence_spans: list[LowConfidenceSpan] = Field(default_factory=list)
     # The turn before and after the quote's turn, "<speaker>: <text>" cut to 300
     # characters; '' when unknown.
-    turn_before: str = ""
-    turn_after: str = ""
+    turn_before: Annotated[str, CONTENT] = ""
+    turn_after: Annotated[str, CONTENT] = ""
 
 
 class QueueRow(DecisionTrustOut):
@@ -417,12 +430,12 @@ class QueueRow(DecisionTrustOut):
     # The decision row's version.
     version: int
     # What was decided; '' for a decision whose sensitivity is high.
-    outcome: str
+    outcome: Annotated[str, CONTENT]
     # The decision record's category; '' when no record stands.
     category: str
     # The situation the decision applies to; '' when no record stands or for a decision
     # whose sensitivity is high.
-    scenario: str
+    scenario: Annotated[str, CONTENT]
     # The meeting or conversation the decision was mined from.
     item: QueueItem
     # The outcome quote with its turn, check-flag spans and the turns around it; null for
@@ -447,6 +460,9 @@ class QueueRow(DecisionTrustOut):
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview = ""
+    # How to use the decision: follow, validate as a lead or recheck its source, with the
+    # reasons. Set on every row; absent from an earlier server.
+    use_guidance: UseGuidance | None = None
 
 
 class DecisionReviewQueueOutput(BaseModel):

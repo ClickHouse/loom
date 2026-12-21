@@ -26,7 +26,8 @@ from server.core.invisible_chars import json_literal
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
-from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.document_links import UNVERIFIED
+from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
@@ -57,6 +58,9 @@ NAMED = 2  # anchors a note and a lean hit name before "+N more"
 COMMIT_CHARS = 12  # every commit a sentence prints; fields carry the full sha
 BRANCH_FIX_ONCE = "A mark your branch already fixes clears at the merge: don't confirm it."
 LEAVE_DRAFT = "a draft waiting for review already changes this section: leave it"
+# The write modes in which a redraft is the fix: a protected document keeps its clause,
+# since the code drafter's write is refused there too.
+REDRAFT_MODES: frozenset[WriteMode] = frozenset({"publish", "draft"})
 # how a sentence names a repository to a caller who cannot read it, when the document
 # names it by no reference of its own: the namespace's default, or nothing on the page
 DEFAULT_REPOSITORY = "this namespace's default repository"
@@ -84,6 +88,8 @@ TEMPLATES: dict[str, str] = {
     "fix.file_refused": (
         "uploads by agents are refused here; tell the user a new revision is needed"
     ),
+    # A document whose live text is the text Loom drafted from code (`TextOwner.redraft`).
+    "fix.redraft": "redraft it with `{command}`",
     "LEAVE_DRAFT": LEAVE_DRAFT,
     # How to change a document, on knowledge.get (`get_line`).
     "get.publish": "send expected_revision: {revision} when you write this document",
@@ -229,6 +235,9 @@ TEMPLATES: dict[str, str] = {
     "decision.edit.swap": "replace {key} with {s_key}",
     "decision.edit.delete": "delete {key}",
     "decision.fix.confirm": "{fix}, then confirm it is still accurate",
+    "decision.fix.redraft_confirm": (
+        "redraft it with `{command}`; publish it, then confirm it is still accurate"
+    ),
     "decision.fix.ask": (
         "ask someone who can read the decision that superseded it, or delete {key} from the "
         "decisions: list of its frontmatter text"
@@ -341,6 +350,25 @@ TEMPLATES: dict[str, str] = {
     ),
     "decision_warning.limit_exceeded": (
         "Stored; decisions: names {detail} keys; only the first {max} are linked."
+    ),
+    # An item of a write's `decisions` argument that was not merged into its text
+    # (`merge_warning_text`).
+    "decision_merge.not_a_key": (
+        "Not merged; decisions: {item} was not added: it is not a decision key. Send "
+        "decision:<16 hex>, <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, "
+        "optionally followed by a # comment on the same line."
+    ),
+    "decision_merge.property": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is not a list. Make it a list to name decisions."
+    ),
+    "decision_merge.multiline": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is a bracketed list over more than one line, or holds an entry over more than one "
+        "line. Write each entry on a line of its own after a dash to name decisions."
+    ),
+    "decision_merge.unreadable": (
+        "Not merged; decisions: {item} was not added: the frontmatter could not be read ({fault})."
     ),
     # What a page built from other documents is told of a source that changed
     # (`source_clause`); `display` is the source's address, with its namespace when it is
@@ -554,6 +582,14 @@ TEMPLATES: dict[str, str] = {
         "everyone who reads {repo}, and makes Loom's copies read-only (you edit the file and "
         "commit)."
     ),
+    # As `documents_enable_effects`, for an option that writes the documents into a
+    # collection: its readers find them, and no file hook shows them. {readers} is the
+    # collection's name, or `documents_enable_effects.unnamed` for a person not told it.
+    "documents_enable_effects.collection": (
+        "Turning it on {also}puts {poss_repo} Markdown in loom_search for everyone who reads "
+        "{readers}, and makes Loom's copies read-only (you edit the file and commit)."
+    ),
+    "documents_enable_effects.unnamed": "the collection the documents go to",
     "documents_off_notice": (
         "Loom can mark docs in {repo} when the code they describe changes. {effects} "
     ),
@@ -650,6 +686,8 @@ REFUSALS: dict[str, str] = {
     "cause_needs_stale": (
         "cause lists stale documents by what marked them: send it with stale: true."
     ),
+    # knowledge.add or knowledge.upsert sending `decisions` with no text (422).
+    "decisions_need_text": "decisions is merged into the document's text: send it with content.",
     # knowledge.list `rests_on` that names no decision (422).
     "rests_on_invalid": (
         "rests_on takes decision:<16 hex>, <namespace>/decision:<16 hex> or "
@@ -669,11 +707,6 @@ REFUSALS: dict[str, str] = {
     # `hidden_visible` from an agent or over MCP (403).
     "hidden_visible_person_only": (
         "Only a person can choose which hidden passages agents read. Tell the user."
-    ),
-    # A write every live replica must understand, before every replica runs its migration
-    # (503, retried after 30 s).
-    "rollout_incomplete": (
-        "Not every replica runs this version yet. Finish the rollout, then retry."
     ),
     # A `hidden_visible` entry that is not a passage the document holds now (422).
     "hidden_passage_unknown": (
@@ -713,6 +746,17 @@ REFUSALS: dict[str, str] = {
     # cannot write, malformed, the document itself or named twice (422); `{field}` is the
     # entry's field path. One text for every case.
     "replaces_unknown": "Not written: {field} names no document you can write.",
+    # A `derived_from` list longer than knowledge_derived_from_max (422); `{field}` is the
+    # list's path (`derived_from`, `entries[2].derived_from`).
+    "derived_from_limit": (
+        "Not written: {field} names {n} sources; a write may name at most {max} "
+        "(setting knowledge_derived_from_max)."
+    ),
+    # A `replaces` list longer than knowledge_replaces_max (422); `{field}` as above.
+    "replaces_limit": (
+        "Not written: {field} names {n} documents; a write may replace at most {max} "
+        "(setting knowledge_replaces_max)."
+    ),
     # A built-from confirm whose `seen_source` is not the source's live revision (or its
     # last one, deleted); nothing of the call was written.
     "confirm_source_moved_on": (
@@ -803,7 +847,7 @@ REFUSALS: dict[str, str] = {
     "review_required": (
         "{op} refused: agent changes to published documents in {ns} need a person's review; "
         "only text edits can be held as drafts. Leave it and tell the user; a person can do "
-        "it in the Library. Don't do it yourself another way."
+        "it on the Documents page. Don't do it yourself another way."
     ),
     # An agent token, or any call not over HTTP, setting protection or protected prefixes
     # (403).
@@ -815,7 +859,7 @@ REFUSALS: dict[str, str] = {
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
-        "do it in the Library. Don't do it yourself another way."
+        "do it on the Documents page. Don't do it yourself another way."
     ),
     # A publish whose approved_sha256 is not the hash of the draft's title and text (409).
     "approved_sha256": (
@@ -847,20 +891,20 @@ REFUSALS: dict[str, str] = {
         "{ns}'s review settings changed while this write was prepared; nothing was written. "
         "Send it again."
     ),
-    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it in the
-    # Library.
+    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it on the
+    # Documents page.
     "draft_stored": (
         "Held as a draft for review; readers still get revision {revision}. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     # `draft_stored` of a new document's draft, with nothing live at its address.
     "draft_stored_new": (
         "Held as a draft for review; readers find no document at {uri} yet. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     "draft_stored_replaces": " Publishing creates {uri} and marks {old_uri} replaced.",
     "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",
@@ -1053,10 +1097,13 @@ def replaced_line(replacer: ServedReplacer) -> str:
     return TEMPLATES["replaced.readable"].format(named=named)
 
 
-def link_warning_text(w: LinkWarning) -> str:
-    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+def link_warning_text(w: LinkWarning, *, replaces_max: int) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence. A
+    `limit_exceeded` warning names `replaces_max`, the setting as it is now, which may
+    differ from the one in force when the warning was stored; its `detail` keeps the
+    count it was raised on."""
     if w.code == "limit_exceeded":
-        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=replaces_max)
     if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
         return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
     return TEMPLATES[f"link_warning.{w.code}"].format(
@@ -1257,9 +1304,12 @@ def _owner_fields(owner: TextOwner) -> dict[str, str]:
 
 def fix_clause(owner: TextOwner, mode: WriteMode, *, draft_clears: bool) -> str:
     """Where a reader fixes a marked section: leave it to the waiting draft that already
-    changes it, else by write mode."""
+    changes it; redraft a document whose live text Loom drafted from code; else by write
+    mode."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     return TEMPLATES[f"fix.{mode}"].format_map(_owner_fields(owner))
 
 
@@ -1535,9 +1585,16 @@ def decision_fix(
     clears the mark; else the key edits in the document's `decisions:` (a swap for a
     readable successor, a delete for a decision that left with none), where its owner
     changes the text, then a confirm when a part's key stays right (revised, outcome).
-    A lone part superseded by a decision its reader cannot read asks someone who can."""
+    A lone part superseded by a decision its reader cannot read asks someone who can. A
+    document whose live text Loom drafted from code is redrafted instead of edited: the
+    redraft lists the decisions as they are now, and publishing it closes the part of each
+    one it no longer lists."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        if any(d.change_kind not in _DEPARTED for d in parts):
+            return TEMPLATES["decision.fix.redraft_confirm"].format(command=owner.redraft)
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     edits: list[str] = []
     for d in parts:
         if d.change_kind == "superseded" and d.successor_readable:
@@ -1669,6 +1726,17 @@ def decision_warning_text(
             )
         return text + TEMPLATES["decision_warning.argument_adds"] if loom_held else text
     return TEMPLATES[f"decision_warning.{w.code}"].format(max=DECISIONS_MAX, **fields)
+
+
+def merge_warning_text(item: str, code: str, detail: str) -> str:
+    """Why an item of a `decisions` argument was not merged into the document's text:
+    `code` not_a_key, or not_merged with `detail` property, multiline or the fault that
+    left the frontmatter unread."""
+    if code == "not_a_key":
+        return TEMPLATES["decision_merge.not_a_key"].format(item=item)
+    if detail in (PROPERTY, MULTILINE):
+        return TEMPLATES[f"decision_merge.{detail}"].format(item=item)
+    return TEMPLATES["decision_merge.unreadable"].format(item=item, fault=detail)
 
 
 def reason_words(state: str, reason: str) -> str:
@@ -2129,18 +2197,31 @@ def _documents_fields(repo: str, *, also: str = "") -> dict[str, str]:
     return {"repo": repo, "poss_repo": poss, "repo_arg": shlex.quote(repo), "also": also}
 
 
-def documents_enable_effects(repo: str) -> str:
+def documents_enable_effects(repo: str, *, collection: str = "", named: bool = True) -> str:
     """What turning on the repository's own Markdown files as documents does, for the
-    person who decides."""
-    return TEMPLATES["documents_enable_effects"].format_map(_documents_fields(repo))
+    person who decides: who reads them, the readers of `repo`, or of the `collection` the
+    option writes them into, named only when `named`."""
+    return _effects(_documents_fields(repo), collection, named=named)
 
 
-def documents_off_notice(repo: str, *, can_enable: bool) -> str:
+def _effects(fields: dict[str, str], collection: str, *, named: bool) -> str:
+    if not collection:
+        return TEMPLATES["documents_enable_effects"].format_map(fields)
+    readers = collection if named else TEMPLATES["documents_enable_effects.unnamed"]
+    return TEMPLATES["documents_enable_effects.collection"].format_map(
+        {**fields, "readers": readers}
+    )
+
+
+def documents_off_notice(
+    repo: str, *, can_enable: bool, collection: str = "", named: bool = True
+) -> str:
     """What a person is told once of a repository whose Markdown files are not
     documents: the same text for every client, with no instruction to an agent
-    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
+    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name; `collection` and
+    `named` word who reads them as `documents_enable_effects` does."""
     fields = _documents_fields(repo, also="also ")
-    effects = TEMPLATES["documents_enable_effects"].format_map(fields)
+    effects = _effects(fields, collection, named=named)
     tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
     notice = TEMPLATES["documents_off_notice"].format(repo=repo, effects=effects)
     return notice + TEMPLATES[tail].format_map(fields)

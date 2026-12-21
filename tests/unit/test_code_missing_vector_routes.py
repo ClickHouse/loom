@@ -282,6 +282,7 @@ def test_continuations_keep_the_configured_model_when_initialization_fails(
 
     monkeypatch.setattr(search_cursor, "get_pool", stored)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(search, "search", no_retrieval)
     result = asyncio.run(handler.handle_code_search(request.model_copy(update={"cursor": cursor})))
     assert [unit.unit_id for unit in result.results] == ["V1"]

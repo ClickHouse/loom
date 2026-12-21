@@ -129,12 +129,15 @@ async def test_a_read_that_serves_without_the_mirror_says_the_entry_is_indexed_e
             row = {"indexed_commit": HEAD, "blob_sha": "b" * 40, "chunk_count": 1, "lang": "py"}
             return {"src/a.py": row}
 
-    async def as_of(*_: Any) -> dict[str, Any]:
+        async def state_with_clock(self, org: str, nss: list[str]) -> Any:
+            return {ns: {} for ns in nss}, 0  # the shipment reads: no shipment yet
+
+    async def as_of(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(index_status, "CodeRepo", Repo)
     monkeypatch.setattr(read, "CodeRepo", Repo)
-    monkeypatch.setattr(read, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(read, "schedule_code_trace", lambda **row: None)
     index_status.reset_repo_status_cache()
     try:
@@ -516,7 +519,8 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         assert status.quality_warnings == [
             "No index of this entry has been received from its indexer yet."
         ]
-        assert (status.indexer, status.compiler_candidates) == ("external", ["python"])
+        # no compiler tier of this deployment is owed to the entry
+        assert (status.indexer, status.compiler_candidates) == ("external", [])
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.readable, row.indexer) == (True, "external")
         readable["gate"] = False

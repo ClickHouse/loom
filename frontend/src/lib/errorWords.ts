@@ -7,8 +7,10 @@
 //   1. the code's own sentence, where it says more than its category or status;
 //   2. the body's category, unless `input` (the server's word for any other 4xx);
 //   3. the HTTP status;
-// then the server's words, then one tail from the body: when it can go again, that it may
-// have saved (a write; `read` drops it), or that only a change to the setup helps.
+// then the server's words (for a validation refusal that lists its errors, the first four
+// as `field: message` and a count of the others), then one tail from the body: when it can
+// go again, that it may have saved (a write; `read` drops it), or that only a change to
+// the setup helps.
 import {
   ApiError,
   isLostConnection,
@@ -20,6 +22,7 @@ import {
   TIMED_OUT,
   errorRequestId,
 } from "./errors";
+import { isRecord } from "./guards";
 import { toastError, toastWithId, type ToastOpts } from "../components/Toast";
 
 /** Sentences for the server's error codes (`server/core/errors.py` and the
@@ -77,6 +80,7 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   // A refresh of a worker source that was paused after the list was read.
   SOURCE_PAUSED: "Paused: resume it first.",
   REPO_EXISTS: "This repository is already indexed:",
+  DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
 };
@@ -144,7 +148,9 @@ function retryTail(err: ApiError, read: boolean): string {
   return "";
 }
 
-function joinSentence(friendly: string, message: string): string {
+/** A lead-in and the server's words after it as one sentence; the lead-in alone, its colon
+ *  a full stop, when the server said nothing. */
+export function joinSentence(friendly: string, message: string): string {
   const msg = message.trim();
   if (!msg) return friendly.endsWith(":") ? friendly.slice(0, -1) + "." : friendly;
   // The server's words close the line, whatever introduced them.
@@ -234,8 +240,9 @@ export const CONDITIONAL_SENTENCES = {
 };
 
 /** Refusals about the token itself, not the caller's role (the assistant's, in
- *  `server/assistant/app/runtime.py`; docs/reference/errors.md). */
-const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon"]);
+ *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a session that
+ *  is no password or SSO sign-in; docs/reference/errors.md). */
+const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon", "sign_in_required"]);
 
 /** The code's own sentence, when it says more than its category or status. */
 function codeSentence(err: ApiError): string | undefined {
@@ -245,6 +252,48 @@ function codeSentence(err: ApiError): string | undefined {
     return CONDITIONAL_SENTENCES.token;
   if (UNVERIFIED_CODES.has(err.code) && category === "dependency") return CONDITIONAL_SENTENCES.unverified;
   return ERROR_CODE_PREFIXES[err.code];
+}
+
+/** How many errors of a validation refusal a line names: as many as the MCP tool error. */
+const LISTED_ERRORS = 4;
+/** How a line counts the errors it does not name. The command lines count in the same
+ *  words (`cli.refused_more`, sdk/python/loom/cli_docs.py); a unit test holds them equal. */
+const MORE_ERRORS = "and {n} more not listed";
+
+/** The words of a validation refusal that lists its errors (`detail.errors`,
+ *  docs/reference/errors.md): the first four that say something, each `field: message`,
+ *  then how many others there are, listed or counted by the server (`detail.errors_more`).
+ *  "" for any other error and for a list that says nothing. "" too for an error built with
+ *  words that are not the body's message: a dialog that puts the first error under its
+ *  field words it itself, and keeps those words. */
+function listedErrors(err: ApiError): string {
+  const { errors, errors_more: more, message } = err.detail;
+  if (err.code !== "VALIDATION_FAILED" || !Array.isArray(errors)) return "";
+  if (err.serverMessage !== (typeof message === "string" ? message : "")) return "";
+  const said: string[] = [];
+  for (const named of errors) {
+    if (said.length === LISTED_ERRORS) break;
+    if (!isRecord(named) || typeof named.msg !== "string" || !named.msg.trim()) continue;
+    const field = Array.isArray(named.loc) ? named.loc.join(".") : "";
+    said.push(field ? `${field}: ${named.msg}` : named.msg);
+  }
+  if (said.length === 0) return "";
+  const counted = typeof more === "number" && Number.isInteger(more) && more >= 1 ? more : 0;
+  const others = errors.length - said.length + counted;
+  if (others > 0) said.push(MORE_ERRORS.replace("{n}", String(others)));
+  return said.join("; ");
+}
+
+/** The line for a call refused until every live server runs this release (503 `OVERLOADED`,
+ *  reason `rollout_incomplete`): an upgrade, not load. It names no control, so every page says
+ *  it the same way, and it carries its own "try again", so no retry tail follows; the server's
+ *  words are left to the command line, which prints them. */
+export const ROLLOUT_LINE = "Loom is finishing an upgrade on its servers; try again in a minute.";
+
+/** A call refused until every live server runs this release. The code and the reason together:
+ *  an `OVERLOADED` without this reason is load, and keeps the busy line and its retry tail. */
+export function isRolloutIncomplete(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "OVERLOADED" && err.detail.reason === "rollout_incomplete";
 }
 
 function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
@@ -259,6 +308,8 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   )
     return "Your session ended — sign in again.";
   if (isPublicationPending(err)) return PUBLICATION_PENDING;
+  // Ahead of the code's sentence, so no sentence for `OVERLOADED` ever words an upgrade as load.
+  if (isRolloutIncomplete(err)) return ROLLOUT_LINE;
   // The server's words for it carry only the request id: the line says it once, in words,
   // wherever it is shown; a caller that also prints ids beside a line skips one it holds.
   if (err.code === "INTERNAL_ERROR") {
@@ -269,11 +320,12 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   }
   const own = codeSentence(err);
   const lead = own ?? CATEGORY_SENTENCES[categoryOf(err)] ?? sentenceForStatus(err.status);
+  const said = listedErrors(err) || err.serverMessage;
   let text: string;
-  if (err.serverMessage && bare) {
+  if (said && bare) {
     // The caller's lead-in replaces a generic one; a code's sentence stays.
-    text = own ? bareJoin(own, err.serverMessage) : asSentence(err.serverMessage);
-  } else if (err.serverMessage) text = joinSentence(lead, err.serverMessage);
+    text = own ? bareJoin(own, said) : asSentence(said);
+  } else if (said) text = joinSentence(lead, said);
   // With no message the code is all the server said: kept for support, never the sentence.
   // A generic lead-in says little, so the code goes with it; after a caller's own lead-in a
   // category's words still say what happened, a status's do not. A code's own sentence
@@ -297,6 +349,15 @@ export function errorLine(err: unknown, opts: { read?: boolean } = {}): string {
   const rid = errorRequestId(err);
   const text = humanizeError(err, { bare: true, read: opts.read === true });
   return rid && !text.includes(rid) ? withTail(text, `Request id ${rid}.`) : text;
+}
+
+/** A dialog's line for a refused change, shown beside the control that sent it: the
+ *  server's words alone as a sentence, since the dialog already names the change, and
+ *  `humanizeError` for a failure the server did not word. A refusal that waits for every
+ *  server to run the release reads `ROLLOUT_LINE` here too, as on every other page. */
+export function refusalLine(err: unknown): string {
+  if (isRolloutIncomplete(err)) return ROLLOUT_LINE;
+  return err instanceof ApiError && err.serverMessage ? asSentence(err.serverMessage) : humanizeError(err);
 }
 
 /** The control of the Library's passage search a refusal is shown under, by the server's

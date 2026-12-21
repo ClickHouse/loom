@@ -18,7 +18,8 @@
 // waiting for it (a save at its deadline) never leaves the lease held.
 //
 // The flusher puts the cursor back when the server refused the post or was
-// never reached, so those turns join the next window. A post whose outcome is
+// never reached, so those turns join the next window, except for a work
+// switch leaving its brief (`briefHandOff`'s `rollback`). A post whose outcome is
 // unknown (a timeout, a reset, a 5xx that may have kept it) keeps the moved
 // cursor and is not resent: resending could extract the window twice.
 //
@@ -259,19 +260,20 @@ async function handOffLease(kind, sid, trigger, opts, timeoutMs) {
 /** Move the cursor past the window and hand `post` to the flusher, which
  *  settles the cursor by the post's outcome and then releases `held`; `extra`
  *  adds fields to the job. When no flusher starts, the cursor goes back before
- *  the caller releases the lease. True when one started. */
-function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutMs, extra }) {
+ *  the caller releases the lease. With `rollback` false the cursor stays past
+ *  the window whatever happens to the post. True when a flusher started. */
+function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutMs, extra, rollback = true }) {
   writeCursor(cursorFile, next);
   const job = {
     posts: [post],
     cursorPath: cursorFile,
     advanceTo: next,
-    rollbackTo: from,
+    ...(rollback && { rollbackTo: from }),
     ...(held && { lease: held }),
     ...extra,
   };
   if (dispatch(job, { timeoutMs })) return true;
-  writeCursor(cursorFile, from);
+  if (rollback) writeCursor(cursorFile, from);
   return false;
 }
 
@@ -399,13 +401,16 @@ export async function memoryHandOff(trigger, payload, opts) {
 }
 
 const PASS_OVER = { passOver: true };
+const BELOW_BAR = { belowBar: true };
 
 /** What goes for the brief `window` after the cursor `from`: `{body}`, the
  *  session.brief_save body, saved to `key` or else to `resolveBriefKey`'s;
  *  `{passOver: true}` for a window that touches an off-the-record span or
  *  comes while recording is off, which the cursor moves past and is never
- *  sent; `{}` when none goes and the cursor stays (no window, or one below the
- *  save bar), so the window grows until it is worth a brief. */
+ *  sent; `{belowBar: true}` for one with no events or below the save bar,
+ *  which the cursor stays before so the window grows until it is worth a
+ *  brief; `{}` when there is no window, or one holding an `off-record` line
+ *  that could not be kept, which the cursor stays before too. */
 function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
   const { objs, rows, next } = window;
   if (next <= from) return {};
@@ -420,7 +425,7 @@ function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
   // Switch lines are left out (`keptObjs`, `keptTurns`), as from every send.
   const events = objs ? transcriptEvents(keptObjs(objs, noted)) : journalEvents(keptTurns(rows, noted));
   // A save asked for now needs only the bar of a later save.
-  if (!events.length || !worthSaving(events, { firstSave: trigger !== "save" && from === 0 })) return {};
+  if (!events.length || !worthSaving(events, { firstSave: trigger !== "save" && from === 0 })) return BELOW_BAR;
   const cwd = String(payload.cwd || process.cwd());
   const scope = resolveScope(cwd);
   // An automatic brief follows the owner's Record conversations switch. With
@@ -449,10 +454,15 @@ function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
  * Hand the events after the brief cursor to session.brief_save through the
  * flusher, saved to `opts.key`, else to the brief `resolveBriefKey` names. A
  * session with no id, or one that is off the record, saves nothing.
+ * `opts.rollback` false is a work switch leaving the brief it was saving to:
+ * the cursor is per session, not per brief, and the switch binds another
+ * brief right after, so the cursor never goes back before these events (a
+ * refused or unreached post, a spawn that failed) and moves past a window too
+ * small to send. Those events would otherwise reach the next brief.
  * @param {HandOffTrigger} trigger  "save" goes on the wire as "stop"
  * @param {object} payload  the hook payload (session_id, transcript_path, cwd)
  * @param {{view: object, key?: string, timeoutMs?: number, headers?: Record<string, string>,
- *          leaseWaitMs?: number, dispatch?: typeof dispatchFlush}} opts
+ *          leaseWaitMs?: number, dispatch?: typeof dispatchFlush, rollback?: boolean}} opts
  * @returns {Promise<HandOffResult>}
  */
 export async function briefHandOff(trigger, payload, opts) {
@@ -468,12 +478,29 @@ export async function briefHandOff(trigger, payload, opts) {
     const from = readCursor(cursorFile);
     const lastAt = writtenAt(cursorFile);
     const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
-    const { body, passOver } = briefWindowBody({ trigger, payload, sid, window, from, view: opts.view, key: opts.key });
-    if (passOver) writeCursor(cursorFile, window.next);
+    const rollback = opts.rollback ?? true;
+    const { body, passOver, belowBar } = briefWindowBody({
+      trigger,
+      payload,
+      sid,
+      window,
+      from,
+      view: opts.view,
+      key: opts.key,
+    });
+    if (passOver || (belowBar && !rollback)) writeCursor(cursorFile, window.next);
     if (!body) return handOffResult("nothing", lastAt);
     const post = { op: "session.brief_save", body, ...(opts.headers && { headers: opts.headers }) };
     const dispatch = opts.dispatch ?? dispatchFlush;
-    dispatched = dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
+    dispatched = dispatchWindow(post, {
+      cursorFile,
+      from,
+      next: window.next,
+      held: lease.held,
+      dispatch,
+      timeoutMs,
+      rollback,
+    });
     return handOffResult(dispatched ? "sent" : "failed", lastAt);
   } finally {
     if (lease.held && !dispatched) releaseLease(lease.held.path, lease.held.id);

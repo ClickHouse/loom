@@ -37,6 +37,8 @@ from server.settings import Settings
         ),
         ({"cell": "c1"}, "LOOM_CELL"),
         ({"replica_count": 2}, "LOOM_REPLICA_COUNT"),
+        # chDB has no second compute for insights.query.
+        ({"ch_analyst_host": "analyst.example.com"}, "LOOM_CH_ANALYST_HOST"),
         ({"web_workers": 2}, "set LOOM_WEB_WORKERS=1"),
         # auto workers in the deployment run in a child process by default (Lite's
         # default, on, runs them in the server's)
@@ -91,11 +93,8 @@ def test_lite_runs_no_compiler_tier() -> None:
 
 @pytest.mark.parametrize("overrides", [{}, {"storage_authority": "postgres"}])
 def test_a_server_keeps_every_compiler_tier_default(overrides: dict[str, Any]) -> None:
-    """A server runs every compiler tier but the JVM tier, whose worker is off by default
-    (it runs the repository's Maven build on every merge)."""
     s = Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
-    off = [switch for switch in COMPILER_TIER_SWITCHES if not getattr(s, switch)]
-    assert off == ["code_scip_jvm_delta_enabled"]
+    assert all(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
 
 
 def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -182,6 +181,14 @@ def test_a_failed_start_of_another_kind_is_left_to_its_own_error(tmp_path: Path)
     assert chdb._start_refusal(RuntimeError("Code: 241. Memory limit exceeded"), tmp_path) is None
 
 
+def test_an_engine_error_with_keeper_in_the_url_keeps_its_own_cause(tmp_path: Path) -> None:
+    failure = ProgrammingError(
+        f"Unable to open the chdb engine at '{tmp_path}?embedded_keeper=1': "
+        "Code: 241. Memory limit exceeded"
+    )
+    assert chdb._start_refusal(failure, tmp_path) is None
+
+
 def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,6 +213,7 @@ def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_caus
     ("method", "kwargs"),
     [
         ("query", {}),
+        ("query", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
         ("raw_query", {}),
         ("command", {}),
         ("command", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
@@ -244,6 +252,42 @@ async def test_a_guarded_insert_carries_its_callers_query_id(
     )
     assert seen["statement"].query_id == "loom-carry/p1/q1"
     assert seen["settings"][chdb.QUERY_ID] == "loom-carry/p1/q1"
+
+
+async def test_a_query_reads_its_external_data_as_temporary_tables() -> None:
+    # chDB takes no external data: each file is a temporary table of the connection while
+    # the statement runs, dropped after it, and the connection goes back to the pool.
+    class Conn:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, bytes | None]] = []
+
+        def command(self, sql: str, data: bytes | None = None, **_: Any) -> str:
+            self.sent.append((sql, data))
+            return ""
+
+        def query(self, sql: str, **_: Any) -> str:
+            self.sent.append((sql, None))
+            return "rows"
+
+    client = chdb.AsyncChdbClient(size=1)
+    conn = Conn()
+    client._client = lambda: conn  # type: ignore[method-assign]
+    tables = ExternalData(
+        file_name="listed", data=b'{"u": "a"}', fmt="JSONEachRow", structure=["u String"]
+    )
+    tables.add_file(file_name="wanted", data=b'{"s": "b"}', fmt="JSONEachRow", structure="s String")
+    got = await client.query("SELECT 1 FROM listed, wanted", external_data=tables)
+    assert got == "rows"
+    assert conn.sent == [
+        ("CREATE TEMPORARY TABLE `listed` (u String)", None),
+        ("INSERT INTO `listed` FORMAT JSONEachRow", b'{"u": "a"}'),
+        ("CREATE TEMPORARY TABLE `wanted` (s String)", None),
+        ("INSERT INTO `wanted` FORMAT JSONEachRow", b'{"s": "b"}'),
+        ("SELECT 1 FROM listed, wanted", None),
+        ("DROP TEMPORARY TABLE IF EXISTS `listed`", None),
+        ("DROP TEMPORARY TABLE IF EXISTS `wanted`", None),
+    ]
+    assert list(client._idle) == [conn]
 
 
 class _Recording:
@@ -618,6 +662,22 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
             )
         result = await client.query("SELECT k, s FROM u ORDER BY s")
         assert result.result_rows == [(2, "x"), (2, "y")]
+        # A read of external data, as a source's keyed copy read sends it, read-only as a
+        # read cut by its caller is sent: the connection's next write is not refused.
+        for text in ("y", "z"):
+            listed = ExternalData(
+                file_name="listed",
+                data=f'{{"s": "{text}"}}'.encode(),
+                fmt="JSONEachRow",
+                structure=["s String"],
+            )
+            result = await client.query(
+                "SELECT k FROM u WHERE s IN (SELECT s FROM listed)",
+                settings={"readonly": 2},
+                external_data=listed,
+            )
+            assert result.result_rows == ([(2,)] if text == "y" else [])
+            await client.command("INSERT INTO u VALUES (3, 'w')")
         # A guarded batch lands only while its guard holds, judged as its statement
         # starts; twice each, so the staged rows never outlive their statement.
         for k in (10, 11):

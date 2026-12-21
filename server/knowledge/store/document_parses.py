@@ -139,6 +139,8 @@ class PageParses:
     properties: Mapping[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     # The bounds each counted record met, when it met any.
     bounds: Mapping[tuple[str, str], Bounds] = field(default_factory=dict)
+    # The `decisions:` entries each counted record could not link.
+    decision_warnings: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
 
 async def page_parses(
@@ -151,15 +153,17 @@ async def page_parses(
     """What the live records of the documents of `heads`, each mapped to its
     `(content_sha256, version)`, add to their list rows, in one point read: the
     properties of a record current for the document (`is_current`), and the anchor
-    warnings of any live one when `warnings`, counted, with the bounds among them (else
-    none, and their column is not read)."""
+    warnings of any live one when `warnings`, counted, with the bounds among them and its
+    `decisions` link warnings counted (else none, and their columns are not read)."""
     if not heads:
         return PageParses()
     ch = ch or _default_client()
     counted = (
         "length(JSONExtractArrayRaw(anchor_warnings)) AS warnings, repo_ids,"
         " arrayFilter(w -> JSONExtractString(w, 'code') = 'limit_exceeded',"
-        " JSONExtractArrayRaw(anchor_warnings)) AS bounds"
+        " JSONExtractArrayRaw(anchor_warnings)) AS bounds,"
+        " length(arrayFilter(w -> JSONExtractString(w, 'key') = 'decisions',"
+        " JSONExtractArrayRaw(link_warnings))) AS decision_warnings"
         if warnings
         else "0 AS warnings"
     )
@@ -176,18 +180,20 @@ async def page_parses(
         {"org": org, "docs": sorted(heads), "n": len(heads)},
     )
     counts: dict[tuple[str, str], int] = {}
+    decision_counts: dict[tuple[str, str], int] = {}
     current: dict[tuple[str, str], dict[str, str]] = {}
     bounds: dict[tuple[str, str], Bounds] = {}
     for r in rows:
         key = (str(r["namespace"]), str(r["source_uri"]))
         if warnings:
             counts[key] = int(r["warnings"])
+            decision_counts[key] = int(r["decision_warnings"])
             if r["bounds"]:
                 bounds[key] = Bounds(list(r["bounds"]), list(r["repo_ids"]))
         sha, version = heads[key]
         if is_current(cast(TextStamp, r), content_sha256=sha, version=version):
             current[key] = dict(r["properties"])
-    return PageParses(counts, current, bounds)
+    return PageParses(counts, current, bounds, decision_counts)
 
 
 async def records(
@@ -304,6 +310,17 @@ def _section_index(r: dict[str, Any]) -> SectionIndexRow:
     return out
 
 
+# Whether a record's frontmatter names decisions, as `anchor_grammar.names_decisions`
+# reads a whole record: a `decisions` property or skipped one, or a `decisions` link
+# warning.
+_NAMES_DECISIONS = (
+    "(mapContains(properties, 'decisions')"
+    " OR arrayExists(s -> startsWith(s, 'decisions:'), properties_skipped)"
+    " OR arrayExists(w -> JSONExtractString(w, 'key') = 'decisions',"
+    " JSONExtractArrayRaw(link_warnings)))"
+)
+
+
 class Currency(TypedDict):
     """What decides whether a record is behind its document, read narrowly."""
 
@@ -319,6 +336,7 @@ class Currency(TypedDict):
     scope_via: str
     scope_ref: str
     tombstoned_at: datetime | None
+    names_decisions: bool  # `_NAMES_DECISIONS`
 
 
 async def currency(
@@ -332,7 +350,8 @@ async def currency(
         ch or _default_client(),
         f"""
         SELECT namespace, source_uri, content_sha256, doc_version, revision, parse_version,
-               rules_digest, inputs_sha256, repo_ids, scope_via, scope_ref, tombstoned_at
+               rules_digest, inputs_sha256, repo_ids, scope_via, scope_ref, tombstoned_at,
+               {_NAMES_DECISIONS} AS names_decisions
         FROM {TABLE} FINAL
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
@@ -341,7 +360,12 @@ async def currency(
         {"org": org, "keys": wanted, "n": len(wanted)},
         "keys",
     )
-    return {(str(r["namespace"]), str(r["source_uri"])): cast(Currency, r) for r in rows}
+    return {
+        (str(r["namespace"]), str(r["source_uri"])): cast(
+            Currency, {**r, "names_decisions": bool(r["names_decisions"])}
+        )
+        for r in rows
+    }
 
 
 async def scoped_page(
@@ -362,6 +386,33 @@ async def scoped_page(
         " AND has(repo_ids, {rid:String}) AND tombstoned_at IS NULL"
         " ORDER BY namespace, source_uri LIMIT {batch:UInt32}",
         {"org": org, "rid": repo_id, "batch": int(batch), **after_key_params(after or ())},
+    )
+    return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
+
+
+async def decisions_behind_page(
+    org: str,
+    after: tuple[str, str] | None,
+    *,
+    batch: int,
+    version: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """Up to `batch` (namespace, source_uri) keys after `after`, in key order, whose live
+    record has `parse_version = version` and names decisions (`_NAMES_DECISIONS`): the
+    records the opening of the decision links gate re-parses. The PREWHERE is explicit, as
+    ClickHouse does not move a FINAL read's conditions there: `org` and `parse_version`
+    are read first, the other columns only for the rows at `version`. A key whose newest
+    version is later but an older one matches may come back; the caller re-reads it."""
+    since = (
+        f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, source_uri FROM {TABLE} FINAL"
+        " PREWHERE org = {org:String} AND parse_version = {v:UInt16}"
+        f" WHERE tombstoned_at IS NULL{since} AND {_NAMES_DECISIONS}"
+        " ORDER BY namespace, source_uri LIMIT {batch:UInt32}",
+        {"org": org, "v": int(version), "batch": int(batch), **after_key_params(after or ())},
     )
     return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 

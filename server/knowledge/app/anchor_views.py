@@ -31,12 +31,12 @@ from server.knowledge.api.models_anchors import (
     MarkOut,
 )
 from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _OutlineEntry
-from server.knowledge.app.anchoring import decode_warnings, rules_now
+from server.knowledge.app import decision_gate
+from server.knowledge.app.anchoring import decode_warnings, record_current, rules_now
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import anchor_grammar as grammar
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
-    PARSE_VERSION,
     AnchorWarning,
     RepoScope,
     ScopeVia,
@@ -59,6 +59,7 @@ from server.knowledge.domain.sections import (
 from server.knowledge.store import document_anchors, document_parses
 from server.knowledge.store.document_parses import PageParses, ParseRow
 from server.knowledge.store.documents import DocumentRow
+from server.settings import settings
 
 # the warnings whose detail is a commit of the scope's repositories
 _CODE_STATE_DETAILS = frozenset({"glob_matches_nothing", "symbol_unresolved"})
@@ -170,7 +171,7 @@ def link_warning_out(w: LinkWarning) -> LinkWarningOut:
         key=cast(ReplacesKey, w.key),
         declared=w.declared,
         detail=w.detail,
-        message=mark_notes.link_warning_text(w),
+        message=mark_notes.link_warning_text(w, replaces_max=settings.knowledge_replaces_max),
     )
 
 
@@ -373,7 +374,8 @@ async def outline(
             ),
             "scope_via": rec["scope_via"],
             "repositories": [r.name for r in repos if r.code_namespace in readable],
-            "anchors_current": current and rec["parse_version"] >= PARSE_VERSION,
+            "anchors_current": current
+            and record_current(rec, links_open=await decision_gate.links_open()),
             "automatic": automatic,
         }
     )

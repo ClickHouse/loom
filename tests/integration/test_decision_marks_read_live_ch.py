@@ -1,5 +1,5 @@
-"""Decision marks and `rests_on` links on a live server whose build reads them and writes
-neither, from rows as a later build writes them: a stale list narrowed by cause, a
+"""Decision marks and `rests_on` links on a live server, from rows seeded as the write
+path that links decisions writes them: a stale list narrowed by cause, a
 repository's stale list holding its own document marked only by a decision, and a list
 of the documents resting on one decision; every read of a marked document answers,
 naming a decision's key, text and change only to a reader of it, and a get serves the
@@ -44,7 +44,7 @@ sys.path.insert(0, str(ROOT))
 from server.core.datetimes import naive_utc_now_ms  # noqa: E402
 from server.core.tombstone_purge import TOMBSTONE_DAYS  # noqa: E402
 from server.erasure.store import steps_living_documents as living_steps  # noqa: E402
-from server.knowledge.app import mark_writes  # noqa: E402
+from server.knowledge.app import anchoring, mark_writes  # noqa: E402
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan  # noqa: E402
 from server.knowledge.domain import anchor_grammar as grammar  # noqa: E402
 from server.knowledge.domain import marks  # noqa: E402
@@ -189,7 +189,7 @@ def _edge(org: str, ns: str, uri: str, dns: str, key: str, **over: Any) -> docum
 
 
 async def _seed(loom: _Loom, by_uri: dict[str, DocIdentity], *rows: Any) -> None:
-    """Writes each (uri, mark) as a new open mark and each edge, as a later build would."""
+    """Writes each (uri, mark) as a new open mark and each edge, as the links write path does."""
     written = MarkWrites()
     for row in rows:
         if isinstance(row, tuple):
@@ -344,7 +344,7 @@ def test_a_revision_here_that_removes_decisions_leaves_no_live_edge(
     assert episode["closed"]["how"] == "decision_dropped"
     rec = run(lambda: document_parses.records(loom.org, loom.ns, [S]))[S]
     assert rec["parse_version"] == grammar.PARSE_VERSION
-    assert not grammar.names_decisions(rec["properties"], rec["properties_skipped"])
+    assert not anchoring.names_decisions(rec)
     assert all(kind != "decisions" for kind, _ in rec["fm_links"])
 
 

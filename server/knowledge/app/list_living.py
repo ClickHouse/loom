@@ -31,13 +31,14 @@ from server.knowledge.app import document_rules, drafts, marks_read
 from server.knowledge.app.code_readers import repo_display_names
 from server.knowledge.app.document_rules import ReaderDoc
 from server.knowledge.app.marks_read import Key, PageMarks, ServedDocumentMarks
-from server.knowledge.domain import decision_links, mark_notes, source_fields
+from server.knowledge.domain import code_doc_meta, decision_links, mark_notes, source_fields
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.decision_links import DecisionRef
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.drafts import OpenDraft, OpenRow
 from server.knowledge.domain.mark_notes import CheckView, WriteMode
 from server.knowledge.domain.sections import SectionLookup
+from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import TextOwner, text_owner
 from server.knowledge.store import document_links, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
@@ -423,12 +424,18 @@ def _owner(row: DocumentOwnerRow, repo_names: Mapping[str, str]) -> TextOwner:
     return text_owner(
         source_uri=row["source_uri"],
         tags=row["tags"],
-        metadata={"source_name": row.get("source_name", ""), "repo_path": row.get("repo_path", "")},
+        metadata={
+            "source_name": row.get("source_name", ""),
+            "repo_path": row.get("repo_path", ""),
+            code_doc_meta.META_KEY: json_object(row.get("code_doc_meta", "")),
+        },
         actor=row.get("actor", ""),
         fmt=row.get("format", ""),
         ingestion_id=row.get("ingestion_id", ""),
         source_link=link or "",
         repo_names=repo_names,
+        namespace=row["namespace"],
+        content_sha256=row.get("content_sha256", ""),
     )
 
 

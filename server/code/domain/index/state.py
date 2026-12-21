@@ -50,6 +50,16 @@ CALIBRATION_SOURCE_KEY = "calibration_source"
 # whole-namespace state reads.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
+# The last shipment applied to an entry another Loom instance indexes: value = the batch
+# id, detail = JSON of what the shipment was (`commit`, `base`, `complete`,
+# `remote_head`, `ahead`, `paths`, `build`, `applied_at`). Its row's version is when it
+# was applied, on ClickHouse's clock.
+SHIPMENT_KEY = "index_shipment"
+# The shipment whose apply began and has not reached its end: it is being applied, or
+# its apply ended early (it failed, its entry went, its batch or parts expired) and the
+# rounds it applied are in the index under a head it did not move. Value = the batch id,
+# detail = the batch's commit; value '' when there is none.
+SHIPMENT_UNFINISHED_KEY = "index_shipment_unfinished"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.
@@ -84,6 +94,21 @@ GIT_PROXY_REFUSALS = (
     GIT_PROXY_REMOTE_REFUSAL,
     GIT_PROXY_SANDBOX_REFUSAL,
 )
+# Why a network repository job did not run as a plain process (no sandbox here) while
+# outbound_hosts_mode is enforce: no egress proxy sees its connections, so its remote's
+# host is checked before it starts, with the host of the operator's git proxy when git
+# connects through one, and a job that names no remote (a dependency download, a
+# submodule update) has no host to check. Fixed sentences that name no host:
+# a clone's stage, a fetch's error and a tier's record show them to the entry's viewers,
+# and Health names the host to a platform admin.
+EGRESS_REFUSAL = "repository job refused: outbound_hosts_mode is enforce and "
+EGRESS_REMOTE_REFUSAL = EGRESS_REFUSAL + "the remote's host is not on the outbound host allowlist"
+EGRESS_PROXY_REFUSAL = EGRESS_REFUSAL + "the git proxy's host is not on the outbound host allowlist"
+UNCHECKED_NETWORK_REFUSAL = (
+    EGRESS_REFUSAL + "without the sandbox the hosts of a network job that names no remote "
+    "cannot be checked"
+)
+EGRESS_REFUSALS = (EGRESS_REMOTE_REFUSAL, EGRESS_PROXY_REFUSAL, UNCHECKED_NETWORK_REFUSAL)
 # What a clone and the `ls-remote` before an add say when that proxy itself refused
 # git's connection, followed by the status it answered: they show a fixed reason, never
 # git's own words, and a refusal that read `exit 128` would name no cause.
@@ -96,6 +121,37 @@ _CLONE_OSERROR = "clone failed: "
 # A tier's detail after its base commit could not be read; anything after it is the
 # harness's output, which names checkout paths on this host.
 _BASE_UNKNOWN = "base unknown"
+
+
+def shipment_unfinished(state: IndexState, *, external: bool) -> bool:
+    """Whether the entry's state names a shipment whose apply has written to the index
+    and has not reached its end (`SHIPMENT_UNFINISHED_KEY`). Rows of that shipment's
+    commit are then live while `git_head` still names the commit before, so the index is
+    not the one the head describes.
+
+    Only an entry another Loom instance indexes (`external`) applies shipments. A row
+    left on an entry this deployment indexes itself (one that turned local while a
+    shipment was half applied) is inert: its own passes make its index."""
+    return external and bool((state.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
+
+
+def heal_recorded(state: IndexState) -> bool:
+    """Whether the combined extractor stamp's detail names a heal `target`: a re-extraction
+    a pass of this deployment began over the entry's rows and has not finished. A detail
+    that is no JSON object names none."""
+    try:
+        detail = json.loads(str((state.get("extractor_stamp") or {}).get("detail") or "{}"))
+    except ValueError:
+        return False
+    return isinstance(detail, dict) and bool(detail.get("target"))
+
+
+def shipped_stage_converged(state: IndexState, stage: str) -> bool:
+    """Whether an entry another Loom instance indexes has converged on `stage`: its rows
+    are never of two extractors, so they have whenever the stage's recorded stamp is set
+    and no heal is recorded, whatever this deployment's running stamps are."""
+    recorded = str((state.get(f"extractor_stamp_{stage}") or {}).get("value") or "")
+    return bool(recorded) and not heal_recorded(state)
 
 
 def shown_detail(key: str, detail: str) -> str:
@@ -122,11 +178,12 @@ def shown_detail(key: str, detail: str) -> str:
 
 def shown_clone_reason(reason: str) -> str:
     """A failed clone's reason kept only in a shape the mirror job writes: the exit,
-    the timeout, the sandbox refusal, a git proxy refusal (Loom's own, or the proxy's
-    with its status) or `clone failed: <kind>`. Anything else (git's stderr, an
-    OSError's path, a sandbox's message) can name this host's paths or another org's
-    remote: it reads as CLONE_FAILED."""
-    if reason in (CLONE_TIMED_OUT, CLONE_FAILED, SANDBOX_REQUIRED_REFUSAL, *GIT_PROXY_REFUSALS):
+    the timeout, the sandbox refusal, the outbound host refusal, a git proxy refusal
+    (Loom's own, or the proxy's with its status) or `clone failed: <kind>`. Anything else
+    (git's stderr, an OSError's path, a sandbox's message) can name this host's paths or
+    another org's remote: it reads as CLONE_FAILED."""
+    fixed = (CLONE_TIMED_OUT, CLONE_FAILED, SANDBOX_REQUIRED_REFUSAL)
+    if reason in (*fixed, *GIT_PROXY_REFUSALS, *EGRESS_REFUSALS):
         return reason
     if _CLONE_EXIT_RE.fullmatch(reason) or _CLONE_PROXY_REFUSED_RE.fullmatch(reason):
         return reason

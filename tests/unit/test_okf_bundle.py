@@ -160,7 +160,7 @@ def test_bundle_has_root_index_sub_indexes_log_and_drift_free_listings() -> None
     pointer = _root_pointer(root)
     assert pointer["concepts"] == 2 and pointer["exported_at"] == "2026-09-11"
     assert pointer["corpus_digest"] == okf.corpus_digest(files) and "build_commit" not in pointer
-    assert "complete" not in pointer  # import-okf --prune refuses it
+    assert "complete" not in pointer  # `loom import --prune` refuses it
     whole = okf.plan_bundle([_entry()], namespace="ns", exported_at=_NOW, complete=True)
     assert _root_pointer(whole["index.md"])["complete"] is True
     assert "* [Deploy window](semantic/deploy_window.md) - Tue and Thu only; never Friday." in root
@@ -222,6 +222,11 @@ def test_round_trip_preserves_key_type_value_tags_and_source() -> None:
     assert back["entities"] == ["deploy", "loom"]
     assert back["valid_at"] == "2026-08-01T00:00:00"
     assert back["confidence"] == 1.0
+    unsure = okf.plan_bundle([_entry(confidence=0.0)], namespace="ns", exported_at=_NOW)
+    c = okf.parse_concept("semantic/deploy_window.md", unsure["semantic/deploy_window.md"])
+    assert okf.concept_to_memory(c)["confidence"] == 0.0  # a stored 0.0 is a confidence too
+    c.loom["confidence"] = ""  # emptied by hand: the default, as for a missing one
+    assert okf.concept_to_memory(c)["confidence"] == 1.0
 
 
 def test_round_trip_json_value() -> None:
@@ -470,6 +475,54 @@ def test_relates_to_resolves_to_link_payloads_and_reports_foreign_targets() -> N
         {"from_key": "key_a", "to_key": "b", "relation": "related", "path": "semantic/a.md"},
     ]
     assert [u["target"] for u in unresolved] == ["loom://acme/other/c", "semantic/missing.md"]
+
+
+def _own(
+    from_key: str, to_key: str, relation: str = "supports", *, why: str = "semantic/a.md"
+) -> dict[str, str]:
+    """The caller's live row of a link, as an import of the concept at `why` wrote it."""
+    marked = f"{okf.IMPORT_LINK_MARK}{why}"
+    return {"from_key": from_key, "to_key": to_key, "relation": relation, "explanation": marked}
+
+
+def test_only_a_marked_link_between_two_ends_that_left_the_bundle_is_retracted() -> None:
+    """Fails when the selection retracts a link the bundle still wants, one without the
+    import's mark, or one with a key that is no end; or when it leaves a marked link
+    between two ends that the bundle no longer holds."""
+    hand_made = {"from_key": "a", "to_key": "d", "relation": "supports", "explanation": "by hand"}
+    own = [
+        _own("a", "b"),  # left the bundle
+        _own("a", "c"),  # still in it
+        hand_made,
+        {**_own("c", "d"), "explanation": ""},  # no explanation: not the import's
+        _own("a", "x"),  # x is no end: another bundle's row
+        _own("y", "b"),  # so is y
+        _own("b", "a", "blocked_by"),  # stored as `a blocks b`
+        _own("a", "b"),  # listed twice: once
+    ]
+    wanted = {("a", "c", "supports")}
+    gone, kept = okf.links_left_behind(own, wanted, {"a", "b", "c", "d"})
+    assert gone == [("a", "b", "blocks"), ("a", "b", "supports")]
+    assert kept == 2
+    # A bundle that still wants every link, or a run with no ends, retracts none.
+    every = {("a", "b", "supports"), ("a", "b", "blocks"), ("a", "x", "supports")} | wanted
+    assert okf.links_left_behind(own, every | {("y", "b", "supports")}, {"a", "b"}) == ([], 0)
+    assert okf.links_left_behind(own, wanted, set()) == ([], 4)
+
+
+def test_links_are_marked_complete_only_in_a_bundle_whose_rows_are() -> None:
+    """Fails when a bundle that may lack rows says it holds every typed link (a link is
+    written only between two rows of the bundle), or when the marker moves the digest
+    `--prune` checks the concept files against."""
+    plan = okf.plan_bundle
+    whole = plan([_entry()], namespace="ns", exported_at=_NOW, complete=True, links_complete=True)
+    rows = plan([_entry()], namespace="ns", exported_at=_NOW, complete=True)
+    part = plan([_entry()], namespace="ns", exported_at=_NOW, links_complete=True)
+    pointers = [_root_pointer(files["index.md"]) for files in (whole, rows, part)]
+    assert pointers[0]["links_complete"] is True and pointers[0]["complete"] is True
+    assert "links_complete" not in pointers[1] and pointers[1]["complete"] is True
+    assert "links_complete" not in pointers[2] and "complete" not in pointers[2]
+    assert len({p["corpus_digest"] for p in pointers}) == 1
 
 
 def test_provenance_tier_travels_and_only_downgrades_are_declared() -> None:

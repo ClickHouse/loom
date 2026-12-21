@@ -11,7 +11,7 @@ import pytest
 from loom_extractor import extract
 from server.core.paths import REPO_ROOT
 from server.knowledge.app.ingest_run import render_text
-from server.knowledge.domain import hidden_text
+from server.knowledge.domain import frontmatter, hidden_text
 from server.knowledge.domain.convert import _FENCED, _fence, artifact_markdown
 from server.knowledge.domain.extract import Artifact, parse_artifact
 
@@ -59,6 +59,23 @@ def test_renderers_unchanged_without_marks(name: str) -> None:
     assert markdown.content == _markdown_before(a)
     if not any("hidden_text" in b.attrs for b in a.blocks):
         assert text.spans == markdown.spans == ()
+
+
+def test_an_uploaded_markdown_frontmatter_names_no_decision() -> None:
+    """Fails when an uploaded file's frontmatter reaches the stored text as frontmatter:
+    its `decisions:` list would then link decisions from bytes no writer typed as text."""
+    spec = (
+        b"---\ndecisions:\n  - decision:3f9a0c2e7b1d4a55\n"
+        b"  - code-shop/decision:77c2d1e09a4b6f18\n---\n\n# Spec\n\nBody.\n"
+    )
+    a = _artifact(spec, "spec.md")
+    assert a.format == "markdown"
+    assert a.blocks[0].type == "paragraph" and a.blocks[0].attrs.get("front_matter") is True
+    text = render_text(a).content
+    assert "---" not in text.splitlines()
+    fm = frontmatter.read_frontmatter(text)
+    assert fm.decisions == ()
+    assert "decisions" not in fm.properties
 
 
 @pytest.mark.parametrize("render", [render_text, artifact_markdown])

@@ -64,7 +64,7 @@ async def test_search_and_page_project_same_exact_authorized_revision(
     assert hit.use_guidance is not None and hit.use_guidance.review == "human"
     wire = hit.model_dump()
     assert (wire["agent"], wire["user_id"], wire["session_id"]) == ("a", "u", "s")
-    parked = search_pages._parked(hit)
+    parked = search_pages.parked_row(hit)
     assert "use_guidance" not in parked
     parked["use_guidance"] = hit.use_guidance.model_dump()
     round_trip = search_pages.unparked(parked)
@@ -92,7 +92,7 @@ async def test_parked_hit_refreshes_cached_code_state(
     hit.code_changed_since = "commit-a"  # the page-one state, since moved or unreadable
     hit.code_moved = [CodeLink(code_namespace="c", path="old.py", state="moved")]
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
     assert parked.use_guidance is not None and parked.use_guidance.freshness.code == state
@@ -121,7 +121,7 @@ async def test_a_parked_hit_that_names_a_file_and_shows_no_link_reads_unlinked(
     hit.content_excerpt = "the deploy step is in server/deploy.py"
     hit.code_state = "unlinked"
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    stored = search_pages._parked(hit)
+    stored = search_pages.parked_row(hit)
     assert stored["code_state"] == ""
     parked = search_pages.unparked(stored)
     assert parked is not None and parked.code_state == "unlinked"
@@ -273,7 +273,7 @@ async def test_parked_hit_rejects_replacement_with_same_version(monkeypatch):
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
     head.update(content_sha256="b" * 64, verified_sha256="b" * 64)
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == []
@@ -288,7 +288,7 @@ async def test_a_tail_hit_keeps_its_served_digest_when_the_first_read_timed_out(
     monkeypatch.setattr(guidance, "guidance_heads", slow)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit])
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None and parked._guidance_content_sha256 == "a" * 64
 
     async def heads(keys):
@@ -319,7 +319,7 @@ async def test_a_shared_hit_is_dropped_when_its_head_is_no_longer_current(
     hit._row_identity = ("_shared", "-", "-")
     # The live pass records the served digest; a parked page restores it.
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
-    served = search_pages.unparked(search_pages._parked(hit)) if parked else hit
+    served = search_pages.unparked(search_pages.parked_row(hit)) if parked else hit
     assert served is not None
     heads["row"] = dict(head, **change)
     assert await guidance.attach_search_guidance(_INPUT, [served], parked=parked) == []
@@ -341,7 +341,7 @@ async def test_unchanged_superseded_anchor_hit_survives_a_handle_only_continuati
     hit.source = "anchor"
     hit.status = "superseded"
     await guidance.attach_search_guidance(served, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None and parked.status == "superseded"
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
     # A hit parked without its status (the anchor pool did not select it) is dropped.
@@ -401,7 +401,7 @@ async def test_key_match_superseded_hit_survives_a_handle_only_continuation(
     (hit,) = ctx.all_hits
     assert hit.status == "superseded"
     await guidance.attach_search_guidance(served, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None and parked.status == "superseded"
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
 
@@ -442,7 +442,7 @@ async def test_parked_hit_keeps_review_when_a_metadata_write_advances_the_versio
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
-    parked = search_pages.unparked(search_pages._parked(hit))
+    parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
     head["version"] += 2
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
@@ -533,7 +533,7 @@ async def test_a_live_shared_hit_stays_served_without_guidance_when_a_newer_head
     hit = _hit()
     hit._row_identity = ("_shared", "-", "-")
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
-    served = search_pages.unparked(search_pages._parked(hit)) if parked else hit
+    served = search_pages.unparked(search_pages.parked_row(hit)) if parked else hit
     assert served is not None
     heads["row"] = {"version": 43, "content_sha256": "b" * 64}
     # A parked page keeps a fact body only while its head still serves it, as for a private row.
@@ -718,3 +718,149 @@ def test_rebuilt_guidance_keeps_the_event() -> None:
     # an event never makes the guidance uncertain: it is no evidence the read lacks
     unread = guidance_for_row(_head(), code_state="fresh", event_state="unknown")
     assert unread.freshness.event == "not_applicable"
+
+
+# ------------------------------------------------------------------ discussion facts
+
+
+def _facts(**over: bool) -> Any:
+    from server.memory.domain.use_guidance import DiscussionFacts
+
+    base = {"unconfirmed": False, "flags_open": False, "source_gone": False}
+    return DiscussionFacts(**(base | over))
+
+
+_MINED = {"source_class": "extracted", "verified_by": "", "verified_sha256": ""}
+
+
+def test_an_unconfirmed_meeting_decision_is_a_lead() -> None:
+    """AC-T9: fails when a decision no person confirmed reads as one to follow, or when its
+    reason comes before the rule's."""
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    g = guidance_for_row(
+        _head(**_MINED), code_state="fresh", discussion=_facts(unconfirmed=True, flags_open=True)
+    )
+    assert g.next_step == "validate_lead" and g.review == "none"
+    named = [
+        r
+        for r in g.reasons
+        if r in ("no_attestation", "discussion_unconfirmed", "check_flags_open")
+    ]
+    assert named == ["no_attestation", "discussion_unconfirmed", "check_flags_open"]
+
+
+def test_a_kept_decision_whose_document_left_rechecks_no_source() -> None:
+    """AC-T21: fails when a decision whose document the cascade removed asks for a source
+    recheck it can never do, or when its reason is not named after the rule's."""
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    confirmed = guidance_for_row(
+        _head(), code_state="fresh", source_state="missing", discussion=_facts(source_gone=True)
+    )
+    assert confirmed.next_step == "follow_if_applicable"
+    assert confirmed.reasons[:2] == ["human_review_current", "source_removed"]
+    frozen = guidance_for_row(
+        _head(**_MINED),
+        code_state="fresh",
+        source_state="missing",
+        discussion=_facts(source_gone=True, unconfirmed=True),
+    )
+    assert frozen.next_step == "validate_lead"
+    assert frozen.reasons[:3] == ["no_attestation", "discussion_unconfirmed", "source_removed"]
+    for g in (confirmed, frozen):
+        assert "source_recheck_needed" not in g.reasons and g.next_step != "recheck_source"
+    # a missing source the cascade recorded no removal for is still rechecked
+    missing = guidance_for_row(
+        _head(), code_state="fresh", source_state="missing", discussion=_facts()
+    )
+    assert missing.next_step == "recheck_source" and "source_removed" not in missing.reasons
+
+
+def test_a_kept_decision_whose_code_changed_still_asks_for_a_recheck() -> None:
+    """Fails when a gone document hides a later caution: the decision's linked code
+    changed, or a PR it names merged, after a person confirmed it."""
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    gone = _facts(source_gone=True)
+    changed = guidance_for_row(
+        _head(), code_state="changed", source_state="missing", discussion=gone
+    )
+    assert changed.next_step == "recheck_source"
+    assert changed.reasons[0] == "code_recheck_needed" and "source_removed" in changed.reasons
+    closed = guidance_for_row(
+        _head(), code_state="fresh", source_state="missing", event_state="closed", discussion=gone
+    )
+    assert (closed.next_step, closed.reasons[0]) == ("recheck_source", "event_recheck_needed")
+
+
+def test_rebuilt_guidance_keeps_the_discussion_reasons() -> None:
+    """Fails when a guidance decided again, from the model or from its dump, drops the
+    decision's facts: each is read back from the reason it names."""
+    from server.memory.domain.use_guidance import (
+        UseGuidance,
+        at_code_state,
+        guidance_for_row,
+        with_dispute,
+    )
+
+    facts = _facts(unconfirmed=True, flags_open=True, source_gone=True)
+    base = guidance_for_row(
+        _head(**_MINED), code_state="fresh", source_state="missing", discussion=facts
+    )
+    named = ["discussion_unconfirmed", "check_flags_open", "source_removed"]
+    for again in (base, UseGuidance.model_validate(base.model_dump())):
+        moved = at_code_state(again, "changed")
+        assert moved.next_step == "recheck_source"
+        assert [r for r in moved.reasons if r in named] == named
+        assert "source_recheck_needed" not in moved.reasons
+        disputed = with_dispute(again, "none", None)
+        assert disputed.next_step == "validate_lead"
+        assert [r for r in disputed.reasons if r in named] == named
+    # a row that is no decision carries none of them
+    plain = guidance_for_row(_head(**_MINED), code_state="fresh")
+    assert not {"discussion_unconfirmed", "check_flags_open", "source_removed"} & set(plain.reasons)
+
+
+def test_facts_of_reads_the_trust_fields() -> None:
+    from server.memory.app.decision_trust import TrustFields, facts_of
+    from server.memory.domain.review_state import Confirmation
+
+    flag: Any = SimpleNamespace(reviewed=False)
+    assert facts_of(None) is None
+    lead = facts_of(TrustFields(origin="meeting", check_flags=[flag]))
+    assert lead is not None and (lead.unconfirmed, lead.flags_open) == (True, True)
+    assert lead.source_gone is False
+    kept = facts_of(
+        TrustFields(
+            origin="chat",
+            check_flags=[flag],
+            source_gone=True,
+            confirmation=Confirmation(state="corrected"),
+        )
+    )
+    assert kept is not None
+    assert (kept.unconfirmed, kept.flags_open, kept.source_gone) == (False, False, True)
+    recorded = facts_of(TrustFields(origin="recorded"))
+    assert recorded is not None and not recorded.unconfirmed
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_decision_hit_is_guided_as_a_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a search hit's guidance is decided without its decision's trust facts."""
+    from server.memory.app.decision_trust import TrustFields
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(**_MINED)}
+
+    async def trust(org: str, rows: list[dict[str, Any]], **_: Any) -> dict[str, TrustFields]:
+        return {str(r["memory_id"]): TrustFields(origin="meeting") for r in rows}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "trust_fields", trust)
+    hit = _hit()
+    hit.memory_type = "decision"
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert hit.origin == "meeting" and hit.use_guidance is not None
+    assert hit.use_guidance.next_step == "validate_lead"
+    assert "discussion_unconfirmed" in hit.use_guidance.reasons

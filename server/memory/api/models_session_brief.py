@@ -21,6 +21,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
 from server.memory.domain.session_brief import (
     BRIEF_KEY_PATTERN,
@@ -30,17 +32,19 @@ from server.memory.domain.session_brief import (
     BriefEvent,
     BriefSections,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 MAX_EVENTS = 4000
 # Each prefix is one primary-key range of the list's read.
-KEY_PREFIXES_MAX = 4
+KEY_PREFIXES_MAX = 4  # not a setting: the wire contract
 _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 
 Trigger = Literal["precompact", "session_end", "stop", "manual", "model"]
 
 
-class SessionBriefSaveInput(_Identity):
+class SessionBriefSaveInput(_Identity, PerItemInput):
     """Revise (or start) one brief. Give `events` (what happened since the
     last save) or `sections` (a brief you wrote yourself), or both."""
 
@@ -55,8 +59,9 @@ class SessionBriefSaveInput(_Identity):
     # Project the work belongs to; with `branch` it forms the automatic key.
     # Empty keeps the stored brief's project.
     project: str = Field(default="", max_length=120)
-    # Repository the work is in, stored on the brief; empty keeps the stored value.
-    repo: str = Field(default="", max_length=300)
+    # Repository the work is in, stored on the brief, a URL read without its user info;
+    # empty keeps the stored value.
+    repo: RepoReference = Field(default="", max_length=300)
     # Branch the work is on; with `project` it forms the automatic key.
     # Empty keeps the stored brief's branch.
     branch: str = Field(default="", max_length=200)
@@ -117,12 +122,12 @@ class SessionBriefSaveOutput(BaseModel):
     # to revise the brief); empty when `changed`.
     reason: str = ""
     # The brief as text, ready to show; the stored one when nothing changed.
-    rendered: str = ""
+    rendered: Annotated[str, CONTENT] = ""
     # Counts for this save: events, windows, sizes, tokens and the model used.
     stats: SessionBriefStats = Field(default_factory=SessionBriefStats)
 
 
-class SessionBriefGetInput(_Identity):
+class SessionBriefGetInput(_Identity, ReplyChars, PerItemInput):
     """Load a brief: by `brief_key`, else the newest brief a given session
     wrote (`from_session`), else the newest for `project`."""
 
@@ -161,7 +166,7 @@ class SessionBriefGetOutput(BaseModel):
     snapshot_key: str = ""
     # The brief as text: for a workstream brief (`work/<name>`) a first line names it, its
     # state and its branches; the client's compaction summary is appended when `full`.
-    rendered: str = ""
+    rendered: Annotated[str, CONTENT] = ""
     # The structured brief; None unless `include_sections` was set.
     sections: BriefSections | None = None
     # Project stored on the brief.
@@ -204,7 +209,7 @@ class SessionBriefGetOutput(BaseModel):
     repos: list[str] = Field(default_factory=list)
 
 
-class SessionBriefListInput(_Identity):
+class SessionBriefListInput(_Identity, ReplyChars, PerItemInput):
     # Only briefs of this project; empty = every project.
     project: str = Field(default="", max_length=120)
     # True = only the calling agent's briefs; default every agent's.
@@ -222,7 +227,7 @@ class SessionBriefListInput(_Identity):
     state: Literal["any", "open", "closed"] = "any"
     # Only briefs saved from this repository: the newest save's, or with `branch` the repository
     # of that branch's revision.
-    repo: str = Field(default="", max_length=300)
+    repo: RepoReference = Field(default="", max_length=300)
     # Only briefs with a revision saved from this branch (and `repo`, when given) since the brief
     # was created; a revision that stores no branch never matches, though `branches` adds the
     # head's, and `HEAD` matches but is never in `branches`.
@@ -238,8 +243,8 @@ class SessionBriefSummary(BaseModel):
     project: str = ""
     branch: str = ""
     agent: str = ""
-    goal: str = ""
-    status: str = ""
+    goal: Annotated[str, CONTENT] = ""
+    status: Annotated[str, CONTENT] = ""
     author: str = ""
     # The principal that saved the revision, as on session.brief_get.
     actor: str = ""
@@ -271,7 +276,7 @@ class SessionBriefListOutput(BaseModel):
     # Live briefs, most recently saved first; empty when the namespace holds none.
     briefs: list[SessionBriefSummary] = Field(default_factory=list)
     # One line per brief, ready to show.
-    rendered: str = ""
+    rendered: Annotated[str, CONTENT] = ""
 
 
 class SessionBriefDeleteInput(_Identity):

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, cast, get_args
+from dataclasses import dataclass
+from datetime import date
+from typing import Annotated, Any, Literal, cast, get_args
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
@@ -54,6 +57,14 @@ Reason = Literal[
     "stage_undecided",
     # A live document replaces this one: read that one instead.
     "document_replaced",
+    # Mined from a meeting or chat and confirmed by no person: a lead to check.
+    "discussion_unconfirmed",
+    # A word of a meeting decision to check against the recording that nobody checked.
+    "check_flags_open",
+    # The document a decision was mined from was removed, and a person keeps the decision.
+    "source_removed",
+    # The document's source or namespace is archived: read what replaces it.
+    "source_archived",
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
@@ -77,9 +88,24 @@ ProcedureState = Literal[
 
 
 class GuidanceLifecycle(BaseModel):
+    # A memory row's status, or a document hit's `current`, `archived` or `superseded`
+    # where its source's lifecycle was read (`unknown` where it was not).
     status: str
     procedure_status: ProcedureState
     review_requirement: Literal["pending", "none", "unknown"]
+    # An archived document's archive date; left off the wire otherwise.
+    archived_on: date | None = None
+    # What replaces an archived document, as the reader reaches it: 'namespace/name' of a
+    # source, 'namespace' of a namespace; left off the wire when none.
+    preferred: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in ("archived_on", "preferred"):
+            if getattr(self, name) is None:
+                data.pop(name, None)
+        return data
 
 
 class GuidanceFreshness(BaseModel):
@@ -114,8 +140,8 @@ class OtherClaim(BaseModel):
     # The hash `memory.promote` and `conflicts.resolve` take as an approved hash.
     content_sha256: str
     actor: str  # the writer of the claim's head
-    term: str  # as written
-    applies_to: dict[str, str]
+    term: Annotated[str, CONTENT]  # as written
+    applies_to: Annotated[dict[str, str], CONTENT]
     # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
     # when the response already carries `RESPONSE_BODIES` bodies, or when the search
     # keeps reviewed rows only and no person other than the writer attested the text.
@@ -126,8 +152,8 @@ class DefinitionDisputeDetail(BaseModel):
     """The other live definitions of a served definition's names, in its namespace."""
 
     state: State
-    names: list[str]  # folded, sorted, the first `DISPUTE_NAMES`
-    applies_to: dict[str, str]  # the scope the served definition declares
+    names: Annotated[list[str], CONTENT]  # folded, sorted, the first `DISPUTE_NAMES`
+    applies_to: Annotated[dict[str, str], CONTENT]  # the scope the served definition declares
     others: list[OtherClaim]  # by key, the first `OTHER_CLAIMS`
     # A claim or a body was left out or cut, the namespace's definitions were not all
     # compared, or a definition changed during the read.
@@ -139,6 +165,17 @@ OTHER_CLAIMS = 3
 OTHER_BODY_CHARS = 600
 DISPUTE_NAMES = 8
 RESPONSE_BODIES = 20
+
+
+@dataclass(frozen=True, slots=True)
+class DiscussionFacts:
+    """What a decision's trust fields say of how far to rely on it
+    (`decision_trust.facts_of`). Each fact names its own reason, so a guidance decided
+    again reads them back from its reasons (`_discussion_in`)."""
+
+    unconfirmed: bool  # mined from a meeting or chat, and no person stands behind it
+    flags_open: bool  # a check flag that no confirm or edit reviewed
+    source_gone: bool  # its document left through a removal the cascade recorded
 
 
 class UseGuidance(BaseModel):
@@ -189,6 +226,7 @@ def guidance_for_row(
     event_state: str = "not_applicable",
     upstream_state: str = "not_applicable",
     pursuit: record_kinds.Pursuit = "",
+    discussion: DiscussionFacts | None = None,
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage.
     `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
@@ -196,7 +234,8 @@ def guidance_for_row(
     could not be read is `not_applicable`, so it never makes the guidance uncertain.
     `upstream_state` is the row's upstream state (`upstream.notes_for_rows`): `changed`
     asks for a recheck, `unknown` changes neither the step nor the reasons. `pursuit` is
-    the row's `record_kinds.state_value`: a refuted or set-aside row is inspect-only."""
+    the row's `record_kinds.state_value`: a refuted or set-aside row is inspect-only.
+    `discussion`: a decision's trust facts, None for any other row."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -247,6 +286,7 @@ def guidance_for_row(
         dispute_state,
         undecided=stage == "undecided",
         pursuit=pursuit,
+        discussion=discussion,
     )
 
 
@@ -291,9 +331,14 @@ def document_guidance(
     )
     if not replaced and decision == "not_applicable":
         return guidance
+    lifecycle = (
+        guidance.lifecycle.model_copy(update={"status": "superseded"})
+        if replaced
+        else guidance.lifecycle
+    )
     return _decided(
         guidance.source_class,
-        guidance.lifecycle,
+        lifecycle,
         guidance.review,
         guidance.freshness.model_copy(update={"decision": decision}),
         guidance.dispute,
@@ -314,7 +359,19 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         guidance.dispute,
         undecided="stage_undecided" in guidance.reasons,
         replaced="document_replaced" in guidance.reasons,
+        archived="source_archived" in guidance.reasons,
         pursuit=_pursuit_of(guidance.reasons),
+        discussion=_discussion_in(guidance.reasons),
+    )
+
+
+def _discussion_in(reasons: list[Reason]) -> DiscussionFacts:
+    """The decision facts a guidance was decided with, read back from the reasons each
+    one names: all false for a row that is no decision, as None decides it."""
+    return DiscussionFacts(
+        unconfirmed="discussion_unconfirmed" in reasons,
+        flags_open="check_flags_open" in reasons,
+        source_gone="source_removed" in reasons,
     )
 
 
@@ -332,9 +389,36 @@ def with_dispute(
         state,
         undecided="stage_undecided" in guidance.reasons,
         replaced="document_replaced" in guidance.reasons,
+        archived="source_archived" in guidance.reasons,
         pursuit=_pursuit_of(guidance.reasons),
+        discussion=_discussion_in(guidance.reasons),
     )
     decided.definition_dispute = detail
+    return decided
+
+
+def with_lifecycle(
+    guidance: UseGuidance, status: str, archived_on: date | None, preferred: list[str]
+) -> UseGuidance:
+    """`guidance` as its other facts decide it with a document's lifecycle read: `status`
+    is `current`, `archived` or `superseded`; an archived document carries its date and
+    what replaces it (`preferred`, as the reader reaches it), and its reason."""
+    lifecycle = guidance.lifecycle.model_copy(
+        update={"status": status, "archived_on": archived_on, "preferred": preferred or None}
+    )
+    decided = _decided(
+        guidance.source_class,
+        lifecycle,
+        guidance.review,
+        guidance.freshness,
+        guidance.dispute,
+        undecided="stage_undecided" in guidance.reasons,
+        replaced="document_replaced" in guidance.reasons,
+        archived=status == "archived",
+        pursuit=_pursuit_of(guidance.reasons),
+        discussion=_discussion_in(guidance.reasons),
+    )
+    decided.definition_dispute = guidance.definition_dispute
     return decided
 
 
@@ -354,16 +438,29 @@ def _decided(
     *,
     undecided: bool = False,
     replaced: bool = False,
+    archived: bool = False,
     pursuit: record_kinds.Pursuit = "",
+    discussion: DiscussionFacts | None = None,
 ) -> UseGuidance:
     """The step and its reasons for the projected facts: the first rule that applies decides.
     An `undecided` row adds its reason and leaves the step as the rules decide it; a
-    `replaced` document is to be read again at its replacement; a refuted or set-aside row
-    (`pursuit`) is read, never followed."""
+    `replaced` document is to be read again at its replacement, and its `superseded`
+    status is a document's, not a retired memory row's; an `archived` document's source
+    or namespace is archived, so it is to be read again at what replaces it; a refuted or
+    set-aside row (`pursuit`) is read, never followed. A decision whose document the
+    cascade recorded as removed (`discussion.source_gone`) has no source to recheck, so
+    the later rules decide its step: a person's review at its current content follows it,
+    and a changed code link or event still asks for a recheck. An unconfirmed meeting or
+    chat decision, one with open check flags and one whose document is gone say so after
+    the rules' reasons."""
     status, proc = lifecycle.status, lifecycle.procedure_status
+    removed = discussion is not None and discussion.source_gone
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
-            status in {"rejected", "withdrawn", "superseded", "duplicate", "retired"}
+            (
+                status in {"rejected", "withdrawn", "superseded", "duplicate", "retired"}
+                and not (status == "superseded" and replaced)
+            )
             or proc == "quarantined",
             "inspect_only",
             "diagnostic_only",
@@ -372,8 +469,9 @@ def _decided(
         (pursuit == "set_aside", "inspect_only", "not_pursued"),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
         (replaced, "recheck_source", "document_replaced"),
+        (archived, "recheck_source", "source_archived"),
         (
-            freshness.source in {"changed", "missing", "not_syncing"},
+            freshness.source in {"changed", "missing", "not_syncing"} and not removed,
             "recheck_source",
             "source_recheck_needed",
         ),
@@ -407,6 +505,13 @@ def _decided(
     reasons = [reason for _, reason in matched]
     if undecided:
         reasons.append("stage_undecided")
+    if discussion is not None:
+        if discussion.unconfirmed:
+            reasons.append("discussion_unconfirmed")
+        if discussion.flags_open:
+            reasons.append("check_flags_open")
+        if discussion.source_gone:
+            reasons.append("source_removed")
     if source == "asserted":
         reasons.append("source_asserted")
     if freshness.source == "unchanged":

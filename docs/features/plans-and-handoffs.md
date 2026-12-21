@@ -14,14 +14,14 @@ agent.
 
 ## Where each piece goes
 
-| What you keep                                                                 | Where                                                          | Written by                                                                                | How a later session gets it                                                                                     |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Where the last session stopped: goal, branch, last check, last reply          | The working-memory note, block `session:<project>`             | The Claude Code and Codex plugins, after each turn and before a compaction                | In the session-start primer, before the profile and memories, unless a new conversation opens on another branch |
-| The state of one line of work: goal, status, decisions, dead ends, next steps | A session brief, key `auto/<project>/<branch>` or one you name | The plugins at compaction and session end, `session.brief_save`, the `loom-session` skill | When a person asks for it                                                                                       |
-| One saved revision of a brief, for a teammate                                 | A handoff link                                                 | The dashboard's Conversations page                                                        | When the teammate opens it                                                                                      |
-| A step another agent or a person does                                         | A task in their inbox                                          | `task.create`                                                                             | A count line in the primer, then `task.pull`                                                                    |
-| A choice later work must follow                                               | A decision record                                              | `decision.record`, with `stage: "proposed"` until it is built                             | Search and the session-start primer                                                                             |
-| Facts, specifications and runbooks that outlive the work                      | A memory or a knowledge document                               | `memory.set`, `knowledge.upsert`                                                          | Search                                                                                                          |
+| What you keep                                                                 | Where                                                                                           | Written by                                                                                | How a later session gets it                                                                                     |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Where the last session stopped: goal, branch, last check, last reply          | The working-memory note, block `session:<project>`                                              | The Claude Code and Codex plugins, after each turn and before a compaction                | In the session-start primer, before the profile and memories, unless a new conversation opens on another branch |
+| The state of one line of work: goal, status, decisions, dead ends, next steps | A session brief, key `auto/<project>/<branch>`, `work/<name>` for a workstream, or one you name | The plugins at compaction and session end, `session.brief_save`, the `loom-session` skill | When a person asks for it, or with the prompt after `loom: work <name>`                                         |
+| One saved revision of a brief, for a teammate                                 | A handoff link                                                                                  | The dashboard's Conversations page                                                        | When the teammate opens it                                                                                      |
+| A step another agent or a person does                                         | A task in their inbox                                                                           | `task.create`                                                                             | A count line in the primer, then `task.pull`                                                                    |
+| A choice later work must follow                                               | A decision record                                                                               | `decision.record`, with `stage: "proposed"` until it is built                             | Search and the session-start primer                                                                             |
+| Facts, specifications and runbooks that outlive the work                      | A memory or a knowledge document                                                                | `memory.set`, `knowledge.upsert`                                                          | Search                                                                                                          |
 
 ## Why a plan is not a document
 
@@ -125,6 +125,58 @@ The note is a bookmark, not the plan: each write replaces it. A brief loads only
 the `loom-session` skill or the dashboard's Conversations page, because only the person knows which line of
 work they are resuming. `LOOM_SESSION_BRIEF_PRIMER=on` adds a primer line naming up to three of the
 project's saved briefs.
+
+## Workstreams
+
+A workstream is named work that spans sessions, branches and clients: one session brief at
+`work/<name>`, which every session bound to it saves to. In Claude Code and Codex (plugin 1.2.524 and
+later, with a server that serves `session.brief_close`), the person binds a session by typing a switch as
+the first line of a prompt:
+
+| Switch                  | What it does                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `loom: work`            | lists the open workstreams you can read, most recently saved first (plugin 1.2.527 and later)                                   |
+| `loom: work <name>`     | binds this session to the workstream, reopening it when it is closed; the agent gets its brief with the next prompt             |
+| `loom: work new <name>` | starts the workstream and binds this session to it; a name that exists is refused, with who saved it last                       |
+| `loom: work close`      | closes this session's workstream and unbinds the session, which saves to its branch's brief again; the workstream's brief stays |
+
+Before the binding changes, the turns since the brief's last save go to the brief they belong to, so the
+workstream the session leaves keeps them and the next one starts at the switch. A resume and a compaction
+keep the binding, and a fork starts bound to its parent's workstream. The agent cannot set a workstream:
+no op or tool binds one.
+
+- **The list.** Each line names a workstream, marked `(this session)` when this session is bound to it;
+  its last branch, with the repository when it is not this session's and the branch count when it has
+  several; who saved it last, unless you did; how long ago; and the first line of its goal. It shows up
+  to 10, then `(more not shown)`. This session's workstream is listed even when it is closed or older.
+- **Where a session stands.** `loom: help` names this session's workstream, and says `(closed)` when it
+  is. A resumed, compacted or forked session that is bound shows which workstream it continues; a fork
+  also says that `loom: work new <name>` starts separate work, since the fork shares its parent's brief.
+- **A pointer at start.** A new session on a branch other than the default, bound to none and on the
+  record, is pointed at the workstream saved from this repository and branch in the last 30 days, when
+  there is exactly one and the branch's own brief was not saved after it. The start names the line to
+  type; it never binds the session.
+
+- **Names.** Up to 60 lowercase letters, digits, `.`, `_` and `-`, starting and ending with a letter or
+  digit; `new` and `close` are forms, not names. The switch lowercases the name and drops trailing
+  punctuation. Prefix an issue number with its repository (`billing-812`, not `812`): two repositories
+  that share a namespace can each have an issue 812. A name that does not exist is answered with up to
+  three close names. Under a token bounded to one user, a workstream is that user's own, and another
+  user's of the same name reads as missing.
+- **Close and reopen.** A closed workstream reads as closed for everyone. Sessions still bound to it keep
+  saving to it and do not reopen it. The turns before `loom: work close` can reach the brief just after
+  it closes, and do not reopen it either. `loom: work <name>` reopens it, and says that its next steps
+  may be out of date.
+- **Which brief a save goes to.** `LOOM_SESSION_BRIEF_KEY`, when set, wins every save, and a workstream
+  then only tags the session's memories with `work:<name>`. Otherwise a bound session saves to
+  `work/<name>` and an unbound one to `auto/<project>/<branch>`.
+- **Busy brief.** Right after loom: save, a compaction or another work switch, a work switch can
+  answer that Loom is still saving the brief; send it again in a minute.
+- **Where it fails.** A request that fails, or a binding the plugin cannot record, changes nothing on this
+  machine, and the answer says why. Off the record, a work switch answers that it cannot look up or change
+  workstreams. Cline answers that workstreams are not available. Against an older server, a work switch
+  that closes or reopens, and the list, answer that workstreams need a newer Loom server, and the start
+  points at no workstream.
 
 ## Hand work to a teammate
 

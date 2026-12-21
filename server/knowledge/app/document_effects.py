@@ -3,10 +3,11 @@
 Every route that publishes or deletes a document calls one of these, inside its claim,
 right after the insert: the document's sections and anchors are recorded
 (`anchoring`), with the sources it names, the documents it replaces and its source mark
-(`link_effects`); the pages built from it are marked when its title or text changed or it
-went, the documents it newly replaces have their marks closed, a hidden passage that
-arrived after a person's review is audited, and the drafts the new head overtook are
-stored `outdated` (`drafts`). A multi-document route hands its documents over at once;
+(`link_effects`); its owned links and aliases are derived or retracted
+(`item_links_write`); the pages built from it are marked when its title or text changed
+or it went, the documents it newly replaces have their marks closed, a hidden passage
+that arrived after a person's review is audited, and the drafts the new head overtook
+are stored `outdated` (`drafts`). A multi-document route hands its documents over at once;
 they are planned a few at a time over one read of their parse records and open marks,
 and inserted in waves, one insert per table a wave.
 
@@ -29,13 +30,19 @@ from itertools import batched
 
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
-from server.knowledge.api.models_anchors import AnchorWarningOut, LinkWarningOut
+from server.knowledge.api.models_anchors import (
+    AnchorWarningOut,
+    DecisionWarningOut,
+    LinkWarningOut,
+)
 from server.knowledge.app import (
     anchor_views,
     anchoring,
     client_channel,
     code_readers,
+    decision_links,
     drafts,
+    item_links_write,
     link_effects,
 )
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
@@ -50,6 +57,7 @@ from server.knowledge.app.link_effects import (
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.domain import hidden_text
+from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability import audit
@@ -137,7 +145,9 @@ class WriteContext:
             fm_links=plan.fm_links if plan is not None else None,
             previous_fm_links=plan.previous_fm_links if plan is not None else None,
             older_record=plan is not None and plan.older_record,
-            drops_decisions=plan is not None and plan.drops_decisions,
+            fm_decisions=plan.fm_decisions if plan is not None else None,
+            previous_decisions=plan is not None and plan.previous_decisions,
+            verified=plan.verified if plan is not None else frozenset(),
         )
 
     @classmethod
@@ -153,7 +163,26 @@ def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
 
 def link_warnings_out(outcome: AnchorOutcome) -> list[LinkWarningOut]:
     """A write's frontmatter `replaces` stored but not linked, each with its sentence."""
-    return [anchor_views.link_warning_out(w) for w in outcome.link_warnings]
+    return [
+        anchor_views.link_warning_out(w) for w in outcome.link_warnings if w.key != DECISIONS_KEY
+    ]
+
+
+async def decision_warnings_out(
+    outcome: AnchorOutcome, *, org: str, namespace: str, loom_held: bool
+) -> list[DecisionWarningOut]:
+    """A write's `decisions:` entries stored but not linked, or still linked to a decision
+    that left, each worded for its writer; none when the effects were deferred."""
+    if outcome.deferred:
+        return []
+    return await decision_links.decision_warnings_out(
+        org,
+        namespace,
+        loom_held=loom_held,
+        warnings=outcome.link_warnings,
+        hints=outcome.decision_hints,
+        open_mark=outcome.decision_mark,
+    )
 
 
 async def _plan(
@@ -256,7 +285,9 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
             c.item(p if isinstance(p, RevisionPlan) else None)
             for c, p in zip(ctxs, plans, strict=True)
         ]
-        await link_effects.plan_links(links, items, shared.marks_of(links.org))
+        await link_effects.plan_links(
+            links, items, shared.marks_of(links.org), links_open=shared.links_open
+        )
         ready = [_warned(p, links.outcomes.get(i.key)) for i, p in zip(items, plans, strict=True)]
         await anchoring.write_plans([p for p in ready if p is not None], links=links.to_plan())
     except ClaimNested:
@@ -330,6 +361,8 @@ def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
         + [r for r in code if r.section],
         link_warnings=link.link_warnings,
         links_changed=link.changed,
+        decision_hints=link.decision_hints,
+        decision_mark=link.decision_mark,
     )
 
 
@@ -378,6 +411,8 @@ async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome
     outcomes: list[AnchorOutcome] = []
     for wave in batched(ctxs, WAVE_MAX):
         outcomes += await _wave(wave)
+        # Inside the route's claim, so two derives of one document never interleave.
+        await item_links_write.on_wave(wave)
     for ctx in ctxs:
         await _audit_new_hidden(ctx)
     return outcomes

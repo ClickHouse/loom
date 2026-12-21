@@ -20,8 +20,9 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.naming import present
-from server.core.past_time import Coverage
+from server.core.content_tag import CONTENT
+from server.core.naming import SENTINEL, present
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -62,12 +63,17 @@ from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryGetInput(_Identity):
+class MemoryGetInput(_Identity, ReplyChars, PerItemInput):
+    # The agent whose row is tried first; none named ('-') tries the row written under no agent.
+    agent: str = SENTINEL
     # The key to read: tried under this identity, then the same user's row under any
     # agent. A `chunk:<session_id>:<index>` key returns that chunk and its neighbours.
     memory_key: str
@@ -102,7 +108,7 @@ class MemoryGetInput(_Identity):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from` when set);
+    # carries only those plus `found` / `unchanged` (and `resolved_from` and `next` when set);
     # an unknown name is a 422.
     # Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
@@ -117,6 +123,9 @@ class MemoryGetInput(_Identity):
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
     # every read carries `confirmation`, and the history is for a person reading it.
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True also answers `shared`. Unlisted on MCP: the dashboard's drawer reads it to offer
+    # Stop sharing only for a key the namespace shares.
+    include_shared: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Not on the wire. An in-process read-modify-write (procedure.evolve,
     # record_run, revise) sets this so the point lookup reads with sequential
     # consistency and never sees a previous version as current.
@@ -137,8 +146,8 @@ class CodeLink(BaseModel):
     or `missing` (the code is gone)."""
 
     code_namespace: str
-    path: str
-    symbol: str = ""  # '' for a file link
+    path: Annotated[str, CONTENT]
+    symbol: Annotated[str, CONTENT] = ""  # '' for a file link
     # The definition's first and last line at the link's last check; 0 for a file link and
     # for code that was not found.
     start_line: int = 0
@@ -146,17 +155,17 @@ class CodeLink(BaseModel):
     state: CodeState
     changed_since: str = ""
     # the `revise` policy's corrected claim; '' when none
-    suggestion: str = ""
+    suggestion: Annotated[str, CONTENT] = ""
     # The path and symbol the memory was written against, when the link is now at another
     # (`was_symbol` '' for a file link): the memory's text still names these. Both '' for a
     # link where it was written, and for code that was not found.
-    was_path: str = ""
-    was_symbol: str = ""
+    was_path: Annotated[str, CONTENT] = ""
+    was_symbol: Annotated[str, CONTENT] = ""
 
 
 class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # `_projection` (a ProjectedRow) is the requested field
-    # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
+    # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
@@ -176,6 +185,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
         # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
         if not self.events:
             data.pop("events", None)
+        if not self.next:
+            data.pop("next", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -188,6 +199,10 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
         elif self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
+        if self.shared is None:
+            data.pop("shared", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -199,6 +214,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # False when no live, unexpired row of this user holds the key. With a time field:
     # true when a version answers (`verdict` is `value` or `redacted`).
     found: bool
+    # On a miss of a get that named no user, the user_id the key is live under and how to
+    # read it; left out of the response when empty.
+    next: str = ""
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -230,7 +248,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Post-action on expiry ('' = tombstone) and its reason.
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     # Real-world time the fact became true (distinct from created_at = when recorded).
     # NULL when neither caller nor extractor supplied one.
     valid_at: datetime | None = None
@@ -283,7 +301,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
     # The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that
     # changed after it was written or last confirmed: at most 10, newest change first,
-    # one per edge and changed row. Left out when none changed.
+    # one per edge, changed row and change. A row revised and then refuted or set aside
+    # lists both. Left out when none changed.
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
@@ -313,6 +332,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -335,9 +357,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     resolved_from: str | None = None
     # Surfaced so an in-place tag edit can preserve existing tags/entities
     # rather than clobbering them.
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Entity names stored on the row (lowercased), internal sentinels left out.
-    entities: list[str] = Field(default_factory=list)
+    entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # for a no-clobber update against the value THIS read saw.
     content_sha256: str = ""
@@ -372,7 +394,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     stage: MemoryStage = ""
     # The tags to write in place of `tags` when a person decides this row, which reads
     # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
-    kept_tags: list[str] = Field(default_factory=list)
+    kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person`
     # for a row kept for one session, branch or person. Left out on a row that applies
     # everywhere.
@@ -386,7 +408,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
     # Why the lock was set, as the locker gave it; '' when unlocked.
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     # When the lock lapses; None = open-ended, or no lock.
     lock_until: datetime | None = None
     # Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked.
@@ -396,6 +418,10 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     recall_by_agent: list[_RecallByAgent] = Field(default_factory=list)
     # '' | low | medium | high. A 'high' read is audited.
     sensitivity: str = ""
+    # With include_shared: whether the namespace holds a live shared copy under the key
+    # (memory.promote's, from whichever agent's row), which memory.demote removes. Left out
+    # otherwise.
+    shared: bool | None = None
 
 
 # A (subject, relation, object) fact a point write names: at most MAX_TRIPLES_PER_ROW a
@@ -464,7 +490,8 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(_Identity):
+class MemorySetInput(_Identity, PerItemInput):
+    namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
     # Coarse classification axis (drives procedural memory + tag_registry
@@ -496,9 +523,9 @@ class MemorySetInput(_Identity):
     # The writer's own confidence in the fact, 0..1 (1.0 = certain).
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
-    # prefix decides `source_class` (`conversation:` → extracted), and one starting with
-    # `memory.delete_version:`, `copy_rule:` or `correction:` is refused. Not in the MCP
-    # listing.
+    # prefix decides `source_class` (`conversation:` → extracted), and
+    # `memory.delete_version:`, `copy_rule:`, `correction:` and `memory.set_aside:` are
+    # refused. Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -553,16 +580,20 @@ class MemorySetInput(_Identity):
     # For "would this be a new fact, a restatement or a contradiction?" before
     # committing to a key.
     dry_run: bool = False
-    # Write the fact as a PROPOSAL (`status='proposed'`): not
-    # served by default, served to a read that passes `include_proposed`, and
-    # live only once a human administrator who is not its proposer accepts it
-    # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
+    # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
+    # and live only once a human administrator accepts it (`memory.proposal_decide`):
+    # its proposer only on their own call, where the namespace's `review_policy` is
+    # `off`. `memory.proposals` lists it with the graded
     # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
     # it once its failed graded runs reach `reject_after_fails` (0 = never),
     # and no policy accepts it. A proposal never retires, supersedes or
     # conflict-flags an established fact; a key that already holds one is
     # refused (409 KEY_HOLDS_FACT) — propose under a new key.
-    proposed: bool = False
+    proposed: bool = Field(
+        default=False,
+        description="Store as a proposal, searchable once an admin of the namespace "
+        "accepts it; default false.",
+    )
     # The quotes a proposal rests on, checked as `knowledge.citations.check` checks them;
     # the row keeps a reference to each cited document revision and no quoted text.
     citations: list[Citation] = Field(
@@ -605,8 +636,9 @@ class MemorySetOutput(BaseModel):
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
     content_sha256: str = ""
-    # The written row's lifecycle status (`active`, `duplicate`, `proposed`);
-    # "" on a write that stored no row (merge, dry run).
+    # The written row's lifecycle status (`active`, `conflicted`, `duplicate`,
+    # `proposed`), as stored once the conflict check flagged it; "" on a write that
+    # stored no row (merge, dry run).
     status: str = ""
     # Set when this write was tagged status='duplicate': memory_id of the
     # canonical semantically-identical row. Empty for non-duplicate writes.
@@ -638,8 +670,9 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.set with pinned=true on a merge the store has seen before, ""
-    # otherwise.
+    # conflict, the key to read on a merge into another key, memory.set with
+    # pinned=true on a merge the store has seen before, who decides a row stored as a
+    # proposal, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -647,16 +680,21 @@ class MemorySetOutput(BaseModel):
     # Echo of the request's dry_run so a tool-call transcript is unambiguous.
     dry_run: bool = False
     # One line per thing the writer should know about the write: a shape of the value
-    # to fix on the agent's side (base64, JSON inside a string, an oversized value), and
+    # to fix on the agent's side (base64, JSON inside a string, an oversized value),
+    # `not_searchable: ...` for a type memory.search leaves out (episodic, profile), and
     # `review_required: ...` when the namespace's review rule stored the write as a
-    # proposal. A line may begin with its code and a colon. The write succeeded
-    # regardless; this is advice, not a verdict.
+    # proposal, and `ownerless_namespace: ...` when this first write registered the
+    # namespace with no owner. A line may begin with its code and a colon. The write
+    # succeeded regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # Not on the wire: the row this write stored, for an in-process caller that ranks it
+    # without reading it back (`standing.behind`); empty when nothing was stored.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
 class MemoryDeleteInput(_Identity):
@@ -711,10 +749,14 @@ class MemoryDeleteOutput(BaseModel):
     # Nanosecond version of the tombstone row; when nothing was found, a fresh
     # number that no row carries.
     version: int
-    # False when no live row of this key exists in the
-    # namespace under ANY identity — already deleted, or never written. The
-    # delete looked past the caller's own (agent, user, session) first.
+    # False when no live row of this key exists for the caller's user under any agent or
+    # session (under the `*` agent with a session named, in that session) — already
+    # deleted, or never written.
     found: bool = True
+    # When nothing was deleted, why, and the user_id the key is live under when the call
+    # named no user (under the `*` agent with a session named, in that session); "" when a
+    # row was deleted.
+    next: str = ""
     # Consolidated summaries built from this row (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
@@ -740,7 +782,8 @@ class MemoryDeleteVersionOutput(BaseModel):
 
 
 class MemoryRestoreInput(_Identity):
-    """Reverse automatic retirement when no deletion or erasure refusal blocks the value."""
+    """Reverse automatic retirement when no deletion or erasure refusal blocks the value.
+    An `agent` of `*` answers 422: name the agent the row was written under."""
 
     # The key to restore, under this exact identity (no namespace-wide fallback).
     memory_key: str
@@ -770,7 +813,7 @@ class MemoryRestoreOutput(BaseModel):
     from_status: str = ""
 
 
-class MemoryStatusesInput(BaseModel):
+class MemoryStatusesInput(ReplyChars):
     """The current status of some memories, by id: which automatic retirements still
     stand (the Review queue's Auto-resolved tab reads it)."""
 
@@ -798,7 +841,7 @@ class MemoryStatusesOutput(BaseModel):
     rows: list[MemoryStatus] = Field(default_factory=list)
 
 
-class MemoryAutoRetirementsInput(BaseModel):
+class MemoryAutoRetirementsInput(ReplyChars, PerItemInput):
     """The memories Loom retired on its own (the conflict resolver, `newest_wins`),
     newest record first, inside the request's read scope."""
 
@@ -818,8 +861,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, or `kept_in_review` (its writer kept a
-    # session memory that replaces it).
+    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
+    # in `supersedes`).
     reason: str
     memory_id: str
     memory_key: str
@@ -834,7 +878,7 @@ class MemoryAutoRetirement(BaseModel):
     # The re-read after the write could not confirm the retirement took effect.
     unconfirmed: bool = False
     # The conflict resolver's judgement; empty (None for the confidence) on other paths.
-    judge_verdict: str = ""
+    judge_verdict: Annotated[str, CONTENT] = ""
     judge_confidence: float | None = None
     judge_model: str = ""
     judge_prompt_version: str = ""
@@ -942,7 +986,7 @@ class MemoryTouchOutput(BaseModel):
     touched_count: int = 0
 
 
-class MemoryListInput(_Identity):
+class MemoryListInput(_Identity, ReplyChars, PerItemInput):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1122,8 +1166,8 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSt
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
-    tags: list[str] = Field(default_factory=list)
-    entities: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Writer's identity tuple, so cross-agent list views (agent="*") can re-issue
     # per-row memory.get with the strict identity that wrote each row.
     agent: str = ""
@@ -1224,7 +1268,7 @@ class MemoryListOutput(BaseModel):
 MEMORY_KEYS_MAX = 100_000  # not a setting: a wire bound the request schema and SDKs publish
 
 
-class MemoryKeysInput(BaseModel):
+class MemoryKeysInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # The most keys to answer; `truncated` says when the namespace holds more.
@@ -1248,7 +1292,7 @@ class MemoryKeysOutput(BaseModel):
     truncated: bool = False
 
 
-class MemoryGetByIdInput(BaseModel):
+class MemoryGetByIdInput(ReplyChars, PerItemInput):
     org: str
     memory_id: str  # UUID returned by memory.set
     # Record time and world time, as on memory.get: the answer comes from the version
@@ -1276,6 +1320,8 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
+        if self.use_guidance is None:
+            data.pop("use_guidance", None)
         return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
@@ -1333,7 +1379,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # Lock in force and expiry post-action.
     lock_mode: str = ""
     # Why the lock was set; '' when unlocked or lapsed.
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     # When the lock lapses; None = open-ended, or no lock.
     lock_until: datetime | None = None
     # Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked.
@@ -1342,7 +1388,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # anonymize; '' = tombstone.
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Left out when there is none.
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
@@ -1376,6 +1422,9 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview | None = None
+    # For a decision row, how to use it: follow, validate as a lead or recheck its source,
+    # with the reasons. Left out for a row that is no decision.
+    use_guidance: UseGuidance | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):
@@ -1428,6 +1477,10 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Set when the new value restates or near-duplicates another row: that
     # row's memory_id (mirrors MemorySetOutput.duplicate_of).
     duplicate_of: str = ""
+    # "committed" when a call resent with its idempotency key answers the revision an
+    # earlier send wrote, whose answer was lost: nothing is written again, and the
+    # conflict fields are not recomputed. "" otherwise.
+    idempotent_replay: str = ""
 
 
 class MemoryApplyEverywhereInput(BaseModel):
@@ -1583,6 +1636,8 @@ class MemoryUpdateOutput(BaseModel):
     conflict_peers: int = 0
     # memory_id of the row the new value restates, when the check found one.
     duplicate_of: str = ""
+    # See MemoryUpdateByIdOutput.
+    idempotent_replay: str = ""
 
 
 class MemoryAmendInput(BaseModel):
@@ -1801,7 +1856,8 @@ class MemoryVerifyInput(BaseModel):
     # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""
     # Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you`
-    # on a single-user server's own HTTP call), while under auth the token decides.
+    # on an HTTP call from the machine that runs a single-user server only that machine
+    # reaches), while under auth the token decides.
     actor: str = ""
 
 

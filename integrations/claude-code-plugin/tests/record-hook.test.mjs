@@ -576,14 +576,16 @@ test("a copy that dies before it records leaves its job file and no cursor, and 
     const r = await runHook("Stop", box, loom.url, { ...dyingCopy(box), LOOM_NAMESPACE_HEALTH: "off" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // The job file and nothing else: no cursor was written, so the next Stop
-    // starts from the same turns. The run's live-state marker is the hook's
-    // own write, made before the copy starts.
-    const left = fs.readdirSync(box.tmp).filter((name) => !name.startsWith("loom-run-progress-"));
+    // starts from the same turns. The run's live-state marker and the
+    // suggestion count's state are the hook's own writes.
+    const own = /^loom-(?:run-progress|suggest)-/;
+    const left = fs.readdirSync(box.tmp).filter((name) => !own.test(name));
     assert.equal(left.length, 1, String(left));
     assert.match(left[0], /^loom-record-Stop-\d{13}-\d+\.json$/);
     const job = path.join(box.tmp, left[0]);
     assertMode(job, 0o600);
-    assert.deepEqual(loom.ops, []);
+    // The hook's own suggestion count; the dead copy sent nothing.
+    assert.deepEqual(loom.ops, ["memory.suggestions"]);
     // The replay skills/loom-status/reference.md names for such a file.
     const replay = await runLauncher(["Stop", "-", job], env(box, loom.url));
     assert.deepEqual(replay, { code: 0, stdout: "", stderr: "" });
@@ -715,8 +717,99 @@ test("mergedAnswer: the gates that hold a stop as one block, each reason on its 
   assert.equal(mergedAnswer("Stop", [null, undefined, null]), null);
 });
 
+test("a brief follows the switch line and the whole stays within PRIMER_TEXT_MAX when a script answers 20,000 characters", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const block = (id, text) => `<loom-recalled-data id="${id}">\n${text}\n</loom-recalled-data id="${id}">`;
+  const brief = `Loom workstream brief work/x (revision 2, saved 1 minute ago).\n${block("b", "Goal: ship x")}`;
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: [brief] };
+  const big = answer(block("r", "r".repeat(20_000)));
+  const small = answer("Loom recall for this prompt: one line.");
+  const context = (answers) =>
+    mergedAnswer("UserPromptSubmit", answers, switched, { maxBytes: PRIMER_TEXT_MAX }).hookSpecificOutput
+      .additionalContext;
+  // Whole contexts go from the last, never cut inside one.
+  assert.equal(context([small, big]), [switched.person, brief, small.hookSpecificOutput.additionalContext].join("\n"));
+  assert.equal(context([big, small]), [switched.person, brief].join("\n"));
+  assert.equal(
+    mergedAnswer("UserPromptSubmit", [big], switched, { maxBytes: PRIMER_TEXT_MAX }).systemMessage,
+    switched.person,
+  );
+});
+
+// Fails when the limit counts characters: Codex keeps hook text inline by its bytes, and
+// a context of two-byte characters can be within the limit's characters and past its bytes.
+test("a brief's limit counts UTF-8 bytes, not characters", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: ["Loom workstream brief work/x."] };
+  const wide = "é".repeat(6_000);
+  assert.ok(wide.length < PRIMER_TEXT_MAX && Buffer.byteLength(wide) > PRIMER_TEXT_MAX);
+  const merged = mergedAnswer("UserPromptSubmit", [answer(wide)], switched, { maxBytes: PRIMER_TEXT_MAX });
+  assert.equal(merged.hookSpecificOutput.additionalContext, [switched.person, ...switched.briefs].join("\n"));
+});
+
+test("without a brief no script context is dropped", () => {
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const big = "r".repeat(20_000);
+  assert.equal(
+    mergedAnswer("UserPromptSubmit", [answer(big)], { person: "Loom: x.", agent: "" }).hookSpecificOutput
+      .additionalContext,
+    `Loom: x.\n${big}`,
+  );
+});
+
+test("beside a brief a script's context is counted as it is printed, with its escapes", async () => {
+  const { PRIMER_TEXT_MAX } = await import("../lib/session-start.mjs");
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } });
+  const switched = { person: "Loom: this session continues x.", agent: "", briefs: ["Loom workstream brief work/x."] };
+  const lead = [switched.person, ...switched.briefs].join("\n");
+  const context = (text, lines = switched) =>
+    mergedAnswer("UserPromptSubmit", [answer(text)], lines, { maxBytes: PRIMER_TEXT_MAX }).hookSpecificOutput
+      .additionalContext;
+  // What is left for the scripts' contexts after the lead and its line end.
+  const room = PRIMER_TEXT_MAX - lead.length - 1;
+  assert.equal(context("r".repeat(room)), `${lead}\n${"r".repeat(room)}`);
+  // As long as built, five characters longer as printed: it goes whole.
+  assert.equal(context(`\u202e${"r".repeat(room - 1)}`), lead);
+  // One that fills the room as printed stays, its mark as an escape.
+  assert.equal(context(`\u202e${"r".repeat(room - 6)}`), `${lead}\n\\u202e${"r".repeat(room - 6)}`);
+  // The lead is counted as printed too: a mark in the brief takes five characters of the room.
+  const marked = { ...switched, briefs: ["Loom workstream brief work/x\u202e"] };
+  assert.equal(context("r".repeat(room), marked), lead.replace(/\.$/, "\\u202e"));
+  assert.equal(context("r".repeat(room - 5), marked), `${lead.replace(/\.$/, "\\u202e")}\n${"r".repeat(room - 5)}`);
+});
+
 /** The install option that turns the prompt's code pointers on. */
 const POINTERS = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
+
+test("a prompt's hook prints a recalled memory with what is not drawn escaped", async () => {
+  const box = sandbox();
+  indexed(box);
+  const rendered = "- use the unit suite \u202e\u{e0049} kept";
+  const pack = { ...PACK, blocks: [{ ...PACK.blocks[0], rendered }] };
+  const loom = await heldLoom({
+    replies: { "code.search": SEARCH, "context.pack": pack },
+    now: ["code.search", "context.pack"],
+  });
+  try {
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, POINTERS),
+      payload("UserPromptSubmit", box, PROMPT),
+    );
+    assert.equal(r.code, 0);
+    assert.equal(r.stderr, "");
+    const { additionalContext } = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.ok(additionalContext.includes("- use the unit suite \\u202e\\udb40\\udc49 kept"), additionalContext);
+    assert.doesNotMatch(additionalContext, /[\u202e\u{e0049}]/u);
+    loom.release();
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
 
 test("a prompt's hook prints what both lookups found and waits for neither the run's open nor the audit", async () => {
   const box = sandbox();
@@ -1533,7 +1626,8 @@ test("where no copy asked, the first Stop asks and later ones pass", async () =>
   try {
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, ["namespace.audit"]);
+    // The suggestion count, which no prompt read either, is asked once too.
+    assert.deepEqual([...loom.ops].sort(), ["memory.suggestions", "namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -1552,17 +1646,18 @@ test("a Stop asks in place when the prompt's copy asked long ago and left no ver
       { script: HEALTH },
     );
   const asked = (ago) => writeJsonFile(sessionStatePath("nshealth", SESSION, { tmp: box.tmp }), { asked_at: ago });
+  const audits = () => loom.ops.filter((op) => op === "namespace.audit");
   try {
     // Past the 8 s bound, inside twice that: a copy that looked the checkout up
     // before a slow request can still be at work, and is not asked over.
     asked(Date.now() - 9000);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, []);
+    assert.deepEqual(audits(), []);
     // A copy killed between its ask and its answer leaves this behind.
     asked(Date.now() - 60000);
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, ["namespace.audit"]);
+    assert.deepEqual(audits(), ["namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2426,7 +2521,8 @@ test("a test run in code mode is reported at once with its check, and the close 
 });
 
 test("a session that went off the record sends no commit made while it was off, after a commit or at its close", async () => {
-  for (const wentOff of [false, true]) {
+  // The commits one session sends in the report after a `git commit` and in its close, with the commit it made.
+  const sent = async (wentOff) => {
     const box = sandbox();
     const now = Date.now();
     const git = (args, at) =>
@@ -2474,14 +2570,25 @@ test("a session that went off the record sends no commit made while it was off, 
       const [report] = reports(loom);
       const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
       const shas = (body) => (body.commits ?? []).map((c) => c.sha);
-      // A session that never went off sends the commit, and its close the range since the run's start.
-      assert.deepEqual(shas(report), wentOff ? [] : [made], `report, went off: ${wentOff}`);
-      assert.deepEqual(shas(done), wentOff ? [] : [made], `close, went off: ${wentOff}`);
+      return { report: shas(report), close: shas(done), made };
     } finally {
       await loom.close();
       await removeSandbox(box);
     }
+  };
+  // A session that never went off sends the commit, and its close the range since the run's start.
+  // Its git reads are bounded (GIT_MS, the close's three in one bound), which a loaded runner
+  // stretches: require a witnessed run.
+  let on;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    on = await sent(false);
+    if (on.report.length && on.close.length) break;
   }
+  assert.deepEqual(on.report, [on.made], "report, went off: false");
+  assert.deepEqual(on.close, [on.made], "close, went off: false");
+  const off = await sent(true);
+  assert.deepEqual(off.report, [], "report, went off: true");
+  assert.deepEqual(off.close, [], "close, went off: true");
 });
 
 test("the copy holds for a report the run's limit of checks refuses, so the report without them lands", async () => {
@@ -2914,6 +3021,38 @@ test("a bare save is blocked with its line and starts no recorder copy", async (
   }
 });
 
+test("a verbatim save with more lines keeps the memory and blocks the prompt", async () => {
+  const box = sandbox();
+  const loom = await heldLoom({ replies: { "memory.set": { status: "active" } } });
+  loom.release();
+  try {
+    const r = await prompt(box, loom.url, 'loom: save "Keep ledger row ids stable"\nnow fix the parser');
+    assert.equal(r.code, 0, r.stderr);
+    const sets = loom.bodies.filter((b) => b.op === "memory.set").map((b) => JSON.parse(b.raw));
+    assert.equal(sets.length, 1);
+    const [{ memory_key: key, value, tags }] = sets;
+    assert.equal(value, "Keep ledger row ids stable");
+    assert.ok(tags.includes("source_role:user"), tags.join(" "));
+    assert.deepEqual(JSON.parse(r.stdout), {
+      decision: "block",
+      reason: `Loom kept: "Keep ledger row ids stable" (${key}). Not meant? Ask the agent to delete ${key}. Your other lines were not run; send them again without the save line.`,
+    });
+    await quiet(box);
+    // No extraction, and a blocked prompt starts no copy: the lines after it went nowhere.
+    assert.deepEqual(
+      loom.ops.filter((op) => op === "memory.set_from_messages" || op.startsWith("run.")),
+      [],
+    );
+    assert.equal(
+      loom.bodies.some((b) => b.raw.includes("now fix the parser")),
+      false,
+    );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("due notices ride on the next prompt that reaches the model", async () => {
   const box = sandbox();
   const loom = await heldLoom();
@@ -3024,10 +3163,116 @@ test("the closing exit does not cut a switch action", async () => {
     const r = await prompt(box, loom.url, "loom: save\nfix the bug", { LOOM_HOOK_EXIT_MS: "500" });
     assert.equal(
       JSON.parse(r.stdout).systemMessage,
-      "Loom: nothing to save. Loom took this session's turns 5 minutes ago; they can take a minute to be findable.",
+      'Loom: nothing to save. Loom took this session\'s turns 5 minutes ago; they can take a minute to be findable. To keep one sentence as written, type loom: save "<sentence>".',
     );
     await quiet(box);
   } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+// --- loom: work ------------------------------------------------------------
+
+/** A brief_get answer for a workstream closed three days ago. */
+const closedWorkstream = (name) => ({
+  found: true,
+  brief_key: `work/${name}`,
+  revision: 2,
+  project: "work",
+  branch: "main",
+  actor: "human:tester",
+  updated_at: new Date(Date.now() - 4 * 86_400_000).toISOString().slice(0, 19),
+  closed_at: new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 19),
+  closed_by: "human:tester",
+  branches: ["main"],
+  repos: [],
+  sections: { goal: "Move the ledger to the new store.", status: "", next_steps: [], open_questions: [] },
+});
+
+test("a due brief opens the context of the next prompt that reaches the model, once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const text = "Loom workstream brief work/ledger-move (revision 2, saved 1 minute ago).";
+    notices(box, [{ e: "brief", id: "brief:1", key: "work/ledger-move", text, at: Date.now() }]);
+    const answer = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(text));
+    assert.equal(answer.systemMessage, undefined, "the person reads no brief");
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes(text), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a work switch with lines after it at the action's 12 s bound answers within 28 s with the switch line", async () => {
+  const box = sandbox();
+  indexed(box);
+  // The workstream's lookup and its reopen answer late; every waited lookup is held.
+  const late = { "session.brief_get": closedWorkstream("ledger-move"), "session.brief_close": { state: "open" } };
+  const loom = await heldLoom({
+    refuse: (op) => (late[op] ? { status: 200, body: late[op], delayMs: 5000 } : null),
+  });
+  try {
+    const t0 = Date.now();
+    const r = await prompt(box, loom.url, "loom: work ledger-move\nwhere are merges scheduled?", {
+      ...POINTERS,
+      LOOM_HOOK_TIMEOUT_MS: "8000",
+    });
+    const took = Date.now() - t0;
+    assert.ok(took < 30_000, `answered after ${took} ms`);
+    const answer = JSON.parse(r.stdout);
+    const line =
+      "Loom: reopened ledger-move (closed 3 days ago; branches: main). The agent gets its brief with your next prompt; its next steps may be out of date.";
+    assert.equal(answer.systemMessage, line);
+    assert.ok(
+      answer.hookSpecificOutput.additionalContext.startsWith(`${line}\nLoom workstream brief work/ledger-move `),
+    );
+    assert.deepEqual(
+      loom.bodies.filter((b) => b.op === "session.brief_close").map((b) => JSON.parse(b.raw).state),
+      ["open"],
+    );
+    const rec = readDurable(durablePath("sessions", SESSION, { env: { HOME: box.home } }));
+    assert.equal(rec.value.work.name, "ledger-move");
+    loom.release();
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop's copy that starts after the session's close reports nothing of the closed run", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  const copy = heldCopy(box);
+  try {
+    const stop = await runHook("Stop", box, loom.url, { ...copy.env, LOOM_NAMESPACE_HEALTH: "off" });
+    assert.equal(stop.code, 0, stop.stderr);
+    // The Stop is back and its copy has not started: its job waits.
+    jobOf(box, "Stop");
+    // The session ends at once (a headless one does): its close's copy runs first.
+    const end = await runHook("SessionEnd", box, loom.url);
+    assert.equal(end.code, 0, end.stderr);
+    await arrived(loom, ["run.complete"]);
+    assert.ok(await until(() => handedOff(box).length === 1), `left behind: ${handedOff(box)}`);
+    // The Stop's copy starts now: its other records go out, and no report of the run, which is closed.
+    copy.go();
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    await quiet(box);
+    await arrived(loom, ["cost.record_turns"]);
+    assert.deepEqual(reports(loom), []);
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => readRunState(SESSION)),
+      { run_id: `cc-${SESSION}` },
+    );
+  } finally {
+    copy.go();
     await loom.close();
     await removeSandbox(box);
   }

@@ -314,6 +314,19 @@ class _Queue:
         monkeypatch.setattr(rq, "caller_aliases", caller_aliases)
         monkeypatch.setattr(rq, "utc_now", lambda: NOW)
 
+        # The use-guidance reads of a page's rows: no code link, no tracked source, no
+        # event.
+        async def states(org: str, heads: Sequence[Any]) -> list[str]:
+            raising("guidance")
+            return ["not_applicable"] * len(heads)
+
+        async def event_flags(org: str, heads: Sequence[Any], *, timeout_s: float) -> list[None]:
+            return [None] * len(heads)
+
+        monkeypatch.setattr(decision_trust, "guidance_code_states", states)
+        monkeypatch.setattr(decision_trust, "guidance_source_states", states)
+        monkeypatch.setattr(decision_trust, "guidance_event_flags", event_flags)
+
     def add(self, n: int, *, caller_item: bool = False, **edge: Any) -> MemoryRow:
         """A waiting meeting decision n days old: its head, live edge, page row and
         facts."""
@@ -473,6 +486,17 @@ async def test_a_page_lists_the_waiting_rows_newest_first_with_its_counts(queue:
     (f, after, limit), *more = queue.queue_calls
     assert (after, limit, more) == (None, 20, [])
     assert f.since == NOW - timedelta(days=30) and f.origins == ("meeting", "chat")
+
+
+async def test_each_row_says_to_validate_its_decision_as_a_lead(queue: _Queue) -> None:
+    """AC-T9: fails when a waiting meeting decision's row carries no guidance, or one that
+    reads it as a decision to follow."""
+    queue.add(1)
+    (row,) = (await _list()).rows
+    g = row.use_guidance
+    assert g is not None and (g.next_step, g.review) == ("validate_lead", "none")
+    assert "discussion_unconfirmed" in g.reasons
+    assert row.model_dump(mode="json")["use_guidance"]["next_step"] == "validate_lead"
 
 
 async def test_the_cursor_names_the_next_position_and_its_filters(queue: _Queue) -> None:

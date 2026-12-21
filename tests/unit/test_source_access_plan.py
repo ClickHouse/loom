@@ -10,7 +10,8 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
-from server.core import request_work
+from server.core import per_item_scope, request_work
+from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.serving import Serving
@@ -429,7 +430,9 @@ async def test_final_pool_rechecks_group_expiry_without_removing_independent_gra
         app.Admitted("docs", candidate(source_uri=f"gdrive:file-{i}#" + SID, chunk_idx=0), {})
         for i in range(count)
     ]
-    out = await source_search.recheck(plan, {"semantic": retained})
+    # The permission recheck alone, as a read by address makes it: an org-wide copy's
+    # discovery is `test_a_search_recheck_drops_a_copy_its_source_stops_showing`.
+    out = await source_search.recheck(plan, {"semantic": retained}, discovery=False)
     assert len(out["semantic"]) == (0 if independent == "none" else count)
     assert not plan.failed and not plan.unread
 
@@ -465,9 +468,9 @@ async def test_content_is_discarded_if_access_changes_during_hydration(world, mo
         return [{**retained.candidate, "content": "never returned"}]
 
     monkeypatch.setattr(source_search.store, "chunks", chunks)
-    assert await source_search.hydrate(plan, {"semantic": [retained]}, model="fake") == {
-        "semantic": []
-    }
+    assert await source_search.hydrate(
+        plan, {"semantic": [retained]}, model="fake", discovery=True
+    ) == {"semantic": []}
     assert not plan.failed and not plan.unread
 
 
@@ -635,3 +638,245 @@ async def test_serves_matches_a_source_by_its_own_namespace_and_id(world):
     # A source whose listing aged out of the bound is dropped, so it is not served.
     world["listings"].return_value[0]["started_at"] = NOW - timedelta(seconds=3601)
     assert not (await app.prepare("acme", ["docs"])).serves("docs", SID)
+
+
+# ---- who discovers a copy ----
+
+DOMAIN_READER = ReaderIdentity("lee", frozenset({"lee@example.com"}), frozenset({"example.com"}))
+
+
+def _bound(**columns):
+    """The one bound source's registry row, with `columns`."""
+    return [{"namespace": "docs", "source_id": SID, **columns}]
+
+
+@pytest.mark.parametrize(
+    ("access", "shown"),
+    [
+        (AccessList(domains=("example.com",)), False),
+        (AccessList(domains=("example.com",), emails=("lee@example.com",)), True),
+        (AccessList(domains=("example.com",), owner="lee"), True),
+        (AccessList(anyone=True), True),
+        (AccessList(anyone=True, discoverability="link"), False),
+        (AccessList(domains=("example.com",), discoverability="public"), True),
+        (AccessList(emails=("lee@example.com",), discoverability="org"), True),
+    ],
+)
+async def test_an_org_wide_or_link_copy_is_discovered_only_by_a_reader_its_list_names(
+    world, access, shown
+):
+    """`check`, as a fetch by address, admits each copy; `discoverable`, as search and
+    listing, keeps an org-wide or link-shared one only for a reader an entry names.
+    Fails when a domain or link admission is shown, or a named reader loses a copy."""
+    world["reader"].return_value = DOMAIN_READER
+    world["doc"]["access_json"] = to_json(access)
+    plan = await app.prepare("acme", ["docs"])
+    [admitted] = await plan.check([candidate()], chunks=True)
+    assert plan.discoverable(admitted) is shown
+
+
+async def test_a_source_that_opts_in_shows_each_copy_its_lists_admit(world):
+    """Each batch reads the registry again, so turning the switch off hides the copy from
+    the next batch of the same request."""
+    world["reader"].return_value = DOMAIN_READER
+    world["doc"]["access_json"] = to_json(AccessList(domains=("example.com",)))
+    world["sources"].return_value = _bound(discover_org_wide=True)
+    plan = await app.prepare("acme", ["docs"])
+    [admitted] = await plan.check([candidate()], chunks=True)
+    assert plan.discoverable(admitted)
+    world["sources"].return_value = _bound(discover_org_wide=False)
+    [admitted] = await plan.check([candidate()], chunks=True)
+    assert not plan.discoverable(admitted)
+
+
+async def test_a_search_recheck_drops_a_copy_its_source_stops_showing(world):
+    """The check before content use applies the first check's rule to a search: a source
+    that turns the switch off during the request loses the copy there, and a read by
+    address keeps it."""
+    from server.knowledge.app import source_search
+
+    world["reader"].return_value = DOMAIN_READER
+    world["doc"]["access_json"] = to_json(AccessList(domains=("example.com",)))
+    world["sources"].return_value = _bound(discover_org_wide=True)
+    plan = await app.prepare("acme", ["docs"])
+    retained = await plan.check([candidate(chunk_idx=0)], chunks=True)
+    assert [plan.discoverable(item) for item in retained] == [True]
+    world["sources"].return_value = _bound(discover_org_wide=False)
+    searched = await source_search.recheck(plan, {"semantic": retained}, discovery=True)
+    assert searched == {"semantic": []}
+    read = await source_search.recheck(plan, {"semantic": retained}, discovery=False)
+    assert len(read["semantic"]) == 1 and not plan.failed
+
+
+async def test_a_worker_copy_open_to_anyone_reads_as_shared_by_link(world, monkeypatch):
+    """A worker classes its lists, so `anyone` stored with no class is a link share, which
+    a reader no entry names does not discover; the same list from a source that keeps
+    only findable shares is public."""
+    monkeypatch.setattr(app, "_worker_copy_eligible", AsyncMock(return_value=True))
+    world["doc"]["access_json"] = to_json(AccessList(anyone=True))
+    world["sources"].return_value = _bound(credential_mode="worker", name="notes")
+    plan = await app.prepare("acme", ["docs"])
+    [admitted] = await plan.check([candidate()], chunks=True)
+    assert not plan.discoverable(admitted)
+    world["doc"]["access_json"] = to_json(AccessList(anyone=True, emails=("lee@example.com",)))
+    [admitted] = await plan.check([candidate()], chunks=True)
+    assert plan.discoverable(admitted)
+    world["sources"].return_value = _bound()
+    world["doc"]["access_json"] = to_json(AccessList(anyone=True))
+    [admitted] = await plan.check([candidate()], chunks=True)
+    assert plan.discoverable(admitted)
+
+
+async def test_a_count_set_admits_a_reader_only_where_search_would_show_its_copies(world):
+    """`admits` decides which count rows of a source a catalogue reader sees: an org-wide
+    set admits a reader its domain alone admits only on a source that opts in, and one
+    that names the reader always. Fails when a count moves with a copy search and listing
+    leave out."""
+    world["reader"].return_value = DOMAIN_READER
+    org_wide = (MIRROR, SID, to_json(AccessList(domains=("example.com",))))
+    named = (
+        MIRROR,
+        SID,
+        to_json(AccessList(domains=("example.com",), emails=("lee@example.com",))),
+    )
+    plan = await app.prepare("acme", ["docs"])
+    assert await plan.admits([org_wide, named]) == frozenset({named})
+    world["sources"].return_value = _bound(discover_org_wide=True)
+    assert await plan.admits([org_wide, named]) == frozenset({org_wide, named})
+    assert not plan.failed
+
+
+@pytest.mark.parametrize(
+    ("access", "counted"),
+    [
+        (AccessList(domains=("example.com",)), {}),
+        (AccessList(domains=("example.com",), emails=("lee@example.com",)), {"acl_stale": 1}),
+    ],
+)
+async def test_a_copy_search_would_not_show_is_never_counted_stale(world, access, counted):
+    """Fails when a count tells a reader of a hidden copy held back for a stale listing."""
+    world["reader"].return_value = DOMAIN_READER
+    world["doc"]["access_json"] = to_json(access)
+    world["listings"].return_value[0]["started_at"] = NOW - timedelta(hours=2)
+    with coverage_tally.collect() as tally:
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True)
+        assert plan.stale_sources == {(MIRROR, SID): "docs"}
+        await plan.count_stale([candidate()], chunks=True)
+    assert tally.counts() == counted
+
+
+def _scope(items: per_item_scope.Items, *, counts: bool) -> per_item_scope.PerItemScope:
+    return per_item_scope.PerItemScope(items, per_item_scope.Rows.NONE, counts=counts)
+
+
+@pytest.mark.parametrize(
+    ("counts", "counts_left_out"),
+    [(False, True), (True, False)],
+    ids=["scope-counts-nothing", "read-counts-nothing"],
+)
+async def test_a_scope_that_serves_no_item_reads_nothing_unless_the_read_counts(
+    world, counts, counts_left_out
+):
+    """Fails when a document read that answers no count pays for the left-out plan."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=counts)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=counts_left_out)
+    assert (plan.sources, plan.left_out_sources, plan.marked) == ({}, {}, False)
+    world["sources"].assert_not_awaited()
+    world["gate"].assert_not_awaited()
+
+
+async def test_a_counting_scope_binds_what_it_would_serve_and_serves_none_of_it(world):
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True, counts_left_out=True)
+        assert plan.sources == {} and plan.discovery_sources == {}
+        assert plan.left_out_sources == {(MIRROR, SID): "docs"}
+        assert not plan.marked and not world["bag"].mirror_marked and not plan.keeps_stale
+        assert await plan.check([candidate()], chunks=True) == []
+        admitted = await plan.check_left_out(
+            [candidate(chunk_idx=0), candidate(chunk_idx=1)], chunks=True
+        )
+    # Two chunks of one copy the reader's list admits, each checked for the count.
+    assert [(item.namespace, item.candidate["chunk_idx"]) for item in admitted] == [
+        ("docs", 0),
+        ("docs", 1),
+    ]
+    assert not world["bag"].mirror_marked
+
+
+async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
+    world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert await plan.check_left_out([candidate()], chunks=True) == []
+    assert not plan.failed
+
+
+async def test_a_failed_left_out_check_fails_the_plan_and_leaves_no_mirror_unread(world):
+    """The count it fed names no number (`source_search.count_left_out`)."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert len(await plan.check_left_out([candidate(chunk_idx=0)], chunks=True)) == 1
+        world["metadata"].side_effect = RuntimeError("private row")
+        assert await plan.check_left_out([candidate(chunk_idx=1)], chunks=True) == []
+    assert plan.failed and not plan.unread and not world["bag"].mirror_marked
+
+
+async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(world):
+    """Nothing was to be served, so no mirror reads as unread, as a catalog would say."""
+    world["mirrors"].side_effect = RuntimeError("private row")
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert (plan.sources, plan.left_out_sources) == ({}, {})
+    assert not (plan.failed or plan.unread or plan.marked or world["bag"].mirror_marked)
+    assert entry is not None and entry.left_out is None
+
+
+async def test_only_a_plan_prepared_to_count_marks_the_request_counted(world):
+    """Fails when a read whose plan bound none of what the scope left out answers 0."""
+    scope = _scope(per_item_scope.Items.NONE, counts=True)
+    with per_item_scope.bound(scope):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 0
+    with per_item_scope.bound(scope):
+        plan = await app.prepare("acme", ["docs"])
+        with plan.counting():
+            pass
+        assert per_item_scope.applied_entry() is None
+        per_item_scope.note_left_out()  # another read of the request counts
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out is None
+    # A plan that serves the items leaves none out: it neither counts nor spoils a count.
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"])
+        per_item_scope.note_left_out()
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 0
+
+
+async def test_a_plan_marks_the_count_when_its_read_starts(world):
+    """Fails when building the read's context marks the request before the read runs."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"])
+        per_item_scope.note_left_out()  # another read of the request counts
+        reading = plan.counting()
+        before = per_item_scope.applied_entry()
+        with reading:
+            pass
+        entry = per_item_scope.applied_entry()
+    assert before is not None and before.left_out == 0
+    assert entry is not None and entry.left_out is None
+
+
+async def test_a_scope_that_admits_items_serves_the_copy(world):
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=False)):
+        plan = await app.prepare("acme", ["docs"])
+    assert plan.left_out_sources == {} and plan.marked
+    assert len(await plan.check([candidate()], chunks=True)) == 1

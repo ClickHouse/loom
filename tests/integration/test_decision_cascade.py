@@ -115,6 +115,10 @@ async def _pass(org: str, ns: str = NS, doc_namespaces: tuple[str, ...] = (NS,))
 
 
 async def _effects(org: str) -> tuple[int, int]:
+    """What removing the document would do to its decisions (unfrozen, frozen), once
+    ClickHouse holds every revision the authority committed: a decision counts only once
+    its first version names its author (`loom.memory_versions`)."""
+    await lineage.projected(org, NS)
     out = await handle_knowledge_inspect(
         KnowledgeInspectInput(org=org, namespace=NS, decisions_of=[URI])
     )
@@ -355,7 +359,8 @@ async def test_a_privacy_removal_of_a_document_at_a_pr_address_purges_its_decisi
     await lineage.privacy_remove(org, NS, uri)
     if purged:
         records = await document_removals.removals_where(org, NS, state="removed", limit=10)
-        assert await document_purge._purge_batch(org, NS, records, "p_pr") == (1, 0, 0)
+        batch = await document_purge._purge_batch(org, NS, records, "p_pr")
+        assert await document_purge._record_run([batch], "p_pr") == Counter(purged=1)
         assert await document_state.head_facts(org, NS, [uri]) == {}
     for _ in range(30):
         await _pass(org)
@@ -469,12 +474,12 @@ async def test_a_move_retires_the_decisions_as_moved_and_keeps_a_pinned_one(
         subject=ANA,
         is_service_account=False,
     )
-    since = datetime.now(UTC) - timedelta(minutes=1)
+    moved_at = datetime.now(UTC)
     move = {"org": org, "namespace": NS, "to_namespace": "elsewhere", "source_uris": [URI]}
     assert _as_ana(control_plane_url, token, "knowledge.move", move)["results"][0]["moved"]
     # The move's audit row lands after its answer; the cause is read from it.
     for _ in range(60):
-        if URI in await document_state.removal_events(org, NS, [URI], since):
+        if URI in await document_state.removal_events(org, NS, {URI: moved_at}):
             break
         await asyncio.sleep(0.5)
     counts = await _pass(org)

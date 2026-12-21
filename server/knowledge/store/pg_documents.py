@@ -11,16 +11,41 @@ documents", describes the tables and the order.
 
 from __future__ import annotations
 
-import base64
+import asyncio
 import time
-from collections.abc import Mapping, Sequence, Set
+import weakref
+from collections.abc import AsyncIterator, Mapping, Sequence, Set
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import election_fence, org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core import (
+    content_keys,
+    election_fence,
+    governance_journal,
+    key_rewrite,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    usage_counts,
+    write_deadline,
+)
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError
+from server.core.seal import SEALED
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.sealed_documents import (
+    CONTENT_BYTES,
+    CONTENT_FIELDS,
+    DROP_KEYS,
+    LISTED,
+    key_sql,
+    open_document,
+    open_listed,
+    seal_document,
+    source_key_ref,
+)
 from server.knowledge.domain.serving import Serving
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -56,7 +81,8 @@ class DocumentErased(NotFoundError):
 
 
 class Delivery(NamedTuple):
-    """A committed row still owed to ClickHouse, as a claim holds it."""
+    """A committed row still owed to ClickHouse, as a claim holds it: `row` as stored,
+    sealed or plain, with its source's content key."""
 
     org: str
     namespace: str
@@ -66,14 +92,17 @@ class Delivery(NamedTuple):
     targets: int
     token: int
     attempts: int
+    content_key: bytes | None = None
+
+    def document(self) -> dict[str, Any]:
+        """The loom.documents row to publish, opened: a row that cannot be opened fails its
+        own publish."""
+        return decode_row(open_document(self.row, self.content_key))
 
 
 # The columns the heads and deliveries also keep as Postgres text (the keys a lock, an
 # erasure and the census read): one holding text Postgres cannot store is refused.
 _KEY_COLUMNS = ("org", "namespace", "source_uri", "user_id")
-# A value the jsonb row holds in place of text Postgres cannot store (a NUL character, a
-# lone surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
-_ENCODED = "$loom_base64"
 
 
 def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
@@ -83,7 +112,7 @@ def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
 
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A loom.documents row as JSON values (the pool's jsonb codec encodes them), every
-    value kept exactly: text Postgres cannot store goes in base64 (`_ENCODED`), so any row
+    value kept exactly: text Postgres cannot store goes in base64 (`pg.ENCODED`), so any row
     ClickHouse holds can be written again. A key column holding such text is refused."""
     refuse_unstorable_keys(row)
     out: dict[str, Any] = {}
@@ -91,36 +120,18 @@ def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
         # Whole seconds, as ClickHouse's DateTime keeps them: the head serves what a read
         # of the published row would.
         out[col] = (
-            to_naive_utc_second(val).isoformat() if isinstance(val, datetime) else keep_text(val)
+            to_naive_utc_second(val).isoformat() if isinstance(val, datetime) else pg.keep_text(val)
         )
     return out
 
 
 def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
     """The insertable loom.documents row back from its JSON."""
-    out = {col: restore_text(val) for col, val in stored.items()}
+    out = {col: pg.restore_text(val) for col, val in stored.items()}
     for col in _DATETIME_COLS:
         if isinstance(out.get(col), str):
             out[col] = datetime.fromisoformat(out[col])
     return out
-
-
-def keep_text(val: Any) -> Any:
-    """`val` as JSON Postgres can store: text it cannot goes in base64 (`_ENCODED`)."""
-    if isinstance(val, str) and pg.unstorable(val):
-        return {_ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
-    if isinstance(val, list):
-        return [keep_text(v) for v in val]
-    return val
-
-
-def restore_text(val: Any) -> Any:
-    """`keep_text`'s value back."""
-    if isinstance(val, dict) and set(val) == {_ENCODED}:
-        return base64.b64decode(val[_ENCODED]).decode("utf-8", "surrogatepass")
-    if isinstance(val, list):
-        return [restore_text(v) for v in val]
-    return val
 
 
 _LOCK_HEADS = (
@@ -170,7 +181,7 @@ async def commit(
     """Commit `rows` (loom.documents rows of one namespace) as their sources' heads, each
     only over the version `over[source_uri]` its writer read (0: none), and record what
     each owes ClickHouse (`targets[source_uri]`, bits of DOCUMENT_ROW and RETIRE_OLDER) under
-    COMMIT_TOKEN for LOOM_PG_REQUEST_LEASE_SECONDS. HeadMoved when a head moved. For the
+    COMMIT_TOKEN for LOOM_PG_PUBLISH_LEASE_SECONDS. HeadMoved when a head moved. For the
     sources in `chunked`, whose write inserted chunks at the row's version, the head
     serves those chunks from now on (`serves`); another commit keeps the ones it serves.
 
@@ -190,7 +201,7 @@ async def commit(
         raise ValueError("one commit holds one row per source")
     uris = sorted(by_uri)
     encoded = [(by_uri[u], encode_row(by_uri[u])) for u in uris]  # refused before any lock
-    lease_s = float(settings.pg_request_lease_seconds)
+    lease_s = float(settings.pg_publish_lease_seconds)
     started = time.monotonic()  # before the commit: the lease runs from its start
     async with pg.transaction() as conn:
         await pg.bound_lock_waits(conn)
@@ -220,8 +231,12 @@ async def commit(
             # clock runs behind, a version taken before its read).
             if int(by_uri[uri]["version"]) <= max(held.get(uri, 0), int(over.get(uri, 0))):
                 raise HeadMoved(uri)
-        for row, stored in encoded:
+        # Under the namespace's document lock, which a deleter of keys holds alone: Postgres
+        # makes each source's key, and the head and delivery are sealed under it.
+        keys = await content_keys.keys_for(conn, [source_key_ref(org, namespace, u) for u in uris])
+        for row, plain in encoded:
             uri = str(row["source_uri"])
+            stored = seal_document(plain, keys[source_key_ref(org, namespace, uri)])
             revision, version = int(row.get("revision") or 0), int(row["version"])
             head = (
                 org,
@@ -249,6 +264,8 @@ async def commit(
                 int(targets[uri]),
                 lease_s,
             )
+        # A removal's governance record commits with its tombstone (`governance_journal`).
+        await governance_journal.commit_pending(conn)
         # Last, so the counter row is the last lock taken and held only to the commit.
         live = {u for u in uris if by_uri[u].get("superseded_at") is None}
         delta = len(live - was_live) - len(was_live - live)
@@ -278,16 +295,17 @@ async def complete_own(rows: Sequence[Mapping[str, Any]]) -> None:
     """The deliveries a commit's own publication finished (under COMMIT_TOKEN), for each
     of one namespace's committed rows: deleted, in one statement. A delivery another
     holder took over is left to it, which settles it (`complete`)."""
-    await pg.execute(
-        "DELETE FROM loom.knowledge_deliveries d USING unnest($3::text[], $4::bigint[]) "
-        "AS k(source_uri, version) WHERE d.org = $1 AND d.namespace = $2 "
-        "AND (d.source_uri, d.version) = (k.source_uri, k.version) AND d.lease_token = $5",
-        rows[0]["org"],
-        rows[0]["namespace"],
-        [str(r["source_uri"]) for r in rows],
-        [int(r["version"]) for r in rows],
-        COMMIT_TOKEN,
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await pg.execute(
+            "DELETE FROM loom.knowledge_deliveries d USING unnest($3::text[], $4::bigint[]) "
+            "AS k(source_uri, version) WHERE d.org = $1 AND d.namespace = $2 "
+            "AND (d.source_uri, d.version) = (k.source_uri, k.version) AND d.lease_token = $5",
+            rows[0]["org"],
+            rows[0]["namespace"],
+            [str(r["source_uri"]) for r in rows],
+            [int(r["version"]) for r in rows],
+            COMMIT_TOKEN,
+        )
 
 
 class Head(NamedTuple):
@@ -305,14 +323,20 @@ _HEAD_KEYS = frozenset({"source_uri", "version"})
 async def heads(
     org: str, namespace: str, uris: Sequence[str], *, columns: tuple[str, ...] = ()
 ) -> dict[str, Head]:
-    """The heads of these sources (deleted ones included). A key Postgres cannot store
-    holds no head (`encode_row` refuses one), and is not sent. With `columns` each head's
-    row holds those columns alone. `source_uri` and `version` alone come from the head's
-    own columns: the stored row, and with it the document's text, is not read."""
+    """The heads of these sources (deleted ones included). A key Postgres cannot store holds
+    no head (`encode_row` refuses one), and is not sent. With `columns` each head's row
+    holds those columns alone. `source_uri` and `version` alone come from the head's own
+    columns: the stored row, and with it the document's text, is not read. A read of the
+    text takes a sealed row's ciphertext and its key, and opens it; a read of the
+    description without the text opens the row's list fields (`LISTED`) instead."""
     uris = [u for u in uris if not pg.unstorable(u)]
     if not uris or pg.unstorable([org, namespace]):
         return {}
     args: list[Any] = [org, namespace, sorted(set(uris))]
+    # The sealed field to open, if any: without the text, the list fields' own (`LISTED`),
+    # so the whole text is not read.
+    asked = set(columns or CONTENT_FIELDS)
+    sealed = SEALED if "content" in asked else LISTED if "description" in asked else None
     if not columns:
         projection = "h.row"
     elif _HEAD_KEYS.issuperset(columns):
@@ -321,7 +345,7 @@ async def heads(
         projection = (
             "(SELECT jsonb_object_agg(k, h.row->k) FROM unnest($4::text[]) AS f(k) WHERE h.row ? k)"
         )
-        args.append(list(columns))
+        args.append([*columns, sealed] if sealed else list(columns))
     # The delivery of a head's version is one row by its primary key, and `settled` is
     # read from it, never a condition of its scan: the owed queue's partial index cannot
     # serve it. The organization is bound through a scalar subquery (`_owed_heads`), which
@@ -329,8 +353,9 @@ async def heads(
     # length of the list never enters that price: read as one scan, a list longer than
     # the average organization costs less through `knowledge_heads_by_user`, which reads
     # every head of the caller's organization.
+    key = f"CASE WHEN h.row ? '{sealed}' THEN {key_sql('h')} END" if sealed else "NULL"
     got = await pg.fetch(
-        f"SELECT h.source_uri, {projection} AS row, "
+        f"SELECT h.source_uri, {projection} AS row, {key} AS content_key, "
         "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
         "(h.org, h.namespace, h.source_uri, h.version)), false) AS owed "
@@ -339,7 +364,18 @@ async def heads(
         "AND h.namespace = $2 AND h.source_uri = a.source_uri LIMIT 1) h",
         *args,
     )
-    return {str(r["source_uri"]): Head(decode_row(r["row"]), bool(r["owed"])) for r in got}
+    out = {}
+    for r in got:
+        if sealed == LISTED:
+            row = open_listed(r["row"], r["content_key"])
+            # ClickHouse materializes the preview, so a plain head's row has none.
+            row.pop("content_preview", None)
+        else:
+            row = open_document(r["row"], r["content_key"])
+        if columns:
+            row = {c: v for c, v in row.items() if c in columns}
+        out[str(r["source_uri"])] = Head(decode_row(row), bool(r["owed"]))
+    return out
 
 
 async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str, str]:
@@ -356,7 +392,7 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         namespace,
         sorted(set(uris)),
     )
-    return {str(r["source_uri"]): str(restore_text(r["access_json"]) or "") for r in got}
+    return {str(r["source_uri"]): str(pg.restore_text(r["access_json"]) or "") for r in got}
 
 
 class HeadRevision(NamedTuple):
@@ -373,16 +409,18 @@ async def head_revisions(
 ) -> dict[str, HeadRevision]:
     """The identifiers of each head among the sources of `held` (deleted ones included),
     read without the rest of the row. `held` gives the version ClickHouse holds of each
-    source (0 for none): the text is measured, in UTF-8 bytes as Postgres stores it,
-    only for a head newer than that, and is 0 otherwise. Text kept in base64
-    (`keep_text`) is measured in that form, so larger than it is."""
+    source (0 for none): the text is measured, in UTF-8 bytes as Postgres stores it, only
+    for a head newer than that, and is 0 otherwise. Text kept in base64 (`pg.keep_text`) is
+    measured in that form, so larger than it is. A sealed head keeps that measure plain
+    beside its ciphertext (`CONTENT_BYTES`)."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
     got = await pg.fetch(
         "SELECT h.source_uri, h.version, h.revision, h.deleted, "
-        "CASE WHEN h.version > s.version THEN octet_length(h.row->>'content') ELSE 0 END "
-        "AS text_bytes FROM loom.knowledge_heads h "
+        f"CASE WHEN h.version > s.version THEN coalesce((h.row->>'{CONTENT_BYTES}')::bigint, "
+        "octet_length(h.row->>'content')) ELSE 0 END AS text_bytes "
+        "FROM loom.knowledge_heads h "
         "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
         "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
         org,
@@ -467,11 +505,33 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
     }
 
 
+async def _lock_alone_or_give_up(conn: Any, org: str, namespace: str) -> bool:
+    """The namespace's document lock alone, waited for within the transaction's lock
+    timeout: while it waits, the namespace's next commits wait behind it. False when it was
+    not taken."""
+    import asyncpg
+
+    try:
+        async with conn.transaction():  # a savepoint, which a wait past the bound ends alone
+            await conn.execute(
+                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
+            )
+    except asyncpg.exceptions.LockNotAvailableError:
+        return False
+    return True
+
+
 async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> None:
-    """Delete the source's head at `version` when it owes ClickHouse nothing: a head
-    whose published row ClickHouse no longer holds was erased by a build that keeps no
-    heads, and must neither serve nor hold back the source's next write."""
+    """Delete the source's head at `version` when it owes ClickHouse nothing: a head whose
+    published row ClickHouse no longer holds was erased by a build that keeps no heads, and
+    must neither serve nor hold back the source's next write. It holds the namespace's
+    document lock alone, as it may delete the source's key (`DROP_KEYS`), and waits for it
+    as a commit waits for a lock (`pg.bound_lock_waits`): past that, the head stays for a
+    later read to drop, and this read leaves it out all the same."""
     async with pg.transaction() as conn:
+        await pg.bound_lock_waits(conn)
+        if not await _lock_alone_or_give_up(conn, org, namespace):
+            return
         # `settled` is read from the source's deliveries, never a condition of their scan,
         # and the organization is bound through a scalar subquery, as in `heads`.
         live = await conn.fetchval(
@@ -485,6 +545,8 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
             source_uri,
             version,
         )
+        if live is not None:
+            await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
         if live:
             await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
 
@@ -528,8 +590,9 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
         "ORDER BY lease_until LIMIT $1 FOR UPDATE SKIP LOCKED) due "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
         "(due.org, due.namespace, due.source_uri, due.version) "
-        "RETURNING d.org, d.namespace, d.source_uri, d.version, d.row, d.targets, "
-        "d.lease_token, d.attempts",
+        # The key of a row the claim sees was committed with it or before.
+        f"RETURNING d.org, d.namespace, d.source_uri, d.version, d.row, {key_sql('d')} "
+        "AS content_key, d.targets, d.lease_token, d.attempts",
         limit,
         lease_s,
         list(refused),
@@ -540,10 +603,11 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
             str(r["namespace"]),
             str(r["source_uri"]),
             int(r["version"]),
-            decode_row(r["row"]),
+            r["row"],
             int(r["targets"]),
             int(r["lease_token"]),
             int(r["attempts"]),
+            None if r["content_key"] is None else bytes(r["content_key"]),
         )
         for r in got
     ]
@@ -594,7 +658,7 @@ async def release(deliveries: Sequence[Delivery]) -> None:
 async def owed_originals(org: str, namespace: str) -> set[str]:
     """The originals and extraction artifacts the live documents of the namespace's
     unpublished commits name (owed or parked deliveries; a tombstone or an erased
-    original needs none), and the originals its open ingestion jobs read: their
+    original needs none), and the originals and transcripts its open ingestion jobs read: their
     ClickHouse rows may not have landed, so the originals sweep, which reads ClickHouse,
     may not see them named."""
     if pg.unstorable([org, namespace]):
@@ -603,7 +667,10 @@ async def owed_originals(org: str, namespace: str) -> set[str]:
         f"SELECT sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         f"WHERE org = $1 AND namespace = $2 AND {NEEDS_ORIGINAL} "
         "UNION SELECT row->>'sha256' FROM loom.knowledge_jobs "
-        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB}",
+        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB} "
+        "UNION SELECT row->>'transcript_sha256' FROM loom.knowledge_jobs "
+        f"WHERE org = $1 AND namespace = $2 AND {OPEN_JOB} "
+        "AND coalesce(row->>'transcript_sha256', '') <> ''",
         org,
         namespace,
     )
@@ -687,9 +754,6 @@ async def owed_heads(
     the limit, and for each the head at its address (`_owed_heads`)."""
     if pg.unstorable([org, namespace, prefix, after]):
         return []  # no delivery holds what Postgres cannot store
-    # The columns compare bytewise (COLLATE "C"), so the prefix's range ends where its
-    # last character, always ':', is raised by one.
-    end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     span = "d.source_uri >= $4 AND d.source_uri < $5 AND d.source_uri > $6"
     rows = await pg.fetch(
         f"{_owed_heads(span, tombstones=tombstones)} LIMIT $7",
@@ -697,11 +761,59 @@ async def owed_heads(
         namespace,
         actor,
         prefix,
-        end,
+        _past(prefix),
         after,
         limit,
     )
     return [str(r["source_uri"]) for r in rows]
+
+
+def _past(prefix: str) -> str:
+    """The end of the range of addresses under `prefix`: the columns compare bytewise
+    (COLLATE "C"), so it is the prefix with its last character, always ':', raised by
+    one."""
+    return prefix[:-1] + chr(ord(prefix[-1]) + 1)
+
+
+async def owed_prefixes(org: str, namespace: str, prefixes: list[str], actor: str) -> set[str]:
+    """Which of `prefixes` hold an address whose live head `actor` wrote and whose head's
+    own delivery is owed or parked (`owed_heads`), in one statement: for each prefix the
+    deliveries of its range of addresses, in order until the first such head."""
+    if pg.unstorable([org, namespace]):
+        return set()
+    prefixes = sorted({p for p in prefixes if not pg.unstorable(p)})
+    if not prefixes:
+        return set()
+    span = "d.source_uri >= r.lo AND d.source_uri < r.hi"
+    rows = await pg.fetch(
+        "SELECT r.lo FROM unnest($4::text[], $5::text[]) AS r(lo, hi) "
+        f"CROSS JOIN LATERAL ({_owed_heads(span, tombstones=False)} LIMIT 1) o",
+        org,
+        namespace,
+        actor,
+        prefixes,
+        [_past(p) for p in prefixes],
+    )
+    return {str(r["lo"]) for r in rows}
+
+
+async def owed_heads_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, live and tombstone, any
+    writer, whose own delivery is owed or parked, in address order and at most `limit`:
+    the deliveries in primary-key order, and for each the head at its address."""
+    if pg.unstorable([org, namespace]):
+        return []
+    rows = await pg.fetch(
+        "SELECT d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
+        "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
+        "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
+        "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = $2 ORDER BY d.source_uri LIMIT $3",
+        org,
+        namespace,
+        limit,
+    )
+    return [(str(r["source_uri"]), int(r["revision"]), bool(r["deleted"])) for r in rows]
 
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
@@ -829,30 +941,85 @@ async def settled_age(after: datetime | None = None) -> float:
     return float(age or 0)
 
 
+# The take-backs of a namespace this process is sending: they wait for one Postgres lock, so
+# they take turns on one lock here and hold one short place. Each waiter keeps a reference
+# to the lock, so its entry goes with the last waiter.
+_taking_back: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+@asynccontextmanager
+async def _take_back_turn(org: str, namespace: str) -> AsyncIterator[None]:
+    """This process's turn to take a commit of the namespace back, waited for until the
+    request's write deadline (504 past it)."""
+    lock = _taking_back.setdefault((org, namespace), asyncio.Lock())
+    try:
+        await asyncio.wait_for(lock.acquire(), write_deadline.left_s())
+    except TimeoutError:
+        raise write_deadline.refusal("a Postgres commit") from None
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+async def _lock_alone_until_deadline(conn: Any, org: str, namespace: str) -> None:
+    """The namespace's document lock alone, waited for until the request's write deadline
+    (504 past it)."""
+    try:
+        await conn.execute(
+            f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})",
+            org,
+            namespace,
+            timeout=write_deadline.left_s(),
+        )
+    except TimeoutError:
+        raise write_deadline.refusal("a Postgres commit") from None
+
+
 async def drop_version(org: str, namespace: str, source_uri: str, version: int) -> list[float]:
-    """Delete the source's head while it is `version`, and that version's delivery: a
-    commit its writer takes back. Returns the seconds left on the deleted delivery's
-    lease (`pg.LEASE_LEFT_S`), which the writer waits out before it cleans ClickHouse:
-    a holder of it may still land the row."""
-    async with pg.transaction() as conn:
-        live = await conn.fetchval(
-            "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
-            "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
-            org,
-            namespace,
-            source_uri,
-            version,
-        )
-        left = await conn.fetch(
-            "DELETE FROM loom.knowledge_deliveries d WHERE org = $1 AND namespace = $2 "
-            f"AND source_uri = $3 AND version = $4 RETURNING {pg.LEASE_LEFT_S} AS left_s",
-            org,
-            namespace,
-            source_uri,
-            version,
-        )
-        if live:
-            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+    """Delete the source's head while it is `version`, and that version's delivery: a commit
+    its writer takes back. Returns the seconds left on the deleted delivery's lease
+    (`pg.LEASE_LEFT_S`), which the writer waits out before it cleans ClickHouse: a holder of
+    it may still land the row. Errors answer as `pg.transaction`'s do.
+
+    It holds the namespace's document lock alone, as it may delete the source's key
+    (`DROP_KEYS`), and waits for it on a short session, one take-back of the namespace at a
+    time in this process, until the request's write deadline (504 past it):
+    docs/operations/postgres.md says why."""
+    with pg.background_waits():
+        async with _take_back_turn(org, namespace), pg.dedicated() as conn:
+            committing = False
+            try:
+                async with conn.transaction():
+                    await _lock_alone_until_deadline(conn, org, namespace)
+                    live = await conn.fetchval(
+                        "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
+                        "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
+                        org,
+                        namespace,
+                        source_uri,
+                        version,
+                    )
+                    left = await conn.fetch(
+                        "DELETE FROM loom.knowledge_deliveries d WHERE org = $1 "
+                        "AND namespace = $2 AND source_uri = $3 AND version = $4 "
+                        f"RETURNING {pg.LEASE_LEFT_S} AS left_s",
+                        org,
+                        namespace,
+                        source_uri,
+                        version,
+                    )
+                    if live is not None or left:
+                        await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                    if live:
+                        await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+                    write_deadline.check("a Postgres commit")
+                    committing = True
+            except Exception as e:
+                pg.raise_if_unavailable_on(conn, e, committing=committing)
+                raise
     return [float(r["left_s"]) for r in left]
 
 
@@ -932,10 +1099,14 @@ async def hold_heads(keys: Sequence[tuple[str, str, str]]) -> int:
 
 
 async def held_sources() -> list[dict[str, Any]]:
-    """(org, namespace, source_uri) of each live head `hold_for_republish` and
-    `hold_heads` hold: a deleted one has no chunks to build again."""
+    """(org, namespace, source_uri, uploaded, original_filename) of each live head
+    `hold_for_republish` and `hold_heads` hold, `uploaded` for a file knowledge.ingest
+    stored: a deleted one has no chunks to build again."""
     rows = await pg.fetch(
-        "SELECT DISTINCT d.org, d.namespace, d.source_uri FROM loom.knowledge_deliveries d "
+        "SELECT DISTINCT d.org, d.namespace, d.source_uri, "
+        "COALESCE(h.row->>'artifact_sha256', '') <> '' AS uploaded, "
+        "COALESCE(h.row->>'original_filename', '') AS original_filename "
+        "FROM loom.knowledge_deliveries d "
         "JOIN loom.knowledge_heads h USING (org, namespace, source_uri) "
         "WHERE d.lease_until = 'infinity' AND d.last_error = $1 AND NOT h.deleted "
         "ORDER BY d.org, d.namespace, d.source_uri",
@@ -1007,10 +1178,13 @@ async def delete_pg_knowledge_by_uris(
     purges only) and dataset catalog rows; every removed `doc_id` and each of `doc_ids`
     kept as deletion evidence, a live head's aside, so no write built from a purged
     revision commits. A head the lock finds that the floors did not account for
-    (`locked_floors`) keeps its revision and what is newer. Then the wait for the removed
-    deliveries' publishers. Answers the addresses of a whole purge such a head ended: a
-    write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent erasure
-    runs the transaction again, three times in all."""
+    (`locked_floors`) keeps its revision and what is newer. The key of a source left with no
+    head or owed delivery goes too (`DROP_KEYS`), its delete counted on the org's key
+    partition (`key_rewrite.count_delete`), so the caller rewrites the partition before it
+    reports an address done (`document_purge.purge_documents`). Then the wait for the
+    removed deliveries' publishers. Answers the addresses of a whole purge such a head
+    ended: a write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent
+    erasure runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:
@@ -1084,6 +1258,9 @@ async def _purge_by_uris(
         revs, vers, whole = locked_floors(uris, floors, heads)
         args = (org, namespace, uris, revs, vers, whole, removed_at)
         removed = [r for sql in _PURGE_STEPS for r in await conn.fetch(sql, *args)]
+        # Under the lock held alone: the key of a source the purge left no head or owed
+        # delivery of goes with its rows.
+        dropped = await conn.execute(DROP_KEYS, org, [namespace] * len(uris), uris)
         left = [float(r["left_s"]) for r in removed if r["left_s"] is not None]
         live = {r["doc_id"] for r in heads if not r["deleted"]}
         fenced = sorted({*doc_ids, *(r["doc_id"] for r in removed if r["doc_id"])} - live)
@@ -1099,6 +1276,10 @@ async def _purge_by_uris(
                 max(left) + pg.insert_bound_s() if left else 0.0,
                 fenced,
             )
+        if dropped != "DELETE 0":
+            # Last, so the partition's row is held only to the commit: the purge rewrites
+            # the partition before it reports an address done (`document_purge`).
+            await key_rewrite.count_delete(conn, org)
     return left, whole
 
 

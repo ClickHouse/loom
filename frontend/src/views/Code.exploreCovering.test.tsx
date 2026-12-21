@@ -7,7 +7,8 @@ import { axeViolations } from "../test/axe";
 import { ExploreTab } from "./Code";
 
 // Explore asks Docs covering of a result's file when its disclosure opens, and of an opened
-// symbol in the symbol panel, as the person's own namespace for the card's repository.
+// symbol in the symbol panel, as the person's own namespace for the card's repository; a
+// file nothing covers offers to draft a document of its directory.
 
 const api = vi.hoisted(() => ({
   codeSearch: vi.fn(),
@@ -17,10 +18,15 @@ const api = vi.hoisted(() => ({
   codeDiagram: vi.fn(),
 }));
 const docs = vi.hoisted(() => ({ knowledgeCovering: vi.fn() }));
+const drafts = vi.hoisted(() => ({ codeDraftTargets: vi.fn() }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 vi.mock("../api/knowledgeCovering", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeCovering")>()),
   ...docs,
+}));
+vi.mock("../api/codeDrafts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/codeDrafts")>()),
+  ...drafts,
 }));
 
 const ID = { org: "dev", namespace: "code-acme" };
@@ -128,6 +134,36 @@ describe("Explore's Docs covering", () => {
       { repo: "code-acme" },
       expect.any(AbortSignal),
     );
+  });
+
+  it("explore file shows the draft buttons when nothing covers it", async () => {
+    docs.knowledgeCovering.mockResolvedValue({ ...covering, rows: [], total: 0 });
+    drafts.codeDraftTargets.mockResolvedValue({
+      repo: "acme/app",
+      namespace: "code-acme",
+      may_draft: true,
+      degraded: [],
+      targets: [
+        {
+          path: "src",
+          kind: "directory",
+          files: 4,
+          source_uri: "code-doc:src",
+          state: "none",
+          draft_id: "",
+          review_url: "",
+          command: "loom docs from-code src --repo acme/app",
+        },
+      ],
+    });
+    const { container } = await search();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Docs covering this file" }));
+    });
+    expect(screen.getByText(/No document section covers this file/)).toBeInTheDocument();
+    expect(drafts.codeDraftTargets).toHaveBeenCalledWith("dev", "code-acme", "src/app.py", expect.any(AbortSignal));
+    expect(screen.getByRole("button", { name: "Draft a document for src (4 files)" })).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
   });
 
   it("asks as the repository's namespace when the person has none picked", async () => {

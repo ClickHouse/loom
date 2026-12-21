@@ -614,8 +614,11 @@ async def test_native_bootstrap_checks_persisted_independent_write_policy(
 
     native, instance, _, _, _ = keeper_config_case
     authority = {"authority": "postgres", "deployment_id": "deployment", "epoch": 1}
+    granted = [{"subject": "benchmark", "role": "admin"}]
     conn = SimpleNamespace(
-        fetchrow=AsyncMock(return_value=authority), fetchval=AsyncMock(return_value=0)
+        fetchrow=AsyncMock(return_value=authority),
+        fetchval=AsyncMock(return_value=0),
+        fetch=AsyncMock(return_value=granted),
     )
 
     @asynccontextmanager
@@ -631,8 +634,6 @@ async def test_native_bootstrap_checks_persisted_independent_write_policy(
             if "default_conflict_policy" in sql:
                 row["default_conflict_policy"] = policy
             return [row]
-        if ".namespace_grants " in sql:
-            return [{"subject": "benchmark", "role": "admin"}]
         raise AssertionError(sql)
 
     monkeypatch.setattr(native, "connections", connected)
@@ -645,6 +646,9 @@ async def test_native_bootstrap_checks_persisted_independent_write_policy(
     else:
         await native.proof(instance.s, output, bootstrap=True)
         assert native.read(output)["namespace_registered"] is True
+        sql, *args = conn.fetch.await_args.args
+        assert "FROM loom.namespace_grants WHERE" in sql
+        assert args == [instance.org, instance.namespace]
 
 
 @pytest.mark.parametrize("role", ["inspect", "keeper-prefix", "create", "private-role"])
@@ -990,19 +994,6 @@ def test_independent_workload_reader_consumes_one_bounded_api_cost_sample(
             yield sample, b""
         if change == "duplicate":
             yield sample, b""
-        for index in range(5):
-            yield (
-                dict(
-                    kind="worker",
-                    arm=0,
-                    index=index,
-                    claimed=500,
-                    published=500,
-                    failed=0,
-                    unanswered=0,
-                ),
-                b"",
-            )
         yield dict(kind="delivery_block", arm=0, elapsed_seconds=1.0, rows=2500, rps=2500.0), b""
         yield (
             dict(

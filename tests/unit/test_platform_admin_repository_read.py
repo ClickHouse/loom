@@ -140,7 +140,7 @@ async def test_platform_authority_writes_no_repository_the_snapshot_does_not_hol
     for role in (Role.WRITER, Role.ADMIN):
         with pytest.raises(PermissionError):
             await authz.check_authorized(_admin(), role, ORG, "code-new")
-    row.assert_awaited_with(ORG, "code-new")
+    row.assert_awaited_with(ORG, "code-new", self_service_off_too=False)
 
 
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.WRITER, Role.ADMIN])
@@ -180,7 +180,7 @@ async def test_a_write_a_known_grant_admits_reads_no_registry(repository, monkey
     await authz.check_authorized(_admin(), Role.WRITER, ORG, STANDARD, known_grant=Role.WRITER)
     row.assert_not_awaited()
     await authz.check_authorized(_admin(), Role.WRITER, ORG, STANDARD, known_grant=Role.VIEWER)
-    row.assert_awaited_once_with(ORG, STANDARD)
+    row.assert_awaited_once_with(ORG, STANDARD, self_service_off_too=False)
 
 
 @pytest.mark.registry_rows
@@ -498,6 +498,9 @@ def transports(repository, monkeypatch):
     monkeypatch.setattr(files, "_not_covered_output", lambda *a: None)
     monkeypatch.setattr(files, "schedule_code_trace", lambda **kw: None)
     monkeypatch.setattr(files, "index_as_of", AsyncMock(return_value={"commit": "indexed-head"}))
+    monkeypatch.setattr(
+        "server.code.app.common.index_as_of", AsyncMock(return_value={"commit": "indexed-head"})
+    )
     read = AsyncMock(return_value=([{"path": "src/private.py", "lang": "python"}], 1))
     monkeypatch.setattr(files.CodeRepo, "list_files", read)
     op = OPERATIONS_BY_NAME["code.files"]

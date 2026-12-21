@@ -14,6 +14,8 @@ import pytest
 import yaml
 
 from scripts.gates import docker_code_smoke, docker_quickstart_smoke
+from server.settings import Settings
+from server.settings.catalog import outbound_entries, url_host
 
 
 class _Seeding:
@@ -77,6 +79,28 @@ async def test_a_fixture_never_indexed_fails_the_seed_by_name(
     with pytest.raises(AssertionError, match="git_head not seeded: .*code-docker-smoke-python"):
         await docker_code_smoke.seed(seeding)  # type: ignore[arg-type]
     assert seeding.tiers == []
+
+
+_COMPILER_SWITCHES = (
+    "code_scip_delta_enabled",
+    "code_scip_ts_delta_enabled",
+    "code_scip_py_delta_enabled",
+    "code_scip_go_delta_enabled",
+    "code_scip_jvm_delta_enabled",
+)
+
+
+@pytest.mark.parametrize("switch", _COMPILER_SWITCHES)
+async def test_the_smoke_fails_when_a_compiler_worker_is_disabled(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """The image runs every compiler tier by default: the smoke refuses a stack with one
+    switched off before it reads anything."""
+    settings = docker_code_smoke.settings
+    for name in _COMPILER_SWITCHES:
+        monkeypatch.setattr(settings, name, name != switch)
+    with pytest.raises(AssertionError, match="A compiler worker is disabled"):
+        await docker_code_smoke.main()
 
 
 def test_compiler_fixture_is_a_real_git_repository_with_only_source_files(tmp_path: Path) -> None:
@@ -205,6 +229,63 @@ def test_failed_compose_boot_cleans_only_the_generated_project(
     assert commands[1][:8] == cleanup_command[:8]
 
 
+def _stack_extractor_host() -> str:
+    """The host of the extractor URL the installer writes for the stack."""
+    env = (docker_quickstart_smoke.ROOT / "deploy/standalone/env.example").read_text()
+    (url,) = [
+        line.partition("=")[2]
+        for line in env.splitlines()
+        if line.startswith("LOOM_DOCUMENT_EXTRACTOR_URL=")
+    ]
+    return url_host(url)
+
+
+def test_the_offline_phase_enforces_with_the_listing_off_and_still_reaches_the_extractor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The offline stack's override closes the default network and sets the server's
+    outbound host check: as the server loads it, the mode is enforce, the listing is off,
+    the allowlist is the host the stack reaches its extractor at and nothing else, and
+    adoption reports are off. The search gate and then the extractor smoke run inside the
+    server of that stack, which holds the extractor service, and the stack is taken down
+    with its data kept."""
+    runs: list[tuple[tuple[str, ...], str | None]] = []
+    monkeypatch.setattr(
+        docker_quickstart_smoke, "run", lambda *args, **kw: runs.append((args, kw.get("input")))
+    )
+    monkeypatch.setattr(docker_quickstart_smoke, "egress", lambda *probe: "ENETUNREACH")
+    docker_quickstart_smoke.offline_search(["docker", "compose"], tmp_path)
+    written = json.loads((tmp_path / "offline.json").read_text())
+    assert written["networks"] == {"default": {"internal": True}}
+    environment = written["services"]["loom"]["environment"]
+    fields = {name.removeprefix("LOOM_").lower(): value for name, value in environment.items()}
+    assert fields.keys() <= Settings.model_fields.keys()
+    loaded = Settings.validated(fields)
+    assert (loaded.outbound_hosts_mode, loaded.outbound_hosts_implicit) == ("enforce", False)
+    assert outbound_entries(loaded.outbound_hosts_allowlist) == (_stack_extractor_host(),)
+    assert loaded.adoption_telemetry_enabled is False
+
+    offline = ("docker", "compose", "-f", str(tmp_path / "offline.json"))
+    commands = [args for args, _ in runs]
+    (up,) = [args for args in commands if "up" in args]
+    assert up[: len(offline)] == offline and {"loom", "extractor"} <= set(up)
+    gates = docker_quickstart_smoke.ROOT / "scripts/gates"
+    in_server = [(args, given) for args, given in runs if given]
+    assert [given for _, given in in_server] == [
+        (gates / "docker_offline_search.py").read_text(),
+        (gates / "docker_extractor_smoke.py").read_text(),
+    ]
+    for args, _ in in_server:
+        assert args[: len(offline)] == offline and args[len(offline) :][:3] == (
+            "exec",
+            "-T",
+            "loom",
+        )
+    assert commands.index(up) < commands.index(in_server[0][0])
+    assert commands[-1][: len(offline)] == offline and "down" in commands[-1]
+    assert not {"--volumes", "-v"} & set(commands[-1])
+
+
 def test_release_gate_installs_browser_dependencies_before_running_provider_flow():
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load((root / ".github/workflows/release.yml").read_text())
@@ -229,12 +310,21 @@ def test_release_gate_installs_browser_dependencies_before_running_provider_flow
     assert '--extractor-image "ghcr.io/clickhouse/loom-extractor:$VERSION"' in steps[smoke]["run"]
     matrix = workflow["jobs"]["docker"]["strategy"]["matrix"]
     images = [i["image"] for i in matrix["include"] if "image" in i]
-    assert images == ["ghcr.io/clickhouse/loom", "ghcr.io/clickhouse/loom-extractor"]
+    assert images == [
+        "ghcr.io/clickhouse/loom",
+        "ghcr.io/clickhouse/loom-extractor",
+        "ghcr.io/clickhouse/loom-transcriber",
+    ]
+    # The transcriber is the extractor Dockerfile's stt stage; the others its last.
+    targets = {i["artifact"]: i.get("target") for i in matrix["include"] if "image" in i}
+    assert targets == {"server": None, "extractor": None, "transcriber": "stt"}
+    (build,) = [s for s in workflow["jobs"]["docker"]["steps"] if s.get("id") == "build"]
+    assert build["with"]["target"] == "${{ matrix.target }}"
     # Each architecture on its own runner: no emulated build.
     assert matrix["arch"] == ["amd64", "arm64"]
     runners = {i["arch"]: i["runner"] for i in matrix["include"] if "runner" in i}
     assert runners == {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}
-    # Tag both scanned images after the crate passes verification.
+    # Tag every scanned image after the crate passes verification.
     assert "docker-tag" in job["needs"] and workflow["jobs"]["docker-tag"]["needs"] == [
         "version",
         "preflight",
@@ -280,8 +370,8 @@ DOCKER_STUB = (
 )
 
 
-def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> None:
-    """The release's tag step, run against four scans' artifacts and a stub docker:
+def test_docker_tag_tags_every_scanned_image_and_refuses_one(tmp_path: Path) -> None:
+    """The release's tag step, run against six scans' artifacts and a stub docker:
     each image's tags name one index of its amd64 and arm64 digests."""
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load((root / ".github/workflows/release.yml").read_text())
@@ -295,6 +385,12 @@ def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> 
     for name, image, pin, tags in (
         ("server", "ghcr.io/clickhouse/loom", "image.digest", "loom:1.2.3\nloom:1.2\n\n"),
         ("extractor", "ghcr.io/clickhouse/loom-extractor", "extractor.image.digest", "x:1.2.3\n"),
+        (
+            "transcriber",
+            "ghcr.io/clickhouse/loom-transcriber",
+            "transcriber.image.digest",
+            "t:1.2.3\n",
+        ),
     ):
         for arch in ("amd64", "arm64"):
             d = tmp_path / f"scanned-{name}-{arch}"
@@ -326,18 +422,23 @@ def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> 
         " ghcr.io/clickhouse/loom@sha256:server-amd64 ghcr.io/clickhouse/loom@sha256:server-arm64",
         "buildx imagetools create -t x:1.2.3 ghcr.io/clickhouse/loom-extractor@sha256:extractor-amd64"
         " ghcr.io/clickhouse/loom-extractor@sha256:extractor-arm64",
+        "buildx imagetools create -t t:1.2.3"
+        " ghcr.io/clickhouse/loom-transcriber@sha256:transcriber-amd64"
+        " ghcr.io/clickhouse/loom-transcriber@sha256:transcriber-arm64",
     ]
     # The pin is the index's digest, not one architecture's.
     summary = (tmp_path / "summary").read_text()
     assert "`image.digest: sha256:index-loom`" in summary
     assert "`extractor.image.digest: sha256:index-x`" in summary
+    assert "`transcriber.image.digest: sha256:index-t`" in summary
     # What sign signs: each image's index, as image@digest.
     assert (tmp_path / "output").read_text() == (
         "digests=ghcr.io/clickhouse/loom@sha256:index-loom"
-        " ghcr.io/clickhouse/loom-extractor@sha256:index-x\n"
+        " ghcr.io/clickhouse/loom-extractor@sha256:index-x"
+        " ghcr.io/clickhouse/loom-transcriber@sha256:index-t\n"
     )
 
-    # Only the highest final version takes `:latest`, on both images.
+    # Only the highest final version takes `:latest`, on every image.
     env["LATEST"] = "true"
     assert run().returncode == 0
     latest = [c for c in (tmp_path / "calls").read_text().splitlines() if " create " in c]
@@ -346,6 +447,7 @@ def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> 
         "-t ghcr.io/clickhouse/loom-extractor:latest ghcr.io/clickhouse/loom-extractor@"
         in latest[1]
     )
+    assert "-t ghcr.io/clickhouse/loom-transcriber:latest" in latest[2]
     env["LATEST"] = "false"
 
     # An index the registry cannot show fails the step instead of printing an empty pin.
@@ -362,7 +464,7 @@ def test_docker_tag_tags_both_scanned_images_and_refuses_one(tmp_path: Path) -> 
     failed = run()
     assert (
         failed.returncode != 0
-        and "expected the server's and the extractor's scans" in failed.stdout
+        and "expected the server's, the extractor's and the transcriber's scans" in failed.stdout
     )
     assert not (tmp_path / "calls").exists()  # nothing tagged
 

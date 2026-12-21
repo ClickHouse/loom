@@ -585,6 +585,8 @@ def test_a_lost_refresh_answer_costs_a_sign_in_and_nothing_else(
     )
     first = _stored()
     assert _refresh(base, first["refresh_token"]).status_code == 200  # the answer is lost
-    with pytest.raises(AuthInvalid, match="run `loom login`"):
+    # The entry is dropped with the session: the message names where to sign in again.
+    again = re.escape(f"run `loom login --server {base.rstrip('/')} --profile default`")
+    with pytest.raises(AuthInvalid, match=again):
         credentials.access_token(refused=first["access_token"])
     assert _whoami(base, made["token"])["authenticated"] is True

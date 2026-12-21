@@ -502,20 +502,25 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
             return owed == 0
 
         await eventually(landed, description="the first write's delivery published")
-        stored = await conn.fetchval(
-            "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-            "AND memory_key = 'mast'",
+        from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+        from server.memory.domain.sealed_memory import key_sql
+
+        # A sealed head opens with its content key (`head_row`).
+        stored = await conn.fetchrow(
+            f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row, {key_sql('c')} AS content_key "
+            "FROM loom.memory_current c "
+            "WHERE org = $1 AND namespace = $2 AND memory_key = 'mast'",
             store.org,
             place.namespace,
         )
-        head = rows._hydrate(pg_memory.decode_row(stored))
+        head = rows._hydrate(pg_memory.decode_head(dict(stored)))
         assert head.version == int(wrote["version"]), head
         # A second revision, committed here and left unpublished.
         behind = rows.build_memory_version_row(head, version=rows.version_over(head), pinned=1)
         await inserts.insert_memory_versions([behind], publish_now=False)
         lease = (
             "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
-            "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_revisions "
+            "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_journal "
             "WHERE org = $1 AND namespace = $2) RETURNING seq"
         )
         # A writer still publishing: the read waits for it, no longer than its bound.

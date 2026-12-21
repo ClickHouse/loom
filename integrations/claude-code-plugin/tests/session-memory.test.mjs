@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  captureTags,
   changeCommit,
   changedDefinitions,
   changedFiles,
@@ -502,6 +503,17 @@ test("a branch named after a token is not sent as a capture tag", () => {
   const body = sessionMemoryBody(scope, { session_id: "s2" }, transcriptTurns(objs), { line });
   assert.deepEqual(body.extra_tags, ["source:claude-code", "project:loom", "lineage:s1"]);
   assert.ok(!JSON.stringify(body).includes(GH_TAIL.toLowerCase()));
+});
+
+test("captureTags matches the extra_tags of a window", () => {
+  // A verbatim save (lib/switch-actions.mjs) is tagged as the session's captures are.
+  const payload = { session_id: "S2", cwd: "/repo" };
+  for (const line of [undefined, { repo: "repo:0a1b2c3d4e", branch: "feat/x", lineage: "s1", session: "s2" }]) {
+    const body = sessionMemoryBody(scope, payload, transcriptTurns(objs), { line });
+    assert.deepEqual(captureTags(scope, payload, { line }), body.extra_tags);
+  }
+  const line = { repo: "repo:0a1b2c3d4e", branch: `fix/${GH_TOKEN}`, lineage: "s1", session: "s2" };
+  assert.deepEqual(captureTags(scope, payload, { line }), ["source:claude-code", "project:loom", "lineage:s1"]);
 });
 
 test("SessionEnd body from the journal carries no captured secret, even at the clip edge", () => {

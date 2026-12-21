@@ -5,7 +5,7 @@
 // tests/integration/test_session_save.py runs it and reads what was saved.
 //
 //   node save-session.mjs --server <url> --org <org> --namespace <ns>
-//     --scenario save|review|off --report <file>
+//     --scenario save|review|off|verbatim --report <file>
 //
 // LOOM_API_KEY holds the token. The checkout is on feat/save and its
 // transcript holds 3 prompts and 3 replies, one of them a decision. Scenario
@@ -14,12 +14,13 @@
 // what the save kept until 60 s after the switch, then types a second prompt
 // and keeps the recorder up until the server answered the brief's post, within
 // the same 150 s. `review` does the same with capture review on. `off` types
-// `loom: off-record`, then `loom: save`, then the second prompt. The report is
+// `loom: off-record`, then `loom: save`, then the second prompt. `verbatim`
+// types `loom: save "<SAID>"` twice and nothing else. The report is
 // {session_id, save_id, switch_ms: when the save was typed, found_ms: when the
 // first search that served a key the save kept started (null when none did),
-// outputs: {save, next}: the hook's parsed stdout, notices: the notices file's
-// events, requests: [{at_ms, answered_ms, path, headers, body}] for the memory
-// and brief posts}.
+// outputs: {save, next}, or {save, again} for `verbatim`: the hook's parsed
+// stdout, notices: the notices file's events, requests: [{at_ms, answered_ms,
+// path, headers, body}] for the memory and brief posts}.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -35,11 +36,13 @@ import { runHook, wired } from "../mode-session.mjs";
 
 const CC = fileURLToPath(new URL("../..", import.meta.url));
 const ORIGIN = "https://github.com/loom-e2e/save.git";
-const SCENARIOS = ["save", "review", "off"];
+const SCENARIOS = ["save", "review", "off", "verbatim"];
 const USAGE =
-  "usage: save-session.mjs --server <url> --org <org> --namespace <ns> --scenario save|review|off --report <file>";
+  "usage: save-session.mjs --server <url> --org <org> --namespace <ns> --scenario save|review|off|verbatim --report <file>";
 // The posts a test reads back; every other request is forwarded and not kept.
-const KEPT_OPS = new Set(["/v1/memory.set_from_messages", "/v1/session.brief_save"]);
+const KEPT_OPS = new Set(["/v1/memory.set_from_messages", "/v1/memory.set", "/v1/session.brief_save"]);
+// The sentence scenario `verbatim` keeps as written.
+const SAID = "Use FINAL only in the admin path";
 const OUTCOME_MS = 150_000;
 const OUTCOMES = ["done", "failed", "unknown"];
 // A saved fact is findable from another session within this long of the switch.
@@ -221,6 +224,12 @@ async function main() {
   let switchMs = 0;
   let foundMs = null;
   try {
+    if (opts.scenario === "verbatim") {
+      // A resend of the same text restates the same key.
+      outputs.save = await prompt(`loom: save "${SAID}"`);
+      outputs.again = await prompt(`loom: save "${SAID}"`);
+      return;
+    }
     if (opts.scenario === "off") outputs.off = await prompt("loom: off-record");
     switchMs = Date.now();
     outputs.save = await prompt("loom: save");

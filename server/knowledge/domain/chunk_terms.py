@@ -28,11 +28,18 @@ Pure: no I/O."""
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Final, NamedTuple
 
 from server.core.bm25 import MIN_TERM_LEN
-from server.core.vectors.index.domain import FILL_STARTED_AT
+from server.core.vectors.index.domain import (
+    FILL_STARTED_AT,
+    from_epoch_ms,
+    graph_bytes,
+    json_text,
+    stamp_age_ms,
+    stamp_ms,
+)
 
 # A term is a word of `MIN_TERM_LEN` to this many bytes: the floor is the one the
 # document-frequency views and the query side share. A shorter or longer word is no
@@ -157,6 +164,9 @@ PHASE_SWEEP: Final = "sweep"
 # that found the version ids kept under `suspects`.
 CHECKED_AT: Final = "checked_at"
 SUSPECTS_AT: Final = "suspects_at"
+# The key of a `terms` row's `detail` that holds the version ids a read found without a
+# chunk.
+SUSPECTS: Final = "suspects"
 TERMS_TIMES: Final = (FILL_STARTED_AT, CHECKED_AT, SUSPECTS_AT)
 
 # Why a search ranks a namespace from its chunks' text: its `terms` row does not say
@@ -263,7 +273,7 @@ class TermsState(NamedTuple):
     def suspects(self) -> list[int]:
         """The version ids the last read found without a chunk; none for a value that
         is no list of ids."""
-        held = self.detail.get("suspects")
+        held = self.detail.get(SUSPECTS)
         try:
             return [int(i) for i in held] if isinstance(held, list) else []
         except (TypeError, ValueError):
@@ -298,6 +308,112 @@ class TermsState(NamedTuple):
         of it started inside `COMPLETE_HOLD_SECONDS`."""
         filled = self.ages_ms.get(FILL_STARTED_AT)
         return filled is None or filled >= COMPLETE_HOLD_SECONDS * 1000
+
+
+def terms_rows(rows: Iterable[Mapping[str, Any]], now_ms: int) -> list[dict[str, Any]]:
+    """The state half of the worker's read, one dict per namespace in the order of
+    `rows`, from the raw rows of the two slots Postgres holds under its authority
+    (`server.core.vectors.index.domain`) and its clock `now_ms`: the `terms` row's value,
+    detail and age, the `terms_reset` row's version and the age of each of TERMS_TIMES,
+    with the columns ClickHouse's statement gives. A slot with no row reads as
+    ClickHouse's empty value."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        key = (str(r["org"]), str(r["namespace"]))
+        row = out.get(key)
+        if row is None:
+            row = out[key] = _no_terms(*key)
+        if r["slot"] == TERMS:
+            detail = r["detail"]
+            row.update(
+                terms=str(r["value"]),
+                terms_detail=json.dumps(detail),
+                terms_age_ms=now_ms - int(r["written_ms"]),
+            )
+            row.update({f"{t}_age_ms": stamp_age_ms(detail, t, now_ms) for t in TERMS_TIMES})
+        elif r["slot"] == TERMS_RESET:
+            row["reset"] = int(r["written_ms"])
+    return list(out.values())
+
+
+def _no_terms(org: str, namespace: str) -> dict[str, Any]:
+    """The state half of the worker's read for a namespace with no row of either slot,
+    as ClickHouse's join gives it."""
+    return {
+        "org": org,
+        "namespace": namespace,
+        "terms": "",
+        "terms_detail": "",
+        "terms_age_ms": 0,
+        "reset": 0,
+        **{f"{t}_age_ms": None for t in TERMS_TIMES},
+    }
+
+
+def with_chunks(
+    counts: Iterable[Mapping[str, Any]], states: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The worker's read under the Postgres authority: each namespace's chunks
+    (ClickHouse's count, `org`, `namespace`, `chunks`) beside its state (`terms_rows`),
+    a side a namespace lacks read as empty, in the order of ClickHouse's statement: the
+    namespaces with no `terms` row first, then those still filling, then the complete
+    ones, the largest first in each."""
+    out = {(str(r["org"]), str(r["namespace"])): {**r, "chunks": 0} for r in states}
+    for r in counts:
+        key = (str(r["org"]), str(r["namespace"]))
+        out.setdefault(key, _no_terms(*key))["chunks"] = int(r["chunks"])
+    return sorted(
+        out.values(),
+        key=lambda r: (
+            r["terms"] != "",
+            r["terms"] == COMPLETE,
+            -r["chunks"],
+            r["org"],
+            r["namespace"],
+        ),
+    )
+
+
+def postings_rows(
+    counts: Iterable[Mapping[str, Any]], rows: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """What a report of the postings reads under the Postgres authority, from each
+    namespace's two counts (ClickHouse's, `namespace`, `rankable_chunks`, `chunk_rows`)
+    and the raw rows of the two slots Postgres holds: the columns of ClickHouse's
+    statement, the largest first. A side a namespace lacks reads as empty."""
+    counted = {str(r["namespace"]): r for r in counts}
+    held: dict[str, dict[str, Mapping[str, Any]]] = {}
+    for r in rows:
+        held.setdefault(str(r["namespace"]), {})[str(r["slot"])] = r
+    out = []
+    for namespace in counted.keys() | held.keys():
+        count = counted.get(namespace, {})
+        terms = held.get(namespace, {}).get(TERMS)
+        reset_row = held.get(namespace, {}).get(TERMS_RESET)
+        value = str(terms["value"]) if terms else ""
+        detail = terms["detail"] if terms and isinstance(terms["detail"], dict) else {}
+        checked = detail.get("checked")
+        checked = checked if isinstance(checked, dict) else {}
+        reset = int(reset_row["written_ms"]) if reset_row else 0
+        pending = reset != 0 and (
+            reset != graph_bytes(detail.get("reset"))
+            or (value == FILLING and json_text(detail, "phase") == PHASE_RESET)
+        )
+        checked_ms = stamp_ms(detail.get(CHECKED_AT)) if "checked" in detail else None
+        out.append(
+            {
+                "namespace": namespace,
+                "state": value if value in (FILLING, COMPLETE) else UNCHECKED,
+                "chunk_rows": int(count.get("chunk_rows") or 0),
+                "rankable_chunks": int(count.get("rankable_chunks") or 0),
+                "checked_at": None if checked_ms is None else from_epoch_ms(checked_ms),
+                # Each count as ClickHouse's JSONExtractUInt reads it.
+                "filled_by_last_check": graph_bytes(checked.get("missing")),
+                "orphans_found_by_last_check": graph_bytes(checked.get(SUSPECTS)),
+                "reset_requested_at": from_epoch_ms(reset) if pending else None,
+            }
+        )
+    return sorted(out, key=lambda r: (-r["rankable_chunks"], r["namespace"]))
 
 
 def terms_state(row: Mapping[str, Any]) -> TermsState:

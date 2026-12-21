@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 from loom.cli_declaration import workload_agent
-from loom.cli_docs import EXIT_FAILED, _escaped, docs_session, on_terminal
+from loom.cli_docs import EXIT_FAILED, _escaped, docs_session, on_terminal, refused_lines
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -117,12 +117,27 @@ _ELLIPSIS = "…"
 
 @contextlib.asynccontextmanager
 async def person_session(
-    args: argparse.Namespace, base_url: str | None, *, consumer: str = ""
+    args: argparse.Namespace,
+    base_url: str | None,
+    *,
+    consumer: str = "",
+    quiet: bool = False,
+    defaults_namespace: bool = True,
+    plane: bool = False,
 ) -> AsyncIterator[Agent]:
     """An agent with the stored session on `--namespace` and `--org`, each from the token
-    unless given, labelled `consumer` ('' leaves the label to the token), closed on the
+    unless given (the default namespace said on standard error unless `quiet`; none with
+    no `--namespace` unless `defaults_namespace`; the code plane's org for a `*` token
+    where `plane`), labelled `consumer` ('' leaves the label to the token), closed on the
     way out."""
-    async with docs_session(args, base_url, consumer=consumer) as agent:
+    async with docs_session(
+        args,
+        base_url,
+        consumer=consumer,
+        quiet=quiet,
+        defaults_namespace=defaults_namespace,
+        plane=plane,
+    ) as agent:
         yield agent
 
 
@@ -146,8 +161,11 @@ def refusal(cmd: str, err: LoomError) -> str:
 
 
 def refused(cmd: str, err: LoomError) -> int:
-    """Print the `refusal`; exit 2."""
+    """Print the `refusal`, then each error it lists and how many more the server
+    counted (`refused_lines`); exit 2."""
     print(refusal(cmd, err), file=sys.stderr)
+    for named in refused_lines(err.detail):
+        print(named, file=sys.stderr)
     return EXIT_FAILED
 
 

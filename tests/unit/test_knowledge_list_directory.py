@@ -234,11 +234,15 @@ def test_rows_at_read_the_addresses_asked_with_their_chunk_counts() -> None:
     assert [(r["source_uri"], r["chunk_count"]) for r in rows] == [("docs/a.md", 2)]
     rows = asyncio.run(documents_repo.list_rows_at("o", wanted, include_superseded=True, ch=ch))
     assert sorted(r["source_uri"] for r in rows) == ["docs/a.md", "docs/b.md"]
-    # `stored_at` is set by the source listing on a copy's row, never read.
-    assert set(rows[0]) == set(documents_repo.DocumentListRow.__annotations__) - {"stored_at"}
+    # The source listing adds the storage address, format and source id when it serves a copy.
+    copy_fields = {"stored_at", "stored_format", "source_id"}
+    assert set(rows[0]) == set(documents_repo.DocumentListRow.__annotations__) - copy_fields
     owners = asyncio.run(documents_repo.owner_rows_at("o", wanted, ch=ch))
     assert [r["source_uri"] for r in owners] == ["docs/a.md"]
-    assert set(owners[0]) == set(documents_repo.DocumentOwnerRow.__annotations__) - {"stored_at"}
+    owner_copy_fields = {"stored_at", "source_id"}
+    assert (
+        set(owners[0]) == set(documents_repo.DocumentOwnerRow.__annotations__) - owner_copy_fields
+    )
 
 
 class _Capture:
@@ -259,13 +263,15 @@ _LIST_STATEMENT = (
     "               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,\n"
     "               actor, toString(format) AS format, ingestion_id,\n"
     "               JSONExtractString(metadata, 'source_name') AS source_name,\n"
-    "               JSONExtractString(metadata, 'repo_path') AS repo_path, protected_by,\n"
+    "               JSONExtractString(metadata, 'repo_path') AS repo_path,\n"
+    "               JSONExtractRaw(metadata, 'loom_code_doc') AS code_doc_meta, content_sha256,\n"
+    "               protected_by,\n"
     "               title, description, ingested_at, dated_at, blob_path, blob_size,\n"
     "               toString(blob_content_type) AS blob_content_type, original_filename,\n"
     "               content_preview, hidden_json,\n"
     "               hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,\n"
     "               JSONExtractString(metadata, 'ingested_format') AS ingested_format,\n"
-    "               version, content_sha256, protected_at\n"
+    "               version, protected_at, revision\n"
     "        FROM loom.documents FINAL\n"
     "        WHERE org = {org:String} AND namespace IN {ns:Array(String)}\n"
     "               AND hasAll(arrayMap(t -> lowerUTF8(t), tags), arrayMap(t -> lowerUTF8(t), "

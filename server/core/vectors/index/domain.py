@@ -7,11 +7,12 @@ writer, so no writer overwrites another's fact:
 - `method`: the namespace's vector search method, `brute_force` or `hnsw`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
-- `build`: what the index build did: `building`, `ready`, `failed` or `off`. Its
-  `detail` names the reset, the model and the width the build is of, holds the walk's
-  cursor, the counts of its last checks and the sampled keys a cut recall check has
-  still to search, and `fill_started_at`, when its last fill statement started, by
-  ClickHouse's clock. The row is written again each time the
+- `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed`
+  or `off`. Its `detail` names the reset, the model and the width the build is of,
+  holds the walk's cursor, the counts of its last checks, the sampled keys a cut recall
+  check has still to search, the graphs' loaded bytes and how they were counted, the
+  setting that queues or holds the build, and `fill_started_at`, when its last fill
+  statement started, by ClickHouse's clock. The row is written again each time the
   build is verified, so its `written_at` says when the index was last known whole.
 - `purge`: a request to drop vector copies whose source rows a writer deleted, which
   the build's next audit answers by building the index again (both indexes: the
@@ -19,15 +20,16 @@ writer, so no writer overwrites another's fact:
 - `purge_due`: a windowed request to drop vector copies whose source rows an automatic
   purge deleted, answered by the first audit after its `due_at`, which its `detail`
   holds: automatic purges of a namespace share one rebuild a window.
-- `size`: the source rows a namespace's exact scans read, as the selection of the
-  namespaces to index last counted them (the memory index only).
 
 `written_at` is the row's version: the newest row of a slot wins. A reset takes the
 later of the clock of the ClickHouse replica that runs its insert and one millisecond
 after the slot's newest row, so the resets of a namespace order as they were written
 whatever the replicas' clocks, where the statement's sequentially consistent read sees
 every acknowledged insert (ClickHouse Cloud and a single server). Rows of two slots
-written on two replicas order by those replicas' clocks.
+written on two replicas order by those replicas' clocks. Under the Postgres authority
+the document index's state is one Postgres row per slot, written as `pg_state` says; the
+functions at the end of this module compute from its rows what ClickHouse's statements
+compute in SQL.
 
 Pure: no I/O.
 """
@@ -37,14 +39,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 
 @dataclass(frozen=True)
 class IndexSpec:
-    """The names one plane's index goes by, and its cap setting, which core reads
-    through the spec at call time, as a LIVE setting is read."""
+    """The names one plane's index goes by."""
 
     # The index table and the state table, each `loom.`-qualified.
     index_table: str
@@ -55,9 +56,9 @@ class IndexSpec:
     migration: int
     # The worker that builds the index, as its registry row names it.
     worker: str
-    # The namespaces of one org that may hold an index (0 turns the index off for the
-    # deployment).
-    cap: Callable[[], int]
+    # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
+    # of `state_table`: the document index's is.
+    state_in_postgres: bool = False
 
     @property
     def index_name(self) -> str:
@@ -75,8 +76,7 @@ RESET: Final = "reset"
 BUILD: Final = "build"
 PURGE: Final = "purge"
 PURGE_DUE: Final = "purge_due"
-SIZE: Final = "size"
-SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE, SIZE)
+SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
 # How long the first windowed purge request of a namespace waits before the audit
 # rebuilds: every automatic purge of the window shares that one rebuild. The window, an
 # audit period and a rebuild stay inside the 24 hours a privacy removal's copies may
@@ -92,14 +92,29 @@ PURGE_DUE_BY: Final = timedelta(hours=22)
 BRUTE_FORCE: Final = "brute_force"
 HNSW: Final = "hnsw"
 
-# What a `build` row says.
+# What a `build` row says. A `queued` build waits for a free build slot; a `held` one
+# has filled its index and waits for room in the memory budget, then for a slot for its
+# recall check.
+QUEUED: Final = "queued"
 BUILDING: Final = "building"
+HELD: Final = "held"
 READY: Final = "ready"
 FAILED: Final = "failed"
 OFF: Final = "off"
 # Why a build failed, in its `detail`.
-CACHE_TOO_SMALL: Final = "cache_too_small"
 RECALL_CHECK_FAILED: Final = "recall_check_failed"
+# The reason a build of the release before this one gave a build it wrote as failed
+# for the index cache: this release reads such a row as held.
+CACHE_TOO_SMALL: Final = "cache_too_small"
+# Why a build is held, in its `detail`, beside the setting that holds it (`LIMIT`); a
+# queued build's `detail` names the setting that queues it under the same key.
+REASON_BUDGET: Final = "vector_index_budget"
+LIMIT: Final = "limit"
+# The keys of a `build` row's `detail` that hold its graphs' loaded bytes and how they
+# were counted: `observed` (the cache's growth when the build loaded them) or
+# `block_capacity` (the allocator's block model of their parts).
+GRAPH_BYTES: Final = "graph_bytes"
+LOADED_BY: Final = "loaded_by"
 # Where a `building` build is, in its `detail`: waiting to drop the partitions, copying
 # the namespace's rows, copying what a write left out, waiting for the graphs.
 PHASE_DROP: Final = "drop"
@@ -112,6 +127,9 @@ RESET_ERASURE: Final = "erasure"
 RESET_REEMBED: Final = "reembed"
 # The method was set to `hnsw`, or set again on a failed build.
 RESET_SET: Final = "set"
+# `loom reconcile` after a restore of either store, where one holds an index's state and the
+# other its partitions.
+RESET_RESTORE: Final = "restore"
 # Why a build began again without a reset, as the build counts it: its dead rows
 # passed the plane's bound, a purge request came after its start, or the build row it
 # found names another model or width or is older than a process below the migration.
@@ -136,12 +154,13 @@ FILL_TIME_LIMIT_SECONDS: Final = 120
 FILL_STARTED_AT: Final = "fill_started_at"
 # The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
 # that set it was written: when the build began, when it dropped the partitions, when
-# it was first ready and when its last audit ended.
+# it was first ready, when its last audit ended and when it was queued.
 STARTED_AT: Final = "started_at"
 DROPPED_AT: Final = "dropped_at"
 READY_AT: Final = "ready_at"
 AUDITED_AT: Final = "audited_at"
-BUILD_TIMES: Final = (STARTED_AT, DROPPED_AT, READY_AT, AUDITED_AT)
+QUEUED_AT: Final = "queued_at"
+BUILD_TIMES: Final = (STARTED_AT, DROPPED_AT, READY_AT, AUDITED_AT, QUEUED_AT)
 
 # Provisional, until a measurement on a corpus of production size pins them.
 # The rows a candidate read may fetch at full precision before a search scans instead.
@@ -167,8 +186,6 @@ STAMP_FRESH_SECONDS: Final = 600
 # How often a ready index is compared with the namespace's live source rows.
 # not a setting: it is the longest a live row stays out of an index.
 AUDIT_SECONDS: Final = 3600
-# The share of ClickHouse's vector index cache the graphs of the ready indexes may fill.
-INDEX_CACHE_SHARE: Final = 0.8
 # The time limit of the candidate read that verifies a ready index. It is longer than a
 # search's: the read loads the graph on the replica it reaches.
 # not a setting: the build's reads of the graph share it.
@@ -331,6 +348,26 @@ class IndexState(NamedTuple):
         rows = self.detail.get("rows")
         return rows if isinstance(rows, int) and not isinstance(rows, bool) and rows > 0 else 0
 
+    def failed_for_cache(self) -> bool:
+        """Whether a build of the release before this one wrote the row as failed for
+        the index cache."""
+        return self.build == FAILED and self.detail.get("reason") == CACHE_TOO_SMALL
+
+    def held(self) -> bool:
+        """Whether the build is held for the memory budget: a `held` row, or one failed
+        for the index cache (`failed_for_cache`)."""
+        return self.build == HELD or self.failed_for_cache()
+
+    def loaded_bytes(self) -> int | None:
+        """The graphs' loaded bytes the row records as the namespace's own; None when
+        it records none. Only a row this release wrote says how it counted them
+        (`LOADED_BY`). A build of the release before this one recorded the serialized
+        bytes, and in a row it failed for the index cache the sum of every graph of the
+        deployment."""
+        if self.detail.get(LOADED_BY) is None:
+            return None
+        return graph_bytes(self.detail.get(GRAPH_BYTES))
+
 
 def index_state(row: Mapping[str, Any]) -> IndexState:
     """One row of the build's state read as an `IndexState`. A `detail` that is not a
@@ -462,3 +499,155 @@ def build_targets(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, int
             if isinstance(model, str) and model and type(width) is int and width > 0:
                 built[namespace] = (model, width)
     return {ns: target for ns, target in built.items() if method.get(ns) == HNSW}
+
+
+def graph_bytes(val: Any) -> int:
+    """The loaded bytes a build row's detail holds under `GRAPH_BYTES`: the whole number
+    the build wrote. Anything else reads as 0; no writer writes it."""
+    return val if type(val) is int and 0 <= val < 2**64 else 0
+
+
+def slot_value(row: Mapping[str, Any]) -> str:
+    """A state row's value as this release reads it: `held` for a `failed` build row
+    that a build of the release before this one wrote for the index cache, by the
+    `reason` the read selects (Postgres's) or else its `detail`'s (ClickHouse's)."""
+    value = str(row.get("value") or "")
+    if value != FAILED:
+        return value
+    reason = row.get("reason")
+    if "reason" not in row:
+        try:
+            detail = json.loads(row.get("detail") or "{}")
+        except ValueError:
+            detail = None
+        reason = detail.get("reason") if isinstance(detail, dict) else None
+    return HELD if reason == CACHE_TOO_SMALL else value
+
+
+class HeldBytes(NamedTuple):
+    """The loaded bytes the builds recorded for an index table's graphs that a search
+    may load: of every namespace of the deployment, of one org's, and of one namespace
+    of that org."""
+
+    deployment: int
+    org: int
+    namespace: int
+
+
+# --- The state as Postgres holds it ---
+#
+# A raw row is one slot of one namespace: `org`, `namespace`, `slot`, `value`, `detail` (the
+# parsed JSON) and `written_ms`, its version in epoch milliseconds. `now_ms` is Postgres's
+# clock when the read ran. Each function answers as ClickHouse's statement on the same rows
+# does, so every decision on the state stays the code above.
+
+EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+# The detail of an erasure's reset whose partition drop is still to come.
+PENDING_DETAIL: Final = {"reason": RESET_ERASURE, "drop": DROP_PENDING}
+
+
+def json_text(detail: Any, key: str) -> str:
+    """The string a detail holds under `key`; '' for anything else. Writers store only
+    strings under the keys read this way; ClickHouse's JSONExtractString would read
+    another value as its JSON text."""
+    val = detail.get(key) if isinstance(detail, dict) else None
+    return val if isinstance(val, str) else ""
+
+
+def reset_pending(detail: Any) -> bool:
+    """Whether a reset's detail is an erasure's whose partition drop is still to come."""
+    return all(json_text(detail, key) == want for key, want in PENDING_DETAIL.items())
+
+
+def stamp_ms(val: Any) -> int | None:
+    """A time a writer stamped in a detail (`YYYY-MM-DD HH:MM:SS.mmm`, UTC) in epoch
+    milliseconds; None for a value that is no such time, as ClickHouse's
+    parseDateTime64BestEffortOrNull leaves it."""
+    if not isinstance(val, str):
+        return None
+    try:
+        at = datetime.fromisoformat(val)
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return (at - EPOCH) // timedelta(milliseconds=1)
+
+
+def stamp_age_ms(detail: Any, key: str, now_ms: int) -> int | None:
+    """Milliseconds since the time a detail holds under `key`; None with none that
+    parses."""
+    at = stamp_ms(detail.get(key) if isinstance(detail, dict) else None)
+    return None if at is None else now_ms - at
+
+
+def from_epoch_ms(ms: int) -> datetime:
+    """Epoch milliseconds as a time, exactly."""
+    return EPOCH + timedelta(milliseconds=ms)
+
+
+def build_rows(rows: Iterable[Mapping[str, Any]], now_ms: int) -> list[dict[str, Any]]:
+    """The build's state read, one dict per namespace in the order of `rows`, with the
+    columns ClickHouse's statement gives (`index_state` reads either): each slot's value,
+    the reset's version, whether it is a pending erasure's and its reason, the build
+    row's detail and time, the purge requests, and every age by `now_ms`. A slot with no
+    row reads as ClickHouse's empty value."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        key = (str(r["org"]), str(r["namespace"]))
+        row = out.get(key)
+        if row is None:
+            row = out[key] = {
+                "org": key[0],
+                "namespace": key[1],
+                "method": "",
+                "method_age_ms": 0,
+                "reset": 0,
+                "reset_pending": False,
+                "build": "",
+                "build_detail": "",
+                "build_age_ms": 0,
+                "build_written_at": None,
+                "reset_reason": "",
+                "purge_age_ms": None,
+                "purge_due_age_ms": None,
+                "purge_due_past_ms": None,
+                **{f"{t}_age_ms": None for t in BUILD_TIMES},
+            }
+        slot, detail, ms = r["slot"], r["detail"], int(r["written_ms"])
+        if slot == METHOD:
+            row.update(method=str(r["value"]), method_age_ms=now_ms - ms)
+        elif slot == RESET:
+            row.update(
+                reset=ms,
+                reset_pending=reset_pending(detail),
+                reset_reason=json_text(detail, "reason"),
+            )
+        elif slot == BUILD:
+            row.update(
+                build=str(r["value"]),
+                build_detail=json.dumps(detail),
+                build_age_ms=now_ms - ms,
+                build_written_at=from_epoch_ms(ms),
+            )
+            row.update({f"{t}_age_ms": stamp_age_ms(detail, t, now_ms) for t in BUILD_TIMES})
+        elif slot == PURGE:
+            row["purge_age_ms"] = now_ms - ms
+        elif slot == PURGE_DUE:
+            row.update(
+                purge_due_age_ms=now_ms - ms,
+                purge_due_past_ms=stamp_age_ms(detail, "due_at", now_ms),
+            )
+    return list(out.values())
+
+
+def fill_wait_ms(stamps: Iterable[Any], now_ms: int, limit_s: int) -> int:
+    """What is left of `limit_s` since the newest fill start, in milliseconds: `stamps`
+    are the values the rows that hold `FILL_STARTED_AT` hold under it. One that is no
+    time waits the whole limit; 0 with none."""
+    limit_ms = limit_s * 1000
+    waits = []
+    for val in stamps:
+        at = stamp_ms(val)
+        waits.append(limit_ms if at is None else min(limit_ms, max(0, limit_ms - (now_ms - at))))
+    return max(waits, default=0)

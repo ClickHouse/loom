@@ -180,7 +180,7 @@ def test_refusals_before_dispatch_tick_as_their_rows_do(reader: Any, emitter: _E
         error_code="UNKNOWN_ARGUMENT",
         request_id="r",
     )
-    row = routes._Row(eve, "acme", "shop")
+    row = routes._Row(eve, "acme", "shop", "rid-1")
     row.write(None)
     assert len(emitter.rows) == 3
     assert sorted(
@@ -428,6 +428,49 @@ async def test_an_unloaded_revocation_list_refuses_op_calls_as_server_faults(
     mcp_auth._token_refused(_Req(), _Resp(), call, TokenError("expired", reason="expired"))
     assert _total(reader, "loom.auth.refusals", {"reason": "expired", "loom.surface": "op"}) == 1
     assert _fault_ratio(reader) == 1.0
+
+
+async def test_a_bots_flag_refusals_count_under_their_own_reasons(
+    reader: Any, monkeypatch: pytest.MonkeyPatch, emitter: _Emitter
+) -> None:
+    """Fails when a bot refused for its flags is counted as a bad or an unchecked token, the
+    latter a server fault: a flag this server does not enforce, a grants-only bot's call
+    (the person erasure's included) and its content read each have their own reason."""
+    from starlette.requests import Request
+
+    from server.auth.bearer import verify_bearer_header
+    from server.auth.bot_flags import BotFlagRefusal
+    from server.auth.jwt import verify_token
+    from server.transport import gates, http
+
+    monkeypatch.setattr(revocation, "_loaded", True)
+    pending = mint_token(
+        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
+    )
+    headers = [(b"authorization", f"Bearer {pending}".encode())]
+    with pytest.raises(HTTPException) as e:
+        await http._extract_auth(Request({"type": "http", "headers": headers}))
+    assert (e.value.status_code, e.value.detail["reason"]) == (503, "bot_flags_pending")
+    granter = mint_token("sa:granter", "acme", ["shop"], ["admin"], bot_flags={"grants_only": True})
+    with pytest.raises(HTTPException) as e:  # a route outside the op endpoint
+        await verify_bearer_header(f"Bearer {granter}")
+    assert (e.value.status_code, e.value.detail["reason"]) == (403, "grants_only")
+    auth = verify_token(granter)
+    target = gates.Target("acme", "shop", "shop", "shop")
+    for name in ("memory.search", "ops.capabilities", "erasure.speaker_preview"):
+        with pytest.raises(BotFlagRefusal):
+            gates.bot_flags_gate(OPERATIONS_BY_NAME[name], auth, target, transport="mcp")
+    for reason, surface, n in (
+        ("bot_flags_pending", "op", 1),
+        ("grants_only", "other", 1),
+        ("grants_only", "op", 2),
+        ("grants_only_read", "op", 1),
+        ("unavailable", "op", 0),
+        ("invalid", "op", 0),
+    ):
+        where = {"reason": reason, "loom.surface": surface}
+        assert _total(reader, "loom.auth.refusals", where) == n, where
+    assert emitter.rows == []
 
 
 def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(
