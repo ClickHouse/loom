@@ -1513,6 +1513,7 @@ _FINDS_IT_FOR = {
 _NOTES_NO_ROW = {
     "erasure.list",
     "knowledge.source.worker.claim",
+    "live.query",
     "memory.instructions_plan",
     "memory.instructions_sync",
 }
