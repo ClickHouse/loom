@@ -100,12 +100,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     return seen
 
 
-@pytest.mark.asyncio
-async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_the_crawl_selection(
-    world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The operator check passes on the row read before the links are retracted, and again
-    on the row read under the lease, which is the row the removal retires."""
+_REMOVE = KnowledgeSourceRemoveInput(
+    org="org", namespace="team", name="workspace", confirm="workspace"
+)
+
+
+@pytest.fixture
+def removal(world: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A removal's steps, each tagged with the `version` of the row it acted on: the
+    source reads as `_SOURCE` (0) before the lease and as a fresh row (1) after it, and
+    the operator check, both link retractions and the lease record themselves."""
     fresh = dataclasses.replace(_SOURCE, version=1)
     reads = iter([_SOURCE])
     steps: list[str] = []
@@ -120,6 +124,10 @@ async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_
         steps.append(f"retract {src.version}")
         return 0
 
+    async def late(src: KnowledgeSource, *, share: float) -> int:
+        steps.append(f"late {src.version}")
+        return 0
+
     @contextlib.asynccontextmanager
     async def lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         steps.append("lease")
@@ -128,19 +136,45 @@ async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_
     monkeypatch.setattr(sources.store, "get_source", source)
     monkeypatch.setattr(crawl_sources, "require_operator", operator)
     monkeypatch.setattr(item_links_write, "retract_source", retract)
+    monkeypatch.setattr(item_links_write, "retract_late", late)
     monkeypatch.setattr(sources, "sources_lease", lease)
-    await sources.handle_knowledge_source_remove(
-        KnowledgeSourceRemoveInput(
-            org="org", namespace="team", name="workspace", confirm="workspace"
-        )
-    )
-    # The late retraction, last under the lease, retracts what a sync turn wrote meanwhile.
-    assert steps == ["operator 0", "retract 0", "lease", "operator 1", "retract 1"]
+    return steps
+
+
+@pytest.mark.asyncio
+async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_the_crawl_selection(
+    world: dict[str, list[Any]], removal: list[str]
+) -> None:
+    """The operator check passes on the row read before the links are retracted, and again
+    on the row read under the lease, which is the row the removal retires."""
+    await sources.handle_knowledge_source_remove(_REMOVE)
+    assert removal == ["operator 0", "retract 0", "lease", "operator 1", "late 1"]
     (retired,) = world["inserted"]
-    assert retired.version == fresh.version
+    assert retired.version == 1
     assert not retired.active and retired.pending_delete
     assert (retired.crawl_options, retired.approval_enc, retired.registrant_subject) == ({}, "", "")
     assert (retired.credential_enc, retired.secret_enc) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_remove_refused_on_the_row_read_under_the_lease_retires_nothing(
+    world: dict[str, list[Any]], removal: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator check that passes on the row read before the lease and refuses the row
+    read under it refuses the removal, after the links are retracted and before anything
+    is retired."""
+
+    async def operator(src: KnowledgeSource) -> None:
+        removal.append(f"operator {src.version}")
+        if src.version == 1:
+            raise crawl_sources.unavailable()
+
+    monkeypatch.setattr(crawl_sources, "require_operator", operator)
+    with pytest.raises(ValidationError) as caught:
+        await sources.handle_knowledge_source_remove(_REMOVE)
+    assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+    assert world["inserted"] == []
+    assert removal == ["operator 0", "retract 0", "lease", "operator 1"]
 
 
 @pytest.mark.asyncio
