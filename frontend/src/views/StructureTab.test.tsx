@@ -131,7 +131,6 @@ describe("StructureTab", () => {
       ["Reject", admin],
       ["Save schema", admin],
       ["Accept works_at", admin],
-      ["Reject works_at", admin],
       ["Edit works_at", admin],
       ["Add term", admin],
       ["Add category", writer],
@@ -140,6 +139,12 @@ describe("StructureTab", () => {
       expect(control).toHaveAttribute("aria-disabled", "true");
       expect(control).toHaveAccessibleDescription(reason);
     }
+    // A pending term's Reject is in its row's menu, unavailable with the same reason.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for works_at" }));
+    const reject = await screen.findByRole("menuitem", { name: "Reject" });
+    expect(reject).toHaveAttribute("aria-disabled", "true");
+    expect(reject).toHaveAccessibleDescription(admin);
+    await userEvent.keyboard("{Escape}");
     // The forms are for whoever can register.
     expect(screen.queryByLabelText("Name")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
@@ -826,9 +831,30 @@ describe("StructureTab team vocabulary", () => {
     expect(undo.label).toBe("Undo");
     undo.run();
     await waitFor(() =>
-      expect(api.registerOntologyTerm).toHaveBeenLastCalledWith(expect.objectContaining(scope), customer),
+      expect(api.registerOntologyTerm).toHaveBeenLastCalledWith(expect.objectContaining(scope), customer, {
+        status: "accepted",
+      }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored Customer.", "ok"));
+  });
+
+  // Fails if Undo sends the entry of the moment Retire was pressed: the register replaces the
+  // description and cardinality with what it is sent, so an edit made since would be undone.
+  it("undoes a retire over the term as the list last read it, changing only its status", async () => {
+    listed(term("entity_type", "Customer", { description: "A paying account." }));
+    signIn("admin");
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    const edited = term("entity_type", "Customer", { status: "tombstoned", description: "Pays monthly." });
+    listed(edited);
+    await userEvent.click(retire);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull());
+    toastAction("Retired Customer.").run();
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenLastCalledWith(expect.objectContaining(scope), edited, {
+        status: "accepted",
+      }),
+    );
   });
 
   // A pending term accepted before is retired by a Reject, not rejected: the toast and the
@@ -846,8 +872,10 @@ describe("StructureTab team vocabulary", () => {
       const row = await rowOf("works_at");
       expect(within(row).getByText("Pending")).toBeInTheDocument();
       expect(within(row).queryByRole("button", { name: "Retire works_at" })).toBeNull();
+      expect(within(row).getByRole("button", { name: "Accept works_at" })).toBeInTheDocument();
       listed(gone);
-      await userEvent.click(within(row).getByRole("button", { name: "Reject works_at" }));
+      await userEvent.click(within(row).getByRole("button", { name: "Actions for works_at" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Reject" }));
       await waitFor(() =>
         expect(api.registerOntologyTerm).toHaveBeenCalledWith(
           expect.objectContaining(scope),
@@ -982,6 +1010,32 @@ describe("StructureTab team vocabulary", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Open Old" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Restore Old" })).toHaveFocus());
     expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
+  });
+
+  // Fails if the accepted term's row is not drawn when the dialog closes: its dialog opens
+  // with no opener, and the focus is lost when it closes. A Find that matches it stays.
+  it.each([
+    ["under the Retired and rejected filter", "/?filter=retired", "", "1 term", ""],
+    ["under that filter with a Find that matches it", "/?filter=retired", "Cust", "No term matches Cust.", "Cust"],
+    ["with a Find that hides it", "/", "Old", "No term matches Old.", ""],
+  ])("opens an accepted term a new name belongs to %s at its row", async (_, address, findText, shown, findAfter) => {
+    listed(term("entity_type", "Customer"), term("entity_type", "Old", { status: "tombstoned" }));
+    window.history.replaceState(null, "", address);
+    signIn("admin");
+    render(<StructureTab />);
+    if (findText) await userEvent.type(screen.getByLabelText("Find a term"), findText);
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Add term" }));
+    let dialog = await screen.findByRole("dialog", { name: "Add term" });
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Customer");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Open Customer" }));
+    dialog = await screen.findByRole("dialog", { name: "Entity type Customer" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "Edit Customer" })).toHaveFocus();
+    expect(screen.getByRole("radio", { name: "Accepted and pending" })).toBeChecked();
+    expect(screen.getByLabelText("Find a term")).toHaveValue(findAfter);
   });
 
   it("marks each relation seed or namespace, with its inverse and last change, and edits one in its dialog", async () => {

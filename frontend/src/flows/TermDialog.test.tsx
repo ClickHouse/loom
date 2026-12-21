@@ -271,7 +271,50 @@ describe("TermDialog", () => {
     fireEvent.change(aliases, { target: { value: Array.from({ length: 17 }, (_, i) => `a${i}`).join(", ") } });
     await save();
     expect(aliases).toHaveAccessibleDescription(expect.stringContaining("At most 16 aliases."));
+    expect(aliases).toHaveFocus();
     expect(registerOntologyTerm).not.toHaveBeenCalled();
+  });
+
+  // Fails if a refusal on a field leaves the focus on Save, where nothing reads its words.
+  it.each([
+    [
+      "Aliases",
+      () => screen.getByLabelText("Aliases"),
+      { reason: "alias_taken", field: "aliases[0]", other: "Vendor", other_kind: "entity_type" },
+      "Supplier is already an alias of entity type Vendor.",
+    ],
+    [
+      "Description",
+      () => screen.getByLabelText("Description"),
+      { reason: "description_too_long", count: 4001 },
+      "At most 4000 characters; this one has 4001.",
+    ],
+    [
+      "Code ref 1",
+      () => refField(1),
+      { reason: "ref_path_missing", index: 1, repo: "acme/app", path: "src/f0.py", head: "3f2a9c1e0b7d" },
+      "src/f0.py is not in acme/app at 3f2a9c1e0b7d.",
+    ],
+    [
+      "Add code ref",
+      () => screen.getByRole("button", { name: "Add code ref" }),
+      { reason: "code_refs_max", count: 9, hidden: 0 },
+      "At most 8 code refs.",
+    ],
+  ])("moves the focus to %s, described by the words, when the server refuses it", async (_, control, detail, words) => {
+    vi.mocked(registerOntologyTerm).mockRejectedValueOnce(refused(detail));
+    const vendor = term("entity_type", "Vendor", { aliases: ["supplier"] });
+    open(
+      term("entity_type", "Customer", {
+        code_refs: ["acme/app:src/f0.py"],
+        code_refs_declared: ["0a1b2c3d4e:src/f0.py"],
+      }),
+      [vendor],
+    );
+    await userEvent.type(screen.getByLabelText("Aliases"), "Supplier");
+    await save();
+    await waitFor(() => expect(control()).toHaveFocus());
+    expect(control()).toHaveAccessibleDescription(expect.stringContaining(words));
   });
 
   it("says an older server cannot store an entity type's aliases", async () => {
@@ -417,6 +460,7 @@ describe("TermDialog", () => {
       await userEvent.click(screen.getByRole("button", { name: "Add code ref" }));
       await save();
       expect(refField(1)).toHaveAccessibleDescription("Write <repo>:<path>#<Symbol>, or remove this ref.");
+      expect(refField(1)).toHaveFocus();
       expect(registerOntologyTerm).not.toHaveBeenCalled();
     });
 
@@ -630,6 +674,7 @@ describe("TermDialog", () => {
           "Customers matches the same words as entity type customer (Accepted).",
         ),
       );
+      expect(screen.getByLabelText("Name")).toHaveFocus();
     });
   });
 

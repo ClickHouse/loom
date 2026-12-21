@@ -65,6 +65,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
+import { RowMenu } from "../components/ui/RowMenu";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
 import { TermDialog, kindLabel, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, type DocsTextKey } from "../lib/docsText";
@@ -646,6 +647,9 @@ const filterOf = (value: string | null): Filter => (value === "retired" ? "retir
 
 /** Find's comparison: case, `-`, `_` and spaces folded. */
 const findable = (text: string) => text.toLowerCase().replace(/[-_\s]+/g, "");
+/** Whether Find's folded `query` is in a term's name or one of its aliases. */
+const found = (e: OntologyEntry, query: string) =>
+  [e.name, ...(e.aliases ?? [])].some((n) => findable(n).includes(query));
 
 // One empty list for every render before the first answer: the memos key on it.
 const NO_TERMS: OntologyEntry[] = [];
@@ -667,9 +671,9 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * The team vocabulary: every term of every kind, the accepted and pending ones by default
  * and the retired and rejected ones under their own filter, which the address keeps. Find
  * narrows the rows by name and alias. The rows are one tab stop, drawn a step at a time;
- * a row's name opens TermDialog, and its buttons change its status at once, a retire or a
- * reject with an Undo. When a row leaves the list under the focus, the focus goes to the
- * row after it, else the one before, else the heading.
+ * a row's name opens TermDialog, and its button and menu change its status at once, a
+ * retire or a reject with an Undo. When a row leaves the list under the focus, the focus
+ * goes to the row after it, else the one before, else the heading.
  */
 function Vocabulary({ registerReason }: { registerReason: Reason }) {
   const identity = useIdentity();
@@ -692,9 +696,7 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
       filter === "retired"
         ? entries.filter((e) => e.status === "tombstoned")
         : [...entries.filter((e) => e.status === "pending"), ...entries.filter((e) => e.status === "accepted")];
-    return query
-      ? listed.filter((e) => [e.name, ...(e.aliases ?? [])].some((n) => findable(n).includes(query)))
-      : listed;
+    return query ? listed.filter((e) => found(e, query)) : listed;
   }, [entries, filter, query]);
   const heading = () => document.getElementById(headingId);
   const revealed = rows.find((e) => termKey(e) === reveal) ?? null;
@@ -706,6 +708,13 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
     heading,
   );
   const nav = useRowNav({ enabled: editing === undefined && shown.length > 0 });
+  // The list as last read. An Undo writes the status back over the term as it stands then:
+  // the register replaces the description and cardinality with what it is sent, and a toast
+  // with an action stays until it is used, so the term may have been edited meanwhile.
+  const latest = useRef(entries);
+  useEffect(() => {
+    latest.current = entries;
+  }, [entries]);
 
   const changeFilter = (next: Filter) => {
     setFilter(next);
@@ -752,7 +761,9 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
           const undo = () =>
-            void registerOntologyTerm(identity, e)
+            void registerOntologyTerm(identity, latest.current.find((x) => termKey(x) === key) ?? e, {
+              status: e.status,
+            })
               .then(() => {
                 toast(
                   docsText(e.status === "pending" ? "ui.structure.restored_pending" : "ui.structure.restored", {
@@ -777,15 +788,14 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
   );
 
   // "Open {other}" in the dialog's name check: an accepted or pending term opens in the
-  // dialog, a retired or rejected one is shown under its filter with the focus on Restore.
-  // Either row is drawn even past Show more, so it can take the focus.
+  // dialog, a retired or rejected one is shown with the focus on Restore. Either row is
+  // drawn, so it can take the focus: under the filter that lists it, with a Find that would
+  // hide it cleared, and even past Show more.
   const opened = useRef<OntologyEntry | null>(null);
   const openOther = (other: OntologyEntry) => {
     opened.current = other;
-    if (other.status === "tombstoned") {
-      changeFilter("retired");
-      setFind("");
-    }
+    changeFilter(other.status === "tombstoned" ? "retired" : "live");
+    if (!found(other, findable(find.trim()))) setFind("");
     setReveal(termKey(other));
     setEditing(undefined);
   };
@@ -882,7 +892,9 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
 
 /** One term's row: its kind, name (the open button, which edits it), status and a
  *  relation's origin, inverse and last change; its description, usage notes, aliases and
- *  code refs in full; and the status changes its status allows. */
+ *  code refs in full; and the status changes its status allows: one inline, and a pending
+ *  term's Reject in the row's menu, as every row list keeps one action beside its open
+ *  button. */
 const TermRow = memo(function TermRow({
   entry: e,
   namesakes,
@@ -901,36 +913,44 @@ const TermRow = memo(function TermRow({
   const name = e.name;
   // A relation from a server that serves the relation fields.
   const relation = e.kind === "relation_verb" && e.origin !== undefined;
-  const actions: [RowAction, DocsTextKey, DocsTextKey][] =
+  const [action, label, named]: [RowAction, DocsTextKey, DocsTextKey] =
     e.status === "pending"
-      ? [
-          ["accept", "ui.structure.accept", "ui.structure.accept_named"],
-          ["reject", "ui.structure.reject", "ui.structure.reject_named"],
-        ]
+      ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
       : e.status === "accepted"
-        ? [["retire", "ui.structure.retire", "ui.structure.retire_named"]]
+        ? ["retire", "ui.structure.retire", "ui.structure.retire_named"]
         : e.rejected
-          ? [["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]]
-          : [["restore", "ui.structure.restore", "ui.structure.restore_named"]];
+          ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
+          : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
   return (
     <li>
       <ListRow
         trailing={
-          <div className="list-row-control flex shrink-0 flex-wrap gap-2">
-            {actions.map(([action, label, named]) => (
-              <Unavailable key={action} reason={registerReason}>
-                <BusyButton
-                  type="secondary"
-                  htmlType="button"
-                  busy={busy}
-                  aria-label={docsText(named, { name })}
-                  data-restore={action.startsWith("restore") ? termKey(e) : undefined}
-                  onClick={() => onAct(e, action)}
-                >
-                  {docsText(label)}
-                </BusyButton>
-              </Unavailable>
-            ))}
+          <div className="list-row-control flex shrink-0 items-center gap-2">
+            <Unavailable reason={registerReason}>
+              <BusyButton
+                type="secondary"
+                htmlType="button"
+                busy={busy}
+                aria-label={docsText(named, { name })}
+                data-restore={action.startsWith("restore") ? termKey(e) : undefined}
+                onClick={() => onAct(e, action)}
+              >
+                {docsText(label)}
+              </BusyButton>
+            </Unavailable>
+            {e.status === "pending" && (
+              <RowMenu
+                name={name}
+                items={[
+                  {
+                    label: docsText("ui.structure.reject"),
+                    reason: registerReason,
+                    disabled: busy,
+                    onSelect: () => onAct(e, "reject"),
+                  },
+                ]}
+              />
+            )}
           </div>
         }
       >

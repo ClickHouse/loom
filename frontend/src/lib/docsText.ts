@@ -591,7 +591,6 @@ export const DOCS_TEXT = {
   "ui.structure.accept": "Accept",
   "ui.structure.accept_named": "Accept {name}",
   "ui.structure.reject": "Reject",
-  "ui.structure.reject_named": "Reject {name}",
   "ui.structure.retire": "Retire",
   "ui.structure.retire_named": "Retire {name}",
   "ui.structure.restore": "Restore",

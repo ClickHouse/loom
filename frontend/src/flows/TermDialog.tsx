@@ -230,8 +230,9 @@ function takenWords(name: string, other: OntologyEntry): string {
  * register stores an omitted status as accepted, so an edit of a pending term's notes keeps
  * it pending only because its status is sent), and only the other fields the person
  * changed: a kept code ref in its id form, a new one as typed. A refusal shows on its field,
- * built from the refusal's parts; a server that ignored a field keeps the dialog open and
- * the list is read again, as the rest was stored.
+ * built from the refusal's parts, and the focus moves there so the words are read; a server
+ * that ignored a field keeps the dialog open and the list is read again, as the rest was
+ * stored.
  */
 export function TermDialog({
   scope,
@@ -361,7 +362,8 @@ export function TermDialog({
         ? t("ui.structure.taken_reason", { other: taken.other.name })
         : null;
 
-  /** The fields a save sends beyond the three always sent: each one the person changed. */
+  /** Every field a save sends: the description, cardinality and status always, and each
+   *  other field only when the person changed it. */
   const changes = (): TermChanges => {
     const out: TermChanges = { description: form.description, cardinality: form.cardinality, status: form.status };
     if (form.usage_notes !== loaded.usage_notes) out.usage_notes = form.usage_notes;
@@ -422,6 +424,28 @@ export function TermDialog({
     return { line: humanizeError(e) };
   };
 
+  // Focus after Add code ref goes to the new field; after Remove code ref N, to the field
+  // that takes its place, else the one before, else Add code ref; after a refusal on a
+  // field, to that field, so its words are read with it (the dialog's line is an alert).
+  const focusNext = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusNext.current) document.getElementById(focusNext.current)?.focus();
+    focusNext.current = null;
+  }, [refs, refused]);
+  const refId = (r: FormRef) => `${id}ref-${r.key}`;
+  /** Shows a refusal, and moves the focus to the control it names. */
+  const refuse = (r: Refused) => {
+    const ref = r.ref ? Object.keys(r.ref)[0] : undefined;
+    let control: string | undefined;
+    if (r.name) control = "name";
+    else if (r.description) control = "description";
+    else if (r.aliases) control = "aliases";
+    else if (r.refs) control = "ref-add";
+    else if (ref) control = `ref-${ref}`;
+    focusNext.current = control ? `${id}${control}` : null;
+    setRefused(r);
+  };
+
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
@@ -439,7 +463,7 @@ export function TermDialog({
         if (creating) setOwnKey(termKey(term));
         onSaved();
         setRefused({ line: e.message });
-      } else setRefused(refusalOf(e, sent));
+      } else refuse(refusalOf(e, sent));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -448,8 +472,8 @@ export function TermDialog({
     if (busy || blocked || descriptionLong) return;
     const sent = changes();
     const blank = refs.find((r) => !r.text.trim());
-    if (blank) return setRefused({ ref: { [blank.key]: t("ui.structure.ref.empty") } });
-    if ((sent.aliases?.length ?? 0) > ALIASES_MAX) return setRefused({ aliases: t("ui.structure.aliases_max") });
+    if (blank) return refuse({ ref: { [blank.key]: t("ui.structure.ref.empty") } });
+    if ((sent.aliases?.length ?? 0) > ALIASES_MAX) return refuse({ aliases: t("ui.structure.aliases_max") });
     void save(sent);
   };
   const followSeed = async () => {
@@ -467,14 +491,6 @@ export function TermDialog({
       });
   };
 
-  // Focus after Add code ref goes to the new field; after Remove code ref N, to the field
-  // that takes its place, else the one before, else Add code ref.
-  const focusNext = useRef<string | null>(null);
-  useEffect(() => {
-    if (focusNext.current) document.getElementById(focusNext.current)?.focus();
-    focusNext.current = null;
-  }, [refs]);
-  const refId = (r: FormRef) => `${id}ref-${r.key}`;
   const addRef = () => {
     const added = { key: nextRef.current++, text: "", stored: null };
     focusNext.current = refId(added);
@@ -633,7 +649,7 @@ export function TermDialog({
                 </p>
               </div>
             )}
-            <fieldset className="space-y-2" aria-describedby={refused.refs ? `${id}refs-error` : undefined}>
+            <fieldset className="space-y-2">
               <legend className="mb-1 text-sm text-text">{t("ui.structure.refs")}</legend>
               {refs.map((r, i) => (
                 <CodeRefField
@@ -653,8 +669,16 @@ export function TermDialog({
                   {refused.refs}
                 </p>
               )}
+              {/* A refusal of the list takes the focus here, and its words are read with it. */}
               <Unavailable reason={refsFull ? refsMax(hidden) : null}>
-                <Button type="secondary" htmlType="button" id={`${id}ref-add`} iconLeft="plus" onClick={addRef}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  id={`${id}ref-add`}
+                  iconLeft="plus"
+                  aria-describedby={refused.refs ? `${id}refs-error` : undefined}
+                  onClick={addRef}
+                >
                   {t("ui.structure.ref_add")}
                 </Button>
               </Unavailable>
