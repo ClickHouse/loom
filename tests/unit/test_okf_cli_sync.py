@@ -2037,24 +2037,35 @@ def test_a_copy_the_prune_kept_keeps_its_links(
     assert _retracted(loom) == [("a", "gone", "supports")] and loom.link_rows == {}
 
 
+@pytest.mark.parametrize(
+    "stays",
+    [{"lock_mode": "no_delete"}, {"source_trace": "conversation:t1", "actor": "human:bo"}],
+    ids=["locked", "rewritten-by-another-writer"],
+)
 def test_a_key_pruned_in_one_session_and_kept_in_another_keeps_its_links(
-    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str], stays: dict[str, str]
 ) -> None:
     """Fails when the prune of one session's copy of a key retracts the key's links
-    while a copy of it that left the bundle too stays, locked, in another session."""
+    while another copy of it outside the bundle stays in another session: one someone
+    locked, or one another writer rewrote without the import's trace, which the prune
+    does not consider at all. A dry run says the same as the run after it."""
     link = {"from_key": "a", "to_key": "k", "relation": "supports", "author": "x"}
     both = [_entry("k", session_id="s1"), _entry("k", session_id="s2", agent="writer-b")]
     first = _bundle(tmp_path / "1" / "b", [_entry("a"), *both], edges=[link])
     assert _run(first, "--keep-sessions") == 0
-    loom.rows[("okf-sync", "s2", "k")]["lock_mode"] = "no_delete"
-    loom.calls.clear()
-    capsys.readouterr()
+    loom.rows[("okf-sync", "s2", "k")].update(stays)
     root = _bundle(tmp_path / "2" / "b", [_entry("a")])
-    assert _run(root, "--keep-sessions", "--prune") == 0
+    for flags, would in ((("--dry-run",), " would be"), ((), "")):
+        loom.calls.clear()
+        capsys.readouterr()
+        assert _run(root, "--keep-sessions", "--prune", *flags) == 0
+        out = capsys.readouterr().out
+        assert "would retract" not in out
+        assert f"0 typed edges{would} retracted (1 {_KEPT})" in out
+        assert ("a", "k", "supports", loom.author) in loom.link_rows
+        assert ("okf-sync", "s2", "k") in loom.rows
     assert loom.writes() == ["memory.delete_version"]
-    assert ("okf-sync", "s1", "k") not in loom.rows and ("okf-sync", "s2", "k") in loom.rows
-    assert ("a", "k", "supports", loom.author) in loom.link_rows
-    assert f"0 typed edges retracted (1 {_KEPT})" in capsys.readouterr().out
+    assert ("okf-sync", "s1", "k") not in loom.rows
 
 
 def test_a_link_whose_end_an_earlier_run_pruned_without_retracting_stays(

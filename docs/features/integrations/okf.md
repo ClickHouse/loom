@@ -250,18 +250,20 @@ author's row. A link is retracted only when all of these hold:
 
 - The root index carries `loom.links_complete: true`. Export writes it into a bundle it
   marks complete, when it ran without `--no-links` and the server answered every page of
-  typed edges whole. When a page was answered in part or the listing ended early, it
-  prints why the links are not marked; with `--no-links` it prints no line for them.
+  typed edges whole. When a page was answered in part or the listing ended early, the
+  export of a bundle it marks complete prints why the links are not marked, and the
+  export of a bundle it does not mark complete prints only the `not marked complete`
+  line. With `--no-links` it prints no line for the links.
 - The caller holds a live row of the link whose explanation starts with `okf bundle: `.
   The import reads its own rows with `memory.export_evidence kind=edges` and `own: true`:
   the rows the token's subject authored. A link made by hand carries no such explanation
   and stays.
 - The bundle no longer has the edge.
-- Both keys of the link are in the bundle or are keys of rows this run pruned. One token
-  writes the same explanation for every bundle it imports, so a link with a key outside
-  the bundle stays, and the last line counts it as kept. A row that left the bundle and
-  that the prune kept (someone locked it, another writer wrote it, or it changed during
-  the run) keeps its links the same way.
+- Both keys of the link are in the bundle or are keys of rows this run pruned. Every
+  import writes the same explanation, and the imports of one subject are one author, so
+  a link with a key outside the bundle stays, and the last line counts it as kept. A row
+  that left the bundle and that the prune kept (someone locked it, another writer wrote
+  it, or it changed during the run) keeps its links the same way.
 
 `--no-links` retracts none, and `--dry-run` lists each link it would retract. When no link
 can be retracted, the last line says why: the bundle does not mark its links complete,
@@ -487,16 +489,21 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   pruned by that run, and the last line counts the link as kept. That happens when the
   pruning run passed `--no-links`, its bundle was not marked `loom.links_complete`, the
   server did not list the caller's own links, the read of them failed or was answered in
-  part, or the retraction failed. A link at a row deleted at the target by other means
-  stays the same way. Retract such a link with `memory.link` and `tombstone: true`,
-  under the import's token.
-- **A retraction is not conditional.** A link the import's token makes by hand on an edge
-  the run is retracting, after the run read its links, is retracted with it.
-- **Two bundles imported with one token share a link's row.** When both hold the two keys
-  of a link, each run of a bundle that does not hold the link retracts it, and each run
-  of a bundle that holds it writes it again. Import such bundles into namespaces of
-  their own, pass `--no-links` to one of the imports, or, on a server that issues
-  tokens, give each import a token of its own.
+  part, the retraction failed, or the run stopped between the row prune and the
+  retraction. A link at a row deleted at the target by other means stays the same way.
+  The count of kept links also holds every live link an import of another bundle wrote
+  under the same subject, and no output names the kept links: `memory.export_evidence`
+  with `kind: edges` and `own: true` lists the caller's links. Retract the ones that
+  are left over with `memory.link` and `tombstone: true`, with a token of the import's
+  subject.
+- **A retraction is not conditional.** A link made by hand with a token of the import's
+  subject, on an edge the run is retracting and after the run read its links, is
+  retracted with it.
+- **Two bundles imported with tokens of one subject share a link's row.** When both hold
+  the two keys of a link, each run of a bundle that does not hold the link retracts it,
+  and each run of a bundle that holds it writes it again. Import such bundles into
+  namespaces of their own, pass `--no-links` to one of the imports, or, on a server
+  that issues tokens, give each import a token with a subject of its own.
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
   its `sensitivity` field or its `sensitivity:high` tag. A row whose sensitivity the export
   could not read, or read as a level it does not know, stays home too. So do the raw chunks

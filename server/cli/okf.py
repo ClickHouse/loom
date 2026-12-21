@@ -552,11 +552,11 @@ async def _fetch_edges(
     that says `own` is taken as the caller's, and any other raises `_OwnNotListed`."""
     edges: list[dict[str, Any]] = []
     cursor, why = "", ""
+    body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    if own:
+        body["own"] = True
     while True:
-        body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
-        resp = await client.post(
-            "memory.export_evidence", {**body, "cursor": cursor, **({"own": True} if own else {})}
-        )
+        resp = await client.post("memory.export_evidence", {**body, "cursor": cursor})
         if own and resp.get("own") is not True:
             raise _OwnNotListed("memory.export_evidence → the answer does not say `own`")
         if resp.get("degraded"):
@@ -1582,9 +1582,10 @@ async def _prune(
     under the import's identity that this token (or a run without one) wrote and nobody
     locked, still at the version the listing saw with the import's source_trace,
     qualify. memory.delete_version removes exactly that version: a row rewritten since is
-    kept, and an older server, which does not know the op, deletes nothing. With its
-    counts it answers the keys it deleted (would delete, in a dry run) every such row of:
-    a key with a copy it left in place, in another session, is not among them."""
+    kept, and an older server, which does not know the op, deletes nothing. It also
+    returns the keys it deleted a row of (would delete, in a dry run) and left no row of
+    outside the bundle: a key with a copy that stays in another session, whoever wrote
+    it, is not among them."""
     gone = sorted(
         k
         for k, r in live.items()
@@ -1641,7 +1642,7 @@ async def _prune(
         else:
             # Rewritten, or gone, since prune's read: nothing of ours was deleted.
             n["prune_kept"] += 1
-    left = {row[3] for row in gone if row not in deleted}
+    left = {row[3] for row in live if row not in keep and row not in deleted}
     return n, {row[3] for row in deleted} - left
 
 

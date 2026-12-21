@@ -171,10 +171,13 @@ Re-mint before the TTL runs out, with the same `--subject` and kind (a service a
 the default), and replace the Secret. Prune deletes only rows its token's actor wrote
 (`process:<subject>` for a service account, `human:<subject>` for a user token), so a
 token with another subject or kind leaves the earlier copies in place (the last line
-counts them as kept), and the links the earlier token wrote, which the new one holds no
-row of; `loom revoke-token` retires a leaked one. On a server with
-authentication off, a row written without a token carries no actor: a run without a token
-prunes only such rows, and a run with one counts them as kept.
+counts them as kept). A link's author is the subject alone: a token with another
+subject holds no row of the links the earlier token wrote and leaves them, while a
+token of another kind with the same subject is the same link author, lists those links
+as its own and retracts the ones that left the bundle. `loom revoke-token` retires a
+leaked one. On a server with authentication off, a row written without a token carries
+no actor: a run without a token prunes only such rows, and a run with one counts them as
+kept.
 
 - On the public Loom, the job's token is the only writer on the namespace. Its readers
   (a bot in public CI) hold `viewer` tokens.

@@ -736,8 +736,8 @@ def links_left_behind(
     wrote (its explanation starts with IMPORT_LINK_MARK) that is not among the bundle's
     `wanted` edges has left the bundle. It is retracted when both its keys are among
     `ends`, the keys the bundle holds and those of the rows the run pruned, and kept
-    otherwise: one token writes the same mark for every bundle it imports into the
-    namespace, so the mark alone does not say which import a link belongs to."""
+    otherwise: every import writes the same mark, and the imports of one subject are one
+    author, so the mark alone does not say which bundle a link belongs to."""
     gone: set[tuple[str, str, str]] = set()
     kept: set[tuple[str, str, str]] = set()
     for row in own:
