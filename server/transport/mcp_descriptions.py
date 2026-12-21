@@ -918,7 +918,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
         "node carries `path` — the stored chain to it, from the seed or "
         "another spelling of it the graph holds — so you can "
-        "cite the route, not just the endpoint."
+        "cite the route, not just the endpoint. "
+        "`closure` follows one transitive relation from the seed in one "
+        "direction, out (what it reaches) or in (what reaches it), with the "
+        "chain of stored facts behind each node; it walks facts recorded in "
+        "memories, not code imports: for code dependencies use code.impact or "
+        "code.callers."
     ),
     "entity.history": (
         "Which names are the same entity: aliases, merges, splits, wrong joins, not an entity; "
@@ -3109,12 +3114,19 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
-# The assistant listing has no facts.related and no ingest ops, so these drop the
-# pointers the shared texts give (derived, so the rest cannot drift).
-ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = TOOL_DESCRIPTIONS["facts.traverse"].replace(
-    "Heavier than facts.related, which is single-hop only;",
-    "Heavier than a one-hop lookup;",
-    1,
+# The assistant listing has no facts.related, no code.impact or code.callers and no ingest
+# ops, so these drop the pointers the shared texts give (derived, so the rest cannot
+# drift).
+ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"] = (
+    TOOL_DESCRIPTIONS["facts.traverse"]
+    .replace(
+        "Heavier than facts.related, which is single-hop only;",
+        "Heavier than a one-hop lookup;",
+        1,
+    )
+    .replace(
+        "use code.impact or code.callers.", "use code.symbol, which leads with the callers.", 1
+    )
 )
 ASSISTANT_TOOL_DESCRIPTIONS["facts.path"] = TOOL_DESCRIPTIONS["facts.path"].replace(
     " and facts.related (one hop)", "", 1

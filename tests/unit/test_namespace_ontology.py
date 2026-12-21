@@ -1032,6 +1032,30 @@ async def test_an_unread_registry_lists_every_ref_as_hidden(
     assert (entry.code_refs, entry.code_refs_hidden) == ([], 1)
 
 
+async def test_a_grant_read_that_failed_lists_its_ref_as_hidden_and_says_so(
+    table: Ontology, fleet: list[int], refs: Refs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ref may be one the caller reads: a client that sends the list back must know
+    it is short, as when the registry is unread."""
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.observability import degradations
+
+    row = _stored("customer", kind="entity_type", code_refs=[f"{READ}:a.py"])
+    await table.ch.insert("loom.namespace_ontology", [row])
+
+    async def unverified(_org: str, _ids: Any) -> frozenset[str]:
+        fail_closed.note_answered_unverified()
+        return frozenset()
+
+    monkeypatch.setattr(code_refs, "readable_repo_ids", unverified)
+    degradations.begin()
+    with request_work.bind(request_work.begin()):
+        [entry] = await _list(kind="entity_type")
+    assert (entry.code_refs, entry.code_refs_hidden) == ([], 1)
+    assert degradations.current() == ["identity: repo_access_unverified"]
+
+
 async def test_the_audit_digests_the_refs_without_naming_them(
     table: Ontology, fleet: list[int], clock: list[datetime], refs: Refs
 ) -> None:

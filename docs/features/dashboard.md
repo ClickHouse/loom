@@ -39,14 +39,14 @@ follows the redirect to another origin.
 
 Sign-in depends on the deployment's identity mode:
 
-| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in and no **Sign out**; boot forgets a token a past sign-in left here, without ending its session. The page acts as the single user (`you`, in `LOOM_SELF_SIGNUP_ORG`), as a call without a token does on a `single-user` server, and the picker lists that user's namespaces. A laptop mode only. |
-| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                                                                               |
-| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                                                                 |
-| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                                                                            |
-| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed.                                                 |
-| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                                                                           |
+| Deployment                                                                    | What the person sees                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Auth off (`LOOM_AUTH_REQUIRED=false` or `LOOM_IDENTITY_PROVIDER=single-user`) | No sign-in and no **Sign out**; boot forgets a token a past sign-in left here, without ending its session. The page acts as the single user (`you`, in `LOOM_SELF_SIGNUP_ORG`), and the picker lists that user's namespaces. On a `single-user` server a call without a token takes the same org, and the same subject where only this machine reaches the server. A laptop mode only. |
+| Auth on, password accounts                                                    | **Sign in** with an email or namespace and a password; the server mints the token and the page stores it without showing it.                                                                                                                                                                                                                                                           |
+| Auth on, `LOOM_SELF_SIGNUP=open`                                              | A **Sign up** tab creates an account on a fresh namespace.                                                                                                                                                                                                                                                                                                                             |
+| Auth on, `LOOM_OAUTH_LOGIN_PROVIDER=oidc`                                     | One **Sign in with SSO** button to the identity provider ([single sign-on](../operations/sso.md)); no password or sign-up form.                                                                                                                                                                                                                                                        |
+| A token minted with `loom mint-token`                                         | Open `<server>/me#token=<jwt>`, the sign-in landing page, which never redirects. The page scrubs the token from the URL and asks to confirm the account it names, unless it names the account already signed in. A `?token=` query is ignored and removed.                                                                                                                             |
+| Behind a reverse proxy that adds `Authorization`                              | The page sends no token of its own; the proxy's header authenticates every call.                                                                                                                                                                                                                                                                                                       |
 
 A `#token=` link signs this browser in as whoever the token names, so the page stores one
 without asking only when it answers the SSO sign-in this tab started from the sign-in screen
@@ -129,6 +129,21 @@ rule is `approval`, waits for an admin. Open **Graph** (`/graph`) from
 an entity to see its connections; the Inspector's Identity section shows which stored
 names are that entity, and `/graph?seed=<name>&panel=identity` opens it. See
 [entity graph](entity-graph.md) and [correcting identity](entity-graph.md#correcting-identity).
+
+Under the Graph's header, **Follow one relation** follows a relation the namespace marks
+transitive from the walked seed, through the facts recorded in memories, not code imports.
+Pick the relation and the direction, **What {seed} reaches** or **What reaches {seed}**,
+then **Follow**: the closure replaces the walk in the picture and the outline, as a tree
+by hop. Each outline row names its chain (`via: a -r-> b -r-> c`), hovering a node in the
+picture names it too and hovering an edge names its relation, and the Inspector lists the
+selected node's chain of facts in order.
+A line says what was reached ("checkout reaches 5 entities by depends_on, from facts
+recorded in memories."). A closure past the Graph's 200 nodes stops there and names the
+`loom ontology closure … --max-nodes N` command that reads more, up to 5000. With no
+relation marked transitive, the control says so and links to Structure, where an admin
+opens a relation from its name and ticks **Transitive** under Graph rules
+([team vocabulary](team-vocabulary.md#in-the-dashboard)). **Back to the walk** restores the walk, its selection and the focus
+([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
 
 **Memories** lists and counts memories across the users and sessions your token can
 read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)

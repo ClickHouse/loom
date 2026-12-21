@@ -7967,6 +7967,7 @@ type FactsTraverseInput struct {
 	HubDegree  Optional[int64]   `json:"hub_degree,omitempty"`
 	HubShare   Optional[float64] `json:"hub_share,omitempty"`
 	RankBy     Optional[string]  `json:"rank_by,omitempty"`
+	Closure    Optional[string]  `json:"closure,omitempty"`
 }
 
 // FactsTraverseOutput is the response from facts.traverse.
@@ -22637,9 +22638,10 @@ type SpeakerMatchedID struct {
 
 // SpeakerMirrorLine is a model used by Loom operations.
 type SpeakerMirrorLine struct {
-	Code    string          `json:"code"`
-	Sources []string        `json:"sources"`
-	Count   Optional[int64] `json:"count,omitempty"`
+	Code     string          `json:"code"`
+	Sources  []string        `json:"sources"`
+	Retiring *[]string       `json:"retiring,omitempty"`
+	Count    Optional[int64] `json:"count,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.
@@ -24280,6 +24282,7 @@ type TraversalNode struct {
 	ValidTo          *string         `json:"valid_to,omitempty"`
 	CommunityID      Optional[int64] `json:"community_id,omitempty"`
 	Path             *[]string       `json:"path,omitempty"`
+	Chain            *[]PathEdge     `json:"chain,omitempty"`
 }
 
 // TrunkChange is a model used by Loom operations.

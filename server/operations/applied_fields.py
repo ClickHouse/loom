@@ -52,6 +52,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},
+    # A server a release behind answers a closure with a plain walk of the relation, both
+    # directions, trimmed per parent, with no chains, and names `closure` in
+    # `ignored_args`.
+    "facts.traverse": {"closure": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a

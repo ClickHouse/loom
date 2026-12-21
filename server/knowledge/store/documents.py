@@ -1105,6 +1105,19 @@ async def copies_owed(
     )
 
 
+async def prefixes_owed(org: str, namespace: str, prefixes: list[str], actor: str) -> set[str]:
+    """Which of `prefixes` hold an address whose live newest commit, written by `actor`,
+    still waits on its publication to ClickHouse under the Postgres authority, in one
+    statement (`pg_documents.owed_prefixes`); none under the ClickHouse authority."""
+    from server.core import pg
+
+    if not pg.enabled() or not prefixes:
+        return set()
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_prefixes(org, namespace, prefixes, actor)
+
+
 async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
     """(address, revision, deleted) of the namespace's heads, any writer, whose newest
     commit still waits on its publication to ClickHouse under the Postgres authority

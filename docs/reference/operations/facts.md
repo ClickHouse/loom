@@ -133,6 +133,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `hub_degree` | `int \| None` | `None` | Hub-expansion policy. |
 | `hub_share` | `float \| None` | `None` | Relative hub rule: a reached node is a hub when the edge that reached it explains at most this share of the node's own degree — `via_co_occur / degree`, the probability of the parent given the node. |
 | `rank_by` | `Literal['co_occur', 'specificity', 'cosine'] \| None` | `None` | What the per-hop trim ranks by. |
+| `closure` | `Literal['out', 'in'] \| None` | `None` | Follow ONE transitive relation (relations=[name]) from the seed in one direction: "out" = what the seed reaches (everything it depends on), "in" = what reaches it (everything that depends on it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

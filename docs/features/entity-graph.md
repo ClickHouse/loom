@@ -444,6 +444,7 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 | `hub_degree`            | 0 (off)                                  | A node with total degree at least this is a hub.                                                                                                                                       |
 | `hub_share`             | `LOOM_FACTS_TRAVERSE_HUB_SHARE` (0.01)   | A node is a hub when the edge that reached it is at most this share of its degree.                                                                                                     |
 | `rank_by`               | `LOOM_FACTS_TRAVERSE_RANK_BY` (`cosine`) | Per-hop trim: `co_occur`, `specificity` (`via_co_occur / degree`) or `cosine` (`via_co_occur / sqrt(degree)`).                                                                         |
+| `closure`               | unset                                    | `out` or `in`: follow the one relation `relations` names, marked transitive, in one direction ([below](#following-one-transitive-relation)).                                           |
 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the stored chain to the node), `valid_from` /
 `valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight. `valid_from` /
@@ -487,6 +488,29 @@ no node is stored under such a name.
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
 rule because it does not depend on the namespace's degree scale. `hub_degree` is namespace-specific; read the degree
 tail before setting it.
+
+#### Following one transitive relation
+
+`closure` asks what one relation reaches from the seed, in one direction: `out` lists what the seed reaches (everything
+it depends on, for `depends_on`), and `in` what reaches the seed (everything that depends on it). It follows facts
+recorded in memories, not code imports: for code dependencies use `code.impact` or `code.callers`.
+
+`relations` must name exactly one relation, with `labeled` false, or the call is refused 422 with reason
+`closure_needs_one_relation`. The relation must be an accepted relation of the namespace marked transitive
+([team vocabulary](team-vocabulary.md#terms-and-fields)); otherwise the call is refused 422 with reason
+`relation_not_transitive` and `detail.relation`, and the message says why (not marked, retired, or no such relation)
+and gives the `loom ontology` command that changes it, with `--namespace`.
+
+A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
+hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity
+is listed once, at the first hop that reaches it, through its strongest fact, so a cycle ends the chain it closes. Each
+node carries `chain`, the stored facts from the seed to it in order: `entity_a` is the end nearer the seed, and
+`direction` is `out` when `entity_a` is the subject. `via_relation`, `via_direction`, `via_co_occur` and the validity
+fields are those of the chain's last fact. Identity clusters and hidden names apply as in a walk: a cluster is one
+node and takes one place under `max_nodes`, and a hidden name is neither listed nor walked through and takes none.
+
+On the dashboard's Graph, **Follow one relation** draws the closure from the walked seed; `loom ontology closure`
+prints it from a shell ([team vocabulary](team-vocabulary.md#following-a-transitive-relation)).
 
 ### `facts.path`
 

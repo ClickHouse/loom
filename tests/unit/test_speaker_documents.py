@@ -254,36 +254,196 @@ async def test_a_namespace_with_two_live_mirrors_is_lined_by_the_one_the_sync_re
     assert len(ch.statements("loom.knowledge_mirrors")) == 2  # one read each
 
 
+def _worker(name: str, ns: str = "eng") -> KnowledgeSource:
+    """A source assigned to a worker at namespace access, as one switched off `mirrored`
+    is."""
+    return replace(
+        _source(name, "mcp"),
+        namespace=ns,
+        source_id=f"id-{ns}-{name}",
+        credential_mode="worker",
+        worker_subject="sa:acme:worker",
+    )
+
+
+def _copies(left: dict[tuple[str, str], int]) -> Any:
+    """The ClickHouse count of the live copies each asked source holds in one mirror,
+    `left` holding (mirror, source id) -> copies; a read not on every replica's writes
+    fails."""
+
+    def count(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert sequential_reads_active()  # as the retirement counts them
+        asked = {v for k, v in params.items() if k.startswith("range")}
+        return [
+            {"copy_source": source_id, "n": n}
+            for (mirror, source_id), n in left.items()
+            if mirror == params["ns"] and assigned_prefix(source_id) in asked and n
+        ]
+
+    return count
+
+
+_COUNT = "count() AS n FROM loom.documents"
+
+
 async def test_a_worker_source_switched_to_the_namespace_is_lined_while_copies_are_left(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a namespace whose only per-item source, one assigned to a worker and
     switched to namespace access, answers no mirror line while copies the switch left in
-    the mirror wait to be retired, when the line stays once they are retired or names a
-    worker's source never mirrored, or when a namespace-wide source not assigned to a
-    worker is put on the line."""
-
-    def worker(name: str) -> KnowledgeSource:
-        return replace(
-            _source(name, "mcp"), credential_mode="worker", worker_subject="sa:acme:worker"
-        )
-
-    switched, never = worker("Notes"), worker("Wiki")
-    left = {("acl-mirror", assigned_prefix(switched.source_id)): 2}
+    the mirror wait to be retired, when the line does not name it as retiring, when the
+    line stays once they are retired or names a worker's source never mirrored, or when a
+    namespace-wide source not assigned to a worker is put on the line."""
+    switched, never = _worker("Notes"), _worker("Wiki")
+    left = {("acl-mirror", switched.source_id): 2}
 
     async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
         return [switched, never, _source("Shared Drive", "gdrive")]
 
-    def copies(sql: str, params: dict[str, Any]) -> list[dict[str, int]]:
-        assert sequential_reads_active()  # as the retirement counts them
-        return [{"n": left.get((params["ns"], params["prefix"]), 0)}]
-
     monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
-    _mirrors(monkeypatch, ("acl-mirror", "eng")).on("count() AS n FROM loom.documents", copies)
+    _mirrors(monkeypatch, ("acl-mirror", "eng")).on(_COUNT, _copies(left))
     srcs = await docs.sources_of("acme", ["eng"])
     assert srcs.mirrors == {"eng": {"acl-mirror": ("Notes",)}}
+    assert srcs.retiring == frozenset({("eng", "Notes")})
     left.clear()  # the retirement retired them
-    assert (await docs.sources_of("acme", ["eng"])).mirrors == {}
+    srcs = await docs.sources_of("acme", ["eng"])
+    assert (srcs.mirrors, srcs.retiring) == ({}, frozenset())
+
+
+async def test_the_copies_left_in_each_mirror_are_counted_in_one_read_a_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copies a switch left are counted one source at a time: every worker
+    source at namespace access in a namespace with a mirror would cost a statement, under
+    the Postgres authority two or three, before any namespace block starts."""
+    eng = [_worker(name) for name in ("Notes", "Wiki", "Specs")]
+    ops = [_worker(name, "ops") for name in ("Runbooks", "Tickets")]
+    left = {("acl-eng", eng[0].source_id): 2, ("acl-ops", ops[1].source_id): 1}
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [*eng, _source("Team Drive", "gdrive", MIRRORED_ACCESS), *ops]
+
+    monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
+    ch = _mirrors(monkeypatch, ("acl-eng", "eng"), ("acl-ops", "ops")).on(_COUNT, _copies(left))
+    srcs = await docs.sources_of("acme", ["eng", "ops"])
+    assert srcs.mirrors == {
+        "eng": {"acl-eng": ("Notes", "Team Drive")},
+        "ops": {"acl-ops": ("Tickets",)},
+    }
+    assert srcs.retiring == frozenset({("eng", "Notes"), ("ops", "Tickets")})
+    counts = ch.statements(_COUNT)
+    assert sorted(c.params["ns"] for c in counts) == ["acl-eng", "acl-ops"]  # one a mirror
+    by_mirror = {c.params["ns"]: c.params["limit"] for c in counts}
+    assert by_mirror == {"acl-eng": 3, "acl-ops": 2}  # each for all of its sources
+
+
+async def test_under_postgres_one_owed_read_a_mirror_comes_first_and_spares_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copies owed to ClickHouse are read one source at a time, after the
+    count (a copy published between the two reads would be missed by both), or when a
+    source with a copy owed is counted again: it holds one whatever ClickHouse holds, so a
+    mirror whose sources all owe one sends no count."""
+    eng = [_worker(name) for name in ("Notes", "Wiki", "Specs")]
+    ops = [_worker(name, "ops") for name in ("Runbooks",)]
+    sales = [_worker(name, "sales") for name in ("Leads", "Quotes")]
+    owed = {("acl-eng", assigned_prefix(eng[1].source_id))}
+    owed |= {("acl-sales", assigned_prefix(s.source_id)) for s in sales}
+    left = {("acl-eng", eng[0].source_id): 2}
+    order: list[str] = []
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [*eng, *ops, *sales]
+
+    async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
+        return {"acl-eng": "eng", "acl-ops": "ops", "acl-sales": "sales"}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "loom.knowledge_deliveries" in sql
+        order.append(f"pg {args[1]} {len(args[3])}")
+        return [{"lo": p} for p in args[3] if (args[1], p) in owed]
+
+    def count(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append(f"ch {params['ns']} {params['limit']}")
+        return _copies(left)(sql, params)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
+    monkeypatch.setattr(app_mirrors, "mirrors_of", mirrors_of)
+    RecordingCH().on(_COUNT, count).install(monkeypatch)
+    srcs = await docs.sources_of("acme", ["eng", "ops", "sales"])
+    assert srcs.mirrors == {
+        "eng": {"acl-eng": ("Notes", "Wiki")},
+        "sales": {"acl-sales": ("Leads", "Quotes")},
+    }
+    # Each mirror's owed read for all its sources, then the count of those owing none.
+    assert sorted(order) == [
+        "ch acl-eng 2",
+        "ch acl-ops 1",
+        "pg acl-eng 3",
+        "pg acl-ops 1",
+        "pg acl-sales 2",
+    ]
+    assert order.index("pg acl-eng 3") < order.index("ch acl-eng 2")
+    assert order.index("pg acl-ops 1") < order.index("ch acl-ops 1")
+
+
+async def test_a_namespace_past_the_counted_mirrors_is_uncounted_and_answers_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copies left in mirrors are counted in every mirror, however many the
+    namespaces hold, when a mirror with nothing to count takes a place in the bound, or
+    when a namespace whose mirror was not counted answers a mirror line or any source as
+    if it had been checked."""
+    monkeypatch.setattr(docs, "MAX_MIRRORS_COUNTED", 2)
+    found = {
+        "a": [_worker("Notes", "a"), _worker("Wiki", "a")],
+        "b": [_source("Team Drive", "gdrive", MIRRORED_ACCESS)],  # nothing to count
+        "c": [_worker("Notes", "c")],
+        "d": [_worker("Notes", "d"), _source("Weekly", "slack")],
+    }
+    left = {(f"acl-{ns}", s.source_id): 1 for ns, srcs in found.items() for s in srcs}
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [replace(s, namespace=ns) for ns in namespaces for s in found[ns]]
+
+    monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
+    ch = _mirrors(monkeypatch, *((f"acl-{ns}", ns) for ns in found))
+    ch.on(_COUNT, _copies(left))
+    srcs = await docs.sources_of("acme", list(found))
+    # a's and c's are the two mirrors counted: d's is past them.
+    assert srcs.uncounted == frozenset({"d"})
+    assert srcs.mirrors == {
+        "a": {"acl-a": ("Notes", "Wiki")},
+        "b": {"acl-b": ("Team Drive",)},
+        "c": {"acl-c": ("Notes",)},
+    }
+    assert {ns for ns, _ in srcs.kinds} == {"a", "b", "c"}
+    assert [c.params["ns"] for c in ch.statements(_COUNT)] == ["acl-a", "acl-c"]
+
+
+async def test_a_namespace_previewed_alone_is_counted_whatever_sources_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the bound counts sources rather than mirrors: a namespace holding many
+    worker sources at namespace access would then be uncounted on every preview, even
+    previewed alone. Its one mirror is counted in one statement for every 500 sources."""
+    many = [_worker(f"Source {n:03}") for n in range(sources_store._COUNT_SOURCES + 1)]
+    left = {("acl-mirror", s.source_id): 1 for s in many}
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return many
+
+    monkeypatch.setattr(sources_store, "active_sources_in", active_sources_in)
+    ch = _mirrors(monkeypatch, ("acl-mirror", "eng")).on(_COUNT, _copies(left))
+    srcs = await docs.sources_of("acme", ["eng"])
+    assert srcs.uncounted == frozenset()
+    assert srcs.mirrors == {"eng": {"acl-mirror": tuple(s.name for s in many)}}
+    assert [c.params["limit"] for c in ch.statements(_COUNT)] == [
+        sources_store._COUNT_SOURCES,
+        1,
+    ]
 
 
 async def test_the_uploads_are_asked_for_by_their_empty_tag(

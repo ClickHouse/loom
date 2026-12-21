@@ -22,9 +22,9 @@ export function getSavedNamespace(): string | null {
 }
 
 /** Save the pick in this browser and, signed in, as the person's server-side default. With
- *  auth off it stays in this browser: on a single-user server a call that names no
- *  namespace keeps landing in LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets
- *  agent writes. */
+ *  auth off it stays in this browser: on a single-user server a call without a token that
+ *  names no namespace keeps landing in LOOM_DEFAULT_NAMESPACE, so a dashboard pick never
+ *  retargets agent writes. */
 export function setSavedNamespace(ns: string): void {
   keepSavedNamespace(ns);
   if (!isAuthDisabled()) postDefaultNamespace(ns);
@@ -76,9 +76,9 @@ export function defaultNamespace(): string {
 }
 
 /** The single user an auth-disabled page acts as: the subject and org the boot snippet
- *  names, which a single-user server also gives a call without a token ("you" in "dev"
- *  for `npm run dev`). Every namespace is the user's to read, so the role is the
- *  platform's. */
+ *  names ("you" in "dev" for `npm run dev`). A single-user server gives a call without a
+ *  token that org, and that subject where only this machine reaches it. Every namespace
+ *  is the user's to read, so the role is the platform's. */
 export function authOffWhoami(): WhoAmI {
   return {
     // As the server's /v1/whoami answers with no token: every gate that reads it admits

@@ -771,10 +771,9 @@ How a caller gets a token at all is the deployment's identity mode
 - **`single-user`**: no authentication; a call that names no namespace resolves to one
   (`LOOM_DEFAULT_NAMESPACE`, default `local`, in the org `LOOM_SELF_SIGNUP_ORG`, default
   `dev`) on MCP for every op but `code.*` and `tracker.*` (a tracker op takes the org,
-  never the namespace). Over HTTP, a call with no token gets the org on
-  every op but `code.*`, and the namespace on the everyday memory and
-  search ops; which ops, and the agent each gets, are in the
-  [HTTP reference](../reference/http-api.md#request). An `all_mine` search also reads the
+  never the namespace). Over HTTP, a call with no token gets the org on every op but
+  `code.*`, and the namespace on the everyday memory and search ops; which ops, and the
+  agent each gets, are in the [HTTP reference](../reference/http-api.md#request). An `all_mine` search also reads the
   namespaces the user registered. For a laptop only.
 - **`trust-network`**: self-signup with email and password; the first principal to
   claim a namespace name owns it. An agent can sign itself up (`loom init --agent`) and a
@@ -801,8 +800,8 @@ without a token (auth off with another mode set, or
 `LOOM_CODE_ORG` when it is set. Such a call that names a namespace but no org is refused, so
 no row is written under an empty org: with `VALIDATION_FAILED` naming `org` where the op
 requires one and the call leaves it out, and with `IDENTITY_INCOMPLETE` otherwise (an
-optional org, or one sent blank or `-`). Over MCP either comes as an error result. [Deployment](../operations/deployment.md#identity-modes) lists
-each mode's settings.
+optional org, or one sent blank or `-`). Over MCP either comes as an error result.
+[Deployment](../operations/deployment.md#identity-modes) lists each mode's settings.
 
 ## Collections
 

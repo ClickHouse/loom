@@ -876,6 +876,29 @@ async def test_a_raising_run_cancels_a_blocked_router(
     assert cancelled == ["team/composite/weekly"]
 
 
+async def test_a_routed_call_reaches_its_router_only_in_a_namespace_the_caller_reads(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A router never judges whether the caller reads the namespace: one it cannot read
+    answers as missing, and one whose reach could not be read as unverified."""
+    seen: list[str] = []
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        seen.append(call.op)
+        return LiveCallResult(id="", op=call.op, status="ok")
+
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    caller.verdicts.update(secret=False, flaky=None)
+    out = await query.handle_live_query(
+        _input(_call("secret/composite/wk"), _call("flaky/composite/wk"), _call("ops/composite/wk"))
+    )
+    assert [c.status for c in out.calls] == ["not_found", "unavailable", "ok"]
+    assert out.calls[1].reason == "reach_unverified"
+    assert seen == ["ops/composite/wk"]
+
+
 async def test_a_reserved_name_with_no_router_answers_as_missing(
     caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

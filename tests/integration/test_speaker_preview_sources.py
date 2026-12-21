@@ -366,7 +366,7 @@ async def test_nothing_of_a_namespace_outside_the_view_is_in_any_field(
     assert [d["source_uri"] for d in block["documents"]] == [uris[shown]]
     assert [(m["id"], m["step"]) for m in block["matched_ids"]] == [(members[shown], "email")]
     assert block["mirrors"] == [
-        {"code": mirrors[shown], "sources": [f"drive-{shown}"], "count": None}
+        {"code": mirrors[shown], "sources": [f"drive-{shown}"], "retiring": [], "count": None}
     ]
     for secret in (hidden, members[hidden], uris[hidden], mirrors[hidden]):
         assert secret not in r.text, (secret, r.text[:500])

@@ -12740,7 +12740,20 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/code-shunt.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-586. **`code.repo.add` keeps the brackets of a host written in brackets** (no
+586. **A closure of one transitive relation** (no migration, no stored form; wire
+     change): N's `facts.traverse` takes `closure` (`out` or `in`) and answers each
+     node's `chain`. N-1 ignores `closure`, names it in `ignored_args` and answers a
+     plain walk of the relation, both directions, trimmed per parent, with no chain.
+     The SDKs raise `NotAppliedError` for it (`APPLIED_FIELDS`), `loom ontology closure`
+     prints "this server cannot follow one relation yet" and exits 1, and the Graph's
+     Follow one relation says "This server cannot follow one relation yet." and keeps
+     the walk it drew. N's Python `facts.traverse` and the dashboard send `max_hops` only
+     when it is given, so a plain walk takes the server's default, 2 on both builds.
+     Nothing is stored, so a rollback leaves nothing behind.
+     `tests/unit/test_cli_ontology.py` and the Graph's tests check the not-applied paths;
+     the mixed-version gate does not check this rule.
+
+587. **`code.repo.add` keeps the brackets of a host written in brackets** (no
      migration; the stored form is a registry entry's name and remote): N stores the
      name and the remote of a repository whose URL names its host, an IPv6 address,
      in brackets with the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
