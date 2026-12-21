@@ -828,7 +828,9 @@ by default, at most 64), each running one job at a time. The Loom pods get
 `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` set to the replica count, so no call waits for a busy
 pod and no pod sits idle. `env`, `extraEnv`, `secrets.extra` or the settings file setting
 either name leaves the chart's value out; the chart never merges JSON, so routes of your
-own list `audio` and `video` themselves.
+own list `audio` and `video` themselves. The chart cannot read `secrets.existingSecret`,
+and its value overrides a name kept there, so set your routes or the job count through
+`env`, `extraEnv` or the settings file.
 
 ```yaml
 transcriber:

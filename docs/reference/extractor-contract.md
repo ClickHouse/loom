@@ -271,6 +271,9 @@ is out of its bound or the format does not list it:
 | `max_media_seconds` | `1` to the format's `max_media_seconds`: longer media is refused as `too_long`                                                                                                          |
 | `deadline_factor`   | `0.1` to `4.0`, `1` by default: the job's deadline is the media's length times this, plus 240 s                                                                                         |
 
+The transcriber reads a request line and headers of up to 256 KiB, enough for the longest `vocabulary` however its
+terms are escaped.
+
 The artifact has no blocks. It carries the transcript in `transcript`, in the form of a
 [transcript upload](../guides/transcript-uploads.md) (`turns`, each with `speaker`, `start`, `end`, `text`,
 `confidence` and `words`, each word with `text`, `start` and `confidence`), and counts `coverage` in seconds: `total`

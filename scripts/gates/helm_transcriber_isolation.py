@@ -73,7 +73,7 @@ def sets(*values: str) -> tuple[str, ...]:
     return tuple(arg for v in values for arg in ("--set", v))
 
 
-def peers(value: list[dict[str, Any]]) -> tuple[str, ...]:
+def peers(value: object) -> tuple[str, ...]:
     return ("--set-json", f"transcriber.remote.to={json.dumps(value)}")
 
 
@@ -316,7 +316,17 @@ def check_refusals() -> None:
         *sets("transcriber.remote.url=http://stt.example.com/v1"),
     )
     refused("transcriber.remote.model is required", *remote, *sets("transcriber.remote.model="))
+    refused(
+        "transcriber.remote.to must be a list of NetworkPolicy peers", *remote, *peers(PEERS[0])
+    )
     refused("transcriber.remote.to must name at least one peer", *remote, *peers([]))
+    for peer in ({}, "192.0.2.10/32"):
+        refused(
+            "transcriber.remote.to: each peer needs an ipBlock, a podSelector or a "
+            "namespaceSelector",
+            *remote,
+            *peers([peer]),
+        )
     for every in ("0.0.0.0/0", "::/0"):
         refused(
             "transcriber.remote.to must not admit 0.0.0.0/0 or ::/0",
@@ -331,6 +341,12 @@ def check_refusals() -> None:
             "transcriber.remote.to must not hold an empty podSelector or namespaceSelector",
             *remote,
             *peers([empty]),
+        )
+    for port in ("0", "65536"):
+        refused(
+            "transcriber.remote.port must be 1 to 65535",
+            *remote,
+            *sets(f"transcriber.remote.port={port}"),
         )
     refused(
         "transcriber.remote.url is set but transcriber.backend is local",

@@ -11,7 +11,10 @@ import email.policy
 import io
 import json
 import os
+import socket
 import sys
+import threading
+import time
 import wave
 from collections.abc import Callable
 from pathlib import Path
@@ -19,8 +22,10 @@ from typing import Any
 
 import httpx
 import pytest
+import uvicorn
 
 import loom_extractor.stt
+from loom_extractor import __main__ as entry
 from loom_extractor import child, service
 from loom_extractor.stt import model, pipeline, qualify, remote, startup
 from loom_extractor.stt.config import SttConfig
@@ -561,6 +566,48 @@ async def test_a_remote_job_sends_the_speech_regions_and_answers_their_words(
     assert sorted(round(_seconds(_form(r)[1]), 1) for r in endpoint.requests) == [8.5, 10.0]
     assert {_form(r)[0]["language"][0] for r in endpoint.requests} == {"sv"}
     assert list((tmp_path / "work").iterdir()) == []
+
+
+@landlock
+def test_the_largest_vocabulary_reaches_the_endpoint_through_the_image_s_http_parser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """100 terms of 64 characters outside ASCII, escaped as the server's JSON escapes them,
+    are a query of over 50 KB. Sent over a socket to uvicorn with the options `_serve`
+    gives it and h11, the image's parser (it has no httptools), they reach the endpoint."""
+    _model(tmp_path, monkeypatch, REGIONS)
+    endpoint = _endpoint(monkeypatch, _by_length)
+    (tmp_path / "work").mkdir()
+    stt = _stt(tmp_path)
+    options: dict[str, Any] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, host, port, **kw: options.update(kw, app=app))
+    entry._serve(service.Config(token=TOKEN, stt=stt), 0, declared_by_profile(stt))
+    server = uvicorn.Server(uvicorn.Config(**options, http="h11", log_config=None))
+    terms = [chr(0x4E00 + i) * 64 for i in range(100)]
+    with socket.socket() as sock:
+        # A receive buffer of a few KiB: the head arrives in pieces, as across a network.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.bind(("127.0.0.1", 0))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
+        thread.start()
+        try:
+            while not server.started and thread.is_alive():
+                time.sleep(0.01)
+            r = httpx.post(
+                f"http://127.0.0.1:{sock.getsockname()[1]}/v1/extract",
+                params={"format": "audio", "vocabulary": json.dumps(terms)},
+                content=CLIP.read_bytes(),
+                headers=AUTH,
+                timeout=60,
+            )
+        finally:
+            server.should_exit = True
+            thread.join()
+    assert len(str(r.request.url)) > 50_000
+    assert r.status_code == 200, r.text
+    assert [_form(request)[0]["prompt"] for request in endpoint.requests] == [
+        [", ".join(terms)]
+    ] * 2
 
 
 @landlock

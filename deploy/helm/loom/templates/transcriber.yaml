@@ -71,25 +71,24 @@ holds one), and every transcriber setting, each tied to a value or a mount here.
 {{- fail "transcriber.remote.url is set but transcriber.backend is local" }}
 {{- end }}
 {{- /* Files the service reads, in one read-only volume outside every directory a job's
-children may read: (value, source kind, the ref, file name, setting). */}}
+children may read: each one key of the Secret or ConfigMap a chart value names. */}}
 {{- $files := "/run/loom-transcriber" }}
 {{- $refs := list }}
 {{- if $remote }}
-{{- $refs = append $refs (list "transcriber.remote.tokenSecret" "secret" ($r.tokenSecret | default dict) "remote-token" "LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE") }}
-{{- $refs = append $refs (list "transcriber.remote.caSecret" "secret" ($r.caSecret | default dict) "remote-ca.pem" "LOOM_EXTRACTOR_STT_REMOTE_CA_FILE") }}
+{{- $refs = append $refs (dict "value" "transcriber.remote.tokenSecret" "kind" "secret" "ref" ($r.tokenSecret | default dict) "file" "remote-token" "setting" "LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE") }}
+{{- $refs = append $refs (dict "value" "transcriber.remote.caSecret" "kind" "secret" "ref" ($r.caSecret | default dict) "file" "remote-ca.pem" "setting" "LOOM_EXTRACTOR_STT_REMOTE_CA_FILE") }}
 {{- end }}
-{{- $refs = append $refs (list "transcriber.qualification.configMap" "configMap" (dig "configMap" dict (.qualification | default dict)) "qualification.json" "LOOM_EXTRACTOR_STT_QUALIFICATION_FILE") }}
+{{- $refs = append $refs (dict "value" "transcriber.qualification.configMap" "kind" "configMap" "ref" (dig "configMap" dict (.qualification | default dict)) "file" "qualification.json" "setting" "LOOM_EXTRACTOR_STT_QUALIFICATION_FILE") }}
 {{- $sources := list }}
 {{- $fileEnv := dict }}
 {{- range $refs }}
-{{- $ref := index . 2 }}
-{{- if or $ref.name $ref.key }}
-{{- if not (and $ref.name $ref.key) }}
-{{- fail (printf "%s needs a name and a key" (index . 0)) }}
+{{- if or .ref.name .ref.key }}
+{{- if not (and .ref.name .ref.key) }}
+{{- fail (printf "%s needs a name and a key" .value) }}
 {{- end }}
-{{- $items := list (dict "key" (toString $ref.key) "path" (index . 3)) }}
-{{- $sources = append $sources (dict (index . 1) (dict "name" (toString $ref.name) "items" $items)) }}
-{{- $_ := set $fileEnv (index . 4) (printf "%s/%s" $files (index . 3)) }}
+{{- $items := list (dict "key" (toString .ref.key) "path" .file) }}
+{{- $sources = append $sources (dict .kind (dict "name" (toString .ref.name) "items" $items)) }}
+{{- $_ := set $fileEnv .setting (printf "%s/%s" $files .file) }}
 {{- end }}
 {{- end }}
 {{- $name := include "loom.transcriberName" $ }}

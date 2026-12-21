@@ -146,8 +146,8 @@ def check_capabilities(config: Config, declared: Declared) -> Declared:
     turns = json.loads(done.artifact)["transcript"]["turns"]
     untimed = any(w["start"] is None for t in turns for w in t["words"])
     if stt.backend == "openai_compatible" and caps.word_times and untimed:
-        caps = replace(caps, word_times=False)
         declared = Declared({f: replace(c, word_times=False) for f, c in declared.formats.items()})
+        caps = declared.formats[fmt]
     reference = json.loads(REFERENCE.read_text())["turns"]
     if caps.speakers:
         _check_speakers(turns)
