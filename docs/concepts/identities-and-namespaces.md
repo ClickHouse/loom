@@ -773,8 +773,8 @@ How a caller gets a token at all is the deployment's identity mode
   `dev`) on MCP for every op but `code.*` and `tracker.*` (a tracker op takes the org,
   never the namespace). Over HTTP, a call with no token gets the org on every op but
   `code.*`, and the namespace on the everyday memory and search ops; which ops, and the
-  agent each gets, are in the [HTTP reference](../reference/http-api.md#request). An `all_mine` search also reads the
-  namespaces the user registered. For a laptop only.
+  agent each gets, are in the [HTTP reference](../reference/http-api.md#request). An
+  `all_mine` search also reads the namespaces the user registered. For a laptop only.
 - **`trust-network`**: self-signup with email and password; the first principal to
   claim a namespace name owns it. An agent can sign itself up (`loom init --agent`) and a
   person claims it later with the code it printed, which works once and is replaced by the

@@ -1854,7 +1854,8 @@ class MemoryVerifyInput(BaseModel):
     # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""
     # Attester recorded without auth (`human:` / `process:` + subject; '' is `human:you`
-    # on a single-user server's own HTTP call), while under auth the token decides.
+    # on the HTTP call of this machine to a single-user server only it reaches), while
+    # under auth the token decides.
     actor: str = ""
 
 
