@@ -381,7 +381,9 @@ whitespace collapsed, in place of `operation_digest`. Its `receipt` names the so
 address as `op`, with no `params`, and its handle stores no statement, so an expired one
 names no call that makes it again. A column name the result repeats takes a `_<n>` suffix
 no other column has, so `SELECT n, n` answers `n` and `n_2`. Loom never logs or stores
-the statement's text.
+the statement's text. Every other answer to an ad hoc call carries `generated` and
+`statement_digest` as well, a refusal given before anything is sent included; only
+`not_found` and `reach_unverified` read as an operation call's.
 
 A refused statement reads `refused: sql_refused`, and its `rewrite` holds:
 
