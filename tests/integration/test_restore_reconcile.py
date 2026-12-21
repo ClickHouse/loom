@@ -1328,6 +1328,82 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     assert _newest(_versions(ch_client, org, ns, later)) == _newest(written_later)
 
 
+async def test_a_reconcile_run_again_after_a_replay_failed_records_no_held_document_written_since(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A reconcile after a ClickHouse restore in which the replay of an erasure did not
+    complete exits 1 and publishes no knowledge document it held, so ClickHouse lists at
+    the next run what it listed at this one. Run again whole, the replay records the
+    documents the erasure kept and none for a held document the user wrote after the
+    erasure completed, the reconcile publishes that document, and the release of its
+    hold leaves it stored."""
+    from server.erasure.app import replay
+    from tests.integration.test_erasure_legal_holds import _leg, _place, _release
+
+    api, ns, user, own, kept, _free = await _held_and_free(
+        control_plane_url, mint_test_token, stores, monkeypatch, "restorechagain"
+    )
+    org = api.org
+    # Another writer's document under a hold of its own, which the backup holds.
+    later = own.replace("own", "later")
+    api.add(later)
+    assert _place(api, later) == "H-2"
+    backed_up = _versions(ch_client, org, ns, later)
+    backup = _ch_copy(ch_client, org, (*_CH_TABLES, *_ch_document_tables()))
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the erasure, at a second's grain
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    waiting = {(own, "waiting"), (kept, "waiting")}
+    assert _waits(ch_client, org) == waiting
+    # The user writes that document a second after the erasure completed.
+    await asyncio.sleep(1.1)
+    author = _author(control_plane_url, mint_test_token, org, ns, user)
+    author.ok(
+        "knowledge.upsert",
+        source_uri=later,
+        title=later,
+        content="Notes written after the erasure.\n\nThey name the next launch date.",
+    )
+    _ch_put_back(ch_client, org, backup)
+    assert _waits(ch_client, org) == set()  # the restored copy holds no wait row
+
+    record, stopped = replay.record_held_waits, []
+
+    async def cut(of: str, *args: Any, **bound: Any) -> int:
+        if of == org and not stopped:
+            stopped.append(True)
+            raise RuntimeError("the drill stops the record once")
+        return await record(of, *args, **bound)
+
+    monkeypatch.setattr(replay, "record_held_waits", cut)
+    capsys.readouterr()
+    assert await _reconcile_clickhouse(point, stores, org) == 1
+    said = capsys.readouterr()
+    assert f"erasure {out['erasure_id']} (user_id): failed" in said.out
+    after_the_failed_run = _versions(ch_client, org, ns, later)
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert _waits(ch_client, org) == waiting  # and none for the document written later
+    # The run that failed published no held document; the run that completed did.
+    assert "  published: no knowledge document, since an erasure did not complete" in said.out
+    assert after_the_failed_run == backed_up
+    written_later = _versions(ch_client, org, ns, later)
+    assert _newer(written_later, backed_up)
+
+    _release(api, "H-2")
+    assert await _leg(org, ns) == 0
+    assert _newest(_versions(ch_client, org, ns, later)) == _newest(written_later)
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 2
+
+
 def _owed_head(
     org: str,
     ns: str,

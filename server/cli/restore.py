@@ -523,11 +523,11 @@ async def _reconcile(
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
     if not await _legal_holds(ch, store, apply=True, steps=steps):
         return 1
-    failed = await _erasures(ch, store, point, erasures, still_open, steps)
-    failed += await _index_reset(steps)
+    unfinished = await _erasures(ch, store, point, erasures, still_open, steps)
+    failed = unfinished + await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        await _republish(after, ch, steps)
+        await _republish(after, ch, steps, held=not unfinished)
     await _records(after, apply=True, ch=ch, steps=steps)
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
@@ -621,9 +621,12 @@ async def _dry_run(
     return max(failed, await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
-async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
+async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: bool) -> None:
     """After a ClickHouse restore: the memory rows committed since `after` published
-    again, then the knowledge documents held for publication."""
+    again, then, with `held`, the knowledge documents held for publication. Without it,
+    when an erasure did not complete, they stay held: the erasure runs again at the next
+    run, and its record of held documents reads which addresses ClickHouse lists, so it
+    must list then what the restore brought back and no head committed since."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -634,6 +637,9 @@ async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
             f"  republished: {sent.rows} memory rows; older vectors retired under "
             f"{sent.retired} heads that serve no search document"
         )
+    if not held:
+        print("  published: no knowledge document, since an erasure did not complete")
+        return
     with _timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
         print(f"  published: {step.rows} knowledge documents")
@@ -765,8 +771,10 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication runs whatever an erasure did. After a Postgres restore the registry's
-    mirror then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    the republication of memory rows runs whatever an erasure did, and the knowledge
+    documents held for publication are published only when every entry completed
+    (`_republish`). After a Postgres restore the registry's mirror then takes the
+    deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 

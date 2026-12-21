@@ -1034,6 +1034,37 @@ def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_aga
         assert ran == ["erase", "requeue", "reset"]
 
 
+@pytest.mark.parametrize("unfinished", ["", "a replay", "a requeue", "the index reset"])
+def test_a_clickhouse_reconcile_publishes_the_held_documents_only_when_every_erasure_completed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unfinished: str
+) -> None:
+    """After a ClickHouse restore the reconcile publishes the knowledge documents it held
+    only when every erasure it ran again completed and every open one was requeued: an
+    erasure run again at the next run reads which addresses ClickHouse lists. It says
+    that it published none, republishes the memory rows either way, and exits 1. An
+    index reset that did not complete holds no document back."""
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+
+    async def stopped(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the drill stops this step")
+
+    target = {
+        "a replay": (replay, "replay"),
+        "a requeue": (replay, "requeue"),
+        "the index reset": (index_state, "request_restore_reset"),
+    }.get(unfinished)
+    if target is not None:
+        monkeypatch.setattr(*target, stopped)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
+    assert rc == (1 if unfinished else 0)
+    held_back = unfinished in ("a replay", "a requeue")
+    assert ("knowledge_publish" in order) is not held_back
+    assert "republish" in order
+    said = "  published: no knowledge document, since an erasure did not complete\n"
+    assert (said in capsys.readouterr().out) is held_back
+
+
 def test_refusals_not_copied_back_run_no_erasure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
