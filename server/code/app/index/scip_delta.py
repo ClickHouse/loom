@@ -2039,7 +2039,7 @@ async def _apply_round(
     *,
     restamp: bool = True,
 ) -> None:
-    """One round: the three reads once for every path, the per-file
+    """One round: the four reads once for every path, the per-file
     key-diff unchanged, the rows of the round in one insert per table. The reads see the
     rows the apply's earlier rounds wrote: a symbol one of them moved to a file reads at
     that file, and the round of the file it left retires none."""
