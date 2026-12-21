@@ -659,6 +659,25 @@ describe("TaskPanel", () => {
     expect(within(line).getByRole("button", { name: "Open Sources" })).toBeInTheDocument();
     cleanup();
 
+    // A flag is said in words between the counts and the sources, never as a count row.
+    mount("blocked", reminder(withSources({ findings_not_stored: 1, schema_checks_failing: 2, sources_withheld: 1 })));
+    const flagged = await postedSection();
+    expect(
+      [...flagged.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]).slice(-1),
+    ).toEqual([["Schema checks failed or out of date", "2"]]);
+    expect([...flagged.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "Daily findings are no longer stored.",
+      "1 source has withheld copies. Open Sources",
+    ]);
+    cleanup();
+
+    // A flag alone is not "no count".
+    mount("blocked", reminder({ ...REMINDER_BRIEF, stewardship: {}, waiting: { findings_not_stored: 1 } }));
+    const flag = await postedSection();
+    expect(flag).toHaveTextContent(/not refreshed\.Daily findings are no longer stored\.$/);
+    expect(within(flag).queryByText("The reminder names no count.")).toBeNull();
+    cleanup();
+
     // One source, and a brief with no deletion time: the first half alone.
     mount("blocked", reminder({ ...REMINDER_BRIEF, stewardship: {}, waiting: { sources_withheld: 1 } }));
     const alone = await postedSection();

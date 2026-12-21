@@ -187,11 +187,14 @@ interface ActionButton {
  *  posted, the accounts that should act and the way to the Stewardship tab that lists the
  *  items. Every number is one the brief holds. `namespace` is the one the page is on: a
  *  reminder about it links in the app, one about another links to the address the server
- *  wrote when that is absolute. Sources with withheld copies are one sentence under the
- *  counts, with the way to the Sources section of Documents on the reminder's namespace. */
+ *  wrote when that is absolute. A flag the brief sets is one sentence under the counts.
+ *  Sources with withheld copies are one more, with the way to the Sources section of
+ *  Documents on the reminder's namespace. */
 function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
   const navigate = useStore((s) => s.navigate);
   const said = reminderBrief(task.brief);
+  // A sentence under a count row or another sentence keeps its distance from it.
+  const below = (rows: number) => (rows > 0 ? "mt-1.5" : "");
   return (
     <>
       <Section title="Objective">
@@ -215,10 +218,16 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
             ))}
           </dl>
         ) : (
-          !said.sources && <p className="m-0 text-text-muted">The reminder names no count.</p>
+          !said.sources &&
+          said.flags.length === 0 && <p className="m-0 text-text-muted">The reminder names no count.</p>
         )}
+        {said.flags.map((flag, i) => (
+          <p key={flag} className={`m-0 text-text-muted ${below(said.counts.length + i)}`}>
+            {flag}
+          </p>
+        ))}
         {said.sources && (
-          <p className={`m-0 text-text-muted ${said.counts.length > 0 ? "mt-1.5" : ""}`}>
+          <p className={`m-0 text-text-muted ${below(said.counts.length + said.flags.length)}`}>
             {/* The words of the Sources toggle in Documents (`withheldSourcesWords`). */}
             {said.sources.withheld === 1
               ? "1 source has withheld copies"

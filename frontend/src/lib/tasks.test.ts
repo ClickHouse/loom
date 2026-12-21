@@ -392,12 +392,46 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
         { label: "Oldest proposal, days", n: 15 },
         { label: "Open reports", n: 1 },
       ],
+      flags: [],
       accounts: BRIEF.responsible,
       moreAccounts: 4,
       url: BRIEF.url,
       sources: null,
     });
-    expect(Object.keys(WAITING_LABEL).sort()).toEqual(Object.keys(BRIEF.waiting).sort());
+  });
+
+  // Fails when a count the server's sentence has words for is drawn by its key, or the rows
+  // leave the order of that sentence.
+  it("each counted key has its own words, in the sentence's order", () => {
+    const { counts } = reminderBrief({
+      waiting: {
+        schema_checks_failing: 2,
+        validate_errors: 5,
+        audit_critical: 1,
+        stale_sections_oldest_days: 20,
+        stale_sections: 7,
+        document_drafts_oldest_days: 3,
+        document_drafts_pending: 4,
+      },
+    });
+    expect(counts).toEqual([
+      { label: "Document drafts waiting", n: 4 },
+      { label: "Oldest document draft, days", n: 3 },
+      { label: "Document sections to recheck", n: 7 },
+      { label: "Oldest section to recheck, days", n: 20 },
+      { label: "Critical audit findings", n: 1 },
+      { label: "Validation errors", n: 5 },
+      { label: "Schema checks failed or out of date", n: 2 },
+    ]);
+    for (const key of Object.keys(BRIEF.waiting)) expect(WAITING_LABEL).toHaveProperty(key);
+  });
+
+  // Fails when a flag is printed as the number 1, or a flag that is not set is said.
+  it("a flag is a sentence, never a count", () => {
+    const said = reminderBrief({ waiting: { findings_not_stored: 1, reports_open: 2 } });
+    expect(said.counts).toEqual([{ label: "Open reports", n: 2 }]);
+    expect(said.flags).toEqual(["Daily findings are no longer stored."]);
+    expect(reminderBrief({ waiting: { findings_not_stored: 0, reports_open: 2 } }).flags).toEqual([]);
   });
 
   // Fails when a key another build adds is dropped or breaks the panel.
@@ -455,6 +489,7 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
       week: "",
       namespace: "",
       counts: [],
+      flags: [],
       accounts: [],
       moreAccounts: 0,
       url: "",
