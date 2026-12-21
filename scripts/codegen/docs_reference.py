@@ -557,7 +557,7 @@ def _module_name(path: Path) -> str:
     return path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
 
 
-def _code_text(node: ast.expr | None) -> str | None:
+def _code_text(node: ast.expr) -> str | None:
     """The code a string literal spells, None for any other expression."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value if _CODE_LITERAL.match(node.value) else None
@@ -567,25 +567,27 @@ def _code_text(node: ast.expr | None) -> str | None:
 class _ModuleCodes(NamedTuple):
     """What one module says about codes, kept once its tree is dropped."""
 
+    path: str  # the module's file, from the repository root
     positions: dict[str, int]  # its own functions that take the code by position
-    imports: dict[str, tuple[str, str]]  # a local name: the module and name it comes from
+    imports: list[tuple[str, str, str]]  # a local name, the module and the name it comes from
     literals: set[str]  # the codes of a `"code"` dict entry or a `code=` keyword
     calls: list[tuple[str, dict[int, str]]]  # a called name: its code-shaped arguments
 
 
-def _module_codes(tree: ast.Module) -> _ModuleCodes:
-    found = _ModuleCodes({}, {}, set(), [])
+def _module_codes(path: Path) -> _ModuleCodes:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = _ModuleCodes(path.relative_to(ROOT).as_posix(), {}, [], set(), [])
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             names = [a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args)]
-            for name in _CODE_NAMES:
-                if name in names:
-                    found.positions[stmt.name] = names.index(name)
+            # the first parameter of either name
+            if at := [i for i, name in enumerate(names) if name in _CODE_NAMES]:
+                found.positions[stmt.name] = at[0]
     for node in ast.walk(tree):
         named: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
         if isinstance(node, ast.ImportFrom):
             source = node.module or ""
-            found.imports.update({a.asname or a.name: (source, a.name) for a in node.names})
+            found.imports.extend((a.asname or a.name, source, a.name) for a in node.names)
         elif isinstance(node, ast.Dict):
             entries = zip(node.keys, node.values, strict=True)
             named = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
@@ -606,21 +608,21 @@ def _code_literals() -> dict[str, set[str]]:
     `"code": "X"`, `code="X"`, and "X" passed in the code position of a helper such as
     `_conflict("X", message)`, which the module defines or imports by name. A module is
     parsed once and only what it says about codes is kept: the helper a call names may
-    be defined in a module read later."""
-    scans: dict[str, tuple[str, _ModuleCodes]] = {}
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        codes = _module_codes(ast.parse(path.read_text(encoding="utf-8")))
-        scans[_module_name(path)] = (path.relative_to(ROOT).as_posix(), codes)
+    be defined in a module read later. Of two imports of one name, the later one that
+    names such a helper counts."""
+    scans = {
+        _module_name(path): _module_codes(path) for path in sorted((ROOT / "server").rglob("*.py"))
+    }
     found: dict[str, set[str]] = defaultdict(set)
-    for path, codes in scans.values():
+    for codes in scans.values():
         known = {
-            local: scans[source][1].positions[name]
-            for local, (source, name) in codes.imports.items()
-            if source in scans and name in scans[source][1].positions
+            local: scans[source].positions[name]
+            for local, source, name in codes.imports
+            if source in scans and name in scans[source].positions
         } | codes.positions  # the module's own function wins over an import of its name
         passed = {args[known[f]] for f, args in codes.calls if known.get(f) in args}
         for code in codes.literals | passed:
-            found[code].add(path)
+            found[code].add(codes.path)
     return found
 
 

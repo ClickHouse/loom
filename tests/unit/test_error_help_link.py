@@ -63,13 +63,16 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
     """A handler that raises through `_conflict("X", message)` writes no `"code"` entry
     of its own, and its error links to the catalogue all the same: through a helper its
     module imports, under another name too, or defines, whether the parameter is `code`
-    or `error_code` and whatever comes before it. A string in that position of a call
-    the module cannot name as such a helper is no code."""
+    or `error_code` and whatever comes before it, and although the helper's module is
+    read after the caller's. A module's own function counts before an import of its
+    name, and an import that names no such helper leaves an earlier one in place. A
+    string in that position of a call the module cannot name as such a helper is no
+    code."""
     from scripts.codegen import docs_reference as gen
 
     plane = tmp_path / "server" / "plane"
     plane.mkdir(parents=True)
-    (plane / "common.py").write_text(
+    (plane / "refusals.py").write_text(
         "def _conflict(code, message):\n"
         "    return {'code': code, 'message': message}\n"
         "\n"
@@ -87,8 +90,8 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
         encoding="utf-8",
     )
     (plane / "handlers.py").write_text(
-        "from server.plane.common import _conflict, _late\n"
-        "from server.plane.common import _refuse as refuse\n"
+        "from server.plane.refusals import _conflict, _late\n"
+        "from server.plane.refusals import _refuse as refuse\n"
         "\n"
         "\n"
         "async def move(row, text):\n"
@@ -98,12 +101,29 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
         "        raise await refuse(409, 'ROW_MOVED', 'the row moved')\n"
         "    if text:\n"
         "        raise _late(row, 'ROW_LATE', 'the row came late')\n"
-        "    return _unknown('SOME_WORD', 'ROW_MOVED')\n",
+        "    return _unknown('SOME_WORD', 'ROW_ELSEWHERE')\n"
+        "\n"
+        "\n"
+        "def other():\n"
+        "    from elsewhere import _late\n",
+        encoding="utf-8",
+    )
+    (plane / "own.py").write_text(
+        "from server.plane.refusals import _conflict\n"
+        "\n"
+        "\n"
+        "def _conflict(message, code):\n"
+        "    return {'code': code, 'message': message}\n"
+        "\n"
+        "\n"
+        "def gone(row):\n"
+        "    return _conflict('NOT_THIS', 'ROW_GONE')\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(gen, "ROOT", tmp_path)
     assert gen._code_literals() == {
-        "ROW_HELD": {"server/plane/common.py"},
+        "ROW_HELD": {"server/plane/refusals.py"},
+        "ROW_GONE": {"server/plane/own.py"},
         "ROW_TAKEN": {"server/plane/handlers.py"},
         "ROW_MOVED": {"server/plane/handlers.py"},
         "ROW_LATE": {"server/plane/handlers.py"},

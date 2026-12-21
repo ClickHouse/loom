@@ -368,10 +368,12 @@ by the code so its lowercase form is the anchor the `Link` header names:
 
 - **Typed errors**: every `LoomServerError` subclass under `server/`, with its HTTP
   status (fixed by the class), the class and the first sentence of its docstring.
-- **Other codes**: every `"code": "X"` dictionary entry, `code="X"` keyword
-  argument and `"X"` passed in the code position of a helper function its module
-  defines or imports by name (`_conflict("X", message)`) under `server/` that is
-  not a typed error, with the modules that contain it. This catches per-op codes (tracker source registration answers
+- **Other codes**: every code under `server/` that is not a typed error, with
+  the modules that contain it, written as a `"code": "X"` dictionary entry, a
+  `code="X"` keyword argument, or `"X"` passed by position as the `code` or
+  `error_code` parameter of a function the module defines at its top level or
+  imports by name (`_conflict("X", message)`). This catches per-op codes
+  (tracker source registration answers
   `HOST_REFUSED`, `CREDENTIAL_NOT_READONLY` or `CONTRACT_FAILED`, for example)
   that a hand-written list would miss. Because the scan is syntactic, it also
   lists a few codes the server records on its own ledger rather than sending
