@@ -22,6 +22,7 @@ List learnings candidates by status (pending by default, promoted, rejected).
 | `status` | `Literal['pending', 'promoted', 'rejected'] \| None` | `None` | None = pending |
 | `limit` | `int` | `50` | At most this many candidates, 1-500, newest proposal first. |
 | `source_kind` | `str \| None` | `None` | None = all seeders |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

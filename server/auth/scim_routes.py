@@ -103,7 +103,7 @@ def _error_response(e: ScimError) -> JSONResponse:
     body["detail"] = e.detail
     headers = {**e.headers, **({"WWW-Authenticate": "Bearer"} if e.status == 401 else {})}
     if e.status == 503:
-        headers["Retry-After"] = "5"
+        headers.setdefault("Retry-After", "5")
     return _answer(body, e.status, **headers)
 
 

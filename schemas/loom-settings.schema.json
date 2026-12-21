@@ -4149,6 +4149,13 @@
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
         },
+        "knowledge_links_per_item_max": {
+          "default": 2000,
+          "maximum": 20000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored."
+        },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
           "minimum": 0,
@@ -4988,6 +4995,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Most live sources one namespace may hold; another add is refused."
+        },
+        "live_sql_approval_role": {
+          "default": "admin",
+          "enum": [
+            "admin",
+            "org_admin"
+          ],
+          "type": "string",
+          "description": "Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin. Raised to org_admin, it turns off every switch a namespace admin turned on."
+        },
+        "live_sql_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off, every ad hoc call reads refused: sql_disabled."
         },
         "llm_anthropic_effort": {
           "default": "",
@@ -7669,7 +7690,12 @@
         "outbound_hosts_allowlist": {
           "default": "",
           "type": "string",
-          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
+          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. While outbound_hosts_implicit is true, endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
+        },
+        "outbound_hosts_implicit": {
+          "default": true,
+          "type": "boolean",
+          "description": "true: endpoint settings' hosts, the inference gateway's and an approved live source's are listed too. false: only the allowlist and loopback are; waits until every process reads it."
         },
         "outbound_hosts_mode": {
           "default": "off",
@@ -7679,7 +7705,7 @@
             "enforce"
           ],
           "type": "string",
-          "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check."
+          "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list unless outbound_hosts_implicit is false, and waits until every process checks as this one does."
         },
         "password_link_ttl_seconds": {
           "default": 86400,
@@ -7745,7 +7771,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for its namespace's lock before it leaves the head to a later read."
         },
         "pg_dedicated_long_max_sessions": {
           "default": 1,
@@ -7757,7 +7783,7 @@
           "default": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, on a session kept idle up to 5 minutes; a regression suite write; the capacity read) and a CLI command's work at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, on a session kept idle up to 5 minutes; a regression suite write; a knowledge take-back's wait for its namespace's lock; the capacity read) and a CLI command's work at once; more wait."
         },
         "pg_delivery_batch_rows": {
           "default": 500,

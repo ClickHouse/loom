@@ -479,9 +479,13 @@ async def _stack_knowledge(
     from server.memory.app import stack_knowledge
 
     try:
-        return await stack_knowledge.collect(
-            input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
-        )
+        # Under a pack's plan the passages count what the request's per-item scope leaves
+        # out, as a search does, so the pack's answer carries the entry, with no number
+        # when they fail (`ReadPlan.counting`).
+        with plan.counting():
+            return await stack_knowledge.collect(
+                input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
+            )
     except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
         degradations.partial("memory.stack", "knowledge_dropped", e)
         log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)

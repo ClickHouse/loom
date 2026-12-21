@@ -53,7 +53,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.numbers import float32_shown
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, is_public
 from server.core.retention_stamps import EPOCH
 from server.identity.api.models import (
     NamespaceBrowseInput,
@@ -78,6 +78,7 @@ from server.identity.app import (
     registration,
     retention_stamp,
 )
+from server.identity.app.grants import public_reserved
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
@@ -548,7 +549,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     once it is restricted: a token that names the namespace and a live direct admin grant
     of their own. Answers the person's actor, which the change's audit row names. The
     caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
-    from server.auth.authz import restricted_refusal
+    from server.auth.authz import note_admitted, restricted_refusal
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.identity.app import reviewers
@@ -586,6 +587,10 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
             "direct admin grant of your own there; with this token you would lose access",
             reason="restrict_would_lock_out",
         ) from refused
+    # Decided here and not by the gate, which notes what it admits. An owner completing
+    # the registration passed no admin check in `require_admin_of_existing`, so without
+    # this note the call's stored answer would record none.
+    note_admitted(person, input.org, input.namespace, Role.ADMIN)
     return trust.actor_for(person.subject, is_service_account=False)
 
 
@@ -935,6 +940,13 @@ async def _write_registered(
     )
 
 
+def _refuse_public_owner(owner: str, existing: dict[str, Any] | None) -> None:
+    """No account takes the reserved name `public` as its owner. One that holds it
+    already, from before it was reserved, keeps it while its stored owner is sent back."""
+    if is_public(owner) and owner != str((existing or {}).get("owner_email") or ""):
+        raise public_reserved("'public' is a reserved name: pick a different owner")
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -978,6 +990,7 @@ async def handle_namespace_register(
                 )
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
+        _refuse_public_owner(input.owner_email, existing)
 
         # A previewed change (the attribution opt-out list) is planned before anything is
         # judged or written: its dry run, or a call sent without the dry run's value,

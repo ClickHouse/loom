@@ -37,7 +37,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import governance_journal, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.knowledge.api.models_legal_holds import HoldConflicts
@@ -957,13 +957,14 @@ async def _purge_below(src: KnowledgeSource, below: Mapping[str, int]) -> set[st
     for i in range(0, len(uris), document_purge.MAX_ADDRESSES):
         part = uris[i : i + document_purge.MAX_ADDRESSES]
         try:
-            res = await document_purge.purge_documents(
-                src.org,
-                src.namespace,
-                part,
-                below_revision={u: below[u] for u in part},
-                vectors="now",
-            )
+            with governance_journal.not_journalled("knowledge.rewrite_purge"):
+                res = await document_purge.purge_documents(
+                    src.org,
+                    src.namespace,
+                    part,
+                    below_revision={u: below[u] for u in part},
+                    vectors="now",
+                )
         except Exception as e:  # noqa: BLE001 — a failed purge keeps the rewrites; their addresses stay owed
             pass_context.note_failure(e, "source governance thread purge")
             return left | set(uris[i:])

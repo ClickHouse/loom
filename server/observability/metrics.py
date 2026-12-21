@@ -74,6 +74,8 @@ _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
+_links_written: Any = None
+_links_deferred: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -370,7 +372,8 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused, _vocabulary_reads
+    global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
+    global _links_deferred
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -413,10 +416,24 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
 
-    # Links refused at write; `reason` is a closed enum (`self_link`).
+    # Links refused at write; `reason` is a closed enum (`self_link`, the relation
+    # registry's `relation_unknown`, `relation_retired` and `endpoint_type`, and
+    # `source_unknown`: a mirrored copy no registered source names, not derived).
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+    # Link rows an owner's write stored, by relation (a seed relation's name, `other` for
+    # a namespace's own) and authority; and the document waves whose links were deferred.
+    _links_written = meter.create_counter(
+        name="loom.links.written",
+        description="Link rows owners' writes stored, by relation and authority",
+        unit="1",
+    )
+    _links_deferred = meter.create_counter(
+        name="loom.links.derive_deferred",
+        description="Documents and copies whose links, aliases and record were deferred",
         unit="1",
     )
 
@@ -1213,6 +1230,9 @@ def _init_assistant_instruments(meter: Any) -> None:
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
+# `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
+# grants-only bot's op or route; `grants_only_read`: its content read, answered as a
+# missing namespace (server/auth/bot_flags.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -1221,6 +1241,9 @@ AUTH_REFUSAL_REASONS = (
     "invalid",
     "unavailable",
     "authorized_party",
+    "bot_flags_pending",
+    "grants_only",
+    "grants_only_read",
 )
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
@@ -1239,11 +1262,17 @@ PROCESS_REFUSAL_CODES = (
 
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
-    none, else the `reason` its TokenError was raised with."""
+    none, else the `reason` its TokenError was raised with. A wait under a
+    reason of its own (a provisioning check that cannot run yet) is
+    `unavailable`, the server's state as every other wait is."""
     if error is None:
         return "missing"
     reason = getattr(error, "reason", "invalid")
-    return reason if reason in AUTH_REFUSAL_REASONS else "invalid"
+    if reason in AUTH_REFUSAL_REASONS:
+        return reason
+    from server.auth.jwt import AuthUnavailable
+
+    return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
 
 
 @public_only
@@ -2073,6 +2102,31 @@ def record_vocabulary_read(read: str, result: str) -> None:
         return
     try:
         _vocabulary_reads.add(1, attributes={"read": read[:32], "result": result[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
+    """Count stored link rows by (relation, authority), both bounded. Never raises."""
+    if _links_written is None:
+        return
+    try:
+        for (relation, authority), n in written.items():
+            attrs = {"relation": str(relation)[:64], "authority": str(authority)[:8]}
+            _links_written.add(int(n), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_links_deferred(n: int) -> None:
+    """Count `n` documents of a write, or copies of a sync's catch-up, whose links were
+    deferred. Never raises."""
+    if _links_deferred is None:
+        return
+    try:
+        _links_deferred.add(int(n))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

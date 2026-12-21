@@ -30,8 +30,9 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `consumer_field` | `str` | Every field of every request model that names the consumer — the tag stored on every ledger row. |
 | `extractors` | `list[ExtractorRoute]` | Additive: the extractor services the checked formats go to, from this process's last read of their capabilities; empty before the first read or with none set. |
 | `hidden_text_unchecked` | `list[str]` | Additive: the checked formats whose extractor does not detect hidden text: their documents are not checked, and text hidden in them reaches agents. |
-| `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted host is logged and sent), `pending` (enforce is set but a live process runs a release without the check) or `enforced` (such a call is refused… |
+| `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: how outbound hosts are checked: `off`, `report` (an unlisted host is logged and called), `enforced` (it is refused, EGRESS_REFUSED) or `pending` (enforce is set, but a live process runs no check or still lists endpoint hosts). |
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
+| `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; `pending` while one does not, and no input sets a flag before then. |
 
 ## `ops.health`
 
@@ -83,6 +84,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 | `projection` | `str` | `''` | Only failures of this projection (the derived table, such as `memory_chunks` or `entity_edges`); empty lists every projection. |
 | `status` | `Literal['active', 'resolved', 'abandoned', '']` | `'active'` | `active` lists open failures, `resolved` repaired ones, `abandoned` those the repair gave up on (the reason is in `error_message`), empty all of them. |
 | `limit` | `int` | `100` | At most this many failures, newest first; 1 to 1000. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

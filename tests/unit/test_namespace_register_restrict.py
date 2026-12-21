@@ -16,10 +16,11 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import governance_journal
+from server.core import governance_journal, request_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
+from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.operations.base import Role
 from server.settings import settings
 
@@ -298,6 +299,48 @@ async def test_an_unreadable_classification_refuses_as_the_servers(
         await h.admit_restrict(asked, _stored())
 
     assert refused.value.extra["reason"] == "restrict_would_lock_out" and notes
+
+
+async def test_the_restriction_keeps_its_admin_check_for_the_stored_answer(world: _World) -> None:
+    """Fails when an admitted restriction keeps no admin check of its own: the stored
+    answer of an owner completing the registration, whom `require_admin_of_existing`
+    asks none, would then be served to a repeat with no check."""
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    request_work.begin()
+
+    with request_work.handler_checks_noted():
+        await h.admit_restrict(asked, _stored())
+
+    assert request_work.handler_checks() == {(ORG, NS): ("ADMIN", int(Role.ADMIN))}
+
+
+async def test_an_owner_completing_the_registration_keeps_the_admin_check(world: _World) -> None:
+    """The owner a first write named completes the registration without the admin check,
+    so the restriction's own is the one the call's stored answer records. The owner holds
+    the direct admin grant the restricted gate asks for."""
+    world.row(tags=[AUTO_REGISTER_TAG])
+    request_work.begin()
+
+    with request_work.handler_checks_noted():
+        out = await world.restrict()
+
+    assert out.classification == "restricted"
+    assert request_work.handler_checks() == {(ORG, NS): ("ADMIN", int(Role.ADMIN))}
+
+
+async def test_a_refused_restriction_keeps_no_check(world: _World) -> None:
+    world.grants.clear()
+    asked = NamespaceRegisterInput(
+        org=ORG, namespace=NS, owner_email=ADMIN, classification="restricted"
+    )
+    request_work.begin()
+
+    with request_work.handler_checks_noted(), pytest.raises(AuthInsufficientError):
+        await h.admit_restrict(asked, _stored())
+
+    assert request_work.handler_checks() == {}
 
 
 def test_mcp_refuses_the_restriction_and_names_the_cli() -> None:

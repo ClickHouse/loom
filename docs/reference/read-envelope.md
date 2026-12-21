@@ -31,6 +31,20 @@ An `applied` entry:
 | `served`    | The value the read used.                                                                                              |
 | `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
 | `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |
+| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.     |
+
+The `include_per_item` entry's `served` is `{items, rows}`: which per-item documents the
+read served (`none`, `admitted`) and which rows carrying per-item entries (`none`, `own`,
+`admitted`) ([which reads serve per-item
+content](../architecture/access-lists.md#which-reads-serve-per-item-content)). Its
+`left_out` counts what a read that served those documents would gather before its page
+is cut. The count does not read their text, so it can differ from what a call that sends
+`true` gathers where that read decides by the documents it found: a search that reads
+its private namespaces first, and the wider width of the memory stack's knowledge
+passages. `left_out` is `null` when the count is incomplete: a read of the count failed,
+a read that counts did not finish (a `context.pack` section that failed or that its
+`deadline_ms` cut), or another read of the call left per-item content out without
+counting it.
 
 `cut`:
 

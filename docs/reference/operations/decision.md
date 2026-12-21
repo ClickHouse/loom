@@ -22,6 +22,7 @@ Close the loop on a decision once reality has answered: record what actually hap
 | `realized_outcome` | `str` | required | What actually happened, stored on the decision record. |
 | `success` | `bool \| None` | `None` | None keeps the record's verdict; True/False sets it and credits (or marks) the deciding run's memories. |
 | `agent` | `str` | `'*'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -94,6 +95,7 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 | `top_k` | `int` | `5` | At most this many precedents, 1-25. |
 | `with_outcome_only` | `bool` | `False` | Only decisions whose realized outcome is known (decision.outcome called). |
 | `namespaces` | `list[str]` | *(computed)* | Other namespaces to search besides `namespace`, each one you can read; up to 10. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -132,6 +134,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |
 | `answered_via` | `str` | `''` | How the person answered, `in_session` for a question your person answered in this session (needs your own run in `run_id`); any other value is not stored as given. |
 | `supersedes` | `list[str]` | *(computed)* | Keys of decisions in this namespace that this one replaces, at most 5: each leaves `superseded` with this decision as its successor, unless `supersedes_skipped` names it; refused with stage `proposed` (422 `supersedes_proposed`). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -210,6 +213,7 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `include_quotes` | `bool` | `False` | Also answer up to 5 other supporting quotes of each decision. |
 | `limit` | `int` | `20` | Decisions per page (1-100, default 20). |
 | `cursor` | `str` | `''` | The `next_cursor` of the page before; '' reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
