@@ -68,7 +68,7 @@ A name is resolved as the list's `names` filter compares it. Where several terms
 
 ## Refusals
 
-Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message names a ref by its position and quotes the path, symbol and repository it sent; a repository is named without its scheme, user info or port, and one written with a query, a fragment or as a local path is not named. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`.
+Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`.
 
 | Reason                     | When                                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |

@@ -53,44 +53,47 @@ _TEXT: Final = {
         "Not registered: code ref {index} is empty; write <repo>:<path>#<Symbol>, or remove it."
     ),
     "ref_syntax.no_path": (
-        "Not registered: code ref {index} names no file; write <repo>:<path>#<Symbol>."
+        "Not registered: code ref {index} {text} names no file; write <repo>:<path>#<Symbol>."
     ),
     "ref_syntax.colon_in_path": (
-        "Not registered: code ref {index}: a path cannot hold ':'; write "
+        "Not registered: code ref {index} {text}: a path cannot hold ':'; write "
         "<repo>:<path>#<Symbol>, with ':' only after the repository."
     ),
     "ref_syntax.hash_in_symbol": (
-        "Not registered: code ref {index}: a symbol cannot hold '#'; write one '#', "
+        "Not registered: code ref {index} {text}: a symbol cannot hold '#'; write one '#', "
         "before the symbol."
     ),
     "ref_syntax.path_escape": (
-        "Not registered: code ref {index}: the path leaves the repository; write it "
+        "Not registered: code ref {index} {text}: the path leaves the repository; write it "
         "from the repository root, without '..' or a leading '/'."
     ),
     "ref_repository_required": (
-        "Not registered: code ref {index} names no repository; write it as {example}{readable}."
+        "Not registered: code ref {index} {text} names no repository; write it as "
+        "{example}{readable}."
     ),
     "ref_repository_unknown": (
-        "Not registered: code ref {index}: no repository {repo} that you can read; "
+        "Not registered: code ref {index} {text}: no repository {repo} that you can read; "
         "add it with code.repo.add (Add repository on the Repositories page), or ask an "
         "admin of its code namespace for viewer."
     ),
     "ref_repository_ambiguous": (
-        "Not registered: code ref {index}: {repo} names {n} repositories you can "
+        "Not registered: code ref {index} {text}: {repo} names {n} repositories you can "
         "read; write one by id: {candidates}."
     ),
     "ref_not_indexed": (
-        "Not registered: code ref {index}: {repo} is configured but not indexed "
+        "Not registered: code ref {index} {text}: {repo} is configured but not indexed "
         "yet; it can be referenced once its first index finishes (`loom code backfill` "
         "starts one)."
     ),
     "ref_path_missing": (
-        "Not registered: code ref {index}: {path} is not in {repo} at {head}; write "
+        "Not registered: code ref {index} {text}: {path} is not in {repo} at {head}; write "
         "the path from the repository root."
     ),
-    "ref_symbol_missing": ("Not registered: code ref {index}: no {symbol} in {path}; {then}."),
+    "ref_symbol_missing": (
+        "Not registered: code ref {index} {text}: no {symbol} in {path}; {then}."
+    ),
     "ref_symbol_ambiguous": (
-        "Not registered: code ref {index}: {symbol} names {n} symbols in {path} "
+        "Not registered: code ref {index} {text}: {symbol} names {n} symbols in {path} "
         "({names}); write the qualified name."
     ),
 }
@@ -198,7 +201,7 @@ async def _resolve(
     try:
         parsed = parse_ref(text)
     except RefSyntax as e:
-        message = _TEXT[f"ref_syntax.{e.reason}"].format(index=index)
+        message = _TEXT[f"ref_syntax.{e.reason}"].format(index=index, text=quoted_name(text))
         raise ValidationError(
             message, reason="ref_syntax", index=index, text=text, detail=e.reason
         ) from None
@@ -288,10 +291,12 @@ class _Refusal:
             {"symbol": self.parsed.symbol} if self.parsed.symbol else {}
         )
         detail |= added
-        # The ref is named by its position alone: its text can hold a remote's credential,
-        # and the call ledger keeps the message. What it sent stands quoted.
-        words = {"index": self.index} | detail
-        words |= {k: quoted_name(words[k]) for k in ("path", "symbol", "repo") if k in words}
+        # What the ref sent stands quoted: the call ledger keeps the message with quoted
+        # text removed (`bounded_error`), and a quote escapes what a reader cannot see.
+        words = {"index": self.index, "text": self.text} | detail
+        words |= {
+            k: quoted_name(words[k]) for k in ("text", "path", "symbol", "repo") if k in words
+        }
         if reason == "ref_repository_required":
             words["example"] = quoted_name(f"<owner/name>:{self.parsed.path}")
             listed = quoted_names(added["readable"])
@@ -328,7 +333,7 @@ async def _repository(
             return defaults[0]
         names = [r.name for r in defaults if r.repo_id in readable]
         raise refused("ref_repository_required", readable=names[:_LISTED])
-    written = written_ref(parsed.repo)  # '' names no reference: `quoted_name` shows none
+    written = written_ref(parsed.repo) or parsed.repo
     if slug := "" if repo_id_of(parsed.repo) else repo_slug(parsed.repo):
         try:
             same = [r for r in repositories_by_id(org).values() if r.name == slug]
