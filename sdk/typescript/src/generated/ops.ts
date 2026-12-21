@@ -2249,6 +2249,72 @@ export interface CodePathGuardsOutput {
   trace_run_id?: string;
 }
 
+export interface PathsHeader {
+  format_version: number;
+  commit_sha: string;
+  base_sha?: string;
+  complete?: boolean;
+  total_parts: number;
+  paths: number;
+  build: string;
+  extractor_stamp: string;
+  stage_stamps: Record<string, string>;
+  language_stamps: Record<string, string>;
+  shape: Record<string, string>;
+  settings: Record<string, string>;
+  remote_head?: string;
+  ahead?: number;
+  chain?: Array<[string, number]>;
+}
+
+export interface CodePathsIngestInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  batch_id: string;
+  seq: number;
+  header?: PathsHeader | null;
+  payload: string;
+}
+
+export interface CodePathsIngestOutput {
+  batch_id: string;
+  parts_received: number;
+  total_parts: number;
+  complete: boolean;
+}
+
+export interface CodePathsStatusInput {
+  reply_chars?: number | null;
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  batch_id?: string;
+}
+
+export interface CodePathsStatusOutput {
+  batch_id?: string;
+  status?: string;
+  parts_received?: number;
+  total_parts?: number;
+  missing_parts?: number[];
+  paths?: number;
+  paths_applied?: number;
+  error?: string;
+  commit_sha?: string;
+  applied_at?: string;
+  git_head?: string;
+  format_version?: number;
+  shape?: Record<string, string>;
+  extractor_stamp?: string;
+  stage_stamps?: Record<string, string>;
+  language_stamps?: Record<string, string>;
+}
+
 export interface CodePrCheckInput {
   reply_chars?: number | null;
   org?: string;
@@ -4021,12 +4087,16 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary">;
   include_decisions?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
   scoped_ended_since?: string | null;
   attention_slot?: boolean;
+  include_vocabulary?: boolean | null;
+  vocabulary_seen?: string[];
+  vocabulary_query?: string | null;
+  vocabulary_manifest?: boolean;
 }
 
 export interface ContextBlock {
@@ -4301,6 +4371,35 @@ export interface ValidBasis {
   first_write?: number;
 }
 
+export interface VocabularyManifest {
+  version?: 1;
+  label: string;
+  lead: string;
+  entries: VocabularyManifestEntry[];
+  first: Record<string, VocabularyKey[]>;
+  paths: Record<string, number[]>;
+  complete: boolean;
+  lines_complete: boolean;
+  paths_complete: boolean;
+  prompt_tokens: number;
+}
+
+export interface VocabularyManifestEntry {
+  id: string;
+  has_refs: boolean;
+  line?: string;
+  file_line?: string;
+  tokens?: number;
+  file_tokens?: number;
+}
+
+export interface VocabularyKey {
+  rest: string[];
+  code_only: boolean;
+  entry: number;
+  alias?: string;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
@@ -4326,6 +4425,7 @@ export interface ContextPackOutput {
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
   coverage?: Coverage | null;
+  vocabulary_manifest?: VocabularyManifest | null;
 }
 
 export interface ConversationAppendInput {
@@ -6253,6 +6353,7 @@ export interface FactsTraverseInput {
   hub_degree?: number | null;
   hub_share?: number | null;
   rank_by?: "co_occur" | "specificity" | "cosine" | null;
+  closure?: "out" | "in" | null;
 }
 
 export interface TraversalNode {
@@ -6270,6 +6371,7 @@ export interface TraversalNode {
   valid_to?: string;
   community_id?: number | null;
   path?: string[];
+  chain?: PathEdge[];
 }
 
 export interface FactsTraverseOutput {
@@ -7091,6 +7193,7 @@ export interface KnowledgeCatalogInput {
   fields?: Array<"items" | "mode" | "capabilities" | "clocks" | "data_sets" | "card_lint" | "lifecycle" | "pending_notice" | "rate" | "cost_30d" | "contract" | "progress" | "probe" | "mode_advice">;
   include_items?: boolean;
   lint?: boolean;
+  cursor?: string | null;
 }
 
 export interface Applied {
@@ -7135,6 +7238,7 @@ export interface CatalogCard {
   clocks?: ClocksView | null;
   data_sets?: DataSetView[];
   items?: CatalogItem[];
+  pending_notice?: PendingItem[];
   tags_pending?: boolean | null;
   lifecycle?: CardLifecycle | null;
   card_lint?: CardLintFinding[] | null;
@@ -7142,6 +7246,7 @@ export interface CatalogCard {
   probe?: ProbeView | null;
   missing_fields?: string[];
   rate?: KnowledgeSourceRate | null;
+  continued?: boolean;
 }
 
 export interface ModeView {
@@ -7198,6 +7303,16 @@ export interface CatalogItem {
   content_state?: string | null;
 }
 
+export interface PendingItem {
+  namespace: string;
+  source: string;
+  item_key: string;
+  name: string;
+  private?: boolean;
+  pending_since?: string | null;
+  age_s?: number | null;
+}
+
 export interface ProbeView {
   ran_at: string; // date-time
   failing: boolean;
@@ -7219,6 +7334,13 @@ export interface KnowledgeSourceRate {
   rate_limited_24h?: number;
 }
 
+export interface PushedSet {
+  namespace: string;
+  tag: string;
+  documents: number;
+  newest_at: string; // date-time
+}
+
 export interface KnowledgeCatalogOutput {
   coverage?: Coverage | null;
   applied?: Applied[];
@@ -7228,6 +7350,10 @@ export interface KnowledgeCatalogOutput {
   namespaces_unread_count?: number | null;
   set_changed?: boolean | null;
   sources?: CatalogCard[];
+  repository_sets?: CatalogCard[];
+  pushed_sets?: PushedSet[];
+  summary?: string[];
+  next?: NextCall | null;
 }
 
 export interface Citation {
@@ -10077,6 +10203,15 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive only: whether each file's copy ends with a Comments section, each comment's author name, time and text with its replies, at most 500 comments; a file tak */
   include_comments?: boolean | null;
+  /** slack, add only, restricted namespace, deployment switch on: read the private channels the app is in, for their members or for the namespace; null reads public  */
+  private_channels?: KnowledgeSourcePrivateAccess | null;
+  /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
+  audience_attested?: boolean | null;
+}
+
+export interface KnowledgeSourcePrivateAccess {
+  /** members: each copy is readable by the container's current members only (the namespace's mirror); namespace: every reader of the namespace, which needs a person' */
+  access: "members" | "namespace";
 }
 
 export interface SourceRetentionInput {
@@ -10490,6 +10625,10 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
+  profile_changed?: boolean;
+  /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
+  fields?: KnowledgeSourceSyncFields | null;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
   slack_changes_reflected_at?: string;
   /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
@@ -10533,6 +10672,15 @@ export interface KnowledgeSourceSync {
   flagged_pinned?: number;
   unextracted?: number;
   extract_error?: string;
+}
+
+export interface KnowledgeSourceSyncFields {
+  /** Fields the profile left out of the records the reader read. */
+  dropped?: number;
+  /** Values redacted in the fields it kept, by form: domain (an email address's domain kept), mask (replaced with `masked`) and drop (deleted). */
+  redactions?: Record<string, number>;
+  /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
+  refused?: number;
 }
 
 export interface KnowledgeSourceDocument {
@@ -10918,6 +11066,49 @@ export interface KnowledgeSourceListOutput {
   enabled?: boolean;
   accepts_sources?: boolean;
   self_service?: boolean;
+  slack_private_channels?: boolean;
+}
+
+export interface KnowledgeSourceListOrgInput {
+  org: string;
+  rows?: "synced" | "live";
+  page_size?: number;
+  cursor?: string | null;
+}
+
+export interface OrgSourceRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  state?: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  last_synced_at?: string | null;
+  lag_bound_s?: number | null;
+  detail?: string;
+  rate?: KnowledgeSourceRate | null;
+  can_retry?: boolean;
+}
+
+export interface OrgLiveRow {
+  namespace: string;
+  name: string;
+  engine: string;
+  breaker: "closed" | "open" | "half_open";
+  opened_at?: string | null;
+  outcomes_24h?: Record<string, number>;
+  org_cap?: number;
+}
+
+export interface KnowledgeSourceListOrgOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  sources?: OrgSourceRow[];
+  live?: OrgLiveRow[];
+  next?: NextCall | null;
 }
 
 export interface KnowledgeSourceLiveInput {
@@ -11456,6 +11647,8 @@ export interface KnowledgeSourceWorkerCounts {
   failed?: number;
   /** Documents not imported: the source is at its limit. */
   over_cap?: number;
+  /** Documents among `over_cap` that moved and hold a copy the limit left as it was made: at the id listed, when the limit kept out the id they moved to, or at the i */
+  over_cap_moved?: number;
   /** Documents not imported: the model gateway refused the embedding call for the namespace's identity. */
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
@@ -11464,6 +11657,16 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
   withheld_n1?: number;
+  /** Fields the reader's field profile left out of the records it read. */
+  fields_dropped?: number;
+  /** Values the field profile replaced with an email address's domain. */
+  redactions_domain?: number;
+  /** Values the field profile replaced with `masked`. */
+  redactions_mask?: number;
+  /** Values the field profile deleted from a kept field. */
+  redactions_drop?: number;
+  /** Documents not sent: their record does not have the shape the reader's field profile needs. */
+  profile_refused?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -11539,6 +11742,10 @@ export interface KnowledgeSourceWorkerCommitInput {
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
   absence_cut?: boolean;
+  /** With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing  */
+  absence_checked?: boolean;
+  /** The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks i */
+  fields_digest?: string | null;
   /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */
   reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;
   /** With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. */
@@ -12038,6 +12245,15 @@ export interface WorkerProfileChoice {
   approval_active: boolean;
   /** Exact decimal approval generation to send when changing it; 0 is none. */
   approval_generation: string;
+  /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
+  fields?: WorkerProfileFields | null;
+}
+
+export interface WorkerProfileFields {
+  /** Paths of a record the worker keeps; no other leaves. */
+  keep: string[];
+  /** Kept paths redacted before a record leaves, each `<path>: <form>`: domain (an email address's domain), mask (`masked`) or drop (deleted). */
+  redact: string[];
 }
 
 export interface KnowledgeSourceWorkerProfilesOutput {
@@ -12683,12 +12899,20 @@ export interface LiveCallIn {
   op: string;
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
+  estimate_only?: boolean;
+  max_rows?: number | null;
+  format?: "objects" | "table" | "csv";
 }
 
 export interface LiveQueryInput {
   reply_chars?: number | null;
   org: string;
-  calls: LiveCallIn[];
+  calls?: LiveCallIn[] | null;
+  handle?: string | null;
+  offset?: number;
+  limit?: number;
+  format?: "objects" | "table" | "csv";
+  handle_ttl_s?: number | null;
   deadline_ms?: number | null;
   max_age_s?: number | null;
 }
@@ -12701,15 +12925,23 @@ export interface LiveCallResult {
   reason?: string | null;
   retry_after_s?: number | null;
   columns?: Array<[string, string]> | null;
-  rows?: Array<Record<string, unknown>> | null;
+  rows?: unknown[] | string | null;
+  constants?: Record<string, unknown> | null;
   row_count?: number;
   rows_total?: number | null;
   rows_total_at_least?: number | null;
   truncated?: boolean;
+  cut?: Cut | null;
+  handle?: LiveHandleRef | null;
   as_of?: string | null;
+  complete_through?: string | null;
+  provisional?: boolean;
   stats?: LiveCallStats | null;
+  estimate?: LiveCallEstimate | null;
+  hint?: string | null;
   operation_digest?: string | null;
   rewrite?: Record<string, unknown> | null;
+  receipt?: LiveReceipt | null;
 }
 
 export interface LiveCallSource {
@@ -12720,11 +12952,37 @@ export interface LiveCallSource {
   mode?: "live";
 }
 
+export interface LiveHandleRef {
+  id: string;
+  expires_at: string; // date-time
+  bytes: number;
+  rows_total?: number | null;
+  rows_total_at_least?: number | null;
+}
+
 export interface LiveCallStats {
   elapsed_ms: number;
   upstream_calls: number;
   rows_read?: number | null;
   bytes_read?: number | null;
+  cancel_confirmed?: boolean | null;
+}
+
+export interface LiveCallEstimate {
+  rows?: number | null;
+  marks?: number | null;
+  parts?: number | null;
+  ceiling: number;
+  estimable: boolean;
+  counts_withheld?: boolean;
+}
+
+export interface LiveReceipt {
+  digest: string;
+  op: string;
+  params: Record<string, unknown>;
+  params_digest: string;
+  rows: number;
 }
 
 export interface LiveQueryOutput {
@@ -17519,6 +17777,41 @@ export interface NamespaceCancelRequestOutput {
   cancelled_at?: string | null;
 }
 
+export interface NamespaceConfirmOntologyInput {
+  org: string;
+  namespace: string;
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  seen_commits: string[];
+  note?: string;
+}
+
+export interface OntologyRef {
+  ref: string;
+  declared: string;
+  state: "pending" | "current" | "renamed" | "changed" | "missing" | "unresolved";
+  now?: string;
+  change?: "" | "signature" | "members" | "columns";
+  commit?: string;
+  signature_before?: string;
+  signature_now?: string;
+  members_before?: string[];
+  members_now?: string[];
+  since?: string | null;
+  confirmed_by?: string;
+  confirmed_at?: string | null;
+  confirmed_note?: string;
+}
+
+export interface NamespaceConfirmOntologyOutput {
+  confirmed: boolean;
+  kind: string;
+  name: string;
+  commits?: string[];
+  cleared?: number;
+  refs?: OntologyRef[];
+}
+
 export interface NamespaceDeleteInput {
   org: string;
   namespace: string;
@@ -17850,6 +18143,7 @@ export interface NamespaceListOutput {
 }
 
 export interface NamespaceListAccessibleInput {
+  reply_chars?: number | null;
   org: string;
 }
 
@@ -17952,7 +18246,11 @@ export interface OntologyEntry {
   code_refs_declared?: string[];
   code_refs_hidden?: number;
   transitive?: boolean;
+  refs?: OntologyRef[];
+  possibly_stale?: boolean;
+  stale_hidden?: boolean;
   rejected?: boolean;
+  delivered?: boolean;
 }
 
 export interface RelationAttribute {
@@ -17962,10 +18260,17 @@ export interface RelationAttribute {
   required?: boolean;
 }
 
+export interface VocabularyDelivery {
+  enabled: boolean;
+  deliverable: number;
+  capped: number;
+}
+
 export interface NamespaceListOntologyOutput {
   entries: OntologyEntry[];
   org: string;
   namespace: string;
+  delivery?: VocabularyDelivery | null;
 }
 
 export interface NamespaceMarkSeenInput {
@@ -18009,6 +18314,7 @@ export interface NamespaceRegisterInput {
   description?: string | null;
   kind?: "memory" | "code" | "bench" | null;
   tags?: string[] | null;
+  classification?: "restricted" | null;
   traffic_class?: "production" | "interactive" | "bench" | null;
   active?: boolean | null;
   conversation_logging_enabled?: boolean | null;
@@ -18068,6 +18374,7 @@ export interface NamespaceRegisterOutput {
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
+  classification?: "standard" | "restricted";
   retention_applies_by?: string | null;
   review_policy?: string;
   document_rules?: DocumentRulesOut | null;
@@ -18355,6 +18662,72 @@ export interface NamespaceTaxonomyOutput {
   communities_computed_at?: string;
 }
 
+export interface TryEntry {
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  status?: "accepted" | "pending" | "tombstoned" | null;
+  description?: string | null;
+  usage_notes?: string | null;
+  code_refs?: string[] | null;
+  transitive?: boolean | null;
+  aliases?: string[] | null;
+}
+
+export interface NamespaceTryOntologyInput {
+  reply_chars?: number | null;
+  org: string;
+  namespace: string;
+  prompt?: string;
+  file_path?: string;
+  repo?: string;
+  seen?: string[];
+  entry?: TryEntry | null;
+}
+
+export interface TriedEntry {
+  id: string;
+  name: string;
+  why: string;
+  line: string;
+  tokens: number;
+}
+
+export interface SkippedEntry {
+  id: string;
+  name: string;
+  reason: "common_word_guard" | "over_budget" | "entry_cap";
+  why?: string;
+  code_only?: boolean;
+}
+
+export interface TryPreview {
+  line: string;
+  tokens: number;
+  code: "full" | "count" | "none";
+  file_line: string;
+  file_tokens: number;
+  delivered: boolean;
+  why?: string;
+  code_only?: boolean;
+  code_refs?: string[];
+  code_refs_declared?: string[];
+}
+
+export interface NamespaceTryOntologyOutput {
+  matched?: TriedEntry[];
+  skipped?: SkippedEntry[];
+  text?: string;
+  tokens?: number;
+  file_matched?: TriedEntry[];
+  file_text?: string;
+  file_tokens?: number;
+  enabled: boolean;
+  entries?: number;
+  capped?: number;
+  budget_tokens?: number;
+  preview?: TryPreview | null;
+}
+
 export interface NamespaceTuneInput {
   reply_chars?: number | null;
   org: string;
@@ -18365,6 +18738,9 @@ export interface NamespaceTuneInput {
   max_category_proposals?: number;
   max_ontology_proposals?: number;
   draft_entity_types?: boolean;
+  sources?: Array<"memories" | "code">;
+  max_code_proposals?: number;
+  code_repos?: string[];
 }
 
 export interface TuneProposal {
@@ -18395,6 +18771,16 @@ export interface TuneEvidence {
   supporting?: FindingEvidence[];
   counter_count?: number | null;
   documents?: string[];
+  code_symbols?: TuneCodeSymbol[];
+  code_only?: boolean;
+}
+
+export interface TuneCodeSymbol {
+  repo: string;
+  path: string;
+  qualified_name: string;
+  kind: string;
+  uses: number;
 }
 
 export interface ChunkingPreview {
@@ -18428,6 +18814,11 @@ export interface ChunkingSample {
   current: ChunkStats;
 }
 
+export interface TuneCodeSkip {
+  reason: "rollout_incomplete" | "no_repository" | "repository_unknown" | "not_indexed" | "all_taken" | "none_qualify";
+  repo?: string;
+}
+
 export interface NamespaceTuneOutput {
   org: string;
   namespace: string;
@@ -18439,6 +18830,7 @@ export interface NamespaceTuneOutput {
   extraction_policy_unavailable?: string;
   chunking?: ChunkingSample | null;
   skipped?: string[];
+  code_skipped?: TuneCodeSkip[];
   model_used?: boolean;
 }
 
@@ -18686,6 +19078,7 @@ export interface OpsCapabilitiesInput {
   reply_chars?: number | null;
   org?: string;
   consumer?: string;
+  cursor?: string | null;
 }
 
 export interface OpCapability {
@@ -18716,6 +19109,7 @@ export interface OpsCapabilitiesOutput {
   build_commit?: string;
   schema_version?: string;
   ops?: OpCapability[];
+  next_cursor?: string | null;
   consumer_field?: string;
   extractors?: ExtractorRoute[];
   hidden_text_unchecked?: string[];
@@ -20769,6 +21163,7 @@ export interface LiveSearchHit {
 export interface SearchSection {
   results?: SearchSectionHit[];
   error?: string;
+  cut?: Cut;
   [key: string]: unknown;
 }
 
@@ -20797,6 +21192,7 @@ export interface SearchQueryOutput {
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
   applied?: Applied[];
+  abstain_code?: string | null;
   memory?: SearchSection;
   knowledge?: SearchSection;
   profile?: Record<string, unknown>;
@@ -22647,6 +23043,8 @@ export type OpName =
   | "code.outcome"
   | "code.outline"
   | "code.path_guards"
+  | "code.paths_ingest"
+  | "code.paths_status"
   | "code.pr_check"
   | "code.read"
   | "code.recent_commits"
@@ -22837,6 +23235,7 @@ export type OpName =
   | "knowledge.source.import_archive"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
+  | "knowledge.source.list_org"
   | "knowledge.source.live"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
@@ -22998,6 +23397,7 @@ export type OpName =
   | "namespace.audit"
   | "namespace.browse"
   | "namespace.cancel_request"
+  | "namespace.confirm_ontology"
   | "namespace.delete"
   | "namespace.findings_history"
   | "namespace.get"
@@ -23023,6 +23423,7 @@ export type OpName =
   | "namespace.snapshot"
   | "namespace.summary"
   | "namespace.taxonomy"
+  | "namespace.try_ontology"
   | "namespace.tune"
   | "namespace.tune_apply"
   | "namespace.validate"
@@ -23219,6 +23620,8 @@ export interface OpMap {
   "code.outcome": { input: CodeOutcomeInput; output: CodeOutcomeOutput };
   "code.outline": { input: CodeOutlineInput; output: CodeOutlineOutput };
   "code.path_guards": { input: CodePathGuardsInput; output: CodePathGuardsOutput };
+  "code.paths_ingest": { input: CodePathsIngestInput; output: CodePathsIngestOutput };
+  "code.paths_status": { input: CodePathsStatusInput; output: CodePathsStatusOutput };
   "code.pr_check": { input: CodePrCheckInput; output: CodePrCheckOutput };
   "code.read": { input: CodeReadInput; output: CodeReadOutput };
   "code.recent_commits": { input: CodeRecentCommitsInput; output: CodeRecentCommitsOutput };
@@ -23409,6 +23812,7 @@ export interface OpMap {
   "knowledge.source.import_archive": { input: KnowledgeSourceImportArchiveInput; output: KnowledgeSourceImportArchiveOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
+  "knowledge.source.list_org": { input: KnowledgeSourceListOrgInput; output: KnowledgeSourceListOrgOutput };
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
@@ -23570,6 +23974,7 @@ export interface OpMap {
   "namespace.audit": { input: NamespaceAuditInput; output: NamespaceAuditOutput };
   "namespace.browse": { input: NamespaceBrowseInput; output: NamespaceBrowseOutput };
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
+  "namespace.confirm_ontology": { input: NamespaceConfirmOntologyInput; output: NamespaceConfirmOntologyOutput };
   "namespace.delete": { input: NamespaceDeleteInput; output: NamespaceDeleteOutput };
   "namespace.findings_history": { input: NamespaceFindingsHistoryInput; output: NamespaceFindingsHistoryOutput };
   "namespace.get": { input: NamespaceGetInput; output: NamespaceGetOutput };
@@ -23595,6 +24000,7 @@ export interface OpMap {
   "namespace.snapshot": { input: NamespaceSnapshotInput; output: NamespaceSnapshotOutput };
   "namespace.summary": { input: NamespaceSummaryInput; output: NamespaceSummaryOutput };
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
+  "namespace.try_ontology": { input: NamespaceTryOntologyInput; output: NamespaceTryOntologyOutput };
   "namespace.tune": { input: NamespaceTuneInput; output: NamespaceTuneOutput };
   "namespace.tune_apply": { input: NamespaceTuneApplyInput; output: NamespaceTuneApplyOutput };
   "namespace.validate": { input: NamespaceValidateInput; output: NamespaceValidateOutput };
@@ -23791,6 +24197,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.outcome", group: "code", method: "outcome", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "code.outline", group: "code", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "code.path_guards", group: "code", method: "pathGuards", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "code.paths_ingest", group: "code", method: "pathsIngest", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "code.paths_status", group: "code", method: "pathsStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "code.pr_check", group: "code", method: "prCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: true },
   { name: "code.read", group: "code", method: "read", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
@@ -23890,7 +24298,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
-  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
+  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": ""} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -23924,7 +24332,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
+  { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"cursor": ""} },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": ""} },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
@@ -23973,7 +24381,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "reply_chars": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "page": "", "reply_chars": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -23981,6 +24389,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },
@@ -24142,6 +24551,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.audit", group: "namespace", method: "audit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "namespace.browse", group: "namespace", method: "browse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "namespace.confirm_ontology", group: "namespace", method: "confirmOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
   { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true },
@@ -24158,7 +24568,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": ""} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "transitive": "", "usage_notes": ""} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -24167,13 +24577,14 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.snapshot", group: "namespace", method: "snapshot", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "namespace.summary", group: "namespace", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
-  { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
+  { name: "namespace.try_ontology", group: "namespace", method: "tryOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
+  { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"code_repos": "", "max_code_proposals": "", "sources": ""} },
   { name: "namespace.tune_apply", group: "namespace", method: "tuneApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"upstream_key": ""} },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
-  { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"cursor": ""} },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },

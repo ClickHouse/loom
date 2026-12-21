@@ -236,15 +236,21 @@ class AuthSettings(BaseModel):
 
     # True: every operation requires a valid bearer JWT. False (laptop demos
     # only): missing tokens are not rejected, and the dashboard acts as the
-    # single user. An op call without one acts as the single user under the
-    # single-user identity provider, which auth off infers; under another, it
-    # names its org, and a code call takes code_org when that is set.
+    # single user. Under the single-user identity provider, which auth off
+    # infers, an op call without one takes the install's org and acts as the
+    # single user where only this machine reaches the server
+    # (`server.auth.single_user`); under another, it names its org. Under
+    # either, a code call that names no org takes code_org, or over MCP, when
+    # it names no namespace either, its connection's code scope
+    # (X-Loom-Code-Scope); never the install's org.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where a call without a token that names no namespace lands on a single-user
-    # server, and the namespace the dashboard opens by default (provisioned at
-    # boot). Ignored when auth is required; `personal-*` and a mirror's or code
-    # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
+    # server, on the ops whose transport fills one (every MCP tool call but code.*
+    # and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace
+    # the dashboard opens by default (provisioned at boot). Ignored when auth is
+    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+    # and 24 hex digits) are reserved and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -1662,6 +1668,17 @@ class CodeSettings(BaseModel):
     # Copies per key (active rows / distinct keys) at which a code vector table
     # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
+    # --- an index another Loom instance ships ---
+    # Take the index another Loom instance ships for an entry whose `indexer` is `external`
+    # (code.paths_ingest). Off: the operation refuses every part.
+    code_paths_apply_enabled: bool = False
+    # A new shipment of an org starts only while the stored parts of its shipments that wait
+    # to be applied, with the new one's first part, hold at most this many bytes; past it
+    # the start is refused with a retry. A started shipment takes all its parts whatever
+    # this is, up to 64 GiB.
+    code_paths_org_waiting_max_bytes: Annotated[int, LIVE] = Field(
+        default=4 * 1024 * 1024 * 1024, ge=1
+    )
     # --- compiler-tier indexes (SCIP) ---
     # SCIP delta apply (compiler-grade tier uploaded via code.scip_ingest).
     code_scip_apply_enabled: bool = False
@@ -2055,6 +2072,21 @@ class CodeSettings(BaseModel):
     # Seconds between decision-link passes, which mark documents resting on a decision that
     # changed (enabled with code_doc_anchors_enabled).
     code_doc_decision_links_interval_seconds: int = Field(default=20, ge=5)
+    # --- vocabulary code refs (the ontology_code_refs worker) -----------------
+    # Follow vocabulary entries' code refs as their repositories' indexed heads move, and
+    # flag an entry whose code was renamed, changed or removed. Off stops the follow and
+    # the reconcile pass: refs keep their last state and owed entries wait; registers and
+    # confirms still write their rows. Memory code links do not read it.
+    ontology_code_refs_enabled: bool = True
+    # Seconds between ref follow passes.
+    ontology_code_refs_interval_seconds: int = Field(default=60, ge=5, le=3_600)
+    # Seconds a follow pass may run before it stops and resumes from its cursors. Each
+    # repository is held for at most 20 s of it at a time.
+    ontology_code_refs_max_pass_seconds: float = Field(default=120.0, gt=0, le=3_600)
+    # Seconds between reconcile passes, which make the ref rows match the entries' stored
+    # refs after a crash, a register an older replica served, or a deferral whose owed
+    # item could not be written.
+    ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,
@@ -2659,6 +2691,15 @@ class ContextSettings(BaseModel):
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
     mentor_max_hints_per_session: Annotated[int, LIVE] = 6
+    # Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per
+    # prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off.
+    vocabulary_section_tokens: Annotated[int, LIVE] = Field(default=250, ge=0, le=2000)
+    # Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past
+    # it is not delivered, and the pack's meta and namespace.list_ontology count it.
+    vocabulary_entries_max: Annotated[int, LIVE] = Field(default=5_000, ge=100, le=20_000)
+    # Bytes of compiled vocabularies each server process keeps, least recently used dropped
+    # first; read when the cache is first used, so a change takes effect at the next restart.
+    vocabulary_cache_bytes: int = Field(default=64 << 20, ge=8 << 20, le=1 << 30)
 
 
 # ===== Erasure ================================================================
@@ -3424,6 +3465,9 @@ class KnowledgeSettings(BaseModel):
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set.
     knowledge_mirrored_sources_enabled: bool = False
+    # Let an admin of a restricted namespace add a slack source that reads private
+    # channels. Off refuses every private-channel option and stops private sources' turns.
+    knowledge_slack_private_channels_enabled: bool = False
 
     # Path to the operator's source worker routes file. Empty disables the worker directory.
     # Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres.
@@ -3757,6 +3801,12 @@ class LiveSettings(BaseModel):
     # call reads cut_off: bytes. A call also stops at its process's bound on the live rows
     # it holds, a 32nd of the process's memory share.
     live_result_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1024 * 1024)
+    # Seconds the stored rest of a live result cut to its reply budget can be paged; a
+    # request may ask for less with handle_ttl_s, whose wire bound is this maximum.
+    live_handle_ttl_s: Annotated[int, LIVE] = Field(default=900, ge=60, le=86_400)
+    # Most bytes of row JSON one organization's unexpired live handles hold; past it, a
+    # cut call stores no handle and answers its cut with no next.
+    live_handle_max_bytes_per_org: Annotated[int, LIVE] = Field(default=1024**3, ge=1024 * 1024)
     # Run the live_registration_check worker, which runs each live source's checklist again.
     # Off, no source is checked again, so each stops serving at its check's maximum age.
     live_registration_check_enabled: bool = True
@@ -3898,9 +3948,9 @@ class McpSettings(BaseModel):
     # List code.* tools on the MCP surface (core toolset union). Off = code
     # ops are HTTP/SDK-only.
     mcp_code_tools: bool = False
-    # Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP, which
-    # hides both when off. On, an upload is accepted, on every transport, only for a
-    # namespace that has a repository entry.
+    # Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest,
+    # code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload is
+    # accepted, on every transport, only for a namespace that has a repository entry.
     mcp_code_upload_tools: bool = False
     # Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills`
     # extension) to a client that declares it, each on a connection that lists the tool
@@ -5283,9 +5333,9 @@ class MemorySearchSettings(BaseModel):
     # over rows newer than their mark, so df and corpus size are exact. Off =
     # roll-ups alone (up to ~70 s behind a write).
     memory_search_bm25_live_tail: Annotated[bool, LIVE] = True
-    # Seconds a parked page (a `paging=true` search's tail) stays fetchable
-    # before the TTL merge reclaims it.
-    memory_search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=1)
+    # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
+    # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+    search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=60, le=86_400)
 
     # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).
     # loom.entity_vectors holds one row per (entity, memory_key) edge, so the
@@ -8507,6 +8557,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.review_brief": 8000,
     "code.scip_ingest": 2000,
     "code.scip_status": 150,
+    # one part of a shipped index: point reads of the batch and of the part's hash, the
+    # org's waiting bytes, and one insert of up to 4 MiB of text
+    "code.paths_ingest": 2000,
+    # the batch, its part numbers and the namespace's state rows
+    "code.paths_status": 150,
     # Priced per shape with bench/code_search_stage_latency.py (`live --handler`, the
     # whole op in process with the real embedder): a shape's budget is its sampled
     # max x ~1.6. The base covers the exact symbol route and every answer before the
@@ -8925,6 +8980,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.import_archive": 3000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
+    # A synced page: one range read of the registry, then one read of its sync states, one
+    # of its budgets and one admin check per namespace of the page, run concurrently. A live
+    # page: the org's leg audit reads, then one scope check and one read of its inactive
+    # namespaces, run concurrently. Not measured.
+    "knowledge.source.list_org": 800,
     "knowledge.source.live": 8000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
@@ -9263,13 +9323,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # read per sampled ingested document (`namespace_tune_document_sample`, default 50),
     # the sample (at most 8 Mi characters of text and artifact in all) cut in process up
     # to six times, and, when a format fails, every extractor's capabilities read at once
-    # (5 s in all, cached for a minute).
+    # (5 s in all, cached for a minute). With `sources` "code", per repository (at most
+    # 8): its indexed head, one candidate read (at most 10 s), up to 25 use-count reads
+    # (4 at a time, at most 10 s each) and one read by key of the drafted symbols.
     "namespace.tune": 8000,
     # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
     # a category write with its embedding call.
     "namespace.tune_apply": 5000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
+    # One entry read and two two-step refs reads around a lease take, then one insert. A
+    # confirm that waits for a busy repository's lease (up to 10 s) is outside the
+    # budget, as its 503 is.
+    "namespace.confirm_ontology": 150,
     "namespace.delete": 60,
     # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
     "namespace.findings_history": 300,
@@ -9295,7 +9361,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.register": 30,
     "namespace.register_category": 400,
     # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
-    # paths and one file's rows; a ref equal to a stored one reads nothing.
+    # paths and one file's rows; a ref equal to a stored one reads nothing. A register
+    # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
+    # leaves owed items when they are held: it is never refused for a busy lease.
     "namespace.register_ontology": 250,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
@@ -9305,6 +9373,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.snapshot": 2000,
     "namespace.summary": 300,
     "namespace.taxonomy": 120,
+    # A prompt: a cached vocabulary and matching in process. An `entry`: register's reads
+    # and up to 8 ref resolutions, so it shares register's figure.
+    "namespace.try_ontology": 250,
     # Ten FINAL-scoped aggregates plus two identity joins; namespace-sized,
     # not cluster-sized.
     "namespace.validate": 1500,

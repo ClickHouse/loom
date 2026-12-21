@@ -96,6 +96,7 @@ _VALUES: dict[str, Any] = {
     "live_ops": [_LIVE_OP],
     "pacing": {"requests_per_second": 2.5, "concurrency": 2},
     "conformance": {"words": ["listing"]},
+    "fields": {"keep": ["body", "id", "title"], "redact": {"title": "mask"}},
 }
 _HTTP_FETCH = {"path": ["pages", {"$value": "document_id"}], "headers": {"accept": "text/plain"}}
 _HTTP_LIST = {

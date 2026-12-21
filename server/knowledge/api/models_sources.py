@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
@@ -435,7 +436,7 @@ class RuleSample(BaseModel):
     """A stored item a rule matches."""
 
     title: str = Field(..., description="The stored item's title.")
-    first_line: str = Field(
+    first_line: Annotated[str, CONTENT] = Field(
         default="",
         description="A recording's topic, or a Slack message's first line; '' otherwise.",
     )
@@ -445,7 +446,9 @@ class RuleSample(BaseModel):
         description="What matched: topic, title, first_line, participant, meeting_id, "
         "starts_at, thread, address, author, label, container, path or length.",
     )
-    matched_text: str = Field(..., description="The matched field's value, at most 200 characters.")
+    matched_text: Annotated[str, CONTENT] = Field(
+        ..., description="The matched field's value, at most 200 characters."
+    )
 
 
 class RuleUnchecked(BaseModel):
@@ -511,7 +514,7 @@ class RuleOut(BaseModel):
         description="The rule's typed value; {} when unreadable, and for a mirrored source's "
         "rule, whose address names a copy only the readers its access admits may know of.",
     )
-    note: str = Field(
+    note: Annotated[str, CONTENT] = Field(
         default="", description="Why the rule exists; a document rule's note is its title."
     )
     created_by: str = Field(default="", description="Who added it.")
@@ -608,12 +611,14 @@ class KnowledgeSourceSetRulesOutput(BaseModel):
 class KnowledgeSourceChannel(BaseModel):
     """One channel of a slack source."""
 
-    # The channel's id (C…).
+    # The channel's id (C…; C… or G… on a source that reads private channels).
     id: str
     # Its name without '#', as the last probe or sync pass read it; '' before the first.
     name: str = ""
     # ok, channel_private, channel_external, archived, not_in_channel or
-    # channel_not_found.
+    # channel_not_found; on a source that reads private channels, channel_public (the
+    # channel turned public) or not_a_channel (a group direct message) in place of
+    # channel_private.
     status: str = "ok"
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.
@@ -687,7 +692,7 @@ class KnowledgeSourceProbe(BaseModel):
     more: bool = False
     # Up to five document titles, most recently changed first; [] for slack, whose
     # channels are in `channels`.
-    sample: list[str] = Field(default_factory=list)
+    sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item of the probed set while there are at most 20,
     # else the 20 given or added last; every channel of a slack source.
     checked: int = 0
@@ -735,6 +740,24 @@ _FOLLOW = (
     "Slack only, to a caller shown the items: the follow item's patterns and its last "
     "resolution; null without a follow item."
 )
+
+
+class KnowledgeSourceSyncFields(BaseModel):
+    """What the field profile of a source's worker did in its last sync pass."""
+
+    dropped: int = Field(
+        default=0, description="Fields the profile left out of the records the reader read."
+    )
+    redactions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Values redacted in the fields it kept, by form: domain (an email "
+        "address's domain kept), mask (replaced with `masked`) and drop (deleted).",
+    )
+    refused: int = Field(
+        default=0,
+        description="Documents not sent: their record does not have the shape the profile "
+        "needs, so none of it left the worker.",
+    )
 
 
 class KnowledgeSourceSync(BaseModel):
@@ -847,6 +870,22 @@ class KnowledgeSourceSync(BaseModel):
         description="Only for a source assigned to a worker subject: what its reader counted "
         "in the last sync pass that reported it, by name, such as Markdown fallbacks and "
         "redirects followed or refused. Empty for every other source.",
+    )
+    profile_changed: bool = Field(
+        default=False,
+        description="Only for a source assigned to a worker subject: the field profile its "
+        "worker's reader reads through changed after copies were made, so some may hold what "
+        "the earlier one let leave. False once a full listing that reads through the new one "
+        "completes with every document it listed sent again or already current, an absence "
+        "check that ran to its end and every copy it found absent retired, and for every "
+        "other source.",
+    )
+    fields: KnowledgeSourceSyncFields | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject whose reader has a field "
+        "profile: what the profile left out, redacted and refused in the last sync pass. "
+        "Null when it did none of them, for every other source, and for a source whose "
+        "copies are in a mirror.",
     )
     slack_changes_reflected_at: str = Field(
         default="",
@@ -1177,6 +1216,17 @@ class KnowledgeSourceRateBudget(ClosedModel):
         return classes
 
 
+class KnowledgeSourcePrivateAccess(ClosedModel):
+    """Who reads the copies of an upstream's private containers."""
+
+    access: Literal["members", "namespace"] = Field(
+        ...,
+        description="members: each copy is readable by the container's current members only "
+        "(the namespace's mirror); namespace: every reader of the namespace, which needs a "
+        "person's attestation.",
+    )
+
+
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
@@ -1195,6 +1245,18 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "each comment's author name, time and text with its replies, at most 500 comments; "
         "a file takes a change at its next write. Default false; null keeps the stored "
         "value on update.",
+    )
+    private_channels: KnowledgeSourcePrivateAccess | None = Field(
+        default=None,
+        description="slack, add only, restricted namespace, deployment switch on: read the "
+        "private channels the app is in, for their members or for the namespace; null reads "
+        "public channels only.",
+    )
+    audience_attested: bool | None = Field(
+        default=None,
+        description="slack, add only: a person states that the namespace's readers are the "
+        "private channels' intended audience; required for private_channels access "
+        "namespace; refused over MCP (a person gives it).",
     )
 
 
@@ -1242,7 +1304,9 @@ class KnowledgeSourceEntry(BaseModel):
     # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
-    # databases, projects); [] for a recording source.
+    # databases, projects); [] for a recording source. A slack source of private channels
+    # shows them in full to a platform admin, each channel by its id to a namespace admin,
+    # and none to anyone else.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
@@ -1435,6 +1499,10 @@ class KnowledgeSourceListOutput(BaseModel):
     # Whether knowledge.source.add and rotate answer on this deployment
     # (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false.
     self_service: bool = True
+    # Whether this deployment lets a slack source read private channels
+    # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
+    # False otherwise. Whether the namespace is restricted is namespace.get's classification.
+    slack_private_channels: bool = False
 
 
 _ITEMS_DESCRIPTION = (
@@ -2116,7 +2184,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # to an administrator of the namespace; '' to anyone else, with sign-in off, and
     # for every other source.
     owner_subject: str = ""
-    # The things the source reads; [] for a recording source.
+    # The things the source reads; [] for a recording source. A slack source of private
+    # channels shows them as `KnowledgeSourceEntry.items` does.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
@@ -2330,7 +2399,7 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
     # Up to five document titles, most recently changed first.
-    sample: list[str] = Field(default_factory=list)
+    sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item while there are at most 20, else the 20
     # added last.
     checked: int = 0

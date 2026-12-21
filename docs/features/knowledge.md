@@ -340,7 +340,11 @@ operation.
   dashboard: no person renews a turn's share ([turns](#turns)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
-  Not served over MCP: its input carries a credential.
+  Not served over MCP: its input carries a credential. A Slack source's private channels
+  are chosen in the dashboard's **Private channels** section, shown where the deployment
+  allows them and the namespace is restricted, or with
+  `loom knowledge source add --private-channels members|namespace [--audience-attested]`
+  ([private channels](../guides/slack-channels.md#private-channels)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
@@ -387,6 +391,10 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)).
+- `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
+  in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
+  MCP: an agent reads one namespace's sources with `knowledge.source.list`
+  ([every source's health](#every-sources-health)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -1490,13 +1498,14 @@ the setting at 1 holds nothing.
 | `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
 | `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
-Every full turn whose listing completes and names at least one document decides again,
-so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
-empty leaves it. A turn whose time ended while its worker checked which copies the
-listing no longer names (`absence_cut` on its last commit) decides nothing: it keeps
-the count, and `sync.cut_reason` reads `absence_check`. A full listing that ends in a
-turn that resumed it also clears the count without comparing the copies; the next full
-turn that lists the source from its start holds again when the listing is still short.
+Every full turn whose listing completes, names at least one document and whose worker
+checked which copies it no longer names (`absence_checked` on its last commit) decides
+again, so a listing that recovers clears `sync.absent_held` by itself, and one that
+comes back empty leaves it. A turn whose time ended during that check (`absence_cut` on
+its last commit) decides nothing: it keeps the count, and `sync.cut_reason` reads
+`absence_check`. Nor does a full listing that ends in a turn that resumed it, which
+compares no copies, or one from a worker that does not say its check ran: the count
+stays until a full turn that lists the source from its start checks again.
 When the documents did leave the source, the subject that assigned it, or a platform
 admin, accepts the loss:
 
@@ -1586,6 +1595,37 @@ Markdown sources are read from, whether one redirect on the site is followed and
 a leading note is removed, then every other option the reader reported as
 `name: value`. Before a sync reports them it says that they are shown after the first
 sync, for a reader that reports them.
+
+#### What a worker's field profile lets leave
+
+A worker profile may hold a field profile: the paths of an upstream record its worker
+keeps, and how it redacts them (`domain`, `mask` or `drop`) before the record leaves the
+worker. Nothing else of the record reaches Loom, and a record the profile cannot be
+applied to is not sent ([field profiles](../architecture/mcp-source-worker.md#field-profiles)).
+The last commit of each turn carries what the profile did, and `knowledge.source.list`
+and `inspect` answer it as `sync.fields`: `dropped`, the fields left out, `redactions`,
+the values redacted by form, and `refused`, the documents not sent, which also count in
+`sync.unconverted_reasons` as `profile_refused`. `sync.fields` is null for a turn
+without a profile, and for a mirrored source, whose counts are shown to none.
+
+A changed field profile changes the profile digest the source is assigned on. Each
+commit names the digest of the field profile its reader reads through, and from the
+first commit that names another one `sync.profile_changed` is true: some copies may
+still hold what the earlier field profile let leave. A full listing sends a document
+again only when its field profile changed, since the revision a copy is stored at folds
+in the field profile alone, so a profile digest that changed for another reason, such
+as a tool definition pinned again, sends nothing again and sets no mark. The mark clears
+once a full listing that reads through the new field profile completes with every
+document it listed sent again or already current, over every turn the listing spans,
+and with an absence check that ran to its end and every copy it found absent retired.
+A document refused, failed, too large or not stored in any of those turns, a listing
+that ran no absence check, an absence check the turn's time cut, or a retirement the
+share guard holds keeps the mark until the next full listing. A listing resumed from a
+checkpoint runs no absence check, so a rewrite of more documents than one turn sends
+clears the mark at the next full listing after it.
+`knowledge.source.worker_profiles` lists the field profile the operator states for each
+profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
+who approves it; the worker applies its own configuration whatever the statement says.
 
 #### Searching one source and reading a copy by its id
 
@@ -2113,7 +2153,8 @@ loom knowledge source update --namespace support --name tickets \
 
 `knowledge.catalog` answers each active source of the namespaces a caller reads as one
 card: what it holds and how far to rely on it (its [card](#source-cards)), its items, how
-it is read and how current it is. An agent reads it to choose where to search.
+it is read and how current it is, and then the namespaces' document sets. An agent reads
+it to choose where to search.
 
 - `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
@@ -2133,16 +2174,82 @@ it is read and how current it is. An agent reads it to choose where to search.
   as the Library row shows it, except a connected source's; anyone else's holds null.
   A word's `reason`, why it is unproven, is shown to a namespace admin and is `''` for
   any other reader.
-- Items come described first by name, then by documents, then by name. An item answers
-  its key, name, follow state, confirmation, listing state, description and tags, its
-  copies' count and date range, and `content_state` (`behind` past the content bound). A
-  chat channel's `tags` end with the `channel:<name>` facet its copies carry, so a search
-  can be kept to the channel the card lists.
+- An item answers its key, name, follow state, confirmation, listing state, description
+  and tags, its copies' count and date range, and `content_state` (`behind` past the
+  content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
+  carry, so a search can be kept to the channel the card lists.
   Copies are counted per item only where a copy's address names its item, as a chat
   channel's does; another item, such as a folder, answers its count and dates as null,
   and its copies count toward its source's `documents` alone.
-- An answer carries at most 5,000 items: past that `truncated` is true and `cut` says
-  how many were left out (`reason` `cap`).
+- A channel a follow item matched that waits for its notice is in the card's
+  `pending_notice`, never among its items, with `pending_since`, when it began to wait,
+  and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
+  to each of them, unless the source reads private channels; one of a mirrored source,
+  or of a source that reads private channels (`private`), shows to a platform admin, and
+  to a namespace admin only where it is shown the source's items by name (below).
+  It leaves the list at the first catalogue refresh after its notice is confirmed.
+- A follow-mode chat source lists its own channel items and the followed channels a
+  description names, and counts every channel it follows that the reader may see, listed
+  or not, in one `summary` line, such as `support/chat: follows 500 channels`; a waiting
+  channel is not counted. A request whose `sources` names that source alone lists each
+  channel it follows, waiting ones aside, as an item instead, with no line, which is how
+  to learn a channel's `key` to describe it. With `include_items: false`, each source's
+  items are counted in one line, such as `support/handbook: 12 items, 340 documents`.
+- With no `sources`, the answer also lists each namespace's document sets, counted over
+  the documents every reader of the namespace may read (no access list, no user). They
+  are counts, read with the items' counts, so a `fields` without `items` lists none:
+  - `repository_sets`: one card (`type` `repository_set`, `kind` `repository`) for each
+    repository whose documents `code.repo.set_documents` writes into the namespace,
+    named by its `repo:<id>` tag, with its `documents` and its card's description and
+    tags. `kinds` keeps them when it names `repository`.
+  - `pushed_sets`: the 20 tags with the most documents among those no source and no
+    repository wrote, a tag Loom writes itself (such as `source:`) aside, each with its
+    `documents` and the date of its newest document (`newest_at`), a document's ingest
+    time standing for the date it does not record. `kinds` leaves them out.
+
+  A namespace's sets are counted in the background, at most once every 15 minutes, two
+  namespaces at a time on each replica, and a read never waits for a count. Until the
+  first count is kept, `coverage` names the `catalog` leg `partial` with the reason
+  `sets_pending`; when the sets could not be read, or their count failed before any count
+  was kept, with `sets_unread`. A failed count leaves the sets of the last count served,
+  unless it could not even read which count stands, when the namespace reads
+  `sets_unread`; the next count runs 15 minutes later.
+
+An answer is a list of entries in one order: the cards (per namespace, the sources by
+name, then registrations, then repository sets), the waiting channels (the longest
+waiting first), the described items, the other items (each the most documents first),
+the summary lines, and the pushed sets (per namespace, the most documents first). A page
+holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
+connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
+answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
+`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
+the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
+page takes the entries after the cursor in order and stops at the first that does not
+fit, so following `next` to the end serves each entry once while no page says
+`set_changed` (below). An entry too long for a
+cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
+out of every answer. An item or waiting channel whose card the page does not serve
+brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
+`state`, every other field left at its default, and `continued: true`, so a client adds
+the entries to the card an earlier page served. Every page reads the counts its first
+page read, so the order holds while the catalogue refreshes, and serves of them only what
+the newest refresh still holds: an item, a document set, or the copies under an access
+list, gone since, is left out, so a later page shows nothing a new read would hide. A
+page whose entries differ from the first page's, such as after a source was added or an
+entry was left out this way, or after a card's description, tags, authority, examples,
+archive date or replacements or an item's description or tags changed, says
+`set_changed: true`. It still takes the entries after the cursor, placed as they read
+now, and a card row keeps no earlier version: an item whose description was added or
+removed since moves between the described and the other items, so that chain may serve
+it a second time or not at all. A client that needs every entry exactly once starts
+again without the cursor when a page says `set_changed`. A cursor is bound
+to its request and its caller: sent with other filters or by another caller it is
+refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose first page
+read the catalogue more than an hour before its newest refresh, is refused
+`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
+refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
+`include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
+the first page.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:
@@ -3295,6 +3402,59 @@ same count: where the sync interval is longer than that setting, a pass that cou
 failure waits the whole interval, so the worker tries a failing source that is not part
 of an outage again at its next pass on the interval.
 
+### Every source's health
+
+An org or platform admin reads the state of every source of the org in one place:
+`knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
+of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
+the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
+mirror, and no namespace that is retired or being erased. A token of org `*` or of another
+org, a token with per-namespace roles and a delegated token are refused with
+`AUTH_INSUFFICIENT`, as is a namespace admin, who reads their own namespaces' sources with
+`knowledge.source.list`.
+
+A document source's row holds:
+
+- `kind`, `mcp` for a source worker's registration.
+- `state`: `current`, `behind`, `not_syncing`, `paused` or `unknown`, judged by the rule a
+  read's coverage and the source's card use, with `last_synced_at`, when its last sync turn
+  ended, and `lag_bound_s`, the age its copies may reach before the source reads as behind.
+  A row that shows its `rate` also reads `paused` while that budget is paused, which only
+  this list shows as a state: coverage never reads the budget, and the card shows the
+  pause only in its `rate`.
+- `detail`: its last turn's error as the namespace's readers are shown it, empty for a
+  source whose details they are not shown.
+- `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
+  describes it, shown only where the caller administers the namespace: elsewhere it is
+  null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
+  source's budget belongs to its owner's account, so its `rate` is null too.
+- `can_retry`: whether the caller administers the row's namespace.
+
+A live row holds the registration's `engine`, its breaker (`closed`, `open` or
+`half_open`) and `opened_at`, its legs of the last 24 hours by outcome (`<state>` or
+`<state>:<reason>`) and `org_cap`, the live legs the org may run at once across the
+deployment (`live_legs_in_flight_per_org`), of which each process takes a share. A
+registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
+last 7 days; `live.source.list` lists every registration of a namespace. A registration
+removed and added again under its name is one row, with the outcomes of both and the worse
+breaker. No row counts the legs in flight, since each process holds its own count.
+
+A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
+Its cursor reads back only for the same org and `rows`: another org's or the other table's
+answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets
+cannot be read, every `rate` is null, and `degraded` names `rate_unread` when a row of the
+page would have shown one; when the live rows cannot be read, the page holds none and
+`degraded` names `live_unread`. A failed read of the sync states fails the call.
+
+In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
+page at a time, and reads the page shown again every 30 seconds. Each row shows its last
+error under its state, the first 120 characters with the rest behind **Show all**, and an
+open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
+reads the namespaces they administer five at a time with `knowledge.source.list` and
+`live.source.list`, and refreshes the first five. Those lists carry each source's kind,
+last sync, last error and rate and the engine of each live source, up to 1,000 a
+namespace, but no state, bound, breaker or outcomes, so those cells read "—".
+
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
@@ -3507,13 +3667,20 @@ The token is checked on every probe and every turn. It must hold `channels:histo
 `channels:read`, and may hold `users:read`, `users:read.email` and `reactions:read`; any
 other scope, an app installed for a whole Enterprise org, a rotating token and a user
 token are refused (`CREDENTIAL_REFUSED`, with the reason and the scope in `detail`), so
-a stored token can never read a private channel or a direct message, or write. Without
-`users:read` or `users:read.email` the answer says so (`participants: "unavailable"`,
-`missing_scope`). A check answers each channel's name and status (`channels`): `ok`,
-`archived`, `not_in_channel`, `channel_private`, `channel_external` (shared with another
-organisation) or `channel_not_found`. `add`, and an update that adds channels, refuse
-every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
-`detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
+a public source's stored token can never read a private channel or a direct message, or
+write. Without `users:read` or `users:read.email` the answer says so
+(`participants: "unavailable"`, `missing_scope`). A check answers each channel's name and
+status (`channels`): `ok`, `archived`, `not_in_channel`, `channel_private`,
+`channel_external` (shared with another organisation) or `channel_not_found`. `add`, and
+an update that adds channels, refuse every channel that is not `ok` with
+`SOURCE_UNREACHABLE`, naming each in `detail.channels` with the app's `bot_name`, so the
+caller knows whom to invite. A source that reads private channels
+(`kind_options.private_channels`, on a restricted namespace where
+`LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private scope set,
+answers `channel_public` for a channel that is public and `not_a_channel` for a group
+message, and keeps member access copies in the namespace's mirror, each readable by the
+channel's current members only
+([private channels](../guides/slack-channels.md#private-channels)).
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
 that names channels to add or widens `backfill_days`, need `members_notified: true`: the
@@ -6743,17 +6910,32 @@ a cut) books nothing, and a job makes at most `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPT
 
 The dashboard's **Add document** follows an audio or video file through its transcribe
 stage: **Queued for transcription…**, then **Transcribing…**, read every 5 seconds while
-the call runs. A job that waits shows `Waiting (<error_code>): <message>` and the local
-time of its next attempt, and the dialog goes on following it; a failed one shows `Failed
-(<error_code>): <message>`, with the codes above. Both `ready` and `partial` finish as
-success, "Added <source>: revision N, transcribed.", naming what the transcript does not
-carry when it lacks something ("…, transcribed; not in the transcript: the video's picture
-(audio only)."); among several files, the file's row is done. A file over the upload cap
-is refused before it is sent; for audio or video the refusal adds that an audio-only
-export is a fraction of the video's size, and that long recordings are read from a
-[recording source](#a-recording-source). An erasure of the namespace or of the uploader
-cuts a running call ([transcription
+the job is in its transcribe stage. A job that waits shows `Waiting (<error_code>): <message>`
+and the local time of its next attempt, and the dialog goes on following it; a failed one
+shows `Failed (<error_code>): <message>`, with the codes above. Both `ready` and `partial`
+finish as success, "Added <source>: revision N, transcribed.", naming what the transcript
+does not carry when it lacks something ("…, transcribed; not in the transcript: the video's
+picture (audio only)."); among several files, the file's row is done. A file over the
+upload cap is refused before it is sent; for audio or video the refusal adds that long
+recordings are read from a [recording source](#a-recording-source), and for video that an
+audio-only export is a fraction of the video's size. An erasure of the namespace or of the
+uploader cuts a running call ([transcription
 jobs](../architecture/document-extraction.md#transcription-jobs)).
+
+For an audio or video file added on its own, not among several, **Add document** shows the
+transcription options under **Transcription**: **Spoken language** (a tag such as `en` or
+`pt-BR`, with common ones suggested; left empty, the transcriber detects it), **Speaker
+labels** (**Transcriber default**, **Label speakers** or **No labels**) and **Words to
+recognise** (names and terms, one per line, at most 100 of at most 64 characters each).
+Anyone who may add the document sees them. The upload sends `transcription` with only the
+options changed from these defaults, and none when all are untouched; a tag or a list the
+server would refuse is said under its field before anything is sent. A server of the
+earlier build during a [rolling upgrade](../architecture/rolling-upgrades.md) names
+`transcription` in `ignored_args`, having queued the file without the options, so the
+dialog cancels that job (`knowledge.ingest_cancel`) and says "Not applied by this server:
+transcription options. The upload was cancelled; nothing was stored.", keeping the options
+to send again. A job that published in the moment before the cancel stays listed, and the
+line says instead that the file was already added without them.
 
 ### Many files from the dashboard
 

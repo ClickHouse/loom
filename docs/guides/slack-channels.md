@@ -8,12 +8,13 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 
 ## What is read
 
-| Read                                                                                                     | Never read                                                                              |
-| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Public channels of your workspace that you name and invite the app to                                    | Private channels, direct messages and group messages                                    |
-| Public channels the app is in whose names a follow item matches, each once its notice is confirmed       | A channel you did not name, even when the app is in it, unless a follow item matches it |
-| Threads started in each channel from the time you add it, and those started up to `backfill_days` before | File contents                                                                           |
-| Names and email addresses of members, when the app has `users:read` and `users:read.email`               | A channel shared with another organisation                                              |
+| Read                                                                                                                                            | Never read                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Public channels of your workspace that you name and invite the app to                                                                           | Direct messages and group messages                                                      |
+| Private channels the app is in, when the operator allows it and the source is on a restricted namespace ([private channels](#private-channels)) | Private channels, for any other source                                                  |
+| Public channels the app is in whose names a follow item matches, each once its notice is confirmed                                              | A channel you did not name, even when the app is in it, unless a follow item matches it |
+| Threads started in each channel from the time you add it, and those started up to `backfill_days` before                                        | File contents                                                                           |
+| Names and email addresses of members, when the app has `users:read` and `users:read.email`                                                      | A channel shared with another organisation                                              |
 
 A thread started before a channel's window is never read, even when people reply to it
 later. The window can be widened or narrowed later
@@ -442,6 +443,127 @@ reaction the call stored (`""` when it cleared one), null when the call left it 
 Adding channels and Read again stay the server CLI's `loom knowledge source update`. An
 agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`.
 
+## Private channels
+
+A `slack` source reads the private channels the app is in, instead of public channels,
+when three things hold:
+
+1. The operator sets `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED=true`. Off, every
+   private-channel option is refused with `private_channels_disabled`, and a private
+   source's sync turns stop, a requested sync's included.
+2. The namespace is restricted. A person with a direct admin grant there restricts it with
+   `loom namespace set <namespace> classification=restricted --apply`, which cannot be
+   undone ([restrict a namespace](tokens-and-grants.md#restrict-a-namespace)). Otherwise
+   the add is refused with `namespace_not_restricted`. A repository's or a tracker's
+   namespace is refused even when restricted (`restrict_repository`,
+   `restrict_tracker`): its own settings can make it standard again. If a source's
+   namespace is no longer restricted, its sync turns stop.
+3. The namespace reads either the public or the private channels of one workspace: an add
+   next to a source of the same workspace with the other audience is refused with
+   `workspace_audience_mixed`.
+
+The app also needs `groups:history`, `groups:read`, `users:read` and `users:read.email`,
+beside `channels:history` and `channels:read`:
+
+```yaml
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - channels:read
+      - groups:history
+      - groups:read
+      - users:read
+      - users:read.email
+      - reactions:read # optional: the opt-out reaction
+```
+
+A public source's token that holds `groups:read` or `groups:history` is still refused.
+A private channel's id starts with `C` or `G`; give it as an item (`--item channel:G…`)
+or an id on the dashboard. Invite the app first: a private channel the app is not in is
+refused with `not_in_channel`.
+
+Who can find the copies is set when the source is added, and an update never changes it:
+
+| Access      | Who finds the copies                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in on the server.           |
+| `namespace` | Every reader of the namespace, including people who are not members of the channel. A person states that they are the audience. |
+
+```bash
+loom knowledge source add --namespace research --name research-chat --kind slack \
+  --item channel:G0123ABCD --credential-file app-token.txt \
+  --private-channels members --dry-run
+loom knowledge source add --namespace research --name research-chat --kind slack \
+  --item channel:G0123ABCD --credential-file app-token.txt \
+  --private-channels namespace --audience-attested --dry-run
+```
+
+Over HTTP the same choices are `kind_options.private_channels: {"access": "members"}` and,
+for namespace access, `kind_options.audience_attested: true`, which only a person sends:
+MCP refuses it. On the dashboard, **Private channels** appears in the Slack form only
+where the deployment allows them and the namespace is restricted; on a standard
+namespace it shows the command that restricts it.
+
+The notice names who finds the copies, and nothing of a channel is read before it is
+confirmed, as for a public channel.
+
+- **Members access.** The copies live in the namespace's mirror. Each sync pass reads the
+  reading channels' members again, before their history, and writes each copy's access
+  list from them: bots, app users, deactivated people and an unconfirmed email are left
+  out, and a member who leaves loses the copies at the next pass that reads the channel.
+  The member reads use at most a quarter of the source's time in a pass; a source with
+  more channels than that reads goes on from where it stopped in the next pass, and a
+  pass reads the history of the channels whose members it read. Who a member is (their
+  email, and whether they are a person) is read at most
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` before it is used, one member at a time or,
+  for many members, from the workspace's member list. A member not read yet is left out
+  of the list until a later pass reads them, so a large channel's first passes may admit
+  only part of its members. Mining is off for these copies. In a pass, a channel's
+  copies are:
+  - **Kept** with their lists when the pass's member reads did not reach the channel,
+    when Slack failed its check, or when Slack's channel listing failed or missed a
+    followed channel with no lookup settling it, for as long as the channel holds the
+    listing back (below). None of its history is read until a pass reads its members.
+  - **Admitting nobody** when the source does not read the channel (stopped, past the
+    follow limit, no longer an item, or left by the app), when its members read failed,
+    or when it has more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES`
+    (`members_over_limit`, and none of its history is read). The source's other channels
+    stay readable.
+  - **Holding the listing back** when the channel's check, Slack's channel listing or
+    its members read failed, until half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its
+    members were last read; then its copies admit nobody and the listing goes on without
+    it. A channel whose members no pass read, or whose last read found it past the
+    member limit, never holds it back.
+
+  The source's listing is recorded once every channel's members were read and every
+  copy's list written, with none of its writes still waiting to be published. Once the
+  source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
+  copies admit nobody.
+
+- **Namespace access.** The copies live in the namespace and every reader of it finds
+  them. Decisions are mined only when the source mines them.
+- A channel that turns public, is shared with another organisation or is a group message
+  is stopped and its copies are removed.
+- Slack answers a private channel the app is not in as one that does not exist, so a
+  deleted channel and one the app was removed from look the same, and both are taken as
+  the app removed: the channel is stopped and nothing is removed; with members access its
+  copies admit nobody. A followed one stops after two syncs, its copies retired, and is
+  read again if the app rejoins. To remove a deleted channel's copies, remove the channel
+  from the source.
+- A platform admin sees each channel and item of a private source in full on
+  `knowledge.source.list` and `inspect`. A namespace admin sees each channel's id, name,
+  status, follow state and waiting and confirmation times, without a document count, so
+  they can confirm a waiting channel, and the items with each channel's id alone. Anyone
+  else sees the source without its channels or items, and its follow item's counts
+  without its patterns or the names of the channels past the follow limit or read by an
+  older source.
+- The work list names a private source's waiting channels to the namespace's admins, as
+  for a public source.
+- The incident for a private channel waiting for its notice names the source and how long
+  it has waited, never the channel. A confirmation clears it at the next sync pass, so the
+  incident can outlast a confirmation by one pass.
+
 ## Refusals
 
 | Answer                                           | Why                                                                                                                                                                |
@@ -503,6 +625,9 @@ paused method's first, which it does not send.
 | The app was removed from the channel            | Stops reading it and removes nothing; invite the app back, then read it again.                       |
 | The channel was deleted                         | Removes the threads it read from it; remove the channel from the source.                             |
 | The channel was archived                        | Keeps its threads and reads nothing new.                                                             |
+
+On a source of private channels, a deleted channel is handled as one the app was removed
+from ([private channels](#private-channels)).
 
 Removal runs up to 500 documents a turn, and a document under a legal hold waits for the
 hold's end.

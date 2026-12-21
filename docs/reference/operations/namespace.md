@@ -75,6 +75,30 @@ Withdraw the caller's own pending elevation request.
 | `cleared_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role the withdrawn request asked for; None when nothing was cancelled. |
 | `cancelled_at` | `datetime \| None` | When the request was withdrawn (UTC); None when nothing was cancelled. |
 
+## `namespace.confirm_ontology`
+
+Record that a possibly stale vocabulary entry still matches its code: its changed refs are re-baselined at the commits you read, and the entry stops being flagged.
+
+`POST /v1/namespace.confirm_ontology` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | The entry's kind and name. |
+| `name` | `str` | required |  |
+| `seen_commits` | `list[str]` | required | Every commit you read a change at (7 to 40 hex each), as `namespace.list_ontology` shows them in the stale refs' `commit`: one per stale ref at most, in any order. |
+| `note` | `str` | `''` | Why it still holds; optional, at most 300 characters, shown with the entry. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `confirmed` | `bool` | False when nothing was flagged: no write was made. |
+| `kind` | `str` |  |
+| `name` | `str` |  |
+| `commits` | `list[str]` | The change commits the confirmation covers (full shas); empty when nothing was flagged. |
+| `cleared` | `int` | Refs re-baselined. |
+| `refs` | `list[_OntologyRef]` | The entry's refs as list_ontology now serves them. |
+
 ## `namespace.delete`
 
 Tombstone a namespace and stop accepting writes against it; the document sources it retires are named in `sources_retired`, also when `deleted` is false.
@@ -365,6 +389,7 @@ List namespaces the current token can read and its highest role in each.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 
 | Output field | Type | Meaning |
@@ -428,6 +453,7 @@ List the ontology terms (entity and relation kinds) registered for a namespace, 
 | `entries` | `list[_OntologyEntry]` | The matching entries, ordered by kind, then name. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
+| `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
 
 ## `namespace.mark_seen`
 
@@ -460,6 +486,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `description` | `str \| None` | `None` | Every setting left None (or omitted) keeps the stored value, and a fresh row takes the default named here, so a re-register that sends only what it changes resets nothing. |
 | `kind` | `Literal['memory', 'code', 'bench'] \| None` | `None` | None = keep the existing row's kind (a fresh row is classified by name: `bench` under a bench prefix, else `memory`), so a settings-only re-register never demotes a code namespace to memory. |
 | `tags` | `list[str] \| None` | `None` | Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces them whole and `[]` clears them. |
+| `classification` | `Literal['restricted'] \| None` | `None` | "restricted" makes this registered namespace restricted: a read or write then needs a token that names it and a live direct grant of the caller's own. |
 | `traffic_class` | `Literal['production', 'interactive', 'bench'] \| None` | `None` | The class requests into this namespace run as when the token carries no `traffic_class` claim. |
 | `active` | `bool \| None` | `None` | fresh: True; True reactivates a soft-deleted row |
 | `conversation_logging_enabled` | `bool \| None` | `None` | None = preserve the current value (a privacy toggle must not be silently re-enabled by a settings-form re-register that omits it), and False for a namespace that doesn't exist yet — transcript capture is opt-in. |
@@ -509,6 +536,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |
+| `classification` | `Literal['standard', 'restricted']` | The classification this write stored. |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 | `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
@@ -547,8 +575,8 @@ Register an entity type or relation verb for a namespace.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
-| `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters. |
-| `usage_notes` | `str \| None` | `None` | Operational facts about the term: units, canonical filters, the other sense of the word. |
+| `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters, and agents its first 160 when the… |
+| `usage_notes` | `str \| None` | `None` | Operational facts agents are told in full with the entry: units, canonical filters, the other sense of the word. |
 | `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>' (repo optional when the namespace has one repository; symbol optional). |
 | `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
@@ -721,6 +749,38 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 | `communities` | `list[_TaxonomyCommunity]` | Topic clusters from the entity graph, largest first; [] until the entity_communities worker has run. |
 | `communities_computed_at` | `str` | When the returned communities were computed; empty when none were returned. |
 
+## `namespace.try_ontology`
+
+Show which team vocabulary terms a prompt, or a read of a file, would give an agent, with the exact text, as the coding-agent plugins and context.pack deliver them.
+
+`POST /v1/namespace.try_ontology` · MCP `loom_namespace_try_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `prompt` | `str` | `''` | The prompt to try, at most 2000 characters. |
+| `file_path` | `str` | `''` | A repository-relative path an agent reads; empty for none. |
+| `repo` | `str` | `''` | The repository of file_path, any form --repo takes; empty: the namespace's one repository you can read. |
+| `seen` | `list[str]` | *(computed)* | Entry ids ('<kind>/<name>') already delivered in this session, left out of both blocks, at most 200. |
+| `entry` | `TryEntry \| None` | `None` | An entry as an edit would leave it, rendered without saving anything: its line, its per-file line and their tokens. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `matched` | `list[_TriedEntry]` | The prompt's delivery: the terms the prompt hook gives the agent, within budget_tokens. |
+| `skipped` | `list[_SkippedEntry]` | Terms the prompt names that are not delivered, with the reason. |
+| `text` | `str` | The exact block an agent would read after the prompt, "" for none. |
+| `tokens` | `int` |  |
+| `file_matched` | `list[_TriedEntry]` | With file_path: what the agent then gets when it opens that file, apart from the prompt's block: the terms whose code refs point at it (at most 3), less the ones the prompt's block delivered, each line without its Code part; the exact… |
+| `file_text` | `str` |  |
+| `file_tokens` | `int` |  |
+| `enabled` | `bool` | False when delivery is off on this server (vocabulary_section_tokens is 0). |
+| `entries` | `int` | How many entries this namespace delivers (accepted, with notes or refs, up to vocabulary_entries_max); 0 when none. |
+| `capped` | `int` | Deliverable entries past vocabulary_entries_max, which agents are not told. |
+| `budget_tokens` | `int` | The tokens a prompt's block may use, label and lead included. |
+| `preview` | `TryPreview \| None` | With `entry`: what an agent would read for it; null otherwise. |
+
 ## `namespace.tune`
 
 Draft changes to a namespace's rules, categories, guide, ontology and document settings.
@@ -738,19 +798,23 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
 | `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
 | `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
+| `sources` | `list[Literal['memories', 'code']]` | *(computed)* | Where drafts come from: "memories" (the rows, the audit, the entity graph and the documents; the default) and "code" (entity types from the domain types in the namespace's indexed repositories, with code refs; no model call). |
+| `max_code_proposals` | `int` | `20` | Entity types drafted from code, most used first, 0 to 50 (default 20). |
+| `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, in any form `--repo` takes; empty: the namespace's repositories. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the drafts were read (UTC). |
-| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes. |
+| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes, then the entity types drafted from code. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
 | `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
+| `code_skipped` | `list[TuneCodeSkip]` | The causes of the code source drafting nothing or less, one each, beside their `skipped` lines, for a surface that words them itself. |
 | `model_used` | `bool` | True when `draft_entity_types` called the model. |
 
 ## `namespace.tune_apply`

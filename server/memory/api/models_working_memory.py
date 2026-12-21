@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
 from server.operations.reply_shape import ReplyChars
 
@@ -114,7 +115,7 @@ class WorkingMemoryDeleteOutput(BaseModel):
 
 class WorkingMemoryRenderOutput(BaseModel):
     # The blocks as one text in the chosen `format`; empty when the scope has none.
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     # The rendered blocks with their size caps and versions, in `block_key` order.
     blocks: list[WorkingMemoryBlock] = Field(default_factory=list)
     # How many blocks were rendered.

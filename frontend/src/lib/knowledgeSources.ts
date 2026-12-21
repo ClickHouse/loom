@@ -89,6 +89,11 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: what its reader counted in the last turn that reported it,
    *  by name. Absent from an older server. */
   reader_stats?: Record<string, number>;
+  /** Only on an assigned source: true when its worker's field profile changed after copies
+   *  were made, so some may hold what the earlier one let leave, until a full listing sends
+   *  every document again or finds it current and runs its absence check. Absent from an
+   *  older server. */
+  profile_changed?: boolean;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -531,7 +536,15 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
+  /** slack: who reads the copies of the private channels it reads; absent for public channels. */
+  private_channels?: { access: PrivateAccess } | null;
+  /** slack: a person stated that the namespace's readers are its private channels' audience. */
+  audience_attested?: boolean | null;
 }
+
+/** Who reads a private slack source's copies: each channel's current members, or every
+ *  reader of the namespace. Set when the source is added. */
+export type PrivateAccess = "members" | "namespace";
 
 /** The author-tag choice on the add form and the item editor: `default` sends nothing and
  *  the kind's default applies. */
@@ -702,6 +715,10 @@ export interface KnowledgeSourceList {
   accepts_sources?: boolean;
   /** False where the operator turned add and rotate off; absent from an older server. */
   self_service?: boolean;
+  /** Whether a slack source may read private channels here, for a caller who may add
+   *  sources; whether the namespace is restricted is `namespace.get`'s. Absent from an
+   *  older server. */
+  slack_private_channels?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
@@ -1884,6 +1901,10 @@ function documentsWord(n: number): string {
  *  turn may retire, and the label of that state in the source's details. */
 export const RETIREMENT_HELD = "Retirement held";
 
+/** The badge of an assigned source whose field profile changed after its copies were made
+ *  (`sync.profile_changed`). */
+export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
+
 /** What an assigned source's row says while a retirement is held: how many copies its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -2100,6 +2121,7 @@ const REASON_LABEL: Record<string, string> = {
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
+  profile_refused: "refused by the field profile",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
@@ -2160,6 +2182,28 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
 };
 
+/** A private slack source's description, in place of `KIND_FORM.slack.about`. */
+export const SLACK_PRIVATE_ABOUT =
+  "The threads of private Slack channels, read with the bot token of an internal app you created in your workspace, with channels:history, channels:read, groups:history, groups:read, users:read and users:read.email. Add reactions:read for an opt-out reaction. Loom refuses a token that can read direct messages, or that can write. Invite the app to each channel.";
+
+/** What the Private channels section of a slack add says. */
+export const SLACK_PRIVATE_WORDS = {
+  legend: "Private channels",
+  read: "Read private channels instead of public ones",
+  readHelp:
+    "A namespace reads either the public or the private channels of one workspace. Who reads the copies is set now and cannot be changed later.",
+  access: "Who can find the copies",
+  members: "Members of each channel",
+  membersHint: "Each copy is readable by the channel's current members only; people who leave lose it.",
+  namespace: (title: string) => `Everyone with access to ${title}`,
+  namespaceHint: "Includes people who are not members of the channel.",
+  attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
+  restrict:
+    "Private channels need a restricted namespace. A person with a direct admin grant here restricts it with this command, which cannot be undone:",
+  command: (namespace: string) => `loom namespace set ${namespace} classification=restricted --apply`,
+  guide: "Restricted namespaces",
+};
+
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
@@ -2212,6 +2256,10 @@ export interface SourceForm {
   backfillDays: string;
   /** slack: the person said each channel's members were told; cleared by `slackFormChange`. */
   membersNotified: boolean;
+  /** slack: who reads the copies of the private channels it reads; "" reads public channels. */
+  privateChannels: "" | PrivateAccess;
+  /** slack, namespace access: the person said the namespace's readers are the audience. */
+  audienceAttested: boolean;
   /** slack: a contact for removal requests, added to the notice shown; never sent. */
   contact: string;
   /** slack: Follow channels, and its include and exclude patterns as typed, one a line. */
@@ -2263,6 +2311,8 @@ export function emptySourceForm(): SourceForm {
     channels: "",
     backfillDays: "30",
     membersNotified: false,
+    privateChannels: "",
+    audienceAttested: false,
     contact: "",
     follow: false,
     followInclude: "",
@@ -2383,6 +2433,8 @@ function zoomProblems(ids: string[]): string[] {
 
 // A slack channel's id, and the links that name one (server/knowledge/domain/slack.py).
 const CHANNEL_ID_RE = /^C[A-Z0-9]{6,20}$/;
+// A private source's channel id also starts with G (PRIVATE_CHANNEL_ID_RE there).
+const PRIVATE_CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
 const ARCHIVES_RE = /^https:\/\/[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/(C[A-Za-z0-9]{6,20})\/?$/i;
 const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-Za-z0-9]{6,20})\/?$/i;
 // A message's link: its `p` and 16 digits, or a reply's `thread_ts`.
@@ -2505,12 +2557,13 @@ export function backfillDaysValid(days: string): boolean {
 /** The channel ids in what was typed, one per non-empty line: an id upper-cased, or the
  *  channel of an `…slack.com/archives/C…` or `app.slack.com/client/T…/C…` link. A message
  *  link, or anything else, is kept as typed so `configProblems` names it. Duplicates are
- *  dropped, the order kept. */
-export function slackChannelIds(text: string): string[] {
+ *  dropped, the order kept. A private source (`priv`) also takes a `G` id. */
+export function slackChannelIds(text: string, priv = false): string[] {
+  const id = priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE;
   return pieces(text, /[\r\n]+/, (line) => {
     const p = line.trim();
     if (!p || MESSAGE_LINK_RE.test(p)) return p;
-    if (CHANNEL_ID_RE.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
+    if (id.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
     const linked = ARCHIVES_RE.exec(p)?.[1] ?? CLIENT_RE.exec(p)?.[1];
     return linked ? linked.toUpperCase() : p;
   });
@@ -2520,18 +2573,19 @@ export function slackChannelIds(text: string): string[] {
  *  source with Follow channels on may name no channel, and its follow item takes one of
  *  the MAX_SLACK_CHANNELS items, as the server counts it. */
 function slackProblems(f: SourceForm): string[] {
-  const ids = slackChannelIds(f.channels);
+  const priv = f.privateChannels !== "";
+  const ids = slackChannelIds(f.channels, priv);
   const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
   const cap = slackChannelCap(f.follow);
   if (ids.length > cap) {
     problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
   }
-  for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
+  for (const line of ids.filter((id) => !(priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE).test(id))) {
     problems.push(
       MESSAGE_LINK_RE.test(line)
         ? `${line}: a message link; link the channel (…/archives/C…), or exclude the thread with an exclusion rule`
-        : `Not a public channel link or id: ${line}`,
+        : `Not a ${priv ? "" : "public "}channel link or id: ${line}`,
     );
   }
   if (!backfillDaysValid(f.backfillDays)) problems.push(BACKFILL_PROBLEM);
@@ -2703,6 +2757,18 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
   return Object.keys(options).length ? { kind_options: options } : {};
 }
 
+/** A slack add's `kind_options`: the author tags chosen and the private channels' access,
+ *  with the audience statement for namespace access; none for public channels and the
+ *  kind's default tags. */
+function slackKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const options: KnowledgeSourceKindOptions = {
+    ...authorTagsBody(f.authorTags).kind_options,
+    ...(f.privateChannels ? { private_channels: { access: f.privateChannels } } : {}),
+    ...(f.privateChannels === "namespace" && f.audienceAttested ? { audience_attested: true } : {}),
+  };
+  return Object.keys(options).length ? { kind_options: options } : {};
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
@@ -2714,7 +2780,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       name: normalisedName(f.name),
       kind: f.kind,
       items: [
-        ...slackChannelIds(f.channels).map((id) => ({ type: "channel", id })),
+        ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({ type: "channel", id })),
         ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
       ],
       credential: f.credential.trim(),
@@ -2722,7 +2788,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       members_notified: f.membersNotified,
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
-      ...authorTagsBody(f.authorTags),
+      ...slackKindOptions(f),
       dry_run: dryRun,
     };
   return {
@@ -2752,14 +2818,15 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
   // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check.
+  // changing them keeps the check. A slack source's private access is: the check reads
+  // other scopes and channels for it, and its notice names who finds the copies.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
-  return JSON.stringify(checked);
+  return JSON.stringify(f.kind === "slack" ? { ...checked, private_channels: f.privateChannels } : checked);
 }
 
 /** `next` with the members' statement cleared when what it was given for changed: the

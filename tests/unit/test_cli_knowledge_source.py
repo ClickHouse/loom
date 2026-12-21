@@ -1130,6 +1130,36 @@ def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
     assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
 
 
+def test_the_private_channel_flags_send_the_kind_options(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when `--private-channels` or `--audience-attested` is not sent as the
+    `kind_options` the server reads, or drops a `--kind-option` given beside them."""
+    extra = ["--members-notified", "--private-channels", "members"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 0
+    extra = ["--members-notified", "--private-channels", "namespace", "--audience-attested"]
+    extra += ["--kind-option", "author_tags=true"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 0
+    assert [body["kind_options"] for _, body in calls] == [
+        {"private_channels": {"access": "members"}},
+        {
+            "author_tags": True,
+            "private_channels": {"access": "namespace"},
+            "audience_attested": True,
+        },
+    ]
+    with pytest.raises(SystemExit):
+        _slack_args(tmp_path, extra=["--private-channels", "all"])
+
+
+def test_the_slack_add_command_printed_again_keeps_the_private_channel_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--private-channels", "namespace", "--audience-attested"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert (again.private_channels, again.audience_attested) == ("namespace", True)
+
+
 def test_the_slack_add_command_printed_again_keeps_the_retention_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2369,7 +2399,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("include_comments=on", "include_comments: expected true or false, got 'on'"),
         (
             "later_option=1",
-            "later_option: not a kind option; known: author_tags, include_comments",
+            "later_option: not a kind option; known: audience_attested, author_tags, "
+            "include_comments, private_channels",
         ),
     ],
 )

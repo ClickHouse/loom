@@ -4,10 +4,11 @@ after the row was written or last confirmed (`server.memory.domain.upstream`).""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.record_kinds import SetAsideReason
 
 Relation = Literal["depends_on", "derived_from"]
@@ -62,7 +63,7 @@ class UpstreamCause(BaseModel):
     # Why it was set aside, for kind set_aside: priority, constraint, scope, premise or other.
     reason: SetAsideReason | None = None
     # The note it was set aside with; '' for none.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
 
 
 class UpstreamChange(BaseModel):

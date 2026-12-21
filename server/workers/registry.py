@@ -422,8 +422,8 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
-    # The compiler-tier upload jobs 30 days after their enqueue, whether or not
-    # code_scip_apply runs.
+    # The compiler-tier upload and shipped-index jobs 30 days after their enqueue, whether
+    # or not their apply worker runs.
     _Worker(
         "code_pg_retention_sweep",
         "server.code.workers.pg_retention_sweep",
@@ -668,6 +668,24 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.knowledge.workers.doc_anchors",
         "code_doc_anchors_enabled",
         "code_doc_anchors_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
+    ),
+    _Worker(
+        "ontology_code_refs",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="ontology_code_refs_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
+    ),
+    _Worker(
+        "ontology_code_refs_reconcile",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_reconcile_interval_seconds",
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
     ),
@@ -1354,7 +1372,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.transcribe.run_pass",
+        "server.knowledge.workers.transcribe._fill",
     ),
     "projection_repair": _picks(
         (
@@ -1472,6 +1490,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.link_pass._step",
         ),
     ),
+    "ontology_code_refs": _picks("server.identity.app.ontology_refs_pass.follow_all"),
+    "ontology_code_refs_reconcile": _picks("server.identity.app.ontology_refs.reconcile"),
     "doc_decision_links": _picks(
         "server.knowledge.store.document_links.rests_on_namespaces",
         (
@@ -1661,8 +1681,13 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
-    "server.core.jobs.delete_quiet": ("server.code.store.index.pg_scip_jobs",),
+    "server.core.jobs.delete_quiet": ("server.code.store.index.upload_jobs",),
+    "server.code.store.index.upload_jobs.sweep": (
+        "server.code.store.index.pg_scip_jobs",
+        "server.code.store.index.pg_paths_jobs",
+    ),
     "server.code.store.index.pg_scip_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
+    "server.code.store.index.pg_paths_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
     "server.memory.app.projection_failures.sweep_repairs": (
         "server.memory.workers.projection_repair",
     ),

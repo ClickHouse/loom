@@ -23,6 +23,7 @@ suite is a CI gate: it is asserted to be zero.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -52,6 +53,7 @@ from tests.integration._payloads import _post, _Seed, _synth_payload
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
     grant_rows,
+    minted_identity,
     past_rate_limit,
     past_rate_limit_sync,
     register_rows,
@@ -202,6 +204,7 @@ _SKIP_OPS = {
     "code.refresh",
     "code.reindex",
     "code.scip_ingest",
+    "code.paths_ingest",
     "code.outcome",
     "code.hook_events",
     "code.calibrate",
@@ -223,6 +226,7 @@ _CODE_PLANE_UNPROBED = {
     "code.agent_use",
     "code.agent_sessions",
     "code.session_timeline",
+    "code.paths_status",
     "code.ask",
     "code.callers",
     "code.callees",
@@ -7149,6 +7153,149 @@ def test_set_pr_decisions_needs_admin_on_the_trunk(
     kept = _post(base, admin, "code.repo.set_pr_decisions", {**body, "offers": True})
     assert kept.status_code == 200, kept.text[:200]
     assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
+
+
+# ---- a vocabulary term's code refs: told only to the readers of their repository ----
+
+_CHANGED_REF, _UNRESOLVED_REF = "models/customer.py#Customer", "models/plan.py#Plan"
+
+
+async def _stale_vocabulary_entry(r: _AnchoredRepo, ns: str, commit: str) -> None:
+    """An accepted term `customer` of `ns` with two refs into `r`: one the follow found
+    changed at `commit`, one it could not resolve. Written as the register and the follow
+    leave them; the reads under test are the list, the worklist and the confirm."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.identity.domain.code_refs import ref_key
+    from server.identity.store import ontology as ontology_store
+    from server.identity.store import ontology_refs as refs_store
+    from server.identity.store.ontology_refs import ref_row
+
+    changed, unresolved = f"{r.rid}:{_CHANGED_REF}", f"{r.rid}:{_UNRESOLVED_REF}"
+    at = naive_utc_now_ms()
+    await ontology_store.insert_entry(
+        {
+            "org": r.org,
+            "namespace": ns,
+            "kind": "entity_type",
+            "name": "customer",
+            "status": "accepted",
+            "description": "A paying account.",
+            "cardinality": "",
+            "created_by": "leakage-suite",
+            "created_at": at,
+            "updated_at": at,
+            "inverse": "",
+            "direction": "",
+            "authority_class": "",
+            "from_types": [],
+            "to_types": [],
+            "attributes": "[]",
+            "aliases": [],
+            "usage_notes": "",
+            "code_refs": [changed, unresolved],
+            "transitive": 0,
+            "ever_accepted": 1,
+        }
+    )
+    entry = {
+        "org": r.org,
+        "code_namespace": r.code_ns,
+        "namespace": ns,
+        "kind": "entity_type",
+        "name": "customer",
+        "repo_id": r.rid,
+        "actor": "leakage-suite",
+        "fingerprint_version": "1",
+        "checked_commit": commit,
+    }
+    await refs_store.insert(
+        [
+            ref_row(
+                entry,
+                declared=changed,
+                ref_key=ref_key(changed),
+                path="models/customer.py",
+                qualified_name="models.customer::Customer",
+                state="changed",
+                shown_state="changed",
+                change_kind="signature",
+                last_change_commit=commit,
+                baseline_signature="class Customer:",
+                checked_signature="class Customer(Account):",
+            ),
+            ref_row(
+                entry,
+                declared=unresolved,
+                ref_key=ref_key(unresolved),
+                path="models/plan.py",
+                qualified_name="models.plan::Plan",
+                state="unresolved",
+                shown_state="unresolved",
+            ),
+        ]
+    )
+
+
+def test_a_vocabulary_terms_code_refs_are_told_only_to_readers_of_their_repository(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """An admin of the vocabulary's namespace who cannot read the repository is served
+    no ref, state, path or commit of it by `namespace.list_ontology`, only the count of
+    hidden refs and `stale_hidden`; the worklist's `stale_term` entry names the term
+    alone; and `namespace.confirm_ontology` refuses without naming the ref. A reader of
+    the repository is told each ref (the positive control), `unresolved` only as an admin
+    of the namespace: a viewer reads `current`."""
+    r, base = anchored_repo, control_plane_url
+    ns, commit = f"vocab-{uuid.uuid4().hex[:6]}", uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    _in_process.run(lambda: _stale_vocabulary_entry(r, ns, commit))
+    at = {"org": r.org, "namespace": ns}
+    reader = mint_test_token(org=r.org, namespaces=[ns, r.code_ns], roles=["admin"])
+    viewer = mint_test_token(org=r.org, namespaces=[ns, r.code_ns], roles=["viewer"])
+    blind = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"])
+    confirm = {**at, "kind": "entity_type", "name": "customer", "seen_commits": ["0" * 12]}
+
+    def listed(token: str) -> tuple[dict[str, Any], str]:
+        answer = _post(base, token, "namespace.list_ontology", {**at, "names": ["customer"]})
+        assert answer.status_code == 200, answer.text[:300]
+        [entry] = answer.json()["entries"]
+        return entry, answer.text
+
+    def names_the_repository(text: str) -> list[str]:
+        return [s for s in (r.name, r.rid, "models/", "Customer", commit[:12]) if s in text]
+
+    told, _ = listed(reader)
+    assert [(ref["ref"], ref["state"]) for ref in told["refs"]] == [
+        (f"{r.name}:{_CHANGED_REF}", "changed"),
+        (f"{r.name}:{_UNRESOLVED_REF}", "unresolved"),
+    ]
+    assert (told["refs"][0]["commit"], told["possibly_stale"], told["stale_hidden"]) == (
+        commit,
+        True,
+        False,
+    )
+    shown, _ = listed(viewer)
+    assert [ref["state"] for ref in shown["refs"]] == ["changed", "current"]
+    named = _post(base, reader, "namespace.confirm_ontology", confirm)
+    assert named.status_code == 409, named.text[:300]
+    assert named.json()["detail"]["reason"] == "ontology_changed_since_seen", named.text
+    assert f"{r.name}:{_CHANGED_REF}" in named.text
+
+    hidden, text = listed(blind)
+    refs = (hidden["refs"], hidden["code_refs"], hidden["code_refs_declared"])
+    assert (refs, hidden["code_refs_hidden"]) == (([], [], []), 2)
+    assert (hidden["possibly_stale"], hidden["stale_hidden"]) == (True, True)
+    assert names_the_repository(text) == []
+    worklist = _post(base, blind, "namespace.worklist", {**at, "kinds": ["stale_term"]})
+    assert worklist.status_code == 200, worklist.text[:300]
+    entries = worklist.json()["entries"]
+    assert [(e["kind"], e["target_key"], e["state"]) for e in entries] == [
+        ("stale_term", "entity_type/customer", "changed")
+    ]
+    assert names_the_repository(worklist.text) == []
+    refused = _post(base, blind, "namespace.confirm_ontology", confirm)
+    assert refused.status_code == 409, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "ontology_ref_unreadable", refused.text
+    assert names_the_repository(refused.text) == []
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
@@ -14798,6 +14945,7 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import catalog as store
     from tests.integration import _mirrored_copy
+    from tests.integration._catalog import counted
     from tests.integration._consolidation import process_stores
 
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
@@ -14889,6 +15037,12 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     assert [(i["name"], i["documents"]) for i in card["items"]] == [(item_name, 4)], seen.text[:300]
 
     viewer_b = person(f"viewer-{tag}@example.com", ns_b)
+    # B's document sets counted first, so both answers read the same.
+    await counted(
+        lambda: asyncio.to_thread(
+            _post, control_plane_url, viewer_b, "knowledge.catalog", {"org": org, "namespace": ns_b}
+        )
+    )
     theirs = _post(
         control_plane_url,
         viewer_b,
@@ -15417,3 +15571,129 @@ async def test_an_account_that_comes_to_hold_a_verified_alias_reads_nothing_of_t
     zed = person("zed", [own_ns, old_ns], ["viewer"])
     assert _reads_copy(control_plane_url, zed, org, mine, nonce) is False
     assert _reads_copy(control_plane_url, xan, org, mine, nonce) is True
+
+
+async def test_a_parked_page_presented_by_another_caller_of_its_namespace_is_a_missing_one(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The handle a reply-budget cut names is no page to another caller of the same
+    namespace: it answers as an unknown handle does, with no hits and no count, and leaves
+    the page as it was for its own caller."""
+    from tests.integration import test_parked_pages as pages
+
+    me = minted_identity(mint_test_token, "leak-parked-caller")
+    org, ns = me["org"], me["namespace"]
+    other = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="other@loom.test")
+    async with pages._client(control_plane_url, me["token"]) as http:
+        await pages._documents(http, org, ns, 12)
+        full = await pages._found(http, pages._search(org, ns), 12)
+        cut = await pages._post(
+            http, "knowledge.search", pages._search(org, ns, reply_chars=pages._budget(full, 4))
+        )
+        arguments = cut["cut"]["next"]["arguments"]
+        mine = await pages._page(http, "knowledge.search", arguments)
+        assert mine["results"]
+        unknown = {**arguments, "page": "page/0123456789abcdef0123@1"}
+        async with pages._client(control_plane_url, other) as theirs:
+            foreign = await pages._post(theirs, "knowledge.search", arguments)
+            missing = await pages._post(theirs, "knowledge.search", unknown)
+        assert foreign == missing
+        assert foreign["results"] == [] and foreign["abstain_code"] == "page_expired"
+        assert foreign["coverage"]["complete"] is False
+        assert not foreign["coverage"].get("withheld")
+        again = await pages._post(http, "knowledge.search", arguments)
+    assert again == mine
+
+
+async def test_a_parked_page_presented_in_another_namespace_is_a_missing_one(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A caller of another namespace of the org who presents the handle in its own
+    namespace gets the answer an unknown handle gets, which counts nothing withheld; in
+    the page's namespace it is refused as for any read there. Neither changes the page
+    for its own caller."""
+    from tests.integration import test_parked_pages as pages
+
+    org, ns, theirs = unique_org("leak-parked-ns"), "ledgers", "elsewhere"
+    mine = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="ana@loom.test")
+    other = mint_test_token(org=org, namespaces=[theirs], roles=["writer"], subject="ben@loom.test")
+    async with pages._client(control_plane_url, mine) as http:
+        await pages._documents(http, org, ns, 12)
+        full = await pages._found(http, pages._search(org, ns), 12)
+        cut = await pages._post(
+            http, "knowledge.search", pages._search(org, ns, reply_chars=pages._budget(full, 4))
+        )
+        arguments = cut["cut"]["next"]["arguments"]
+        first = await pages._page(http, "knowledge.search", arguments)
+        assert first["results"]
+        async with pages._client(control_plane_url, other) as them:
+            moved = {**arguments, "namespace": theirs}
+            unknown = {**moved, "page": "page/0123456789abcdef0123@1"}
+            foreign = await pages._post(them, "knowledge.search", moved)
+            missing = await pages._post(them, "knowledge.search", unknown)
+            assert foreign == missing
+            assert foreign["results"] == [] and foreign["abstain_code"] == "page_expired"
+            assert not foreign["coverage"].get("withheld")
+            for body in (arguments, {**arguments, "page": unknown["page"]}):
+                refused = await them.post("/v1/knowledge.search", json=body)
+                assert refused.status_code == 403, refused.text[:300]
+        again = await pages._post(http, "knowledge.search", arguments)
+    assert again == first
+
+
+async def test_a_parked_page_withholds_a_namespace_its_caller_lost_and_serves_the_rest(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The caller reads a second namespace through a grant. After the grant is revoked,
+    the page still serves the hits of the namespace the token names, and counts the
+    second namespace's hits `changed_since_page`, with none of their text and no count
+    beyond them."""
+    from tests.integration import test_parked_pages as pages
+
+    org, home, shared = unique_org("leak-parked-grant"), "home", "shared"
+    reader = f"reader-{uuid.uuid4().hex[:6]}"
+    admin = mint_test_token(
+        org=org, namespaces=[home, shared], roles=["admin", "writer"], subject="owner@loom.test"
+    )
+    token = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject=reader)
+    grant = {"org": org, "namespace": shared, "subject": reader}
+    async with pages._client(control_plane_url, admin) as owner:
+        await pages._documents(owner, org, home, 6)
+        for i in range(6):
+            content = "Shared harbor ledger " + "harbor ledger " * (3 - i % 3) + "tideline " * 40
+            await pages._post(
+                owner,
+                "knowledge.upsert",
+                {
+                    "org": org,
+                    "namespace": shared,
+                    "source_uri": f"doc://shared/{i}",
+                    "content": content,
+                },
+            )
+        await pages._post(owner, "grants.create", {**grant, "role": "viewer"})
+        body = pages._search(org, home, namespaces=[shared])
+        async with pages._client(control_plane_url, token) as http:
+
+            async def reads(status: int) -> bool:
+                read = await http.post("/v1/knowledge.search", json=pages._search(org, shared))
+                return read.status_code == status
+
+            # A grant reaches each process at its next read of the grants.
+            await eventually(lambda: reads(200), max_wait=30, description="the grant is read")
+            full = await pages._found(http, body, 12)
+            order = [(h["namespace"], h["source_uri"]) for h in full["results"]]
+            cut = await pages._post(
+                http, "knowledge.search", {**body, "reply_chars": pages._budget(full, 3)}
+            )
+            kept = len(cut["results"])
+            lost = [hit for hit in order[kept:] if hit[0] == shared]
+            assert lost and len(lost) < len(order) - kept, order
+            await pages._post(owner, "grants.revoke", grant)
+            await eventually(lambda: reads(403), max_wait=30, description="the revoke is read")
+            page = await pages._rest(http, "knowledge.search", cut)
+    assert "abstain_code" not in page
+    served = [(h["namespace"], h["source_uri"]) for h in page["results"]]
+    assert served == [hit for hit in order[kept:] if hit[0] != shared]
+    assert pages._withheld(page) == len(lost)
+    assert "tideline" not in json.dumps(page)

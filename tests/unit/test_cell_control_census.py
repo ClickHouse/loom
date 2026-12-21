@@ -248,6 +248,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
+    # The boot seal over its fixed list of tables that hold memory rows.
+    "server/memory/store/pg_content_keys.py": {("_write_sealed", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -298,16 +300,16 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{TABLE}"): 1,
         ("", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The pre-copy's staging tables, its scope's own rows replaced in its transaction (the
-    # document heads and catalog rows inserted a page at a time), and an erasure's or an org
-    # deletion's removal from the copy, each over a fixed list of the copy's tables.
+    # A scope's rows the pre-copy replaces in its transaction (the document heads and
+    # catalog rows inserted a page at a time), and an erasure's or an org deletion's removal
+    # from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
-        ("_staging", "INSERT INTO", "{name}"): 1,
         ("_scope_insert", "INSERT INTO", "loom.{table}"): 1,
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
     },
     "server/core/authority_copy.py": {
         ("_forget", "DELETE FROM", "loom.{table}"): 1,
+        ("forget_summaries", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "UPDATE", "loom.{table}"): 1,
     },
@@ -343,7 +345,13 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
     # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
-    "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
+    "server/knowledge/store/document_purge.py": {
+        ("_purge_slice", "DELETE FROM", "{table}"): 2,
+        # `loom.link_audit_labels`, the extractor audit samples below each floor.
+        ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
+        # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
+        ("_purge_retracted", "DELETE FROM", "{table}"): 1,
+    },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
@@ -364,6 +372,11 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # The reconcile pass's backstop for a retired code namespace's vocabulary refs, on
+    # `TABLE`, loom.ontology_code_refs.
+    "server/identity/store/ontology_refs.py": {
+        ("delete_code_namespace", "DELETE FROM", "{TABLE}"): 1
+    },
     # A namespace erasure's source cards, on `TABLE_CARDS`, loom.knowledge_source_cards.
     "server/knowledge/store/catalog.py": {("delete_namespaces", "DELETE FROM", "{TABLE_CARDS}"): 1},
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
@@ -372,6 +385,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
+    # The trigger a cut-off pg_repack left on an org's content key partition.
+    "server/core/key_rewrite.py": {("_drop_left_behind", "DROP TRIGGER", "{table}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {

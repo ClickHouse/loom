@@ -154,7 +154,7 @@ def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
         store.documents[uri] = store.documents[uri].model_copy(update={"namespace": MIRROR})
     src = SimpleNamespace(org="o", mirror=MIRROR)
     lists = {u: access_list.AccessList(emails=("a@example.com",)) for u in (URI, OTHER)}
-    return lambda: source_sync_mirror._write_lists(src, lists)  # type: ignore[arg-type]
+    return lambda: source_sync_mirror.write_lists(src, lists)  # type: ignore[arg-type]
 
 
 ROUTES: dict[str, tuple[Callable[[_Claimed, pytest.MonkeyPatch], Op], list[str]]] = {

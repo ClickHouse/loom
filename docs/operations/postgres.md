@@ -13,8 +13,18 @@ ClickHouse.
 
 - Postgres 16 or newer, on a platform other than Windows, for this database and a router's
   directory database alike (every session sets `client_connection_check_interval`, which
-  Postgres on Windows refuses). No extension is needed.
-- A database and a role that owns it (Loom creates the `loom` schema in it).
+  Postgres on Windows refuses).
+- A database and a role that owns it (Loom creates the `loom` schema in it, and the
+  trusted pgcrypto extension, with which Postgres makes each memory's content key).
+- The `pg_repack` 1.5.3 extension in the database, which an administrator installs and
+  creates (`CREATE EXTENSION pg_repack`): an erasure rewrites the partition that held
+  the content keys it deleted with it, and fails until it can
+  ([content keys](../architecture/storage-authority.md#content-keys)). A role that is
+  not a superuser runs it once the administrator grants it
+  `USAGE, CREATE ON SCHEMA repack` and `SELECT ON ALL TABLES IN SCHEMA repack`. Loom's
+  image carries the client of that version; a process run from source needs `pg_repack`
+  1.5.3 on its `PATH`. Each boot compares the client with the database's extension, and
+  `/v1/health` reports `pg_repack_unusable` while they differ or the role cannot read it.
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).
 - The role may create temporary tables (`TEMP` on the database; an owner can by default):
@@ -367,9 +377,11 @@ has no cells and no Postgres budget; its limits are in
 1. Create the service with **two HA standbys**. With one standby the service
    replicates asynchronously, and an acknowledged write can be lost with the primary.
 2. Create the database and the role, grant the role `pg_read_all_stats` so Loom can
-   see which standbys are attached and time another role's open transaction, and take the
-   **direct** connection string, on port 5432, from the service's connection details, not
-   the pooler's: the service's pooler runs in transaction mode.
+   see which standbys are attached and time another role's open transaction, create the
+   `pg_repack` extension in the database as the service's administrator with the role's
+   grants on its schema ([requirements](#requirements)), and take the **direct**
+   connection string, on port 5432, from the service's connection details, not the
+   pooler's: the service's pooler runs in transaction mode.
 3. Set the [settings](#settings) and start Loom. Check that
    `GET /v1/health?include=postgres` reports `postgres.standby` `synchronous`: the boot
    refuses an empty `synchronous_standby_names` and warns when fewer standbys are
@@ -540,8 +552,9 @@ an older build's payload clearing pass cleared and that a later version of its k
 replaced by the upgrade: ClickHouse serves the key's head, and that version's content is
 gone (a restore that skipped the
 [runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)). Its audit
-row is not sent again either: it stays in the revision's `audit` in `loom.memory_revisions`.
-Retrying the delivery cannot succeed; once noted, delete its row:
+row went to the audit outbox at migration 137, which publishes it. Nothing links the
+delivery to its memory any more, so an erasure leaves it; it holds no content, and the org's
+deletion removes it too. Retrying the delivery cannot succeed; once noted, delete its row:
 
 ```sql
 DELETE FROM loom.memory_deliveries
@@ -663,7 +676,7 @@ fixed count of 1000 dead rows.
 
 Each idempotent request commits at least twice on `loom.idempotency`, so a busy cell
 passes `autovacuum_freeze_max_age` (200,000,000 by default) about daily and every table
-of the database, `memory_revisions` included, takes an anti-wraparound vacuum that often.
+of the database, the idle ones included, takes an anti-wraparound vacuum that often.
 Postgres stops taking writes when the database's transaction id age nears 2^31. The
 retention workers read the ages (`loom.pg.database.xid_age`, `mxid_age`,
 `loom.pg.table.xid_age`), and `LoomTransactionIdWraparound` fires above 1,000,000,000; a

@@ -457,13 +457,18 @@ async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | N
     namespace the page owns and lists no operator entry for it (`repos._with_registry`),
     so no replica indexes or serves the entry while the configuration still lists it. An
     add from the page whose derived namespace (`namespace_for`) is this one writes the row
-    active again."""
+    active again. The row keeps the access row's join policy, so the governance journal
+    records the retirement alone, not a policy change."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
 
+    repo = CodeRepo(ch)
+    with sequential_reads():
+        access = await repo.code_repo_row(cfg.org, cfg.namespace)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    await CodeRepo(ch).insert_code_repo_row(
+    await repo.insert_code_repo_row(
         {
             "org": cfg.org,
             "namespace": cfg.namespace,
@@ -471,6 +476,7 @@ async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | N
             "git_remote": cfg.git_remote or remote_for(cfg.repo),
             "git_branch": cfg.git_branch,
             "classification": cfg.classification,
+            **({"join_policy": access["join_policy"]} if access else {}),
             "row_kind": "page",
             "created_by": retired_by,
             "active": False,

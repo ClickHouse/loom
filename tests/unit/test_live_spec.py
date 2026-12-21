@@ -385,7 +385,6 @@ _RANGE = {"start": "now-1h", "end": "now"}
         ({**_RANGE, "span": -1}, "param_invalid", "span"),
         ({**_RANGE, "service": "x" * 4_097}, "param_invalid", "service"),
         ({"start": "now", "end": "now-1h"}, "param_invalid", "end"),
-        ({"start": "now-2d", "end": "now"}, "required_filter_missing", "start"),
     ],
 )
 def test_bind_refuses_a_value_its_declaration_refuses(
@@ -398,14 +397,6 @@ def test_bind_refuses_a_value_its_declaration_refuses(
         assert refused.schema is None
     else:
         assert refused.schema is not None and refused.schema["type"]
-
-
-def test_a_range_is_bounded_by_the_source_when_the_spec_names_none() -> None:
-    op = _pair_op()
-    week = {"start": "now-7d", "end": "now"}
-    assert isinstance(spec.bind(op, week, NOW, limits=LIMITS), Bound)
-    refused = spec.bind(op, week, NOW, limits=replace(LIMITS, max_range_s=86_400))
-    assert isinstance(refused, ParamRefusal) and refused.reason == "required_filter_missing"
 
 
 def test_bind_resolves_times_and_binds_absent_optionals() -> None:

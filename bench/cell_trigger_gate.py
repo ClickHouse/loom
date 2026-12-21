@@ -1248,22 +1248,28 @@ async def _absent(ch: Any, block: Block) -> None:
 async def _verify(
     conn: Any, ch: Any, args: argparse.Namespace, identities: Sequence[RequestRow] | Block
 ) -> None:
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
     from server.memory.store import pg_memory
 
     block = identities if isinstance(identities, Block) else None
     wanted = identities.rows if isinstance(identities, Block) else [asdict(r) for r in identities]
+    typed = ", ".join(f"'{col}', j.{col}" for col in TYPED_HEAD_FIELDS)
     for offset in range(0, len(wanted), 100):
         group = wanted[offset : offset + 100]
         ids = [uuid.UUID(str(r["memory_id"])) for r in group]
-        # The head as its readers read it: the typed columns laid over the stored row.
+        # The head as its readers read it: the typed columns laid over the stored row; its
+        # revision likewise, from the newest copy of its journal row (a partition drop
+        # carries a row forward under its seq).
         stored = await conn.fetch(
-            f"SELECT {pg_memory.HEAD_COLUMNS}, r.row::text AS revision, "
+            f"SELECT {pg_memory.HEAD_COLUMNS}, r.revision::text AS revision, "
             "r.audit::text AS audit, r.seq, d.targets, d.attempts, "
-            "d.last_error FROM loom.memory_current c JOIN "
-            "loom.memory_revisions r ON "
-            "(r.org,r.namespace,r.seq)=(c.org,c.namespace,c.seq) LEFT JOIN "
+            "d.last_error FROM loom.memory_current c JOIN LATERAL (SELECT j.seq, "
+            f"(j.payload->'row') || jsonb_build_object({typed}) AS revision, "
+            "j.payload->'audit' AS audit FROM loom.memory_journal j WHERE "
+            "(j.org,j.namespace,j.seq)=(c.org,c.namespace,c.seq) "
+            "ORDER BY j.committed_at DESC LIMIT 1) r ON true LEFT JOIN "
             "loom.memory_deliveries d ON "
-            "(d.org,d.namespace,d.seq)=(r.org,r.namespace,r.seq) WHERE "
+            "(d.org,d.namespace,d.seq)=(c.org,c.namespace,c.seq) WHERE "
             "c.org=$1 AND c.namespace=$2 AND c.memory_id=ANY($3::uuid[])",
             args.org,
             args.namespace,
@@ -1303,7 +1309,7 @@ async def _verify(
                 "delivery settled without failure",
             )
             head = pg_memory.decode_head({**record, "row": json.loads(record["row"])})
-            revision = pg_memory.decode_row(json.loads(record["revision"]))
+            revision = pg_memory.decode_row(json.loads(record["revision"]), record["content_key"])
             audit = json.loads(record["audit"])
             _compare(head, revision, tuple(head), "authority full row")
             if block:
@@ -1480,7 +1486,7 @@ async def _physical(conn: Any, ch: Any, *, query_costs: dict[str, Any]) -> dict[
         {"dbs": [database(), telemetry_database()]},
     )
     exact = {}
-    for table in ("memory_current", "memory_revisions", "memory_deliveries", "audit_outbox"):
+    for table in ("memory_current", "memory_journal", "memory_deliveries", "audit_outbox"):
         exact[table] = await conn.fetchval(f"SELECT count(*) FROM loom.{table}")
     return {
         "postgres_rows": exact,

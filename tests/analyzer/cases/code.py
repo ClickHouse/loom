@@ -525,6 +525,19 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ["getSubcolumnNameForStream(subpath,"],
     )
     await repo.caller_counts(ORG, NS, {"s1": "s1", "s2": "s1"})
+    # namespace.tune's drafts from code: the domain types, their uses, the chosen ones by key
+    await repo.type_candidates(
+        ORG,
+        NS,
+        kinds=["table", "struct", "class"],
+        schema_kinds=["table"],
+        schema_paths=r"\.sql$",
+        record_kinds=["struct"],
+        excluded_paths=r"(^|/)tests?/",
+        limit=20_001,
+    )
+    await repo.use_counts(ORG, NS, ["s1", "s2"], excluded_paths=r"(^|/)tests?/")
+    await repo.type_rows_by_key(ORG, NS, [("pkg::Customer", "s1"), ("pkg::Order", "s2")])
     # code.test_gate's file neighbours: the test files calling a file's other definitions
     await repo.test_files_calling(ORG, NS, {"s1": "s1", "s2": "s1"}, limit=4)
     await repo.coverage_gaps(ORG, NS)
@@ -560,6 +573,21 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
+    # A shipped index's staging: the batch, a namespace's newest, waiting and left batches,
+    # an org's waiting bytes, a left batch ended, the parts
+    await repo.get_paths_batch(ORG, NS, "b1")
+    await repo.newest_paths_batch(ORG, NS)
+    await repo.newest_paths_batch_at(ORG, NS)
+    window = {"started_after": datetime(2026, 1, 1), "touched_after": datetime(2026, 1, 7)}
+    await repo.waiting_paths_batches(ORG, NS, 2, **window)
+    await repo.left_paths_batches(ORG, NS, **window)
+    await repo.waiting_paths_bytes(ORG, **window)
+    from server.code.store.index.paths_staging import BATCH_COLS
+
+    left: Any = dict.fromkeys(BATCH_COLS, "") | {"batch_id": "b1", "version": 1}
+    await repo.drop_paths_batches(ORG, NS, [left], "VALIDATION_FAILED: left")
+    await repo.paths_part_hash(ORG, NS, "b1", 0)
+    await repo.paths_parts_received(ORG, NS, "b1")
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)
     await repo.chunk_embed_coverage(ORG, NS)
 
@@ -744,6 +772,14 @@ async def _pr_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pr_decision_reads.read_today(ch, ORG, NS, since=datetime(2026, 1, 1))
 
 
+async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Which of an erasure's namespaces hold an index-state row or a staged batch: what
+    a code namespace's purge reads before it deletes (server/code/app/index/erasing.py)."""
+    from server.code.app.index import erasing
+
+    await erasing._written(ORG, [NS, f"{NS}-26-1"])
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -753,6 +789,7 @@ def cases() -> list[Case]:
             {},
         ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
+        Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),
         Case(
             "code_repo.search",
             MODULE,

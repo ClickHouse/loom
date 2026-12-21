@@ -151,6 +151,11 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
+    "stale_term": (
+        "ontology show REF --namespace {ns}",
+        "; it prints what changed and the `loom ontology confirm` command with the commit to"
+        " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
 }
 
 # The command that settles one row of a kind, when `loom call` on its settling op is not
