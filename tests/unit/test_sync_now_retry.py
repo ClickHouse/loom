@@ -1,6 +1,6 @@
 """knowledge.source.sync_now with `retry`: a request that gives a source's items given up
 with the named failure classes one more try in its next full listing, and how a new
-request merges with one already waiting (`sources._request_over`)."""
+request merges with one already waiting (`sources.request_over`)."""
 
 from __future__ import annotations
 
@@ -11,15 +11,18 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as ModelError
 
-from server.core.errors import ValidationError
+from server.auth.authz import Role
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceSyncNowInput
 from server.knowledge.app import source_sync
 from server.knowledge.app import sources as app
 from server.knowledge.domain import failures
 from server.knowledge.domain.sources import KnowledgeSource
+from tests.unit.principals import acting_as
 from tests.unit.test_knowledge_source_sync import _source
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import NS, ORG, _add, _auth, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads  # the fixture
 
 SPENT = failures.GIVE_UP_PASSES
 WAITS = {
@@ -91,20 +94,19 @@ def test_retry_is_refused_for_a_source_a_worker_syncs(
         asyncio.run(app.handle_knowledge_source_sync_now(_body(retry=["item"])))
 
 
-def test_retry_is_a_namespace_administrator_s(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("no_grant_reads")
+def test_retry_is_a_namespace_administrator_s(fake: _Store) -> None:
+    """A writer of the namespace is refused with the scope refusal's 403 and records no
+    request; an administrator's call is the one that records it."""
     _with_waits(fake)
-    asked: list[str] = []
-
-    async def refused(org: str, ns: str, why: str = "") -> None:
-        asked.append(why)
-        raise PermissionError(why)
-
-    monkeypatch.setattr(app, "_require_source_admin", refused)
-    with pytest.raises(PermissionError):
+    with acting_as(_auth(Role.WRITER)), pytest.raises(AuthInsufficientError) as e:
         asyncio.run(app.handle_knowledge_source_sync_now(_body(retry=["item"])))
-    assert asked and "requested_at" not in _detail(fake)
+    assert e.value.status_code == 403
+    assert str(e.value).startswith("a namespace administrator re-queues a source's failed items")
+    assert "requested_at" not in _detail(fake)
+    with acting_as(_auth(Role.ADMIN)):
+        out = asyncio.run(app.handle_knowledge_source_sync_now(_body(retry=["item"])))
+    assert out.requeued == {"item": 1} and _detail(fake)["retry_classes"] == ["item"]
 
 
 _PLAIN = {"requested_at": "t0", "full": False}
@@ -138,7 +140,7 @@ def _retrying(*classes: str) -> dict[str, Any]:
 def test_a_new_request_never_narrows_the_one_waiting(
     waiting: dict[str, Any], full: bool, retry: list[str], made: tuple[bool, list[str]] | None
 ) -> None:
-    change = app._request_over(waiting, full=full, retry=retry)
+    change = app.request_over(waiting, full=full, retry=retry)
     if made is None:
         assert change is None
         return
@@ -238,4 +240,4 @@ def test_a_full_request_recorded_beside_an_earlier_request_s_classes_resets_ever
     turn = source_sync.TurnResult()
     source_sync.start_waits(turn, stale)
     assert turn.waits == {}
-    assert app._request_over(stale, full=False, retry=["item"]) is None
+    assert app.request_over(stale, full=False, retry=["item"]) is None

@@ -2810,7 +2810,10 @@ source holding items given up because that dependency failed records the same re
 with `["dependency"]` itself. From the command line,
 `loom call knowledge.source.sync_now --namespace <ns> name=<source> retry:='["dependency"]'`
 sends it; on the dashboard, Health → Sources shows **Retry failed** on a source with
-failed items to a namespace admin, one entry per class.
+failed items to a namespace admin, one entry per class. A mirrored source keeps its
+failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
+so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
+answer's `requeued` counts them.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned

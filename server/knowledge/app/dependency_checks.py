@@ -11,8 +11,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection
 
-import httpx
-
 from server import embedding
 from server.clients._http_errors import CredentialsRefused
 from server.core import object_store, pg
@@ -20,7 +18,6 @@ from server.core.ch_errors import clickhouse_answers
 from server.embedding.outage import Outage
 from server.knowledge.app import dependency_holds, extractors, source_probes
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import failures
 from server.knowledge.domain.failures import Dependency
 from server.knowledge.domain.sources import KnowledgeSource
 from server.llm import customer
@@ -42,8 +39,9 @@ async def down(
     store: ClickHouse, Postgres when it is the authority, or the document bucket when one
     is configured does not answer a trivial request within `_STORE_CHECK_S`, so a statement
     that fails on its own input (a write past its deadline) is the item's. The upstream:
-    the kind's probe of `src` with its stored credential gets no answer (`_unanswered`); a
-    source with no stored credential or no probe of its kind is not confirmed down.
+    the kind's probe of `src` with its stored credential gets no answer
+    (`SourceUnreachable.unanswered`); a source with no stored credential or no probe of its
+    kind is not confirmed down.
 
     A check of the embedder, an extractor or a store that raises counts as down, except
     an embedder probe refused for one org (`_ORG_REFUSED`): that is the org's state, not
@@ -95,23 +93,9 @@ async def _upstream_down(src: KnowledgeSource) -> bool:
             items=source_probes.sample(src.items, src.kind),
         )
     except source_probes.SourceUnreachable as e:
-        return _unanswered(e)
+        # A refusal about an item (not found, not shared), or an answer the probe could not
+        # use, is the source's own and holds nothing.
+        return e.unanswered
     except Exception:  # noqa: BLE001 — the probe answered or could not run: the items carry their failures
         return False
     return False
-
-
-def _unanswered(refusal: source_probes.SourceUnreachable) -> bool:
-    """Whether a probe's refusal came from an upstream that did not answer: the failure it
-    was raised from or while handling (the first of a group of checks run together) is a
-    timeout, a connection that failed, or a 5xx or no answer (`failures.dependency_of`).
-    A refusal that names an item (not found, not shared), or an answer the probe could not
-    use, is the source's own and holds nothing."""
-    cause = refusal.__cause__ or refusal.__context__
-    while isinstance(cause, BaseExceptionGroup):
-        cause = cause.exceptions[0]
-    if cause is None:
-        return False
-    if isinstance(cause, TimeoutError | httpx.TransportError):
-        return True
-    return failures.dependency_of(cause) == "upstream"

@@ -228,6 +228,13 @@ export function ingestStep(
     case "pending":
       if (status.error_code === "turn_map_retrying") return "Published; writing its turns again soon…";
       if (status.error_code === "retrying") return "Waiting to try again…";
+      // A service the deployment needs (the embedder, an extractor or a store) did not
+      // answer: the job spends no try while it waits, and the message is the failure's.
+      if (status.error_code === "dependency_hold") {
+        const at = status.next_attempt_at ? `; trying again at ${absoluteTime(status.next_attempt_at)}` : "";
+        const why = status.error_message ? `: ${status.error_message}` : "";
+        return `Waiting for a service this deployment needs to answer${at}${why}`;
+      }
       // The server's message says what the job waits for.
       if (WAIT_CODES.has(status.error_code)) {
         const until = status.next_attempt_at ? ` until ${absoluteTime(status.next_attempt_at)}` : "";

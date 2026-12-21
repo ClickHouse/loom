@@ -757,15 +757,15 @@ async def run_sync(
     states = await _states(usable)
     if (hold := dependency_holds.held_shared()) is not None:
         return _held(result, hold)
+    now = utc_now()  # the clock the holds are stamped with
+    held_back = {_cursor_of(s) for s in usable if _upstream_held(states, s, now)}
+    usable = [s for s in usable if _cursor_of(s) not in held_back]
     mirrored = [s for s in usable if _mirrored(s)]
     if mirrored:
         # Until a third of the pass's start window; the namespace sources then have the
         # rest of the pass's own budget, and their document bound is their own.
         await _sync_mirrored(mirrored, states, run.budget, result)
-    now = utc_now()  # the clock the holds are stamped with
     usable = [s for s in usable if not _mirrored(s)]
-    held_back = {_cursor_of(s) for s in usable if _upstream_held(states, s, now)}
-    usable = [s for s in usable if _cursor_of(s) not in held_back]
     asked = sorted(
         (s for s in usable if _requested(states, s)),
         key=lambda s: _requested(states, s),
@@ -799,7 +799,9 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now: datetime) -> bool:
     """Whether the source's last turn held its upstream past `now` and no sync was asked
     for since the hold began: a person's request ends an upstream hold. The hold is never
-    longer than `failures.HOLD_MAX_S`, so the source turns again within a pass or two."""
+    longer than `failures.HOLD_MAX_S`, so the source turns again within a pass or two.
+    Read from the namespace row, which a mirrored source's turn writes the hold to as
+    well (`_write_mirrored_state`)."""
     detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
     held = detail.get("dependency_hold")
     if not isinstance(held, dict) or held.get("dependency") != "upstream":
@@ -3187,12 +3189,14 @@ async def _write_state(
     lease like every other write of it. Nothing is written for a source removed or
     replaced during the turn; a sync request other than the one in `read`, the state
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
-    source's namespace row keeps only its request, status and time: the rest is
-    derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
+    source's namespace row keeps only its request, status, times and upstream hold: the
+    rest is derived from the mirror's documents, so it goes under the mirror
+    (`mirror_state`).
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
     turn resolved (`slack_follow.clear_follow_state`)."""
-    asked = json_object(read.get("detail", "")).get("requested_at")
+    read_detail = json_object(read.get("detail", ""))
+    asked = read_detail.get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
             fresh = await _registered(src)
@@ -3233,7 +3237,7 @@ async def _write_state(
                     detail.pop(key, None)
                 if asked:
                     _settle_request(detail, turn, now, again=again)
-        if recovery := _recovery_request(json_object(read.get("detail", "")), detail, turn):
+        if recovery := _recovery_request(read_detail, detail, turn):
             detail.update(recovery)
         await store.write_state(
             src.org,
@@ -3263,7 +3267,7 @@ def _recovery_request(
     since its stamp must not read as a person's: it keeps the dependencies as
     `_RECOVERED`, all but the one it is held on again. None when there is nothing to
     record: no dependency recovered, no item given up names one, or a request waiting
-    already asks for as much (`_request_over`)."""
+    already asks for as much (`request_over`)."""
     recovered = set(dependency_holds.recovered_since(parse_iso_aware(read.get("last_synced_at"))))
     if isinstance(held := read.get("dependency_hold"), dict):
         recovered.add(str(held.get("dependency")))
@@ -3280,7 +3284,7 @@ def _recovery_request(
         _spent(w) and failures.dependency_of_reason(str(w[2])) in recovered for w in waits.values()
     ):
         return None
-    return source_ops._request_over(detail, full=False, retry=["dependency"])
+    return source_ops.request_over(detail, full=False, retry=["dependency"])
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
@@ -3380,14 +3384,18 @@ async def _write_mirrored_state(
     last turn that returned recorded. The namespace row also keeps when a turn last
     read a resource early on a change notice (`HINTED_AT`), and since when a slack
     source's oldest channel waits for its notice (`PENDING_OLDEST`), each a time and
-    nothing else, until a turn records another. A source that holds no follow item as
-    registered now (`unfollowed`) keeps its follow keys cleared in both rows."""
+    nothing else, until a turn records another. It keeps the upstream hold the turn
+    recorded too, the dependency and its times, so a pass skips the source as it skips a
+    namespace source (`_upstream_held`). A source that holds no follow item as registered
+    now (`unfollowed`) keeps its follow keys cleared in both rows."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
     kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     shown.update(last_synced_at=now, status=turn.status)
+    if (held := turn.dependency_hold) is not None and held.get("dependency") == "upstream":
+        shown["dependency_hold"] = held
     if HINTED_AT in turn.kind_state:
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]
     if PENDING_OLDEST in turn.kind_state:

@@ -102,9 +102,10 @@ pass marks itself behind, so the next one runs after
 interval or the idle interval: the first turn after the dependency recovers starts at most
 the hold's longest backoff (300 s) plus that wait after it. A source whose upstream did
 not answer holds itself (`sync.dependency_hold`) and is skipped until its hold ends or a
-sync is asked for after it began, while the pass goes on with the other sources. A held
-turn ends `dependency_hold`, which reads as passed, not failing, and records no item's
-try.
+sync is asked for after it began, while the pass goes on with the other sources. A
+mirrored source is skipped the same way: its turn writes the hold to its namespace row as
+well as under the mirror. A held turn ends `dependency_hold`, which reads as passed, not
+failing, and records no item's try.
 
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by

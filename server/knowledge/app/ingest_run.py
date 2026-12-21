@@ -653,8 +653,7 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     transcribe worker."""
     opts = json.loads(job["options"] or "{}")
     declared = str(opts.get("format") or "")
-    fmt = read_format(job["filename"], job["content_type"], declared)
-    if fmt in MEDIA_FORMATS:
+    if read_format(job["filename"], job["content_type"], declared) in MEDIA_FORMATS:
         raise JobFailed("unsupported_format", media.UNQUEUED_TEXT)
     data = await _original(job)
     # Options go to the extractor only when set: one that does not take an

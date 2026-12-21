@@ -248,7 +248,7 @@ def _asked(*, full: bool, retry: Sequence[str] = ()) -> dict[str, Any]:
     }
 
 
-def _request_over(
+def request_over(
     detail: Mapping[str, Any], *, full: bool, retry: Sequence[str] = ()
 ) -> dict[str, Any] | None:
     """The change a new sync request makes to the request waiting in `detail`; None
@@ -270,12 +270,12 @@ def _request_over(
     return _asked(full=True, retry=sorted(waiting | set(retry)))
 
 
-def _request_for_change(detail: Mapping[str, Any], *, full: bool) -> dict[str, Any]:
+def request_for_change(detail: Mapping[str, Any], *, full: bool) -> dict[str, Any]:
     """The sync request a change of the source's configuration makes, which only a turn
-    started after it applies (a channel added, a floor moved down): `_request_over`'s
+    started after it applies (a channel added, a floor moved down): `request_over`'s
     merge, always stamped now, so a turn already running never clears it. A waiting
     request that asks for as much is stamped again as it is, its classes kept."""
-    return _request_over(detail, full=full) or _asked(
+    return request_over(detail, full=full) or _asked(
         full=True, retry=failures.retry_classes(detail)
     )
 
@@ -3684,11 +3684,11 @@ async def _ask(
 ) -> tuple[str, dict[str, Any]]:
     """`ask_turn` with a retry request's classes, answering the sync state's detail it read
     too. A full request starts over, as an update's does; any other goes through the
-    merge rule (`_request_over`), so a request waiting that asks for more is neither
+    merge rule (`request_over`), so a request waiting that asks for more is neither
     narrowed nor started over."""
     state = await _read_state(src)
     detail = domain.json_object(state.get("detail", ""))
-    change = _asked(full=True) if full else _request_over(detail, full=False, retry=retry)
+    change = _asked(full=True) if full else request_over(detail, full=False, retry=retry)
     if change is not None:
         await _update_state(src, state, change)
     return await start_soon(src, state), detail
@@ -3827,7 +3827,7 @@ async def request_full_sync(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
     one is already waiting: `loom knowledge sync --full` run again while a turn
     has not finished the request goes on with it rather than starting over. A retry
-    request waiting is replaced, since it resets only its classes (`_request_over`). It
+    request waiting is replaced, since it resets only its classes (`request_over`). It
     records nothing when the source is gone, replaced or a worker source. Like every
     person's request it clears the hold an empty turn left: a plain `sync_now` over a
     waiting full request writes no state, so it could not clear the hold itself."""
@@ -3837,7 +3837,7 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         if fresh is None:
             return
         state = await _read_state(fresh)
-        change = _request_over(domain.json_object(state.get("detail", "")), full=True)
+        change = request_over(domain.json_object(state.get("detail", "")), full=True)
         if change is not None:
             await _update_state(fresh, state, change)
 
@@ -3864,10 +3864,10 @@ async def request_full_turn(src: KnowledgeSource) -> None:
     as their own (`schedule.own_request`); the new request is kept beside it as
     `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
     Any other source keeps a plain full request that already waits; a retry request
-    waiting is replaced, since it resets only its classes (`_request_over`)."""
+    waiting is replaced, since it resets only its classes (`request_over`)."""
     state = await _read_state(src)
     if not domain.is_assigned(src):
-        change = _request_over(domain.json_object(state.get("detail", "")), full=True)
+        change = request_over(domain.json_object(state.get("detail", "")), full=True)
         if change is not None:
             await _update_state(src, state, change)
         return

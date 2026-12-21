@@ -22,7 +22,8 @@ from server.knowledge.app import (
     ingest_jobs,
     ingest_run,
 )
-from server.knowledge.store import pg_jobs
+from server.knowledge.store import ingestions, pg_jobs
+from server.settings import settings
 from tests.unit.test_knowledge_ingest import SQL, World, _answers, _ingest, _now, _run, _upload
 from tests.unit.test_knowledge_ingest import on_pg as on_pg  # the fixture
 from tests.unit.test_knowledge_ingest import world as world  # the fixture
@@ -225,7 +226,97 @@ def test_a_reopen_another_holder_s_lease_blocks_writes_nothing(
     assert len(world.jobs) == versions
 
 
+def test_two_retries_of_one_failed_job_at_once_queue_it_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both calls read the job failed before either reopens it. The job's lease lets one
+    queue it; the other is refused the lease while the first holds it, writes nothing and
+    answers the job as it then is."""
+    from server.core import leases
+
+    job_id = _failed(world, monkeypatch)
+    held: set[str] = set()
+    refused: list[str] = []
+
+    class _Lease:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def release(self) -> None:
+            held.discard(self.name)
+
+    async def take(name: str, **_: Any) -> _Lease | None:
+        if name in held:
+            refused.append(name)
+            return None
+        held.add(name)
+        return _Lease(name)
+
+    read = ingestions.get_ingestion
+
+    async def slow_read(*a: Any, **k: Any) -> Any:
+        await asyncio.sleep(0)  # the other call runs between a read and what follows it
+        return await read(*a, **k)
+
+    checked = ingest._require_rerunnable
+    arrived: list[str] = []
+    both = asyncio.Event()
+
+    async def check(job: dict[str, Any]) -> None:
+        await checked(job)
+        arrived.append(job["state"])
+        if len(arrived) == 2:
+            both.set()
+        await both.wait()
+
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(ingestions, "get_ingestion", slow_read)
+    monkeypatch.setattr(ingest, "_require_rerunnable", check)
+    versions = len(world.jobs)
+
+    async def both_calls() -> list[KnowledgeIngestRetryOutput]:
+        body = KnowledgeIngestRetryInput(org="o", namespace="ns", ingestion_id=job_id)
+        return list(
+            await asyncio.gather(
+                ingest.handle_knowledge_ingest_retry(body),
+                ingest.handle_knowledge_ingest_retry(body),
+            )
+        )
+
+    outs = asyncio.run(both_calls())
+    assert arrived == ["failed", "failed"], "both read the job failed"
+    assert sorted(o.retried for o in outs) == [False, True]
+    assert [(o.found, o.state) for o in outs] == [(True, "pending")] * 2
+    assert refused == [ingest_jobs.lease_name(job_id)]
+    assert len(world.jobs) == versions + 1, "one reopen written"
+    assert world.job(job_id)["attempts"] == 0 and not held  # type: ignore[index]
+
+
 # ---- the failure class a job's end records -------------------------------------------
+
+
+@pytest.mark.parametrize("stored", ["absent", "empty"])
+def test_a_row_without_a_failure_class_reads_empty_and_ends_as_the_item_s(
+    world: World, stored: str
+) -> None:
+    """A row an older build wrote: a Postgres job row without the key, or a ClickHouse row
+    with the column's default. It is written again with '', and a job that spent its
+    attempts with no class recorded ends as an item failure."""
+    job_id = _ingest(world, _upload(world))
+    row = world.job(job_id)
+    assert row is not None
+    if stored == "absent":
+        del row["failure_class"]
+    else:
+        row["failure_class"] = ""
+    assert ingestions.ingestion_row(row)["failure_class"] == ""
+    row["attempts"] = settings.knowledge_ingest_max_attempts
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and (job["error_code"], job["failure_class"]) == (
+        "retries_exhausted",
+        "item",
+    )
 
 
 def test_a_dependency_failure_whose_dependency_answers_is_charged_with_its_class(

@@ -674,7 +674,7 @@ async def _sync_after_rules(src: KnowledgeSource, *, full_turn: bool, clear: Seq
     state = await source_ops._read_state(src)
     changes: dict[str, Any] = {}
     detail = domain.json_object(state.get("detail", ""))
-    if full_turn and (asked := source_ops._request_over(detail, full=True)) is not None:
+    if full_turn and (asked := source_ops.request_over(detail, full=True)) is not None:
         changes |= asked
     stored = detail.get("blocked")
     merged = merge_blocked(stored, checked=clear, found=())

@@ -341,13 +341,13 @@ async def write_own(
 ) -> dict[str, Any]:
     """Merge `keys` into the sync state `state_of` read under the lease and, with `ask`,
     a sync request, full with `full`, merged over the one waiting
-    (`sources._request_for_change`): the request written, {} without one. A mirrored
+    (`sources.request_for_change`): the request written, {} without one. A mirrored
     source keeps its channels under its mirror and its request in its namespace row,
     which the turn reads it from, and where a waiting one is read."""
     request: dict[str, Any] = {}
     if not domain.slack_mirrored(src):
         if ask:
-            request = source_ops._request_for_change(
+            request = source_ops.request_for_change(
                 domain.json_object(state.get("detail", "")), full=full
             )
         if keys or request:
@@ -368,7 +368,7 @@ async def write_own(
         )
     if ask:
         row = await source_ops._read_state(src)
-        request = source_ops._request_for_change(
+        request = source_ops.request_for_change(
             domain.json_object(row.get("detail", "")), full=full
         )
         await source_ops._update_state(src, row, request)
@@ -1343,7 +1343,7 @@ async def _write(
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
         # A full pass when a floor moved down: each channel's walk lists down to it. A
         # request that waits is never narrowed, and a turn already running never clears
-        # this one (`_request_for_change`).
+        # this one (`request_for_change`).
         await write_own(updated, state, keys, ask=asked, full=change.deepens)
         if asked:
             await source_ops.start_soon(updated, state)

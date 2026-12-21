@@ -425,33 +425,13 @@ def _connect_error() -> BaseException:
     return httpx.ConnectError("no route")
 
 
-def _refusal(
-    cause: BaseException | None, *, handling: bool = False
-) -> source_probes.SourceUnreachable:
-    """A probe's refusal raised from `cause`, or, `handling`, while `cause` was handled
-    and with it suppressed (`raise ... from None`), as the kinds' probes raise it."""
-    if cause is None:
-        return source_probes.SourceUnreachable("refused")
-    try:
-        raise cause
-    except type(cause):
-        try:
-            if handling:
-                raise source_probes.SourceUnreachable("refused") from None
-            raise source_probes.SourceUnreachable("refused") from cause
-        except source_probes.SourceUnreachable as e:
-            return e
-
-
 def _group(*errors: Exception) -> BaseException:
     return ExceptionGroup("checks run together", list(errors))
 
 
-@pytest.mark.parametrize("handling", [False, True], ids=["raised-from", "while-handled"])
 @pytest.mark.parametrize(
     ("cause", "down"),
     [
-        (None, False),
         (TimeoutError(), True),
         (httpx.ReadTimeout("slow"), True),
         (_connect_error(), True),
@@ -470,9 +450,33 @@ def _group(*errors: Exception) -> BaseException:
     ],
 )
 def test_a_probe_refusal_is_an_outage_only_when_the_upstream_did_not_answer(
-    cause: BaseException | None, down: bool, handling: bool
+    cause: BaseException, down: bool
 ) -> None:
-    assert dependency_checks._unanswered(_refusal(cause, handling=handling)) is down
+    assert source_probes._no_answer(cause) is down
+
+
+@pytest.mark.parametrize(
+    ("failure", "down"),
+    [
+        (VendorError("bad gateway", status=502), True),
+        (Unreachable("no answer"), True),
+        (VendorError("body is not JSON"), False),
+        (NotFound("not shared", status=404), False),
+    ],
+)
+def test_a_chat_probe_s_refusal_says_whether_the_upstream_answered(
+    failure: VendorError, down: bool
+) -> None:
+    """The chat source's probe builds its refusal in a helper (`_slack_refusal`): the
+    flag set there, not the exception chain, says whether the upstream answered, and a
+    rate limit is an answer."""
+    from server.clients import slack
+
+    refusal = source_probes._slack_refusal(failure)
+    assert isinstance(refusal, source_probes.SourceUnreachable)
+    assert refusal.unanswered is down
+    limited = source_probes._slack_refusal(slack.Throttled("slow down", retry_after_s=5))
+    assert isinstance(limited, source_probes.SourceUnreachable) and not limited.unanswered
 
 
 def _upstream(monkeypatch: pytest.MonkeyPatch, credential: str, probe: Any) -> None:
@@ -492,26 +496,22 @@ def _raises(e: BaseException, cause: BaseException | None = None) -> Any:
     return probe
 
 
+def _no_answer() -> source_probes.SourceUnreachable:
+    return source_probes.SourceUnreachable("no answer", unanswered=True)
+
+
 @pytest.mark.parametrize(
     ("credential", "probe", "down"),
     [
-        ("key", _raises(source_probes.SourceUnreachable("no answer"), TimeoutError()), True),
-        (
-            "key",
-            _raises(source_probes.SourceUnreachable("not found"), NotFound("x", status=404)),
-            False,
-        ),
-        (
-            "key",
-            _raises(source_probes.SourceUnreachable("unusable"), VendorError("not JSON")),
-            False,
-        ),
-        ("key", _raises(source_probes.SourceUnreachable("no cause")), False),
+        ("key", _raises(_no_answer()), True),
+        ("key", _raises(source_probes.SourceUnreachable("not found")), False),
+        # The flag decides, never the failure the refusal was raised from.
+        ("key", _raises(source_probes.SourceUnreachable("answered"), TimeoutError()), False),
         ("key", _raises(source_probes.CredentialRefused("refused")), False),
         ("key", _raises(RuntimeError("the probe broke")), False),
-        ("", _raises(source_probes.SourceUnreachable("no answer"), TimeoutError()), False),
+        ("", _raises(_no_answer()), False),
     ],
-    ids=["timeout", "not-found", "unusable", "no-cause", "refused", "broken", "no-credential"],
+    ids=["no-answer", "answered", "chain-not-read", "refused", "broken", "no-credential"],
 )
 def test_the_upstream_is_down_only_when_its_probe_gets_no_answer(
     monkeypatch: pytest.MonkeyPatch, credential: str, probe: Any, down: bool
@@ -523,7 +523,7 @@ def test_the_upstream_is_down_only_when_its_probe_gets_no_answer(
 def test_an_upstream_with_no_source_or_no_probe_of_its_kind_is_not_down(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _upstream(monkeypatch, "key", _raises(source_probes.SourceUnreachable("x"), TimeoutError()))
+    _upstream(monkeypatch, "key", _raises(_no_answer()))
     assert not asyncio.run(dependency_checks.down("upstream"))
     monkeypatch.setattr(source_probes, "PROBES", {})
     assert not asyncio.run(dependency_checks.down("upstream", src=_source()))
@@ -664,6 +664,67 @@ def test_a_request_made_after_an_upstream_hold_began_ends_it(
     # The renewal doubles the stored hold and keeps its start.
     renewed = _detail(world)["dependency_hold"]
     assert renewed["backoff_s"] == 60.0 and renewed["since"] == detail["dependency_hold"]["since"]
+
+
+def _upstream_hold_record() -> dict[str, Any]:
+    """An upstream hold that began 10 s ago and lasts another minute."""
+    now = datetime.now(UTC)
+    return dependency_holds.Hold(
+        "upstream", now - timedelta(seconds=10), now + timedelta(seconds=60), failures.HOLD_FIRST_S
+    ).record()
+
+
+def test_a_mirrored_source_s_upstream_hold_skips_it_until_a_request(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirrored source whose upstream did not answer is skipped as a namespace source
+    is, from the hold its namespace row keeps, and a request made after the hold began
+    gives it its turn."""
+    started: list[str] = []
+
+    async def mirrored_turns(sources: list[KnowledgeSource], *_: Any) -> None:
+        started.extend(s.name for s in sources)
+
+    monkeypatch.setattr(source_sync, "_mirrored", lambda src: True)
+    monkeypatch.setattr(source_sync, "_sync_mirrored", mirrored_turns)
+    held = {"status": "dependency_hold", "dependency_hold": _upstream_hold_record()}
+    world.states["decks"] = {"state_value": "", "detail": json.dumps(held)}
+    ctx = pass_context.begin(source_sync.WORKER)
+    try:
+        asyncio.run(source_sync.run_sync())
+    finally:
+        pass_context.clear()
+    assert started == [] and not ctx.idle, "skipped, and turned again at the next pass"
+    world.states["decks"]["detail"] = json.dumps({**held, **source_ops._asked(full=False)})
+    asyncio.run(source_sync.run_sync())
+    assert started == ["decks"]
+
+
+def test_a_mirrored_turn_keeps_its_upstream_hold_in_the_namespace_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace row a pass reads keeps the upstream hold beside the mirror's row; a
+    shared hold is the process's, and a turn that set none clears it."""
+    writes: dict[tuple[str, str], dict[str, Any]] = {}
+
+    async def write_state(org: str, namespace: str, key: str, **kw: Any) -> None:
+        writes[(namespace, key)] = kw["detail"]
+
+    monkeypatch.setattr(source_sync.store, "write_state", write_state)
+    src = _source()
+    held = source_sync.TurnResult(mirror="mirror")
+    held.set_dependency_hold(_upstream_hold_record())
+    asyncio.run(source_sync._write_mirrored_state(src, {}, held, {}, {}))
+    row = writes[(src.namespace, src.name)]
+    assert (row["status"], row["dependency_hold"]) == ("dependency_hold", held.dependency_hold)
+    assert writes[("mirror", src.source_id)]["dependency_hold"] == held.dependency_hold
+    stored = {"detail": json.dumps(row)}
+    for record in (dependency_holds.hold_shared("store").record(), None):
+        turn = source_sync.TurnResult(mirror="mirror")
+        if record is not None:
+            turn.set_dependency_hold(record)
+        asyncio.run(source_sync._write_mirrored_state(src, {}, turn, stored, {}))
+        assert "dependency_hold" not in writes[(src.namespace, src.name)]
 
 
 def test_an_upstream_that_answers_its_check_charges_the_item_with_class_dependency(

@@ -17,8 +17,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import httpx
+
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
+from server.knowledge.domain import failures
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
@@ -73,7 +76,12 @@ class Probe:
 
 class SourceUnreachable(Exception):
     def __init__(
-        self, message: str, item_id: str = "", detail: dict[str, Any] | None = None
+        self,
+        message: str,
+        item_id: str = "",
+        detail: dict[str, Any] | None = None,
+        *,
+        unanswered: bool = False,
     ) -> None:
         super().__init__(message)
         # The id the refusal names, when it is about one: an item's, or a filter's `in`
@@ -81,6 +89,23 @@ class SourceUnreachable(Exception):
         self.item_id = item_id
         # What the refusal carries besides its message (`reason`, `retry_after_s`).
         self.detail = detail or {}
+        # Whether the upstream did not answer (`_no_answer`), set where the probe caught
+        # the failure: the outage check holds on it (`dependency_checks.down`). A refusal
+        # about an item (not found, not shared, in the trash) or an answer the probe
+        # could not use leaves it False.
+        self.unanswered = unanswered
+
+
+def _no_answer(failure: BaseException) -> bool:
+    """Whether `failure`, which a probe answers with its refusal, says the upstream did
+    not answer: a timeout, a connection that failed, or a 5xx or no answer
+    (`failures.dependency_of`). Of a group of checks run together, the first failure
+    decides, as it is the one the probe words."""
+    while isinstance(failure, BaseExceptionGroup):
+        failure = failure.exceptions[0]
+    if isinstance(failure, TimeoutError | httpx.TransportError):
+        return True
+    return failures.dependency_of(failure) == "upstream"
 
 
 class CredentialRefused(Exception):
@@ -171,7 +196,7 @@ async def _probe_gdrive(
     except gdrive.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the service account") from None
     except gdrive.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
     titles = [str(f.get("name") or "") for f in found[:SAMPLE_TITLES]]
     # A trashed file, or one of a kind the source does not read, lists nothing: add and
@@ -251,7 +276,7 @@ async def _probe_linear(
         if isinstance(e, linear.NotFound):
             raise SourceUnreachable(f"{e}; the key's account must see the project") from None
         if isinstance(e, linear.LinearError):
-            raise SourceUnreachable(str(e)) from None
+            raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
         raise e from None
     found = [node for page in pages for node in page.result()[0]]
     found.sort(key=lambda node: str(node.get("updatedAt") or ""), reverse=True)
@@ -301,7 +326,7 @@ async def _probe_notion(
     except notion.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the integration") from None
     except notion.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     # A listed page may also be a listed database's.
     found = list({str(p.get("id")): p for p in found}.values())
     found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
@@ -323,7 +348,7 @@ async def _probe_recording(
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
-        raise SourceUnreachable(str(e)) from None
+        raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
     if lost:
         raise SourceUnreachable(f"{lost[0]}; check the id and that the account can see it")
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
@@ -353,7 +378,7 @@ def _slack_refusal(e: Exception) -> Exception:
     if isinstance(e, slack.CredentialRefused):
         return CredentialRefused(str(e), detail={"reason": "refused"})
     if isinstance(e, slack.VendorError):
-        return SourceUnreachable(str(e))
+        return SourceUnreachable(str(e), unanswered=_no_answer(e))
     return e
 
 
@@ -469,7 +494,9 @@ async def probe(
                     return await _probe_slack(items, config, credential, private=True)
                 return await PROBES[kind](items, config, credential)
     except TimeoutError:
-        raise SourceUnreachable(f"the source did not answer within {limit:g} s") from None
+        raise SourceUnreachable(
+            f"the source did not answer within {limit:g} s", unanswered=True
+        ) from None
 
 
 async def resolve(
@@ -489,11 +516,15 @@ async def resolve(
             with upstream_draw.step(deadline=time.monotonic() + limit):
                 found = await linear.project_ids(credential, slugs)
     except TimeoutError:
-        raise SourceUnreachable(f"the tracker did not answer within {limit:g} s") from None
+        raise SourceUnreachable(
+            f"the tracker did not answer within {limit:g} s", unanswered=True
+        ) from None
     except linear.CredentialRefused:
         raise CredentialRefused("the tracker refused the key") from None
-    except linear.LinearError:
-        raise SourceUnreachable("the tracker could not look the projects up") from None
+    except linear.LinearError as e:
+        raise SourceUnreachable(
+            "the tracker could not look the projects up", unanswered=_no_answer(e)
+        ) from None
     lost = [s for s in slugs if s not in found]
     if lost:
         raise SourceUnreachable(
