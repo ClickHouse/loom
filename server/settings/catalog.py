@@ -5436,9 +5436,10 @@ class MemorySearchSettings(BaseModel):
     # live process runs the release that commits receipts.
     audit_reads_required: Annotated[Literal["off", "bots", "all"], CaseFolded, LIVE] = "off"
     # Milliseconds a covered read's receipts wait in ClickHouse's async-insert buffer, which
-    # every process's covered reads into a receipt table share: the buffer is written at
-    # most this long after a read joined it. A lower value adds less latency to each read
-    # and writes more parts, at most 1000 / this value a second per server and table.
+    # every process's covered reads into a receipt table share: the buffer is written this
+    # long after its first read joined it, so no read waits longer. A lower value adds less
+    # latency to each read and writes more parts, at most 1000 / this value a second per
+    # server and table.
     audit_receipt_commit_ms: Annotated[int, LIVE] = Field(default=50, ge=10, le=500)
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.

@@ -2067,10 +2067,13 @@ build has exited, the send bound (80 s by default) has passed since the last one
 and the check above finds no insert into either table: that build's erasure has no step
 for either table
 ([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
-Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
-for the deployment (`loom settings set read_receipts_enabled false`, which every replica
-applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
-environment) and run
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` and
+`audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
+false` and `loom settings set audit_reads_required off`, which every replica applies
+within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which win over a replica's
+environment: a read `audit_reads_required` covers commits its receipts whatever
+`read_receipts_enabled` says, and is refused once a replica of the older build is live)
+and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
 table above its `max_table_size_to_drop`, 50 GB by default) and the same for
@@ -2081,7 +2084,8 @@ older build's erasure has no step for the tables, or none for the private one an
 person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
-receipts back on.
+receipts back on, and `audit_reads_required` is set back to the value it had
+(`loom settings history audit_reads_required`).
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),

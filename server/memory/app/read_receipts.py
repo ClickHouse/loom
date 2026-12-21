@@ -59,7 +59,6 @@ from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import Coverage, continues, current_budget
 from server.memory.app import read_batch, recall_credit, receipt_commit
-from server.memory.app.receipt_commit import receipt_required
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
@@ -427,7 +426,8 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             if _notes.get() is not None or not (
-                settings.read_receipts_enabled or receipt_required(auth_context.current_auth())
+                settings.read_receipts_enabled
+                or receipt_commit.receipt_required(auth_context.current_auth())
             ):
                 # Inside a receipted op, that op writes what its own answer carries.
                 # While the setting is off, nothing is noted either, unless the read
@@ -517,7 +517,7 @@ async def _commit_answer(
     when they cannot be built, an older replica could not erase them, or the store does not
     take them; any other read queues them (`_record`). The rows are built before the first
     await, so a note a background task of the request makes later is not this answer's."""
-    if not receipt_required(auth_context.current_auth()):
+    if not receipt_commit.receipt_required(auth_context.current_auth()):
         _record(name, input, out, items_of, bag, keep=keep, kept=kept)
         return
     view, served, private = _built_or_refused(

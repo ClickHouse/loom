@@ -559,8 +559,8 @@ class SettingWarning(BaseModel):
     on a two-replica self-hosted ClickHouse, which refuses every covered read while one
     replica is down. `fleet_not_ready`: `audit_reads_required` other than `off` is in
     force before every live process is known to run the release that applies it.
-    `advice_unavailable`: the change is
-    stored and what it means could not be checked."""
+    `advice_unavailable`: what the change, or the value in force, means could not be
+    checked; a change is stored all the same."""
 
     code: Literal[
         "bound_shorter_than_turns",

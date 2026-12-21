@@ -14168,6 +14168,30 @@ in ClickHouse as before.
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
      N-1 stops.
 
+633. **Required read receipts wait for the whole fleet** (`324_receipt_commit_gate.sql`, no
+     statement; `RECEIPT_COMMIT_MIGRATION` in `server/memory/domain/read_receipts.py`). N
+     reads `audit_reads_required`: a read it covers commits its receipts under a majority
+     quorum before the reply, and is refused 503 `read_receipts_unavailable` when they are
+     not committed. N-1 has no such setting: it ignores the override with a warning and
+     serves the reads it covers with their receipts queued after the answer, which a
+     failing store drops. So N's `settings.set` of `audit_reads_required` to `bots` or
+     `all` waits until `machines.fleet_at` says every live process runs the gate migration
+     (409 `PRECONDITION_FAILED`, `reason: "fleet_not_ready"`, through
+     `setting_gates.FLEET_GATED`, until then; nothing is stored); `off` and a clear are
+     never refused. A value set in a process's environment, and an N-1 process that starts
+     later, as in a rollback, escape that check, so Deployment settings and `loom doctor`
+     (`settings_notices`) name a value other than `off` in force while the fleet is not
+     known to run the migration. N commits the rows its read batch writes, so N-1 reads
+     and erases them as any receipt. Rolled back, a stored value stays in the overrides
+     table, N-1 ignores it, and N's processes still serving keep committing. Once a live
+     replica is older than the private receipt store (rule 505), N refuses every covered
+     read, since that replica cannot erase its receipts, so a rollback past that store
+     first sets the value to `off`, as `docs/operations/upgrades.md` says.
+     `tests/unit/test_setting_gates.py` and `tests/unit/test_read_receipts_required.py`
+     check N's side; the mixed-version gate checks that N refuses `bots` while N-1 serves
+     and stores nothing, then stores it once N-1 stops and clears it before N-1 starts
+     again (`required_receipts_wait_for_the_fleet`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

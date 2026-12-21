@@ -20,7 +20,7 @@ import asyncpg
 import pytest
 
 from server.core import authority_copy, cell_ch, governance_journal, pg
-from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS, quorum_insert_settings
+from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS, sequential_quorum_insert_settings
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_pg
@@ -916,7 +916,7 @@ async def test_the_marker_is_written_with_a_quorum() -> None:
     [(table, rows, written)] = ch.inserted
     assert table == authority_copy.MARKER
     assert rows == [{"deployment_id": DEPLOYMENT, "copy_id": COPY.copy_id}]
-    assert written == quorum_insert_settings(sequential=True)
+    assert written == sequential_quorum_insert_settings()
     assert written["async_insert"] == 0 and written["insert_quorum"] == "auto"
     assert written["insert_quorum_parallel"] == 0
     assert written["insert_quorum_timeout"] == QUORUM_INSERT_TIMEOUT_MS

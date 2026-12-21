@@ -113,30 +113,39 @@ def test_the_gate_constant_names_its_migration() -> None:
 def test_the_commit_is_a_waited_async_insert_under_a_majority_quorum(
     monkeypatch: pytest.MonkeyPatch, table: str
 ) -> None:
-    """Fails when the commit is not acknowledged by a majority of the replicas, waits on a
-    buffer longer than `audit_receipt_commit_ms`, or does not wait for the write."""
+    """Fails when the commit is not acknowledged by a majority of the replicas, does not
+    wait for the write, waits on a buffer other than one written `audit_receipt_commit_ms`
+    after its first insert, or sends the caller's quota key, which would give each caller
+    a buffer of its own."""
+    from server.core.ch import quota_key_var, set_quota_key
     from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS
 
-    calls: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+    calls: list[tuple[str, list[dict[str, Any]], dict[str, Any], str]] = []
 
     class _Ch:
         async def insert(self, table: str, rows: list[dict[str, Any]], *, settings: Any) -> None:
-            calls.append((table, rows, settings))
+            calls.append((table, rows, settings, quota_key_var.get()))
+
+    async def commit() -> str:
+        set_quota_key("acme:u1@example.com")
+        await store.insert_committed(table, rows)
+        return quota_key_var.get()
 
     monkeypatch.setattr("server.core.repo_base._default_client", _Ch)
     monkeypatch.setattr(settings, "audit_receipt_commit_ms", 20)
     rows = [{"org": "o"}]
-    asyncio.run(store.insert_committed(table, rows))
-    [(sent_table, sent, sent_settings)] = calls
-    assert (sent_table, sent) == (table, rows)
+    assert asyncio.run(commit()) == "acme:u1@example.com"
+    [(sent_table, sent, sent_settings, quota_key)] = calls
+    assert (sent_table, sent, quota_key) == (table, rows, "")
     assert {k: sent_settings[k] for k in sent_settings if "quorum" in k} == {
         "insert_quorum": "auto",
         "insert_quorum_parallel": 1,
         "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
     }
     assert (sent_settings["async_insert"], sent_settings["wait_for_async_insert"]) == (1, 1)
+    assert sent_settings["async_insert_use_adaptive_busy_timeout"] == 0
     assert sent_settings["async_insert_busy_timeout_max_ms"] == 20
-    assert sent_settings["async_insert_busy_timeout_min_ms"] <= 20
+    assert sent_settings["async_insert_busy_timeout_min_ms"] == 20
 
 
 @pytest.mark.parametrize("shape", BOT_SHAPES)
@@ -178,20 +187,20 @@ def test_all_covers_every_read_with_a_callers_token_and_off_none(
     assert len(stored.committed) == 1 and [_keys(rows) for rows in stored.queued] == [["k"]]
 
 
-def test_the_required_reads_are_the_settings_values() -> None:
-    bot, someone = auth_shapes("b1")["delegation"], person()
-    for value, covered in [
+@pytest.mark.parametrize(
+    ("value", "covered"),
+    [
         ("off", (False, False, False)),
         ("bots", (True, False, False)),
         ("all", (True, True, False)),
-    ]:
-        settings.audit_reads_required = value  # type: ignore[assignment]
-        try:
-            assert (receipt_required(bot), receipt_required(someone), receipt_required(None)) == (
-                covered
-            )
-        finally:
-            settings.audit_reads_required = "off"  # type: ignore[assignment]
+    ],
+)
+def test_the_required_reads_are_the_settings_values(
+    monkeypatch: pytest.MonkeyPatch, value: str, covered: tuple[bool, bool, bool]
+) -> None:
+    bot, someone = auth_shapes("b1")["delegation"], person()
+    monkeypatch.setattr(settings, "audit_reads_required", value)
+    assert (receipt_required(bot), receipt_required(someone), receipt_required(None)) == covered
 
 
 def test_an_answer_with_no_item_commits_nothing_and_answers(stored: SimpleNamespace) -> None:
@@ -230,12 +239,38 @@ def test_a_read_whose_receipts_are_not_stored_is_refused_and_queues_nothing(
     assert (error.status_code, error.code) == (503, "BACKEND_UNAVAILABLE")
     assert error.to_detail()["reason"] == "read_receipts_unavailable"
     assert error.headers() == {"Retry-After": "5"}
-    assert receipt_commit.NO_QUORUM in error.message
+    assert receipt_commit.UNCONFIRMED in error.message
     assert stored.queued == [] and rr.RECEIPTS.queued == []
     assert stored.refused == [store.TABLE, store.TABLE]
     lines = [r.getMessage() for r in caplog.records if r.name == receipt_commit.__name__]
     assert lines == [f"read receipts not committed to {store.TABLE}: RuntimeError"]
     assert receipt_commit._in_flight == {store.TABLE: 0}
+
+
+@pytest.mark.parametrize(
+    ("raised", "cause"),
+    [
+        ("Code: 319. DB::Exception: Timeout while waiting for quorum", receipt_commit.NO_QUORUM),
+        (
+            "Code: 285. DB::Exception: Number of alive replicas (1) is less",
+            receipt_commit.NO_QUORUM,
+        ),
+        ("Code: 241. DB::Exception: Memory limit exceeded", receipt_commit.UNCONFIRMED),
+    ],
+)
+def test_a_refusal_names_the_quorum_only_for_a_quorum_error(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, raised: str, cause: str
+) -> None:
+    """Fails when a refusal tells the caller of a replica problem that ClickHouse did not
+    answer, or hides one it did."""
+
+    async def refused(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError(raised)
+
+    monkeypatch.setattr(store, "insert_committed", refused)
+    with pytest.raises(ReceiptsUnavailable) as error:
+        _read(auth_shapes("b1")["own"])
+    assert f"({cause})" in error.value.message
 
 
 def test_a_covered_read_is_refused_while_a_replica_cannot_erase_its_receipts(
@@ -434,17 +469,26 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a search whose receipts were not committed answers its hits over MCP,
-    directly or after its reply was fitted to a budget, or answers other than the
-    retryable 503 a handler's failure answers."""
+    directly or after its reply was fitted to a budget, answers other than the retryable
+    503 a handler's failure answers, or marks the session as having the reading rule it
+    never sent."""
     from server.core.read_envelope import Coverage, LegCoverage
     from server.memory.app.loom_search import handler as handler_mod
     from server.transport import mcp_call, mcp_tools
+    from server.transport.mcp_runs import caller_session
     from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
 
     async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("quorum not reached")
 
     _make_harness(monkeypatch)
+    # A memory hit read as a reader block with instructions: an answer that prints the
+    # reading rule.
+    memory = {
+        "results": [{"memory_key": "fav_place", "namespace": "alice", "content_excerpt": "x"}],
+        "reader_block": "[2026-09-18 18:42] [fav_place] (semantic) mountain",
+        "reader_instructions": "Answer using only the memories below.",
+    }
     documents = [
         {
             "source_uri": f"doc://acme/guide-{i}",
@@ -461,7 +505,7 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
         for d in documents:
             rr.note_document(d["namespace"], d["source_uri"], revision=d["revision"])
         payload = {
-            "memory": {"results": [], "abstain": True},
+            "memory": dict(memory),
             "knowledge": {"results": [dict(d) for d in documents]},
             "profile": {"results": []},
             "conversations": {"results": []},
@@ -485,6 +529,7 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
             data = out["error"]["data"]
             assert (data["status"], data["reason"]) == (503, "read_receipts_unavailable")
             assert (data["retry_after_s"], data["retryable"]) == (5, True)
+            assert mcp_tools.reading_rule_due(caller_session(_principal(), "s1"))
     finally:
         mcp_tools._INSTRUCTED.clear()
     assert stored.queued == [] and len(stored.refused) == 2

@@ -150,6 +150,19 @@ def set_quota_key(key: str) -> None:
     quota_key_var.set(str(key or ""))
 
 
+@contextmanager
+def without_quota_key() -> Iterator[None]:
+    """Statements in this block send no `quota_key`, as a detached task's do: a write of
+    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
+    insert's settings, the quota key among them, so a waited async insert every caller's
+    request sends shares one buffer only without it."""
+    token = quota_key_var.set("")
+    try:
+        yield
+    finally:
+        quota_key_var.reset(token)
+
+
 # Reads a caller shapes (its regex, globs or aggregate over a namespace) run
 # under fixed ceilings on time, memory and rows read. A ceiling only ever
 # lowers the statement's own value, so neither a request nor a per-call setting

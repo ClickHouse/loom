@@ -4,8 +4,8 @@ for a batched insert (`batched_insert_settings`), a waited async insert
 (`async_insert_settings`), one nobody waits for (`unawaited_insert_settings`), a committed
 one (`committed_insert_settings`), a committed one into a table whose views fill other
 tables (`mirrored_insert_settings`), a committed one a majority of the table's replicas
-acknowledge (`quorum_insert_settings`) or a waited async one they acknowledge
-(`quorum_async_insert_settings`), the blocks an insert spanning many partitions is
+acknowledge one at a time (`sequential_quorum_insert_settings`) or a waited async one they
+acknowledge (`quorum_async_insert_settings`), the blocks an insert spanning many partitions is
 split into (`partition_blocks`, by a table's `partition_of`), and the row a ledger writer
 sends (`encodable_row`). Each returns a new dict the caller may change. A committed
 insert uses `committed_insert_settings` in a module that also batches, or where
@@ -99,33 +99,34 @@ def mirrored_insert_settings() -> dict[str, Any]:
     return {**committed_insert_settings(), "deduplicate_blocks_in_dependent_materialized_views": 1}
 
 
-def quorum_insert_settings(*, sequential: bool) -> dict[str, Any]:
+def sequential_quorum_insert_settings() -> dict[str, Any]:
     """`committed_insert_settings` acknowledged by a majority of the table's replicas
-    (`insert_quorum: auto`: 2 of 2, 2 of 3), or refused within `QUORUM_INSERT_TIMEOUT_MS`.
-    `sequential`: one quorum insert into the table at a time, so a sequentially consistent
-    read on any replica sees every acknowledged one. Without it concurrent quorum inserts
-    are allowed: the rows are durable, and no read waits for them. A table that is not
+    (`insert_quorum: auto`: 2 of 2, 2 of 3), or refused within `QUORUM_INSERT_TIMEOUT_MS`,
+    one quorum insert into the table at a time, so a sequentially consistent read on any
+    replica sees every acknowledged one (the authority marker). A table that is not
     replicated ignores the quorum."""
     return {
         **committed_insert_settings(),
         "insert_quorum": "auto",
-        "insert_quorum_parallel": 0 if sequential else 1,
+        "insert_quorum_parallel": 0,
         "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
     }
 
 
 def quorum_async_insert_settings(wait_max_ms: int) -> dict[str, Any]:
-    """A waited async insert (`async_insert_settings`) whose buffer is written at most
-    `wait_max_ms` after the insert joined it, answered once a majority of the table's
-    replicas hold the shared part, or refused within `QUORUM_INSERT_TIMEOUT_MS`. The
-    buffer is shared by every insert into the table with the same settings on one server,
-    whichever process sent it, so the table takes at most 1000 / `wait_max_ms` parts a
-    second per server. Concurrent quorum inserts are allowed: the rows are durable, and no
-    read waits for them. A table that is not replicated ignores the quorum."""
-    s = async_insert_settings()
+    """A waited async insert (`async_insert_settings`) whose buffer is written `wait_max_ms`
+    after its first insert joined it, answered once a majority of the table's replicas
+    hold the shared part, or refused within `QUORUM_INSERT_TIMEOUT_MS`. The buffer is
+    shared by every insert into the table with the same settings on one server, whichever
+    process sent it, and its wait is fixed: ClickHouse's adaptive wait writes a part for
+    each insert while they arrive further apart than its shortest wait. So the table takes
+    at most 1000 / `wait_max_ms` parts a second per server. Concurrent quorum inserts are
+    allowed: the rows are durable, and no read waits for them. A table that is not
+    replicated ignores the quorum."""
     return {
-        **s,
-        "async_insert_busy_timeout_min_ms": min(s["async_insert_busy_timeout_min_ms"], wait_max_ms),
+        **async_insert_settings(),
+        "async_insert_use_adaptive_busy_timeout": 0,
+        "async_insert_busy_timeout_min_ms": wait_max_ms,
         "async_insert_busy_timeout_max_ms": wait_max_ms,
         "insert_quorum": "auto",
         "insert_quorum_parallel": 1,
@@ -268,5 +269,5 @@ __all__ = [
     "insert_dedup_token",
     "mirrored_insert_settings",
     "quorum_async_insert_settings",
-    "quorum_insert_settings",
+    "sequential_quorum_insert_settings",
 ]

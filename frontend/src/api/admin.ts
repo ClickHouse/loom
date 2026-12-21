@@ -1646,7 +1646,7 @@ export interface SettingWarningSource {
   gap_seconds: number;
 }
 
-/** Mirrors `SettingWarning`: what a stored change means for sources already there. */
+/** Mirrors `SettingWarning`: what a stored change means, or what holds while a value is in force. */
 export interface SettingWarning {
   /** bound_shorter_than_turns · interval_reaches_bound · advice_unavailable ·
    *  receipts_refused_while_replica_down · fleet_not_ready. */

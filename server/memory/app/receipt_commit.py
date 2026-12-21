@@ -19,6 +19,8 @@ from typing import Any, Final
 
 from server.auth import agents
 from server.auth.jwt import AuthInfo
+from server.core.ch import QUORUM_RETRY_CODES
+from server.core.ch_errors import error_code
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.memory.app import read_batch
@@ -29,6 +31,7 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # Why a read's receipts were not stored, in words a caller can act on.
+UNCONFIRMED: Final = "the receipt store did not confirm them"
 NO_QUORUM: Final = "a majority of the receipt table's replicas did not confirm them"
 TOO_MANY: Final = "too many receipts are waiting to be stored"
 BEHIND: Final = "an older replica could not erase them yet"
@@ -47,7 +50,7 @@ class ReceiptsUnavailable(BackendUnavailableError):
     """503 `read_receipts_unavailable`: a read that must store its receipts before it
     answers could not store them, so nothing was served. Resend the read."""
 
-    def __init__(self, cause: str = NO_QUORUM) -> None:
+    def __init__(self, cause: str) -> None:
         super().__init__(
             "This read must store its read receipts before it answers, and they could not "
             f"be stored ({cause}), so nothing was served; try again in a few seconds.",
@@ -81,7 +84,8 @@ async def commit_receipts(queue: read_batch.Table, rows: list[dict[str, Any]]) -
     so its statement counts in the request's ledger row and carries the op's query tag.
     Past the read batch's bound of rows waiting on their insert in this process for the
     table, a read is refused at once. A failed insert is logged at most once a minute for
-    each table, through the table's queue."""
+    each table, through the table's queue. Its refusal names a quorum only for the errors
+    ClickHouse answers a quorum the replicas could not form with."""
     table = queue.name
     held = _in_flight.get(table, 0)
     if held + len(rows) > read_batch._MAX_QUEUED_ROWS:
@@ -94,7 +98,8 @@ async def commit_receipts(queue: read_batch.Table, rows: list[dict[str, Any]]) -
         metrics.record_receipt_commit(table, _ms_since(started), refused=True)
         if queue.log_due("commit"):
             log.warning("read receipts not committed to %s: %s", table, error_summary(e))
-        raise ReceiptsUnavailable() from e
+        quorum = error_code(e) in QUORUM_RETRY_CODES
+        raise ReceiptsUnavailable(NO_QUORUM if quorum else UNCONFIRMED) from e
     finally:
         _in_flight[table] -= len(rows)
     metrics.record_receipt_commit(table, _ms_since(started), refused=False)

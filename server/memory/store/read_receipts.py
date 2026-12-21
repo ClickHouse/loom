@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core.ch import without_quota_key
 from server.core.ch_writes import async_insert_settings, quorum_async_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
@@ -119,12 +120,14 @@ async def insert_committed(
     """Write a read's rows to `table` (TABLE or PRIVATE_TABLE) before its reply: one waited
     async insert whose buffer every process's such reads into the table share, written
     within `audit_receipt_commit_ms` and answered once a majority of the table's replicas
-    hold it. Raises what the client raises."""
+    hold it. It sends no caller's quota key, which would give each caller a buffer of its
+    own (`without_quota_key`). Raises what the client raises."""
     from server.core.repo_base import _default_client
 
-    await (ch or _default_client()).insert(
-        table, rows, settings=quorum_async_insert_settings(settings.audit_receipt_commit_ms)
-    )
+    with without_quota_key():
+        await (ch or _default_client()).insert(
+            table, rows, settings=quorum_async_insert_settings(settings.audit_receipt_commit_ms)
+        )
 
 
 async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
