@@ -632,7 +632,7 @@ async def test_the_build_slot_reads_walk_no_postings_row(dsn: str) -> None:
         plan = "\n".join(r[0] for r in await pg.fetch(f"EXPLAIN {statement}", *args))
         assert "chunk_vector_state_build" in plan, plan
     state = await pg_state.read_state(org)
-    assert len(state) == 1003 and set(state[0]) == {"namespace", "slot", "value"}
+    assert len(state) == 1003 and set(state[0]) == {"namespace", "slot", "value", "reason"}
 
 
 async def test_a_chunk_key_postgres_cannot_store_is_kept_exactly(dsn: str, ch: Any) -> None:

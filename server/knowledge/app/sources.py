@@ -568,11 +568,6 @@ def _require_served(src: KnowledgeSource) -> None:
         )
 
 
-def _wire_kind(src: KnowledgeSource) -> str:
-    # Any worker marker reads as `mcp`, so a client can tell every worker row apart.
-    return "mcp" if domain.is_worker_source(src) else src.kind
-
-
 async def _require_source_admin(
     org: str,
     namespace: str,
@@ -769,6 +764,7 @@ _MIRRORED_COUNTS = (
     "absent_held",
     "copies",
     "reader_stats",
+    "fields",
 )
 
 
@@ -1213,7 +1209,7 @@ async def handle_knowledge_source_list(
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
-                kind=_wire_kind(s),
+                kind=domain.wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
                 owner_subject=await _owner_shown(s, details, viewer),
@@ -1437,7 +1433,7 @@ async def handle_knowledge_source_inspect(
         )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
-            kind=_wire_kind(src),
+            kind=domain.wire_kind(src),
             credential_mode=src.credential_mode,
             access=src.access,
             owner_subject=await _owner_shown(src, details, viewer),

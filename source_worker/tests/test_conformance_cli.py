@@ -14,9 +14,11 @@ from typing import Any
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
+from loom_source_worker.conformance import cli
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.spec_check import BUDGET
+from loom_source_worker.sync_types import SyncDocument
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -221,3 +223,161 @@ def test_a_mapping_with_no_conformance_block_loads_and_exits_0(
     assert capsys.readouterr() == (loads, "")
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path), "--json") == 0
     assert json.loads(capsys.readouterr().out) == {"conformance": None, "spec_digest": spec}
+
+
+def test_a_profiled_mapping_shows_its_first_record_as_it_leaves_the_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the offline report of a mapping with a field profile does not show the
+    first recorded record as the put would carry it, or shows a field the profile keeps
+    out or a value it redacts; or when its JSON report reads a record to show."""
+    record = {
+        "id": "doc-0001",
+        "title": "Deploy runbook",
+        "contact": {"email": "pat@example.com", "phone": "+1 555 0100"},
+        "notes": f"call back {_CANARY}",
+    }
+    raw = _profiled(tmp_path, record)
+    path = _mapping_file(tmp_path, raw)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[1:] == [
+        f"{'listing':<22} proven  (fixtures)",
+        "Leaving the worker (fixture record 1):",
+        "  title: Deploy runbook",
+        "  link: https://docs.example.test/doc-0001",
+        "  text:",
+        "    id: doc-0001",
+        "    title: Deploy runbook",
+        "    contact.email: example.com",
+        "  dropped fields: 2; redactions: domain=1",
+    ]
+    shown = "\n".join(out.splitlines()[1:]) + err  # the spec line is a digest
+    for left_out in ("pat@", "555", "call back", _CANARY):
+        assert left_out not in shown, left_out
+
+    async def _unread(*_: object) -> list[str]:
+        raise AssertionError("a JSON report reads no record to show")
+
+    with monkeypatch.context() as json_only:
+        json_only.setattr(cli, "_leaving", _unread)
+        assert _qualify(monkeypatch, "--offline", "--mapping", str(path), "--json") == 0
+    out, _ = capsys.readouterr()
+    assert {r["word"]: r["outcome"] for r in json.loads(out)["results"]}["listing"] == "proven"
+
+    raw["fields"]["keep"] = ["id", "title", "contact"]
+    raw["fields"]["redact"] = {"contact.email.domain": "mask"}
+    path = _mapping_file(tmp_path, raw)
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[-2:] == [
+        "Leaving the worker (fixture record 1):",
+        "  nothing: profile_refused",
+    ]
+
+
+@pytest.mark.parametrize("token", ["NaN", "1e999"])
+def test_a_recorded_record_with_a_non_finite_number_is_shown_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    token: str,
+) -> None:
+    """Fails when NaN or an infinity in a JSON text result, which JSON does not hold,
+    fails the offline report when the record is rendered, instead of showing it refused
+    `protocol`."""
+    text = f'{{"id": "doc-0001", "title": {token}, "contact": {{"email": "x"}}}}'
+    path = _mapping_file(tmp_path, _profiled(tmp_path, {}, text=text))
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[-2:] == [
+        "Leaving the worker (fixture record 1):",
+        "  nothing: protocol",
+    ]
+
+
+def test_a_live_report_shows_no_record_leaving_the_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `qualify --live --profile` shows a record leaving the worker after its
+    report: that preview follows the offline report alone."""
+    real = cli.qualified
+
+    async def recorded(subject: Any, *, stage: Any, deadline: float, now: Any) -> Any:
+        # The live stage would call the upstream: its recording stands in.
+        return await real(subject, stage="offline", deadline=deadline, now=now)
+
+    async def shown(*_: object) -> list[str]:
+        return ["Leaving the worker"]
+
+    monkeypatch.setattr(cli, "qualified", recorded)
+    monkeypatch.setattr(cli, "_leaving", shown)
+    profile = str(_profile(tmp_path, "listing", "meets"))
+    assert _qualify(monkeypatch, "--offline", "--profile", profile) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "Leaving the worker"
+    assert _qualify(monkeypatch, "--live", "--profile", profile) == 0
+    assert "Leaving the worker" not in capsys.readouterr().out
+
+
+def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a recorded value prints a control character to the terminal as it is,
+    so an escape sequence in the upstream's record could run there."""
+    record = {"id": "doc-0001", "title": "Deploy\x1b[2J runbook\x9b", "contact": {"email": "x"}}
+    path = _mapping_file(tmp_path, _profiled(tmp_path, record))
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    out, _ = capsys.readouterr()
+    assert "\x1b" not in out and "\x9b" not in out
+    leaving = out.splitlines()[out.splitlines().index("Leaving the worker (fixture record 1):") :]
+    assert leaving[1] == "  title: Deploy\\x1b[2J runbook\\x9b"
+    assert "    title: Deploy\\x1b[2J runbook\\x9b" in leaving
+
+
+def test_a_value_with_half_a_surrogate_pair_is_printed_escaped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the record leaving the worker stops `qualify --offline` with an encoding
+    error at a value that holds half of a surrogate pair, which UTF-8 cannot write: a
+    table's JSON answer may carry one in a title, a link or a tag, which the reader
+    passes on as it does any string. Each is printed as `\\uNNNN`, as a control
+    character is printed as `\\xNN`."""
+    document = SyncDocument(
+        id="doc-0001",
+        title="Deploy \ud800 runbook\x1b",
+        text="text",
+        link="https://docs.example.test/\udc80",
+        revision="r-1",
+        modified_at="",
+        tags=("team\udfff",),
+    )
+    for line in cli._shown(document):
+        print(line)
+    assert capsys.readouterr().out.splitlines() == [
+        "  title: Deploy \\ud800 runbook\\x1b",
+        "  link: https://docs.example.test/\\udc80",
+        "  tags: team\\udfff",
+        "  text:",
+        "    text",
+    ]
+
+
+def _profiled(tmp_path: Path, record: dict[str, Any], *, text: str = "") -> dict[str, Any]:
+    """A mapping whose recording fetches `record` for the first listed id, or the JSON
+    `text` as written, read through a field profile that keeps its id, title and
+    contact's email, the domain alone."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    fixtures = _recording(tmp_path, {"ids": ids})
+    fetched = fixtures / "e0" / "fetch.json"
+    recorded = json.loads(fetched.read_text())
+    recorded["result"]["content"][0]["text"] = text or json.dumps(record)
+    fetched.write_text(json.dumps(recorded))
+    raw = _claiming(fixtures, ["listing"])
+    for key in ("text_frame", "title_regex"):
+        del raw["fetch"][key]
+    raw["fetch"].update(result="json_text", id_path="$.id", title_path="$.title")
+    raw["fields"] = {
+        "keep": ["id", "title", "contact.email"],
+        "redact": {"contact.email": "domain"},
+    }
+    return raw

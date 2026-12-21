@@ -154,6 +154,12 @@ class ApprovedProfile:
             del fields["authorization"]
         if self.config.search is None:
             del fields["config"]["search"]
+        read = self.config.read
+        if read is not None:
+            if read.fields is None:
+                del fields["config"]["read"]["fields"]
+            else:
+                fields["config"]["read"]["fields"] = read.fields.model_dump(mode="json")
         payload = json.dumps(
             fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()

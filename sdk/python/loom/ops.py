@@ -99,6 +99,8 @@ OpName = Literal[
     "code.outcome",
     "code.outline",
     "code.path_guards",
+    "code.paths_ingest",
+    "code.paths_status",
     "code.pr_check",
     "code.read",
     "code.recent_commits",
@@ -289,6 +291,7 @@ OpName = Literal[
     "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
+    "knowledge.source.list_org",
     "knowledge.source.live",
     "knowledge.source.parse_links",
     "knowledge.source.push_configure",
@@ -476,6 +479,7 @@ OpName = Literal[
     "namespace.snapshot",
     "namespace.summary",
     "namespace.taxonomy",
+    "namespace.try_ontology",
     "namespace.tune",
     "namespace.tune_apply",
     "namespace.validate",
@@ -672,6 +676,8 @@ OP_NAMES: tuple[str, ...] = (
     "code.outcome",
     "code.outline",
     "code.path_guards",
+    "code.paths_ingest",
+    "code.paths_status",
     "code.pr_check",
     "code.read",
     "code.recent_commits",
@@ -862,6 +868,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
+    "knowledge.source.list_org",
     "knowledge.source.live",
     "knowledge.source.parse_links",
     "knowledge.source.push_configure",
@@ -1049,6 +1056,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.snapshot",
     "namespace.summary",
     "namespace.taxonomy",
+    "namespace.try_ontology",
     "namespace.tune",
     "namespace.tune_apply",
     "namespace.validate",
@@ -1762,6 +1770,30 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         1500,
+        False,
+        True,
+    ),
+    "code.paths_ingest": OpSpec(
+        "code.paths_ingest",
+        "CodePathsIngestInput",
+        "CodePathsIngestBody",
+        "CodePathsIngestOutput",
+        True,
+        "writer",
+        "experimental",
+        2000,
+        True,
+        False,
+    ),
+    "code.paths_status": OpSpec(
+        "code.paths_status",
+        "CodePathsStatusInput",
+        "CodePathsStatusBody",
+        "CodePathsStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
         False,
         True,
     ),
@@ -4066,6 +4098,19 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "knowledge.source.list_org": OpSpec(
+        "knowledge.source.list_org",
+        "KnowledgeSourceListOrgInput",
+        "KnowledgeSourceListOrgBody",
+        "KnowledgeSourceListOrgOutput",
+        True,
+        "org_admin",
+        "experimental",
+        800,
+        False,
+        False,
+        replays=False,
+    ),
     "knowledge.source.live": OpSpec(
         "knowledge.source.live",
         "KnowledgeSourceLiveInput",
@@ -6336,6 +6381,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "namespace.try_ontology": OpSpec(
+        "namespace.try_ontology",
+        "NamespaceTryOntologyInput",
+        "NamespaceTryOntologyBody",
+        "NamespaceTryOntologyOutput",
+        True,
+        "viewer",
+        "experimental",
+        250,
+        False,
+        True,
+    ),
     "namespace.tune": OpSpec(
         "namespace.tune",
         "NamespaceTuneInput",
@@ -8321,6 +8378,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "page": "",
         "reply_chars": "",
     },
     "knowledge.source.worker_assign": {
@@ -8357,6 +8415,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
+    "ops.capabilities": {"cursor": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
         "contains": "",
@@ -11341,6 +11400,94 @@ class CodePathGuardsOutput(TypedDict, total=False):
     trace_run_id: NotRequired[str]
 
 
+class CodePathsIngestInput(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: Required[str]
+    seq: Required[int]
+    header: NotRequired[Optional["PathsHeader"]]
+    payload: Required[str]
+
+
+class PathsHeader(TypedDict, total=False):
+    "What one shipment of an index is: its commit, the entry it was built for, and the"
+
+    format_version: Required[int]
+    commit_sha: Required[str]
+    base_sha: NotRequired[str]
+    complete: NotRequired[bool]
+    total_parts: Required[int]
+    paths: Required[int]
+    build: Required[str]
+    extractor_stamp: Required[str]
+    stage_stamps: Required[dict[str, str]]
+    language_stamps: Required[dict[str, str]]
+    shape: Required[dict[str, str]]
+    settings: Required[dict[str, str]]
+    remote_head: NotRequired[str]
+    ahead: NotRequired[int]
+    chain: NotRequired[list[tuple[str, int]]]
+
+
+class CodePathsIngestBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: Required[str]
+    seq: Required[int]
+    header: NotRequired[Optional["PathsHeader"]]
+    payload: Required[str]
+
+
+class CodePathsIngestOutput(TypedDict, total=False):
+    batch_id: Required[str]
+    parts_received: Required[int]
+    total_parts: Required[int]
+    complete: Required[bool]
+
+
+class CodePathsStatusInput(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: NotRequired[str]
+
+
+class CodePathsStatusBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    batch_id: NotRequired[str]
+
+
+class CodePathsStatusOutput(TypedDict, total=False):
+    batch_id: NotRequired[str]
+    status: NotRequired[str]
+    parts_received: NotRequired[int]
+    total_parts: NotRequired[int]
+    missing_parts: NotRequired[list[int]]
+    paths: NotRequired[int]
+    paths_applied: NotRequired[int]
+    error: NotRequired[str]
+    commit_sha: NotRequired[str]
+    applied_at: NotRequired[str]
+    git_head: NotRequired[str]
+    format_version: NotRequired[int]
+    shape: NotRequired[dict[str, str]]
+    extractor_stamp: NotRequired[str]
+    stage_stamps: NotRequired[dict[str, str]]
+    language_stamps: NotRequired[dict[str, str]]
+
+
 class CodePrCheckInput(TypedDict, total=False):
     "A PR draft asks whether a PR like it already exists. Every field is"
 
@@ -13833,6 +13980,7 @@ class ContextPackInput(TypedDict, total=False):
                 "mentor",
                 "other_namespaces",
                 "skills",
+                "vocabulary",
             ]
         ]
     ]
@@ -13841,6 +13989,10 @@ class ContextPackInput(TypedDict, total=False):
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
     attention_slot: NotRequired[bool]
+    include_vocabulary: NotRequired[Optional[bool]]
+    vocabulary_seen: NotRequired[list[str]]
+    vocabulary_query: NotRequired[Optional[str]]
+    vocabulary_manifest: NotRequired[bool]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -13886,6 +14038,7 @@ class ContextPackBody(TypedDict, total=False):
                 "mentor",
                 "other_namespaces",
                 "skills",
+                "vocabulary",
             ]
         ]
     ]
@@ -13894,6 +14047,10 @@ class ContextPackBody(TypedDict, total=False):
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
     attention_slot: NotRequired[bool]
+    include_vocabulary: NotRequired[Optional[bool]]
+    vocabulary_seen: NotRequired[list[str]]
+    vocabulary_query: NotRequired[Optional[str]]
+    vocabulary_manifest: NotRequired[bool]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -13919,6 +14076,7 @@ class ContextPackOutput(TypedDict, total=False):
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
     out_of_date: NotRequired[Optional["OutOfDateSlot"]]
     coverage: NotRequired[Optional["Coverage"]]
+    vocabulary_manifest: NotRequired[Optional["VocabularyManifest"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -14243,6 +14401,35 @@ class ValidBasis(TypedDict, total=False):
     stated: NotRequired[int]
     anchor: NotRequired[int]
     first_write: NotRequired[int]
+
+
+class VocabularyManifest(TypedDict, total=False):
+    version: NotRequired[Literal[1]]
+    label: Required[str]
+    lead: Required[str]
+    entries: Required[list["VocabularyManifestEntry"]]
+    first: Required[dict[str, list["VocabularyKey"]]]
+    paths: Required[dict[str, list[int]]]
+    complete: Required[bool]
+    lines_complete: Required[bool]
+    paths_complete: Required[bool]
+    prompt_tokens: Required[int]
+
+
+class VocabularyManifestEntry(TypedDict, total=False):
+    id: Required[str]
+    has_refs: Required[bool]
+    line: NotRequired[str]
+    file_line: NotRequired[str]
+    tokens: NotRequired[int]
+    file_tokens: NotRequired[int]
+
+
+class VocabularyKey(TypedDict, total=False):
+    rest: Required[list[str]]
+    code_only: Required[bool]
+    entry: Required[int]
+    alias: NotRequired[str]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -22618,6 +22805,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
     reader_stats: NotRequired[dict[str, int]]
+    profile_changed: NotRequired[bool]
+    fields: NotRequired[Optional["KnowledgeSourceSyncFields"]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
@@ -22646,6 +22835,14 @@ class KnowledgeSourceSync(TypedDict, total=False):
     flagged_pinned: NotRequired[int]
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
+
+
+class KnowledgeSourceSyncFields(TypedDict, total=False):
+    "What the field profile of a source's worker did in its last sync pass."
+
+    dropped: NotRequired[int]
+    redactions: NotRequired[dict[str, int]]
+    refused: NotRequired[int]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -22896,6 +23093,59 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
     expired_sources_week: NotRequired[int]
     silent_sources: NotRequired[int]
     withheld_sources: NotRequired[int]
+
+
+class KnowledgeSourceListOrgInput(TypedDict, total=False):
+    "Every source of the org, a page at a time, for an org admin."
+
+    org: Required[str]
+    rows: NotRequired[Literal["synced", "live"]]
+    page_size: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceListOrgBody(TypedDict, total=False):
+    "Every source of the org, a page at a time, for an org admin."
+
+    org: NotRequired[str]
+    rows: NotRequired[Literal["synced", "live"]]
+    page_size: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceListOrgOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    sources: NotRequired[list["OrgSourceRow"]]
+    live: NotRequired[list["OrgLiveRow"]]
+    next: NotRequired[Optional["NextCall"]]
+
+
+class OrgSourceRow(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
+    state: NotRequired[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    last_synced_at: NotRequired[Optional[str]]
+    lag_bound_s: NotRequired[Optional[int]]
+    detail: NotRequired[str]
+    rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    can_retry: NotRequired[bool]
+
+
+class OrgLiveRow(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    engine: Required[str]
+    breaker: Required[Literal["closed", "open", "half_open"]]
+    opened_at: NotRequired[Optional[str]]
+    outcomes_24h: NotRequired[dict[str, int]]
+    org_cap: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -23471,6 +23721,8 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
+    absence_checked: NotRequired[bool]
+    fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
@@ -23489,10 +23741,16 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     too_large: NotRequired[int]
     failed: NotRequired[int]
     over_cap: NotRequired[int]
+    over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
     access_missing: NotRequired[int]
     withheld_n1: NotRequired[int]
+    fields_dropped: NotRequired[int]
+    redactions_domain: NotRequired[int]
+    redactions_mask: NotRequired[int]
+    redactions_drop: NotRequired[int]
+    profile_refused: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -23568,6 +23826,8 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
+    absence_checked: NotRequired[bool]
+    fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
@@ -24105,6 +24365,14 @@ class WorkerProfileChoice(TypedDict, total=False):
     enrollment_configured: Required[bool]
     approval_active: Required[bool]
     approval_generation: Required[str]
+    fields: NotRequired[Optional["WorkerProfileFields"]]
+
+
+class WorkerProfileFields(TypedDict, total=False):
+    "What the operator states a profile's field profile lets leave the worker."
+
+    keep: Required[list[str]]
+    redact: Required[list[str]]
 
 
 class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
@@ -24999,7 +25267,12 @@ class LearningsReviewOutput(TypedDict, total=False):
 class LiveQueryInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
-    calls: Required[list["LiveCallIn"]]
+    calls: NotRequired[Optional[list["LiveCallIn"]]]
+    handle: NotRequired[Optional[str]]
+    offset: NotRequired[int]
+    limit: NotRequired[int]
+    format: NotRequired[Literal["objects", "table", "csv"]]
+    handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
 
@@ -25014,12 +25287,19 @@ class LiveCallIn(TypedDict, total=False):
     ]
     fields: NotRequired[Optional[list[str]]]
     estimate_only: NotRequired[bool]
+    max_rows: NotRequired[Optional[int]]
+    format: NotRequired[Literal["objects", "table", "csv"]]
 
 
 class LiveQueryBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
-    calls: Required[list["LiveCallIn"]]
+    calls: NotRequired[Optional[list["LiveCallIn"]]]
+    handle: NotRequired[Optional[str]]
+    offset: NotRequired[int]
+    limit: NotRequired[int]
+    format: NotRequired[Literal["objects", "table", "csv"]]
+    handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
 
@@ -25057,11 +25337,14 @@ class LiveCallResult(TypedDict, total=False):
     reason: NotRequired[Optional[str]]
     retry_after_s: NotRequired[Optional[float]]
     columns: NotRequired[Optional[list[tuple[str, str]]]]
-    rows: NotRequired[Optional[list[dict[str, Any]]]]
+    rows: NotRequired[Union[list[Any], str, None]]
+    constants: NotRequired[Optional[dict[str, Any]]]
     row_count: NotRequired[int]
     rows_total: NotRequired[Optional[int]]
     rows_total_at_least: NotRequired[Optional[int]]
     truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    handle: NotRequired[Optional["LiveHandleRef"]]
     as_of: NotRequired[Optional[str]]
     complete_through: NotRequired[Optional[str]]
     provisional: NotRequired[bool]
@@ -25070,6 +25353,7 @@ class LiveCallResult(TypedDict, total=False):
     hint: NotRequired[Optional[str]]
     operation_digest: NotRequired[Optional[str]]
     rewrite: NotRequired[Optional[dict[str, Any]]]
+    receipt: NotRequired[Optional["LiveReceipt"]]
 
 
 class LiveCallSource(TypedDict, total=False):
@@ -25080,6 +25364,16 @@ class LiveCallSource(TypedDict, total=False):
     engine: Required[str]
     credential_mode: Required[str]
     mode: NotRequired[Literal["live"]]
+
+
+class LiveHandleRef(TypedDict, total=False):
+    "Where the rest of a cut result is stored, readable by the caller alone until"
+
+    id: Required[str]
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    bytes: Required[int]
+    rows_total: NotRequired[Optional[int]]
+    rows_total_at_least: NotRequired[Optional[int]]
 
 
 class LiveCallStats(TypedDict, total=False):
@@ -25101,6 +25395,16 @@ class LiveCallEstimate(TypedDict, total=False):
     ceiling: Required[int]
     estimable: Required[bool]
     counts_withheld: NotRequired[bool]
+
+
+class LiveReceipt(TypedDict, total=False):
+    "What identifies a call's full result, however much of it the reply carries: a"
+
+    digest: Required[str]
+    op: Required[str]
+    params: Required[dict[str, Any]]
+    params_digest: Required[str]
+    rows: Required[int]
 
 
 class LiveSourceAddInput(TypedDict, total=False):
@@ -32547,10 +32851,12 @@ class NamespaceEntry(TypedDict, total=False):
 
 
 class NamespaceListAccessibleInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
 
 
 class NamespaceListAccessibleBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
 
 
@@ -32659,6 +32965,7 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     entries: Required[list["OntologyEntry"]]
     org: Required[str]
     namespace: Required[str]
+    delivery: NotRequired[Optional["VocabularyDelivery"]]
 
 
 class OntologyEntry(TypedDict, total=False):
@@ -32686,6 +32993,7 @@ class OntologyEntry(TypedDict, total=False):
     possibly_stale: NotRequired[bool]
     stale_hidden: NotRequired[bool]
     rejected: NotRequired[bool]
+    delivered: NotRequired[bool]
 
 
 class RelationAttribute(TypedDict, total=False):
@@ -32693,6 +33001,12 @@ class RelationAttribute(TypedDict, total=False):
     type: Required[str]
     enum: NotRequired[list[str]]
     required: NotRequired[bool]
+
+
+class VocabularyDelivery(TypedDict, total=False):
+    enabled: Required[bool]
+    deliverable: Required[int]
+    capped: Required[int]
 
 
 class NamespaceMarkSeenInput(TypedDict, total=False):
@@ -33262,6 +33576,87 @@ class TaxonomyCommunity(TypedDict, total=False):
     top_entities: NotRequired[list[str]]
 
 
+class NamespaceTryOntologyInput(TypedDict, total=False):
+    "Show which team vocabulary terms a prompt, or a read of a file, would give an"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    namespace: Required[str]
+    prompt: NotRequired[str]
+    file_path: NotRequired[str]
+    repo: NotRequired[str]
+    seen: NotRequired[list[str]]
+    entry: NotRequired[Optional["TryEntry"]]
+
+
+class TryEntry(TypedDict, total=False):
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    description: NotRequired[Optional[str]]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
+    aliases: NotRequired[Optional[list[str]]]
+
+
+class NamespaceTryOntologyBody(TypedDict, total=False):
+    "Show which team vocabulary terms a prompt, or a read of a file, would give an"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    prompt: NotRequired[str]
+    file_path: NotRequired[str]
+    repo: NotRequired[str]
+    seen: NotRequired[list[str]]
+    entry: NotRequired[Optional["TryEntry"]]
+
+
+class NamespaceTryOntologyOutput(TypedDict, total=False):
+    matched: NotRequired[list["TriedEntry"]]
+    skipped: NotRequired[list["SkippedEntry"]]
+    text: NotRequired[str]
+    tokens: NotRequired[int]
+    file_matched: NotRequired[list["TriedEntry"]]
+    file_text: NotRequired[str]
+    file_tokens: NotRequired[int]
+    enabled: Required[bool]
+    entries: NotRequired[int]
+    capped: NotRequired[int]
+    budget_tokens: NotRequired[int]
+    preview: NotRequired[Optional["TryPreview"]]
+
+
+class TriedEntry(TypedDict, total=False):
+    id: Required[str]
+    name: Required[str]
+    why: Required[str]
+    line: Required[str]
+    tokens: Required[int]
+
+
+class SkippedEntry(TypedDict, total=False):
+    id: Required[str]
+    name: Required[str]
+    reason: Required[Literal["common_word_guard", "over_budget", "entry_cap"]]
+    why: NotRequired[str]
+    code_only: NotRequired[bool]
+
+
+class TryPreview(TypedDict, total=False):
+    line: Required[str]
+    tokens: Required[int]
+    code: Required[Literal["full", "count", "none"]]
+    file_line: Required[str]
+    file_tokens: Required[int]
+    delivered: Required[bool]
+    why: NotRequired[str]
+    code_only: NotRequired[bool]
+    code_refs: NotRequired[list[str]]
+    code_refs_declared: NotRequired[list[str]]
+
+
 class NamespaceTuneInput(TypedDict, total=False):
     "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
@@ -33761,6 +34156,7 @@ class OpsCapabilitiesInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     consumer: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
 
 
 class OpsCapabilitiesBody(TypedDict, total=False):
@@ -33769,6 +34165,7 @@ class OpsCapabilitiesBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     consumer: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
 
 
 class OpsCapabilitiesOutput(TypedDict, total=False):
@@ -33777,6 +34174,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     build_commit: NotRequired[str]
     schema_version: NotRequired[str]
     ops: NotRequired[list["OpCapability"]]
+    next_cursor: NotRequired[Optional[str]]
     consumer_field: NotRequired[str]
     extractors: NotRequired[list["ExtractorRoute"]]
     hidden_text_unchecked: NotRequired[list[str]]
@@ -36606,6 +37004,7 @@ class SearchQueryOutput(TypedDict, total=False):
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     applied: NotRequired[list["Applied"]]
+    abstain_code: NotRequired[Optional[str]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]

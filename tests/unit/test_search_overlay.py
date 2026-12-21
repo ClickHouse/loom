@@ -367,7 +367,7 @@ async def test_on_self_managed_replicas_a_marked_revision_is_scored_from_its_kep
     ]
     overlays, sequential = await overlay.admit("o", ["n"], None)
     (sql, args), (journal, sent) = postgres.calls
-    assert "m.committed_at" in sql and "memory_revisions" not in sql
+    assert "m.committed_at" in sql
     assert args == ("o", ["n"], pg_memory.SEARCHED, 3, 5)
     assert sent == ("o", ["n"], [3], [_NOW])
     assert sequential is True

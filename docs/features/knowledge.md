@@ -387,6 +387,10 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)).
+- `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
+  in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
+  MCP: an agent reads one namespace's sources with `knowledge.source.list`
+  ([every source's health](#every-sources-health)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -1490,13 +1494,14 @@ the setting at 1 holds nothing.
 | `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
 | `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
-Every full turn whose listing completes and names at least one document decides again,
-so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
-empty leaves it. A turn whose time ended while its worker checked which copies the
-listing no longer names (`absence_cut` on its last commit) decides nothing: it keeps
-the count, and `sync.cut_reason` reads `absence_check`. A full listing that ends in a
-turn that resumed it also clears the count without comparing the copies; the next full
-turn that lists the source from its start holds again when the listing is still short.
+Every full turn whose listing completes, names at least one document and whose worker
+checked which copies it no longer names (`absence_checked` on its last commit) decides
+again, so a listing that recovers clears `sync.absent_held` by itself, and one that
+comes back empty leaves it. A turn whose time ended during that check (`absence_cut` on
+its last commit) decides nothing: it keeps the count, and `sync.cut_reason` reads
+`absence_check`. Nor does a full listing that ends in a turn that resumed it, which
+compares no copies, or one from a worker that does not say its check ran: the count
+stays until a full turn that lists the source from its start checks again.
 When the documents did leave the source, the subject that assigned it, or a platform
 admin, accepts the loss:
 
@@ -1586,6 +1591,37 @@ Markdown sources are read from, whether one redirect on the site is followed and
 a leading note is removed, then every other option the reader reported as
 `name: value`. Before a sync reports them it says that they are shown after the first
 sync, for a reader that reports them.
+
+#### What a worker's field profile lets leave
+
+A worker profile may hold a field profile: the paths of an upstream record its worker
+keeps, and how it redacts them (`domain`, `mask` or `drop`) before the record leaves the
+worker. Nothing else of the record reaches Loom, and a record the profile cannot be
+applied to is not sent ([field profiles](../architecture/mcp-source-worker.md#field-profiles)).
+The last commit of each turn carries what the profile did, and `knowledge.source.list`
+and `inspect` answer it as `sync.fields`: `dropped`, the fields left out, `redactions`,
+the values redacted by form, and `refused`, the documents not sent, which also count in
+`sync.unconverted_reasons` as `profile_refused`. `sync.fields` is null for a turn
+without a profile, and for a mirrored source, whose counts are shown to none.
+
+A changed field profile changes the profile digest the source is assigned on. Each
+commit names the digest of the field profile its reader reads through, and from the
+first commit that names another one `sync.profile_changed` is true: some copies may
+still hold what the earlier field profile let leave. A full listing sends a document
+again only when its field profile changed, since the revision a copy is stored at folds
+in the field profile alone, so a profile digest that changed for another reason, such
+as a tool definition pinned again, sends nothing again and sets no mark. The mark clears
+once a full listing that reads through the new field profile completes with every
+document it listed sent again or already current, over every turn the listing spans,
+and with an absence check that ran to its end and every copy it found absent retired.
+A document refused, failed, too large or not stored in any of those turns, a listing
+that ran no absence check, an absence check the turn's time cut, or a retirement the
+share guard holds keeps the mark until the next full listing. A listing resumed from a
+checkpoint runs no absence check, so a rewrite of more documents than one turn sends
+clears the mark at the next full listing after it.
+`knowledge.source.worker_profiles` lists the field profile the operator states for each
+profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
+who approves it; the worker applies its own configuration whatever the statement says.
 
 #### Searching one source and reading a copy by its id
 
@@ -3294,6 +3330,59 @@ The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) fol
 same count: where the sync interval is longer than that setting, a pass that counted no
 failure waits the whole interval, so the worker tries a failing source that is not part
 of an outage again at its next pass on the interval.
+
+### Every source's health
+
+An org or platform admin reads the state of every source of the org in one place:
+`knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
+of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
+the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
+mirror, and no namespace that is retired or being erased. A token of org `*` or of another
+org, a token with per-namespace roles and a delegated token are refused with
+`AUTH_INSUFFICIENT`, as is a namespace admin, who reads their own namespaces' sources with
+`knowledge.source.list`.
+
+A document source's row holds:
+
+- `kind`, `mcp` for a source worker's registration.
+- `state`: `current`, `behind`, `not_syncing`, `paused` or `unknown`, judged by the rule a
+  read's coverage and the source's card use, with `last_synced_at`, when its last sync turn
+  ended, and `lag_bound_s`, the age its copies may reach before the source reads as behind.
+  A row that shows its `rate` also reads `paused` while that budget is paused, which only
+  this list shows as a state: coverage never reads the budget, and the card shows the
+  pause only in its `rate`.
+- `detail`: its last turn's error as the namespace's readers are shown it, empty for a
+  source whose details they are not shown.
+- `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
+  describes it, shown only where the caller administers the namespace: elsewhere it is
+  null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
+  source's budget belongs to its owner's account, so its `rate` is null too.
+- `can_retry`: whether the caller administers the row's namespace.
+
+A live row holds the registration's `engine`, its breaker (`closed`, `open` or
+`half_open`) and `opened_at`, its legs of the last 24 hours by outcome (`<state>` or
+`<state>:<reason>`) and `org_cap`, the live legs the org may run at once across the
+deployment (`live_legs_in_flight_per_org`), of which each process takes a share. A
+registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
+last 7 days; `live.source.list` lists every registration of a namespace. A registration
+removed and added again under its name is one row, with the outcomes of both and the worse
+breaker. No row counts the legs in flight, since each process holds its own count.
+
+A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
+Its cursor reads back only for the same org and `rows`: another org's or the other table's
+answers `VALIDATION_ERROR`. The scope is applied again on every page. When the budgets
+cannot be read, every `rate` is null, and `degraded` names `rate_unread` when a row of the
+page would have shown one; when the live rows cannot be read, the page holds none and
+`degraded` names `live_unread`. A failed read of the sync states fails the call.
+
+In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
+page at a time, and reads the page shown again every 30 seconds. Each row shows its last
+error under its state, the first 120 characters with the rest behind **Show all**, and an
+open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
+reads the namespaces they administer five at a time with `knowledge.source.list` and
+`live.source.list`, and refreshes the first five. Those lists carry each source's kind,
+last sync, last error and rate and the engine of each live source, up to 1,000 a
+namespace, but no state, bound, breaker or outcomes, so those cells read "—".
 
 ### A recording source
 

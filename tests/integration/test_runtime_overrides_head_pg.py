@@ -28,6 +28,8 @@ from tests.integration._pg_database import own_database
 pytestmark = pytest.mark.asyncio
 
 KIND = "it.overrides"
+# The table a governed write names (`governance_fields.TABLE_KEYS`).
+TABLE = ro.TABLE
 
 
 @pytest.fixture
@@ -168,6 +170,8 @@ async def test_the_copy_takes_every_clickhouse_row_and_they_are_served_after_it(
     # A second boot finds the step passed.
     again = boot.MODE_STEPS[boot.COPY_OVERRIDES](client, Unfinished())
     assert await mode_steps.run_once(boot.COPY_OVERRIDES, again) == 0
+    # The copy read the test's table; the writes below name the production one.
+    monkeypatch.setattr(ro, "TABLE", TABLE)
 
     # The copied rows are served, and a later write versions above the copied one.
     _another_process(monkeypatch)

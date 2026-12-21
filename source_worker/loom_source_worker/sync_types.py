@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
+from .field_profile import FieldCounts
 
 ReaderCode = Literal[
     "reconnect_required",
@@ -20,6 +21,9 @@ ReaderCode = Literal[
     "protocol",
     "too_large",
     "denied",
+    # The record does not have the shape the reader's field profile needs: none of it
+    # left the worker.
+    "profile_refused",
 ]
 
 
@@ -82,7 +86,8 @@ class SyncDocument:
     `text/markdown`. `access` is the upstream's list of who may read it, from a reader
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
-    is never filled from the other one."""
+    is never filled from the other one. `fields_digest` names the field profile its
+    record was read through, '' for none."""
 
     id: str
     title: str
@@ -95,6 +100,7 @@ class SyncDocument:
     access: SyncAccess | None = None
     created_at: str = ""
     author: str = ""
+    fields_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -171,6 +177,17 @@ class ReportsOptions(Protocol):
     def options(self) -> dict[str, Any]: ...
 
     def counters(self) -> dict[str, int]: ...
+
+
+@runtime_checkable
+class Profiled(Protocol):
+    """A reader that reads each record through a field profile before it builds the
+    record's document: `fields_digest` names the profile, '' for none, and each document
+    it builds carries it; `field_counts` is what the profile did over the turn's
+    fetches."""
+
+    fields_digest: str
+    field_counts: FieldCounts
 
 
 @runtime_checkable
