@@ -17,15 +17,17 @@ import asyncio
 import logging
 import shlex
 import time
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, NamedTuple
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.auth.fail_closed import answered_unverified
 from server.code.app.repo_scope import repositories_by_id
+from server.code.domain.anchor import names_symbol
 from server.code.domain.index.repos import RegistryUnread
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
@@ -38,11 +40,14 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
     _OntologyEntry,
+    _OntologyRef,
     _RelationAttribute,
 )
-from server.identity.app import code_refs
+from server.identity.app import code_refs, ontology_refs
+from server.identity.app.code_refs import ResolvedRef
 from server.identity.domain import relations
 from server.identity.domain.code_refs import shown_ref, split_stored
+from server.identity.domain.ontology_refs import STALE_SHOWN
 from server.identity.domain.relations import AttributeDef, RelationDef, RelationIndex
 from server.identity.domain.vocabulary import (
     CODE_REFS_MAX,
@@ -53,7 +58,10 @@ from server.identity.domain.vocabulary import (
 )
 from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import ontology as store
+from server.identity.store import ontology_refs as refs_store
+from server.identity.store.ontology_refs import RefRow
 from server.observability import degradations
+from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -144,7 +152,7 @@ async def handle_namespace_register_ontology(
         await machines.require_fleet(get_client(), VOCABULARY_MIGRATION)
     if input.code_refs is not None:
         await code_refs.require_code_refs_writable()
-    stored, rows = await _read_for_register(input)
+    stored, rows, live = await _read_for_register(input)
     if len(input.description) > DESCRIPTION_WIRE_MAX and input.description != (stored or {}).get(
         "description"
     ):
@@ -160,7 +168,7 @@ async def handle_namespace_register_ontology(
         _check_definition(candidate, rows, attributes_sent="attributes" in sent)
         _check_count(input, stored, rows)
     _check_names(input, stored, rows)
-    refs = await _final_refs(input, stored)
+    refs = await _final_refs(input, stored, live)
     seed = relations.seed_entry(input.name) if relation else None
     row = {
         "org": org,
@@ -177,11 +185,17 @@ async def handle_namespace_register_ontology(
         **_columns(candidate),
         **_vocabulary_columns(input, stored, refs.final, seed),
     }
+    # The registry row is the source of truth for the entry's refs: written first, never
+    # waiting on a lease; the rows follow it.
     await store.insert_entry(row)
     _forget(org, ns)
+    after = live
+    if await _write_ref_rows(input, stored, refs, live, actor):
+        with sequential_reads():
+            after = await _live_rows(org, ns, row)
     previous: _OntologyEntry | None = None
     if stored is not None:
-        previous = _served(stored, refs.view)
+        previous = _served(stored, refs.view, live)
     elif seed is not None:
         previous = _seed_served(seed)
     return NamespaceRegisterOntologyOutput(
@@ -192,7 +206,7 @@ async def handle_namespace_register_ontology(
         name=input.name,
         status=input.status,
         previous=previous,
-        entry=_served(row, refs.view),
+        entry=_served(row, refs.view, after),
     )
 
 
@@ -212,23 +226,32 @@ def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, 
 
 async def _read_for_register(
     input: NamespaceRegisterOntologyInput,
-) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """The stored entry, and the namespace's snapshot rows where a check reads them: a
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[RefRow]]:
+    """The stored entry, the namespace's snapshot rows where a check reads them (a
     relation's definition and count checks, and the name check of sent aliases and of the
-    entry's name (`_name_checked`). Uncached: the checks must see what another replica
-    just stored."""
+    entry's name, `_name_checked`), and the entry's live ref rows. Uncached: the checks
+    must see what another replica just stored."""
     org, ns = input.org, input.namespace
     with sequential_reads():
+        rows: list[dict[str, Any]] = []
         if input.kind == "relation_verb" or input.aliases is not None:
             stored, rows = await asyncio.gather(
                 store.read_entry(org, ns, input.kind, input.name),
                 store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS),
             )
-            return stored, rows
-        stored = await store.read_entry(org, ns, input.kind, input.name)
-        if not _name_checked(input, stored):
-            return stored, []
-        return stored, await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
+        else:
+            stored = await store.read_entry(org, ns, input.kind, input.name)
+            if _name_checked(input, stored):
+                rows = await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
+        return stored, rows, await _live_rows(org, ns, stored)
+
+
+async def _live_rows(org: str, ns: str, entry: Mapping[str, Any] | None) -> list[RefRow]:
+    """The entry's live ref rows, those of refs it no longer stores included (a register
+    tombstones them); no read for an entry that stores no ref."""
+    if not entry or not entry.get("code_refs"):
+        return []
+    return await refs_store.for_entry(org, ns, str(entry["kind"]), str(entry["name"]))
 
 
 def _name_checked(input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None) -> bool:
@@ -310,44 +333,88 @@ def _commands(row: Mapping[str, Any], namespace: str) -> dict[str, str]:
 
 @dataclass(frozen=True, slots=True)
 class RefView:
-    """What a reader may see of an entry's code refs: the repositories it may read, and
-    every configured repository's owner/name by id."""
+    """What a reader may see of an entry's code refs: the repositories it may read, every
+    configured repository's owner/name by id, and whether it is an admin of the
+    namespace, the only reader told a ref is unresolved. `unread`: the registry or a
+    grant could not be read, so a repository left out may be one the reader reads."""
 
     readable: frozenset[str] = frozenset()
     names: Mapping[str, str] = field(default_factory=dict)
+    admin: bool = False
+    unread: bool = False
+
+    def repository(self, repo_id: str) -> str | None:
+        """The owner/name of a repository the reader may read; None for any other."""
+        return self.names.get(repo_id) if repo_id in self.readable else None
 
 
 @dataclass(frozen=True, slots=True)
 class _Refs:
     final: list[str]  # the refs the entry stores after the write, id form
     view: RefView  # how the writer sees them, and the refs stored before
+    resolved: list[ResolvedRef] = field(default_factory=list)  # the sent refs, resolved
 
 
 async def _final_refs(
-    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None, live: Sequence[RefRow]
 ) -> _Refs:
     """The refs the entry stores after the write: those sent, resolved, then the stored
     ones the writer cannot read, which a write never drops; the stored ones when none are
-    sent. A sent ref equal to a stored one is kept as stored, unresolved."""
+    sent. A sent ref equal to a stored one whose live row is not Missing is kept as
+    stored, unresolved."""
     org, ns = input.org, input.namespace
     stored_refs = list((stored or {}).get("code_refs") or [])
     if input.code_refs is None:
-        return _Refs(stored_refs, await _view(org, stored_refs))
+        return _Refs(stored_refs, await ref_view(org, stored_refs, admin=True))
     resolved = []
     if input.code_refs:
-        # Before ref rows exist every stored ref reads as current, so each is kept.
+        shown = {r["declared"]: r["shown_state"] for r in live}
         resolved = await code_refs.resolve_refs(
-            org, ns, input.code_refs, stored=dict.fromkeys(stored_refs, "current")
+            org, ns, input.code_refs, stored={ref: shown.get(ref, "") for ref in stored_refs}
         )
     sent = [r.stored for r in resolved]
-    view = await _view(org, [*stored_refs, *sent])
+    view = await ref_view(org, [*stored_refs, *sent], admin=True)
     hidden = [r for r in stored_refs if split_stored(r)[0] not in view.readable]
     final = list(dict.fromkeys([*sent, *hidden]))
     if len(final) > CODE_REFS_MAX:
         clause = f", {len(hidden)} of them in repositories you cannot read" if hidden else ""
         text = _TEXT["code_refs_max"].format(max=CODE_REFS_MAX, n=len(final), hidden=clause)
         raise ValidationError(text, reason="code_refs_max", count=len(final), hidden=len(hidden))
-    return _Refs(final, view)
+    return _Refs(final, view, resolved)
+
+
+async def _write_ref_rows(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    refs: _Refs,
+    live: Sequence[RefRow],
+    actor: str,
+) -> bool:
+    """Make the entry's ref rows follow the write when its refs or whether it is accepted
+    changed: in every code namespace of the refs before and after and of its live rows,
+    under their leases, or left owed when one is held (`write_entry_rows`). True when
+    rows were written or left owed; a write that changes no row takes no lease."""
+    before = list((stored or {}).get("code_refs") or [])
+    was_accepted = stored is not None and stored["status"] == "accepted"
+    if not (refs.final or before):
+        return False
+    if set(refs.final) == set(before) and (input.status == "accepted") == was_accepted:
+        return False
+    affected = {r["code_namespace"] for r in live}
+    try:
+        affected |= set(ontology_refs.trunks_of(input.org, [*refs.final, *before]).values())
+    except RegistryUnread as e:  # the hourly reconcile writes the rows of these refs
+        degradations.partial("identity", "repo_registry_unread", e)
+    await ontology_refs.write_entry_rows(
+        input.org,
+        input.namespace,
+        input.kind,
+        input.name,
+        resolved=refs.resolved,
+        actor=actor,
+        affected=affected,
+    )
+    return True
 
 
 def _vocabulary_columns(
@@ -378,23 +445,24 @@ def _vocabulary_columns(
     return columns
 
 
-async def _view(org: str, refs: Sequence[str]) -> RefView:
+async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> RefView:
     """How the caller sees `refs`: the repositories among theirs it may read, and the
     org's repository names. No read for no refs. An unread registry leaves every ref
     unreadable, and a grant read that failed leaves its repository so, so each counts as
     hidden (closed); both are noted, so a client that sends the list back knows it is
     short."""
     if not refs:
-        return RefView()
+        return RefView(admin=admin)
     try:
         names = {rid: r.name for rid, r in repositories_by_id(org).items()}
     except RegistryUnread as e:
         degradations.partial("identity", "repo_registry_unread", e)
-        return RefView()
+        return RefView(admin=admin, unread=True)
     readable = await code_refs.readable_repo_ids(org, (split_stored(r)[0] for r in refs))
-    if answered_unverified():
+    unread = answered_unverified()
+    if unread:
         degradations.partial("identity", "repo_access_unverified")
-    return RefView(readable, names)
+    return RefView(readable, names, admin, unread)
 
 
 def _candidate(
@@ -530,19 +598,21 @@ def _relation_wire(rel: RelationDef) -> dict[str, Any]:
     }
 
 
-def _served(row: Mapping[str, Any], view: RefView) -> _OntologyEntry:
+def _served(row: Mapping[str, Any], view: RefView, live: Sequence[RefRow] = ()) -> _OntologyEntry:
     """A stored entry as the list serves it: a relation verb with its relation fields, an
     entry of a seed name with every one at its default taking the seed's, an entity type
     with its aliases, and the code refs in repositories `view` reads, in display and in
-    id form; the others are only counted."""
+    id form, each with its state from the entry's `live` rows; the others are only
+    counted, and only said to be stale."""
     fields = _kind_fields(row)
     shown: list[str] = []
     declared: list[str] = []
     for ref in row.get("code_refs") or ():
         repo_id, path, symbol = split_stored(ref)
-        if repo_id in view.readable and (name := view.names.get(repo_id)):
+        if name := view.repository(repo_id):
             shown.append(shown_ref(name, path, symbol))
             declared.append(ref)
+    stale = stale_rows(row, live)
     status = str(row["status"])
     return _OntologyEntry(
         kind=str(row["kind"]),
@@ -557,9 +627,68 @@ def _served(row: Mapping[str, Any], view: RefView) -> _OntologyEntry:
         code_refs_declared=declared,
         code_refs_hidden=len(row.get("code_refs") or ()) - len(declared),
         transitive=bool(row.get("transitive")),
+        refs=ref_states(row, live, view),
+        possibly_stale=bool(stale),
+        stale_hidden=any(view.repository(r["repo_id"]) is None for r in stale),
         rejected=status == "tombstoned" and not row.get("ever_accepted", 1),
         **fields,
     )
+
+
+def stale_rows(entry: Mapping[str, Any], live: Iterable[RefRow]) -> list[RefRow]:
+    """The live rows of an accepted entry that read renamed, changed or missing, of refs
+    it still stores: a row of a ref removed or of an entry retired a moment ago (by a
+    register whose rows follow it) flags nothing."""
+    if entry["status"] != "accepted":
+        return []
+    held = set(entry.get("code_refs") or ())
+    return [r for r in live if r["declared"] in held and r["shown_state"] in STALE_SHOWN]
+
+
+def ref_states(
+    entry: Mapping[str, Any], live: Iterable[RefRow], view: RefView
+) -> list[_OntologyRef]:
+    """An accepted entry's refs in repositories `view` reads, in the entry's order, each
+    with the state of its live row; a ref with no row yet reads pending. None for an
+    entry not accepted, whose refs are not followed."""
+    if entry["status"] != "accepted":
+        return []
+    by_ref = {r["declared"]: r for r in live}
+    out: list[_OntologyRef] = []
+    for ref in entry.get("code_refs") or ():
+        repo_id, path, symbol = split_stored(ref)
+        if (name := view.repository(repo_id)) is None:
+            continue
+        shown = shown_ref(name, path, symbol)
+        if (r := by_ref.get(ref)) is None:
+            out.append(_OntologyRef(ref=shown, declared=ref, state="pending"))
+            continue
+        state = r["shown_state"]
+        moved = state in ("current", "renamed", "changed") and (
+            r["path"] != path
+            or (bool(symbol) and not names_symbol(symbol, r["qualified_name"], path))
+        )
+        stale = state in STALE_SHOWN
+        # the stored words, checked by the model
+        fields = {
+            "ref": shown,
+            "declared": ref,
+            # nothing a reader who is not an admin can do completes the check
+            "state": "current" if state == "unresolved" and not view.admin else state,
+            "now": shown_ref(name, r["path"], r["qualified_name"]) if moved else "",
+            "change": r["change_kind"] if state == "changed" else "",
+            "commit": r["last_change_commit"] if stale else "",
+            "signature_before": r["baseline_signature"] if stale else "",
+            "signature_now": r["checked_signature"] if stale else "",
+            "members_before": r["members_before"],
+            "members_now": r["members_now"],
+            "since": r["state_since"],
+            "confirmed_by": r["confirmed_by"],
+            "confirmed_at": r["confirmed_at"],
+            "confirmed_note": r["confirmed_note"],
+        }
+        out.append(_OntologyRef.model_validate(fields))
+    return out
 
 
 def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -592,6 +721,19 @@ def _seed_served(rel: RelationDef) -> _OntologyEntry:
     )
 
 
+async def _listed_rows(
+    org: str, ns: str, entries: Sequence[Mapping[str, Any]]
+) -> dict[tuple[str, str], list[RefRow]]:
+    """(kind, name) -> live ref rows, in one read of the namespace's, when any of the
+    accepted `entries` stores refs; only an accepted entry's rows are live."""
+    if not any(e["status"] == "accepted" and e.get("code_refs") for e in entries):
+        return {}
+    by_entry: dict[tuple[str, str], list[RefRow]] = defaultdict(list)
+    for r in await refs_store.for_namespace(org, ns):
+        by_entry[(r["kind"], r["name"])].append(r)
+    return by_entry
+
+
 async def handle_namespace_list_ontology(
     input: NamespaceListOntologyInput,
 ) -> NamespaceListOntologyOutput:
@@ -614,8 +756,14 @@ async def handle_namespace_list_ontology(
             for r in rows
             if not wanted or _folds_to(wanted, r["name"], _kind_fields(r).get("aliases", ()))
         ]
-        view = await _view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
-        entries = [_served(r, view) for r in shown]
+        view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
+        live = await _listed_rows(input.org, input.namespace, shown)
+        if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):
+            admin = await authz.row_in_scope(
+                input.org, input.namespace, Role.ADMIN, hides_answer=False
+            )
+            view = replace(view, admin=admin)
+        entries = [_served(r, view, live.get((r["kind"], r["name"]), ())) for r in shown]
     if seeds:
         registered = {r["name"] for r in rows if r["kind"] == "relation_verb"}
         entries += [

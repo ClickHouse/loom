@@ -988,29 +988,31 @@ past pending; the transcribe lane's audio and video jobs past pending, and those
 the ingest queue with their transcript, so a namespace whose call just ended takes its next turn after the others.
 Under the Postgres authority the lane's open jobs have an index of their own (`knowledge_jobs_transcribe_open`).
 
-The `knowledge_transcribe` worker (`server/knowledge/workers/transcribe.py`) runs the transcribe lane. On a
-deployment whose extractor routes (`LOOM_DOCUMENT_EXTRACTORS_JSON`) name no audio or video format or media type, a pass
-starts nothing and reads only the queue's age (below): no such job is queued there, and one queued before its route was
-removed waits for a route. A pass reads the gate (every live replica runs migration 313, `media.MEDIA_MIGRATION`), then
-the due jobs, then takes one lease per job of the deployment's `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` slots and runs the
-jobs at once, each under its own job lease. It reads the gate again before each fill, so once a replica that does not transcribe appears, jobs wait rather
-than run. A fill whose queue read or slot take fails starts nothing and gives back the slots it took; the calls running
-go on, and the next fill asks again. A pass that started no call is followed by the next after
-`LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` (30 s), and within a pass a fill that found nothing to start is
+The `knowledge_transcribe` worker (`server/knowledge/workers/transcribe.py`) runs the transcribe lane. On a deployment
+whose extractor routes (`LOOM_DOCUMENT_EXTRACTORS_JSON`) name no audio or video format or media type, a pass starts
+nothing and reads only the queue's age (below): no such job is queued there, and one queued before its route was removed
+waits for a route. A pass reads the gate (every live replica runs migration 313, `media.MEDIA_MIGRATION`), then the due
+jobs, then takes one lease per job of the deployment's `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` slots and runs the jobs at
+once, each under its own job lease. It reads the gate again before each fill, so once a replica that does not transcribe
+appears, jobs wait rather than run. A fill whose queue read or slot take fails starts nothing and gives back the slots
+it took; the calls running go on, and the next fill asks again. A pass that started no call is followed by the next
+after `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` (30 s), and within a pass a fill that found nothing to start is
 followed by the next after the same interval rather than `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` (5 s): under the
-ClickHouse authority the queue read scans every open job. A call that ends wakes the pass at once, so its slot is
-filled from the queue without that wait. A pass starts calls only during its first longest-call span (the length bound times
-`LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR`, plus 300 s and a lease's TTL; about 4.1 hours with the defaults) and then waits
-for the calls it started, so it ends within two spans and the next pass reads the settings and the queue again. The
-pass deadline is those two spans under the settings read when the pass starts (`max_pass_seconds`, about 8.2 hours
-with the defaults): a pass still running then is wedged, and the supervisor cuts it, freeing its slots for other
-replicas. The worker's `stalled` state allows one interval plus that deadline.
+ClickHouse authority the queue read scans every open job. A call that ends wakes the pass at once, so its slot is filled
+from the queue without that wait. A pass starts calls only during its first longest-call span (the length bound times
+`LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR`, plus 300 s and a lease's TTL; about 4.1 hours with the defaults) and then waits for
+the calls it started, so it ends within two spans and the next pass reads the settings and the queue again. The pass
+deadline is those two spans under the settings read when the pass starts (`max_pass_seconds`, about 8.2 hours with the
+defaults): a pass still running then is wedged, and the supervisor cuts it, freeing its slots for other replicas. The
+worker's `stalled` state allows one interval plus that deadline.
 
 A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
 
 1. judges an upload's job as the ingest queue does (the review and the org's documents limit, `_refuse_early`);
-2. reads the format's route (`extractors.media_route`): none fails `no_extractor`, one whose capabilities cannot be
-   read waits `extractor_unavailable`;
+2. reads the format's route (`extractors.media_route`): none fails `no_extractor`; when its capabilities cannot be read,
+   the checks of step 3 that need no route run (`app_media.held`): `original_gone` and `too_large` fail as with the
+   route up, a job its namespace's quota or spend share holds keeps that wait through the outage, and any other job
+   waits `extractor_unavailable`, one with a remote route and no price among them (`stt_unpriced` needs the route);
 3. admits the call (`app_media.admit`): a remote route with no `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` fails
    `stt_unpriced`; stored media past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` fails `too_large` (an upload no longer stored
    fails `original_gone` first); a namespace whose audio seconds in the last 24 hours reach
@@ -1083,8 +1085,12 @@ media, `lease_lost`, `stopped` for a call whose own run was cancelled (its worke
 pass reads for audio and video each the age of the oldest open job of the format waiting for its transcript and whether
 a route the format can go to declares it: its own route, else each media type's route that names it, each read within
 5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or
-down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. A job in a mirror records
-none of them, and the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. The age counts only jobs
+a run could take: a job its namespace's quota or spend share holds back (`over_quota`, `over_budget`) waits whatever the
+route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); no pass
+takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill asks), so
+neither is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and
+the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 

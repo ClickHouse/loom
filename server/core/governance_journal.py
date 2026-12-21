@@ -173,14 +173,13 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
-# The Postgres tables an authority migration's pre-copy holds of a scope
-# (`authority_copy.SCOPE_TABLES`).
+# The Postgres tables an authority migration's pre-copy holds a scope's content in
+# (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
     {
         "pg:loom.knowledge_datasets",
         "pg:loom.knowledge_heads",
         "pg:loom.memory_current",
-        "pg:loom.memory_revisions",
     }
 )
 
@@ -449,9 +448,8 @@ _PATHS: dict[str, PathRule] = {
         _AUTHORITY_COPY,
         "cli",
         reason=(
-            "replaces a scope's Postgres memory and document heads, revisions and datasets "
-            "with the copy ClickHouse holds, which serves in their place, run by the "
-            "authority mover"
+            "replaces a scope's Postgres memory and document heads and datasets with the "
+            "copy ClickHouse holds, which serves in their place, run by the authority mover"
         ),
     ),
     "instance.import": PathRule(

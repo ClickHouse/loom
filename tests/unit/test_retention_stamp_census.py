@@ -36,7 +36,6 @@ STAMPED_SITES = {
 
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
-    ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
@@ -78,6 +77,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
+    ),
+    ("server/knowledge/store/held_items.py", "carry_decisions"): (
+        "held-item decisions, outside namespace retention: each copied within its "
+        "(org, namespace) at its document's floor revision"
     ),
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",

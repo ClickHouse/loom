@@ -102,6 +102,32 @@ async def read_live_code_refs(
     return [ref for r in rows for ref in r["code_refs"]]
 
 
+async def vocabulary_namespaces(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """(org, namespace) of every namespace with an entry that stored code refs in some
+    version: no FINAL, a superset the reconcile pass reads again per namespace."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT DISTINCT org, namespace FROM {TABLE} WHERE notEmpty(code_refs)"
+    )
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+async def stored_refs(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], tuple[str, tuple[str, ...]]]:
+    """(kind, name) -> (status, code refs) of each entry of the namespace that stores code
+    refs: what keeps a ref row counted (an accepted entry that still stores its ref)."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT kind, name, status, code_refs FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(code_refs)",
+        params={"org": org, "ns": namespace},
+    )
+    return {
+        (str(r["kind"]), str(r["name"])): (str(r["status"]), tuple(r["code_refs"])) for r in rows
+    }
+
+
 async def read_snapshot(
     org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

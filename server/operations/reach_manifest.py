@@ -1403,6 +1403,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.confirm_ontology": ("sdk_method",),
     "namespace.delete": (
         "sdk_method",
         "dashboard",

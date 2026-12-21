@@ -2020,6 +2020,10 @@
               "body",
               "options"
             ],
+            "confirm_ontology": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"

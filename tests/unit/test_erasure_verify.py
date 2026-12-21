@@ -144,8 +144,8 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, the sources' exclusion rules, the speaker suppression
-    # entries, the live sources' approved operations, and the catalogue's counts and
-    # clocks of each source
+    # entries, the live sources' approved operations, the catalogue's counts and clocks
+    # of each source, and the vocabulary refs anchored in a code namespace
     assert len(out) == 154 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:

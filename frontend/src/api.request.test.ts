@@ -123,6 +123,15 @@ describe("a call's idempotency key", () => {
   });
 });
 
+describe("a call that may outlive the page", () => {
+  it("reaches fetch with keepalive, and a call without it sends none", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/namespace.register_ontology", { org: "o" }, undefined, { keepalive: true });
+    await post("/v1/namespace.register_ontology", { org: "o" });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.keepalive)).toEqual([true, undefined]);
+  });
+});
+
 describe("a call the server's request pool refused", () => {
   const refusal = (criticality: string) =>
     new Response(

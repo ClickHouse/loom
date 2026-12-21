@@ -26,7 +26,9 @@ loom call live.query --data '{
 A call can also send:
 
 - `id`, a label echoed on its answer (`c<position>` when unset);
-- `fields`, the columns to return in this order (every declared column when unset).
+- `fields`, the columns to return in this order (every declared column when unset);
+- `estimate_only`, to answer only the call's [estimate](#estimates-and-ceilings) and
+  read no rows.
 
 The request can send `deadline_ms`, the longest it waits for its calls, and `max_age_s`,
 the oldest cached result a call may be answered from (0 reads the source).
@@ -45,7 +47,14 @@ An answered call reads `status: ok` with:
   `truncated` when reading stopped at a bound;
 - `as_of`, when the source read the rows, and `operation_digest`, the digest of the
   operation and its bound parameters;
-- `stats`: `elapsed_ms` and `upstream_calls`.
+- `complete_through` and `provisional`, for an operation that declares an ingestion lag
+  ([provisional windows](#provisional-windows));
+- `estimate`, what the call would read ([estimates](#estimates-and-ceilings));
+- `hint`, a sentence for a call over a time window that read no rows;
+- `stats`: `elapsed_ms`, `upstream_calls` (the estimate counts as one), and
+  `cancel_confirmed` for a call cut at its deadline ([deadlines](#deadlines-and-cancel)).
+  `rows_read` and `bytes_read` stay null for a ClickHouse source; its own
+  `system.query_log` holds them under the call's query id.
 
 Rows come as JSON values by column type: a `Decimal` as its exact text, a 64-bit or wider
 integer as a number within ±(2^53 − 1) and as its decimal text past that, a float as a
@@ -61,7 +70,8 @@ in every answer.
 | -------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `not_found`    | `unknown_operation`       | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address.                                                                                                                                                                                                                |
 | `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer.                                                                                                                                                       |
-| `refused`      | `required_filter_missing` | `param`, `schema`, `value`                                                                               | Narrow the time range that starts at `param`.                                                                                                                                                                                                                |
+| `refused`      | `required_filter_missing` | `text`, `params`: the two ends of the time range                                                         | Send both ends, no further apart than the operation's widest range ([time ranges](#time-ranges)).                                                                                                                                                            |
+| `refused`      | `estimate_over_budget`    | `text`, `params`: the parameters that narrow the call                                                    | Narrow `params` and call again: the estimate is over the operation's ceiling, and the statement did not run ([estimates](#estimates-and-ceilings)).                                                                                                          |
 | `unavailable`  | `upstream_error`          | `class`, `identifier`                                                                                    | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares. |
 | `unavailable`  | `breaker_open`            |                                                                                                          | Retry after `retry_after_s`: the source failed repeatedly.                                                                                                                                                                                                   |
 | `unavailable`  | `registration_refused`    |                                                                                                          | A namespace admin fixes the source's checks or approves its spec.                                                                                                                                                                                            |
@@ -77,14 +87,60 @@ listed for the first four distinct addresses of a request. Past 512 operations y
 call, they come from the sources whose address is nearest the one sent. A call whose close
 matches cannot be read answers its sentence alone.
 
+## Estimates and ceilings
+
+Before a `query` or `search` operation's statement runs, the source estimates it with
+`EXPLAIN ESTIMATE`, under the same parameters and settings. An estimate over the call's
+ceiling, the lower of the operation's `estimate_max_rows` and the live source's, refuses
+the call as `estimate_over_budget`, and the statement never runs. A `get` or `status`
+operation reads by key and is not estimated.
+
+The answer's `estimate` holds `rows`, `marks` and `parts`, the `ceiling`, `estimable` and
+`counts_withheld`. The source counts rows before any row policy filters them, so the
+counts are null, and `counts_withheld` true, unless every table the estimate lists, and a
+view operation's view, is attested to have no row policy (`attested_objects`,
+[registration](../guides/live-clickhouse-registration.md)). A ceiling still applies to
+withheld counts. A source that keeps no marks (a table outside the MergeTree family)
+answers no estimate: `estimable` is false and the statement runs.
+
+A call with `estimate_only` answers its estimate and no rows, and is never answered from
+the cache. For a `get` or `status` operation it sends nothing to the source.
+
+## Time ranges
+
+An operation's time range is a pair of `datetime` parameters. A call reads at most the
+narrower of the pair's `max_range_s` and the live source's: a call that leaves out the
+start, or spans more, is refused as `required_filter_missing` before anything is sent.
+An end left out reads up to now.
+
+## Provisional windows
+
+An operation that declares `ingestion_lag_s` answers `complete_through`, the read's
+`as_of` less the lag: every row up to it has arrived at the source. A window that ends
+after it reads `provisional: true`, and the same call later may answer more rows.
+
+## Deadlines and cancel
+
+A ClickHouse call's statement runs at most the live source's `limits.max_execution_s`,
+and stops up to 2 s before the request's deadline, leaving time to cancel it. The source
+gets that time, in whole seconds, as the statement's `max_execution_time`. A statement
+still running at its deadline is killed by its query id, on the host it ran on and then
+on the source's replicas, and the call answers `cut_off: deadline`.
+`stats.cancel_confirmed` is true when the source's answer to the kill, or its own time
+limit, proved that the statement stopped. From ClickHouse 26.10 a user may kill its own
+statements; an earlier server needs the grant on `system.processes` that the
+[registration guide](../guides/live-clickhouse-registration.md#prepare-the-user-on-the-target)
+names.
+
 ## What the source sees
 
 Every statement Loom sends to a source carries, in the source's `system.query_log`:
 
 - a query id, `loom_<request id>_<nonce>_<call position>_<attempt>_<part>`, where the
   nonce is 8 hex drawn for each attempt, so a retried or repeated request id never reuses
-  a query id, and `part` is `run`. A statement of Loom's own work reads `svc` as its
-  request id, and a checklist statement reads `loom_check_<32 hex>_<part>`;
+  a query id, and `part` is `estimate`, `run` or `kill`. A statement of Loom's own work
+  reads `svc` as its request id, and a checklist statement reads
+  `loom_check_<32 hex>_<part>`;
 - a `log_comment`, `{"loom_request": "<request id>", "op": "<address>", "principal": "<tag>"}`;
 - a `quota_key`, the same tag: a keyed hash of the caller's principal set, so a quota on
   the source can count callers apart without learning who they are;

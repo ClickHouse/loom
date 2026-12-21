@@ -12632,12 +12632,23 @@ type ListingDecision struct {
 	Retired       int64  `json:"retired"`
 }
 
+// LiveCallEstimate is a model used by Loom operations.
+type LiveCallEstimate struct {
+	Rows           Optional[int64] `json:"rows,omitempty"`
+	Marks          Optional[int64] `json:"marks,omitempty"`
+	Parts          Optional[int64] `json:"parts,omitempty"`
+	Ceiling        int64           `json:"ceiling"`
+	Estimable      bool            `json:"estimable"`
+	CountsWithheld *bool           `json:"counts_withheld,omitempty"`
+}
+
 // LiveCallIn is a model used by Loom operations.
 type LiveCallIn struct {
-	ID     Optional[string]            `json:"id,omitempty"`
-	Op     string                      `json:"op"`
-	Params *map[string]json.RawMessage `json:"params,omitempty"`
-	Fields Optional[[]string]          `json:"fields,omitempty"`
+	ID           Optional[string]            `json:"id,omitempty"`
+	Op           string                      `json:"op"`
+	Params       *map[string]json.RawMessage `json:"params,omitempty"`
+	Fields       Optional[[]string]          `json:"fields,omitempty"`
+	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
 }
 
 // LiveCallResult is a model used by Loom operations.
@@ -12655,7 +12666,11 @@ type LiveCallResult struct {
 	RowsTotalAtLeast Optional[int64]                        `json:"rows_total_at_least,omitempty"`
 	Truncated        *bool                                  `json:"truncated,omitempty"`
 	AsOf             Optional[string]                       `json:"as_of,omitempty"`
+	CompleteThrough  Optional[string]                       `json:"complete_through,omitempty"`
+	Provisional      *bool                                  `json:"provisional,omitempty"`
 	Stats            Optional[LiveCallStats]                `json:"stats,omitempty"`
+	Estimate         Optional[LiveCallEstimate]             `json:"estimate,omitempty"`
+	Hint             Optional[string]                       `json:"hint,omitempty"`
 	OperationDigest  Optional[string]                       `json:"operation_digest,omitempty"`
 	Rewrite          Optional[map[string]json.RawMessage]   `json:"rewrite,omitempty"`
 }
@@ -12671,10 +12686,11 @@ type LiveCallSource struct {
 
 // LiveCallStats is a model used by Loom operations.
 type LiveCallStats struct {
-	ElapsedMs     int64           `json:"elapsed_ms"`
-	UpstreamCalls int64           `json:"upstream_calls"`
-	RowsRead      Optional[int64] `json:"rows_read,omitempty"`
-	BytesRead     Optional[int64] `json:"bytes_read,omitempty"`
+	ElapsedMs       int64           `json:"elapsed_ms"`
+	UpstreamCalls   int64           `json:"upstream_calls"`
+	RowsRead        Optional[int64] `json:"rows_read,omitempty"`
+	BytesRead       Optional[int64] `json:"bytes_read,omitempty"`
+	CancelConfirmed Optional[bool]  `json:"cancel_confirmed,omitempty"`
 }
 
 // LiveCheckItem is a model used by Loom operations.
@@ -17106,6 +17122,30 @@ type NamespaceCancelRequestOutput struct {
 	CancelledAt Optional[string]   `json:"cancelled_at,omitempty"`
 }
 
+// NamespaceConfirmOntologyInput is the request to namespace.confirm_ontology.
+type NamespaceConfirmOntologyInput struct {
+	Org         string   `json:"org"`
+	Namespace   string   `json:"namespace"`
+	Kind        string   `json:"kind"`
+	Name        string   `json:"name"`
+	SeenCommits []string `json:"seen_commits"`
+	Note        *string  `json:"note,omitempty"`
+}
+
+// NamespaceConfirmOntologyOutput is the response from namespace.confirm_ontology.
+type NamespaceConfirmOntologyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Confirmed   bool               `json:"confirmed"`
+	Kind        string             `json:"kind"`
+	Name        string             `json:"name"`
+	Commits     *[]string          `json:"commits,omitempty"`
+	Cleared     *int64             `json:"cleared,omitempty"`
+	Refs        *[]OntologyRef     `json:"refs,omitempty"`
+}
+
 // NamespaceDeleteInput is the request to namespace.delete.
 type NamespaceDeleteInput struct {
 	Org       string `json:"org"`
@@ -17845,6 +17885,9 @@ type NamespaceTuneInput struct {
 	MaxCategoryProposals *int64          `json:"max_category_proposals,omitempty"`
 	MaxOntologyProposals *int64          `json:"max_ontology_proposals,omitempty"`
 	DraftEntityTypes     *bool           `json:"draft_entity_types,omitempty"`
+	Sources              *[]string       `json:"sources,omitempty"`
+	MaxCodeProposals     *int64          `json:"max_code_proposals,omitempty"`
+	CodeRepos            *[]string       `json:"code_repos,omitempty"`
 }
 
 // NamespaceTuneOutput is the response from namespace.tune.
@@ -17863,6 +17906,7 @@ type NamespaceTuneOutput struct {
 	ExtractionPolicyUnavailable *string                  `json:"extraction_policy_unavailable,omitempty"`
 	Chunking                    Optional[ChunkingSample] `json:"chunking,omitempty"`
 	Skipped                     *[]string                `json:"skipped,omitempty"`
+	CodeSkipped                 *[]TuneCodeSkip          `json:"code_skipped,omitempty"`
 	ModelUsed                   *bool                    `json:"model_used,omitempty"`
 }
 
@@ -18070,7 +18114,28 @@ type OntologyEntry struct {
 	CodeRefsDeclared *[]string            `json:"code_refs_declared,omitempty"`
 	CodeRefsHidden   *int64               `json:"code_refs_hidden,omitempty"`
 	Transitive       *bool                `json:"transitive,omitempty"`
+	Refs             *[]OntologyRef       `json:"refs,omitempty"`
+	PossiblyStale    *bool                `json:"possibly_stale,omitempty"`
+	StaleHidden      *bool                `json:"stale_hidden,omitempty"`
 	Rejected         *bool                `json:"rejected,omitempty"`
+}
+
+// OntologyRef is a model used by Loom operations.
+type OntologyRef struct {
+	Ref             string           `json:"ref"`
+	Declared        string           `json:"declared"`
+	State           string           `json:"state"`
+	Now             *string          `json:"now,omitempty"`
+	Change          *string          `json:"change,omitempty"`
+	Commit          *string          `json:"commit,omitempty"`
+	SignatureBefore *string          `json:"signature_before,omitempty"`
+	SignatureNow    *string          `json:"signature_now,omitempty"`
+	MembersBefore   *[]string        `json:"members_before,omitempty"`
+	MembersNow      *[]string        `json:"members_now,omitempty"`
+	Since           Optional[string] `json:"since,omitempty"`
+	ConfirmedBy     *string          `json:"confirmed_by,omitempty"`
+	ConfirmedAt     Optional[string] `json:"confirmed_at,omitempty"`
+	ConfirmedNote   *string          `json:"confirmed_note,omitempty"`
 }
 
 // OpCapability is a model used by Loom operations.
@@ -24340,6 +24405,21 @@ type TuneApplyResult struct {
 	Undo     Optional[TuneUndo] `json:"undo,omitempty"`
 }
 
+// TuneCodeSkip is a model used by Loom operations.
+type TuneCodeSkip struct {
+	Reason string  `json:"reason"`
+	Repo   *string `json:"repo,omitempty"`
+}
+
+// TuneCodeSymbol is a model used by Loom operations.
+type TuneCodeSymbol struct {
+	Repo          string `json:"repo"`
+	Path          string `json:"path"`
+	QualifiedName string `json:"qualified_name"`
+	Kind          string `json:"kind"`
+	Uses          int64  `json:"uses"`
+}
+
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence struct {
 	FindingCodes    *[]string          `json:"finding_codes,omitempty"`
@@ -24347,6 +24427,8 @@ type TuneEvidence struct {
 	Supporting      *[]FindingEvidence `json:"supporting,omitempty"`
 	CounterCount    Optional[int64]    `json:"counter_count,omitempty"`
 	Documents       *[]string          `json:"documents,omitempty"`
+	CodeSymbols     *[]TuneCodeSymbol  `json:"code_symbols,omitempty"`
+	CodeOnly        *bool              `json:"code_only,omitempty"`
 }
 
 // TuneProposal is a model used by Loom operations.

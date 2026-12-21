@@ -705,6 +705,7 @@ _LEFT_BEHIND = (
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
     ("namespace_ontology", "loom.namespace_ontology FINAL", "true"),
+    ("ontology_code_refs", "loom.ontology_code_refs FINAL", "tombstoned_at IS NULL"),
     ("profile_schemas", "loom.profile_schemas FINAL", "tombstoned_at IS NULL"),
     ("memory_webhooks", "loom.memory_webhooks FINAL", "is_deleted = 0"),
     ("categories", "loom.categories FINAL", "tombstoned_at IS NULL"),

@@ -63,6 +63,7 @@ from server.erasure.store.mutations import (
     step_scope,
     wait_for_saga_mutations,
 )
+from server.identity.app import ontology_refs
 from server.knowledge.app import ingest_jobs, source_claims
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
@@ -146,6 +147,19 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     from server.code.app.index import store_sweep
 
     return removed + await store_sweep.free_org(org)
+
+
+async def _step_purge_ontology_code_refs_by_ns(org: str, namespace: _NS) -> int:
+    """The vocabulary refs anchored in the code namespaces, and their owed items, leave
+    with the index, under the refs leases: no follow slice, register or confirm writes
+    there while they go, and one that starts after sees the erasure in the ledger. A
+    lease held past the wait raises, and the saga runs the step again."""
+    async with ontology_refs.purge_leases(org, namespaces_of(namespace)) as holding:
+        if not holding:
+            return 0
+        n = await memory_steps.delete_ontology_code_refs_by_namespace(org, holding)
+        await ontology_refs.forget_owed(org, holding)
+    return n
 
 
 # how long a code-link erasure waits for a linking pass to give up the queue lease: longer
@@ -1311,6 +1325,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("idempotency.delete", ledger_steps.delete_idempotency_by_namespace),
     ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
     ("code_index.purge", _step_purge_code_index_by_ns),
+    ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("tasks.delete", ledger_steps.delete_task_events_by_user),

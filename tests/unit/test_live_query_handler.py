@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,11 +20,12 @@ from server.core import ratelimit, read_envelope
 from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
-from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput
+from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
 from server.live.app import broker, query, registrations
 from server.live.domain import jsonrows, outcomes
 from server.live.domain.model import (
     EngineAnswer,
+    Estimate,
     Leg,
     LegContext,
     LegFailure,
@@ -45,6 +46,17 @@ OP = ch_operation(
     params=(Param("service", "string", required=True), Param("limit", "int", min=1, max=100))
 )
 RECENT = ch_operation("recent", params=(Param("since", "datetime", required=True),))
+WINDOW = replace(
+    ch_operation(
+        "errors",
+        params=(
+            Param("start", "datetime", required=True, pair="end", max_range_s=86_400),
+            Param("end", "datetime", required=True, pair="start"),
+            Param("service", "string", narrows=True),
+        ),
+    ),
+    ingestion_lag_s=300.0,
+)
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -60,6 +72,8 @@ class TableEngine:
         # When each leg's call started, and the reply budget each call ran under.
         self.started: dict[str, float] = {}
         self.budgets: list[int | None] = []
+        # A leg's scripted answer, in place of its table.
+        self.answers: dict[str, EngineAnswer] = {}
 
     async def __call__(self, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
         await upstream_draw.draw()
@@ -70,6 +84,8 @@ class TableEngine:
             await asyncio.sleep(self.delay_s)
         if (failure := self.failures.get(leg.id)) is not None:
             raise failure
+        if (answer := self.answers.get(leg.id)) is not None:
+            return answer
         assert leg.operation is not None
         builder = jsonrows.TableBuilder(
             leg.operation.columns,
@@ -120,7 +136,8 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
         return held.held.get((namespace, name))
 
     async def active_spec(reg: Registration) -> Spec:
-        return Spec(reg.active_spec, reg.namespace, reg.source_name, {OP.id: OP, "recent": RECENT})
+        ops = {OP.id: OP, "recent": RECENT, "errors": WINDOW}
+        return Spec(reg.active_spec, reg.namespace, reg.source_name, ops)
 
     async def no_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
         return []
@@ -918,3 +935,109 @@ def test_a_router_is_registered_once_for_a_reserved_name(monkeypatch: pytest.Mon
     query.register_router("composite", router)
     with pytest.raises(ValueError, match="routed already"):
         query.register_router("composite", router)
+
+
+# ---- windows and estimates
+
+
+def _window(start: timedelta, end: timedelta) -> dict[str, Any]:
+    """A call of the windowed operation from `start` to `end` before `NOW`."""
+    params = {"start": (NOW - start).isoformat(), "end": (NOW - end).isoformat()}
+    return _call("team/events/errors", params=params)
+
+
+def _empty(op: Any) -> EngineAnswer:
+    builder = jsonrows.TableBuilder(
+        op.columns,
+        fields=None,
+        max_bytes=1 << 20,
+        max_rows=None,
+        reserve=broker.reserve_result_bytes,
+    )
+    return EngineAnswer(
+        table=builder.build(exact=True), stats=LegStats(elapsed_ms=1, upstream_calls=2), as_of=NOW
+    )
+
+
+async def test_a_window_ending_inside_the_lag_is_provisional(
+    caller: ScriptedReach, store: Store
+) -> None:
+    out = await query.handle_live_query(
+        _input(
+            _window(timedelta(hours=1), timedelta(0)),
+            _window(timedelta(hours=2), timedelta(hours=1)),
+            _call(),
+        )
+    )
+    recent, earlier, unwindowed = out.calls
+    assert (recent.provisional, recent.complete_through) == (True, NOW - timedelta(seconds=300))
+    assert (earlier.provisional, earlier.complete_through) == (False, recent.complete_through)
+    assert (unwindowed.provisional, unwindowed.complete_through) == (False, None)
+    assert {c.hint for c in out.calls} == {None}
+
+
+async def test_a_window_that_read_no_rows_carries_the_hint(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    engine.answers = {"c0": _empty(WINDOW), "c1": _empty(OP)}
+    out = await query.handle_live_query(_input(_window(timedelta(hours=1), timedelta(0)), _call()))
+    windowed, unwindowed = out.calls
+    assert (windowed.status, windowed.row_count, windowed.hint) == ("ok", 0, outcomes.EMPTY_WINDOW)
+    assert unwindowed.hint is None
+
+
+async def test_a_range_wider_than_the_operation_reads_names_both_ends(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    out = await query.handle_live_query(_input(_window(timedelta(days=7), timedelta(0))))
+    [call] = out.calls
+    assert (call.status, call.reason) == ("refused", "required_filter_missing")
+    assert call.rewrite == {
+        "text": outcomes.range_text("start", "end", 86_400, 7 * 86_400),
+        "params": ["start", "end"],
+    }
+    assert engine.calls == []
+
+
+async def test_a_runners_refusal_keeps_its_rewrite_and_estimate(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    found = Estimate(5_000, 40, 3, 1_000, True, False)
+    engine.answers["c0"] = EngineAnswer.refused(
+        "estimate_over_budget",
+        rewrite={"text": outcomes.estimate_text(5_000, 1_000, ["service"]), "params": ["service"]},
+        estimate=found,
+        stats=LegStats(elapsed_ms=0, upstream_calls=1),
+    )
+    [call] = (await query.handle_live_query(_input(_call()))).calls
+    assert (call.status, call.reason) == ("refused", "estimate_over_budget")
+    assert call.rewrite is not None and call.rewrite["params"] == ["service"]
+    assert call.estimate == LiveCallEstimate(
+        rows=5_000, marks=40, parts=3, ceiling=1_000, estimable=True
+    )
+
+
+async def test_an_estimate_only_call_answers_its_estimate_alone(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    engine.answers["c0"] = EngineAnswer.estimated(
+        Estimate(None, None, None, 1_000, True, True), upstream_calls=1
+    )
+    [call] = (await query.handle_live_query(_input(_call(estimate_only=True)))).calls
+    [leg] = engine.calls
+    assert leg.estimate_only
+    assert (call.status, call.rows, call.columns) == ("ok", None, None)
+    assert call.estimate == LiveCallEstimate(ceiling=1_000, estimable=True, counts_withheld=True)
+
+
+async def test_a_cut_statement_says_whether_its_stop_was_confirmed(
+    caller: ScriptedReach, store: Store, engine: TableEngine
+) -> None:
+    engine.answers["c0"] = EngineAnswer(
+        stats=LegStats(elapsed_ms=900, upstream_calls=2, cancel_confirmed=True),
+        state="cut_off",
+        reason="deadline",
+    )
+    [call] = (await query.handle_live_query(_input(_call()))).calls
+    assert (call.status, call.reason) == ("cut_off", "deadline")
+    assert call.stats is not None and call.stats.cancel_confirmed is True
