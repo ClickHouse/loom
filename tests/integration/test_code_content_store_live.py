@@ -152,7 +152,10 @@ async def test_a_pinned_branch_reads_its_rows_as_it_read_the_store(
     )
     assert (await repo._ch.query_one(own, {"o": ORG}))["n"] == 0
 
-    assert await repo.own_chunk_rows(ORG, "shared4", "loom.code_chunks", version_now()) == 2
+    assert (
+        await content_store.own_chunk_rows(repo, ORG, "shared4", "loom.code_chunks", version_now())
+        == 2
+    )
 
     monkeypatch.setattr(repos, "_content_stores", {})
     assert (await repo._ch.query_one(own, {"o": ORG}))["n"] == 2
