@@ -153,7 +153,11 @@ in ClickHouse as before.
    name it does not know on every pass (oldest first, each answered
    `unsupported_projection` and left active), so they take places in its batch
    (`LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS`); past that many, N-1 replays
-   nothing else until an N replica leads.
+   nothing else until an N replica leads. A knowledge sync turn's `dependency_hold`
+   status and an ingest job's `dependency_hold` code are plain strings too: while N-1
+   serves, it counts a held source as failing, reads its health as `unknown` and classes
+   a held job `bad_content`
+   ([failure and recovery](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming

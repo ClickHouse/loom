@@ -45,6 +45,13 @@ class VendorError(RuntimeError):
         """The vendor refused this request (a 4xx), as opposed to failing to answer."""
         return 400 <= self.status < 500
 
+    @property
+    def failure_dependency(self) -> str | None:
+        """`upstream` for a 5xx, so a background pass holds rather than charge the item;
+        None for an answer about the request, or one that could not be used (a body that
+        is not JSON, a bound passed here). No answer at all is `Unreachable`'s."""
+        return "upstream" if self.status >= 500 else None
+
 
 class RateLimited(VendorError):
     pass
@@ -52,6 +59,10 @@ class RateLimited(VendorError):
 
 class Unreachable(VendorError):
     """No answer came back (a network error): a later try may pass."""
+
+    @property
+    def failure_dependency(self) -> str | None:
+        return "upstream"  # the vendor did not answer
 
 
 class CredentialRefused(VendorError):
@@ -63,7 +74,7 @@ class NotFound(VendorError):
 
 
 class TooLarge(VendorError):
-    pass
+    failure_dependency = None  # the item's own size, with or without a status
 
 
 class Redirected(VendorError):

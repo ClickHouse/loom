@@ -23,7 +23,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from loom_extractor import service
-from server.knowledge.app import extractors
+from server.knowledge.app import dependency_checks, dependency_holds, extractors
+from server.knowledge.domain import failures
 from server.knowledge.domain.extract import (
     InvalidArtifact,
     format_of,
@@ -155,9 +156,27 @@ async def test_a_format_its_service_does_not_declare_is_unavailable(
 async def test_a_service_that_refuses_the_token_is_unavailable(
     hosts: _Hosts, settings_override: Any
 ) -> None:
+    """A refused token is the deployment's configuration, not an outage: no background
+    pass holds on it, and the check that confirms an outage counts the service as up."""
     settings_override(document_extractor_token="w" * 24)
-    with pytest.raises(extractors.ExtractorUnavailable, match="401"):
+    with pytest.raises(extractors.ExtractorRefused, match="401") as e:
         await extractors.extract(b"# a", name="a.md")
+    assert failures.dependency_of(e.value) is None
+    assert await extractors.answers() == {"http://ref": True}
+
+
+async def test_a_served_extraction_ends_the_extractors_hold_whoever_asked(
+    hosts: _Hosts,
+) -> None:
+    """A sync's extraction, an ingest's or a transcription: the service answered."""
+    reference = hosts.apps.pop("ref")
+    assert await dependency_checks.down("extractor", services={"http://ref"})
+    held = dependency_holds.hold_shared("extractor")
+    assert dependency_holds.held_shared() == held
+    hosts.apps["ref"] = reference
+    await extractors.extract(b"# a", name="a.md")
+    assert dependency_holds.held_shared() is None
+    assert dependency_holds.recovered_since(None) == {"extractor"}
 
 
 async def test_a_refused_source_keeps_the_extractors_code(hosts: _Hosts) -> None:

@@ -30,11 +30,13 @@ from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormatsInput,
     KnowledgeIngestInput,
+    KnowledgeIngestRetryInput,
     KnowledgeIngestStatusInput,
     KnowledgeIngestTranscription,
 )
 from server.knowledge.app import (
     attribution_optout,
+    dependency_holds,
     discussion_hits,
     extractors,
     ingest,
@@ -757,6 +759,27 @@ def test_media_with_no_speech_fails_and_its_call_is_booked(
     assert booked["args"]["audio_seconds"] == "95.000"
 
 
+def test_a_job_retried_after_a_booked_call_books_its_next_call_apart(
+    world: World,  # noqa: F811
+    stt: Transcriber,
+) -> None:
+    """knowledge.ingest_retry starts a failed job's attempts over, and each run books its
+    call under its own name: the retried run's booking is a row of its own, never dropped
+    as a repeat of the call the failed run booked."""
+    blank = [{"speaker": "", "start": 0.0, "end": 1.0, "text": " "}]
+    stt.answer = lambda: Response(_artifact(turns=blank))
+    job_id = _queued(world)
+    assert _transcribe(world, job_id) == "failed"
+    retry = KnowledgeIngestRetryInput(org="o", namespace="ns", ingestion_id=job_id)
+    assert asyncio.run(ingest.handle_knowledge_ingest_retry(retry)).retried
+    assert _job(world, job_id)["attempts"] == 0
+    stt.answer = lambda: Response(_artifact())
+    assert _transcribe(world, job_id) == "pending"
+    first, second = stt.book
+    assert (first["args"]["outcome"], second["args"]["outcome"]) == ("no_speech", "transcribed")
+    assert first["token"] != second["token"]
+
+
 @pytest.mark.parametrize("code", ["corrupt", "format_mismatch"])
 def test_media_the_transcriber_cannot_decode_fails_on_its_first_attempt(
     world: World,  # noqa: F811
@@ -826,16 +849,20 @@ def test_a_booking_that_cannot_be_written_hands_nothing_on(
     job_id = _queued(world)
     assert _transcribe(world, job_id) == "pending"
     job = _job(world, job_id)
-    assert (job["error_code"], job["transcript_sha256"]) == ("retrying", "")
-    assert app_media.LEDGER_UNWRITTEN in job["error_message"]
+    # The ledger is a store: its outage holds the job, which keeps the attempt of the
+    # call it sent.
+    assert (job["error_code"], job["transcript_sha256"]) == ("dependency_hold", "")
+    assert (job["failure_class"], job["attempts"]) == ("dependency", 1)
     # Tried again, the booking lands on its second try.
     stt.ledger_fails = 1
     assert _transcribe(world, job_id) == "pending"
     assert _job(world, job_id)["transcript_sha256"] != "" and len(stt.book) == 1
-    # Every try of one call names it by the job and its attempt, so an insert that landed
-    # but answered an error is not booked twice; the next run's call is another.
-    first, second = (f"worker.knowledge_transcribe:{job_id}:{n}" for n in (1, 2))
-    assert stt.tokens == [first] * len(app_media.LEDGER_TRIES) + [second] * 2
+    # Every try of one call names it by the job and its run, so an insert that landed but
+    # answered an error is not booked twice; the next run's call is another.
+    tries = len(app_media.LEDGER_TRIES)
+    assert len(set(stt.tokens[:tries])) == 1 and len(set(stt.tokens[tries:])) == 1
+    assert stt.tokens[0] != stt.tokens[-1] and len(stt.tokens) == tries + 2
+    assert stt.tokens[0].startswith(f"worker.knowledge_transcribe:{job_id}:")
 
 
 def test_a_booking_that_no_retry_can_mend_ends_the_job_on_its_first_try(
@@ -850,6 +877,50 @@ def test_a_booking_that_no_retry_can_mend_ends_the_job_on_its_first_try(
     job = _job(world, job_id)
     assert (job["error_code"], job["transcript_sha256"]) == ("internal", "")
     assert len(stt.tokens) == 1 and len(stt.calls) == 1
+
+
+def test_a_transcriber_that_cannot_be_reached_holds_the_job_and_gives_its_attempt_back(
+    world: World,  # noqa: F811
+    stt: Transcriber,
+) -> None:
+    """The route read, the transcriber stops answering: the call and the check after it go
+    unanswered, so the job is held with nothing sent and its attempt given back, and an
+    outage as long as the holds never spends the job's attempts. Once the transcriber
+    answers, the next call is sent under that same attempt, and its answer ends the
+    extractors' hold."""
+    assert isinstance(extractors.transport, _Hosts)
+    hosts = extractors.transport.apps
+    job_id = _queued(world)
+    asyncio.run(extractors.capabilities("http://stt"))  # the route, read while it answered
+    transcriber = hosts.pop("stt")
+    assert _transcribe(world, job_id) == "pending"
+    job = _job(world, job_id)
+    assert (job["error_code"], job["failure_class"], job["attempts"]) == (
+        "dependency_hold",
+        "dependency",
+        0,
+    )
+    assert stt.calls == [] and stt.tokens == []
+    held = dependency_holds.held_shared()
+    assert held is not None and held.dependency == "extractor"
+
+    hosts["stt"] = transcriber
+    started: list[int] = []
+    save = ingest_run._save
+
+    async def counted(job: dict[str, Any], **fields: Any) -> dict[str, Any]:
+        saved = await save(job, **fields)
+        if fields.get("state") == "processing":
+            started.append(saved["attempts"])
+        return saved
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(ingest_run, "_save", counted)
+        assert _transcribe(world, job_id) == "pending"
+    assert started == [1] and _job(world, job_id)["transcript_sha256"] != ""
+    assert len(stt.book) == 1
+    assert dependency_holds.held_shared() is None
+    assert dependency_holds.recovered_since(None) == {"extractor"}
 
 
 def test_a_cancel_cuts_a_running_call(
@@ -985,8 +1056,10 @@ def test_reads_that_fail_in_a_row_cut_a_running_call(
     if cut:
         assert _held(world, stt, job_id, watched) == "pending"
         job = _job(world, job_id)
-        assert (job["error_code"], job["transcript_sha256"]) == ("retrying", "")
-        assert stt.cut == 1 and stt.book == []
+        # The reads' store did not answer: the job is held. The cut call booked nothing,
+        # but it reached the transcriber and may be paid for, so it keeps its attempt.
+        assert (job["error_code"], job["transcript_sha256"]) == ("dependency_hold", "")
+        assert job["attempts"] == 1 and stt.cut == 1 and stt.book == []
     else:
         assert _held(world, stt, job_id, watched) == "pending"
         assert _job(world, job_id)["transcript_sha256"] != "" and stt.cut == 0

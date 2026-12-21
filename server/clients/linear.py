@@ -136,13 +136,22 @@ class LinearError(RuntimeError):
         400, its internal errors too), else by a 4xx status."""
         return self.kind in _REFUSED_KINDS if self.kind else 400 <= self.status < 500
 
+    @property
+    def failure_dependency(self) -> str | None:
+        """`upstream` when the tracker did not answer (`unreachable`, or a 5xx it did not
+        type as a refusal), so a background pass holds rather than charge the item; None
+        for an answer about the request, or one that could not be used (no project, a
+        malformed page)."""
+        unanswered = self.reason == "unreachable" or self.status >= 500
+        return "upstream" if unanswered and not self.refused else None
+
 
 class RateLimited(LinearError):
     pass
 
 
 class CredentialRefused(LinearError):
-    pass
+    failure_dependency = None  # a refused key, sent or not: never an outage
 
 
 class NotFound(LinearError):
@@ -150,7 +159,7 @@ class NotFound(LinearError):
 
 
 class TooLarge(LinearError):
-    pass
+    failure_dependency = None  # the item's own size, with or without a status
 
 
 # GraphQL error types that say the request itself was refused.

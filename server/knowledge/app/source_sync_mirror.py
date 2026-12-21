@@ -119,9 +119,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
 
 async def own_state(src: KnowledgeSource, mirror: str, asked: dict[str, Any]) -> dict[str, Any]:
     """The turn's state from under `mirror` ({} without one), with the namespace row's
-    sync request."""
+    sync request, a retry request's classes included."""
     own = json_object((await sync.mirror_state(src, mirror)).get("detail", "")) if mirror else {}
-    return own | {k: asked[k] for k in ("requested_at", "full") if k in asked}
+    return own | {k: asked[k] for k in sync.REQUEST_KEYS if k in asked}
 
 
 async def _in_mirror(
@@ -166,6 +166,8 @@ async def _in_mirror(
                 break
     except _Refused:
         pass  # every stored list is written: the listing row may still land
+    # A dependency failure is charged or held before the state's words are made below.
+    await sync.resolve_uncharged(src, result)
     # As in a folder turn, only a turn at the full interval looks up what the listing no
     # longer has: such a copy already reads `unread`, so the wait costs nothing.
     if result.full and result.complete:

@@ -463,10 +463,10 @@ def test_a_booking_names_the_call_and_goes_where_its_namespace_reads(
     monkeypatch.setattr(app_media, "write_worker_event", write)
     for ns in ("ns", MIRROR):
         job = {"org": "o", "namespace": ns, "ingestion_id": "job-1", "attempts": 2}
-        asyncio.run(app_media.ledger_row(job, ROUTE, 61.25, 0.0, outcome="transcribed"))
+        asyncio.run(app_media.ledger_row(job, ROUTE, 61.25, 0.0, outcome="transcribed", run=1_700))
     public, private = booked
     assert public["private"] is False and private["private"] is True
-    assert public["token"] == "worker.knowledge_transcribe:job-1:2"
+    assert public["token"] == "worker.knowledge_transcribe:job-1:1700"
     assert public["args"] == {
         "audio_seconds": "61.250",
         "backend": "local",
