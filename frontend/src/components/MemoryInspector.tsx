@@ -1554,7 +1554,7 @@ export function MemoryInspector({
     const saved = savedOver.current;
     const text =
       now?.content_sha256 === sha ||
-      (saved?.memoryId === d.memory_id && saved.from === sha && saved.to === now?.content_sha256);
+      (!!saved && saved.memoryId === d.memory_id && saved.from === sha && saved.to === now?.content_sha256);
     if (!now?.found || now.memory_id !== d.memory_id || !text) throw new Error(CHANGED_SINCE);
     return {
       kept: {
