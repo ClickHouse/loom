@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
+import shlex
+import shutil
+import subprocess
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.code.app import repo_scope
+from server.code.app.index.gitrepo import remote_port
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
@@ -29,6 +35,8 @@ from tests.unit.code_registry_fake import entry
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 REMOTE = "server.code.domain.index.remote"
+# The first line of `parse_remote`: what it answers for a value that is no remote.
+_FIRST_LINE = "repository must be owner/name or an HTTPS/SSH Git URL"
 # The folders of a source tree whose modules can load the server's functions: the
 # server, and the benchmark harnesses, which import it and hold no registry entry.
 FOLDERS = ("server", "bench")
@@ -384,6 +392,8 @@ def test_a_host_written_in_brackets_is_named_and_keyed_as_the_remote_spells_it()
         # without.
         "https://[v1.made-up]/acme/api.git",
         "ssh://git@[v1.made-up:2222]/acme/api.git",
+        # The first line stands before the sentence on a credential.
+        "https://ci:made-up@[v1.made-up]/acme/api.git",
     ],
 )
 def test_a_url_whose_port_or_host_in_brackets_does_not_parse_is_refused_in_fixed_words(
@@ -395,9 +405,178 @@ def test_a_url_whose_port_or_host_in_brackets_does_not_parse_is_refused_in_fixed
     `code.repo.add` and `code.repo.remote_branches` answer that text."""
     with pytest.raises(ValueError) as refused:
         parse_remote(value)
-    assert str(refused.value) == "repository must be owner/name or an HTTPS/SSH Git URL"
+    assert str(refused.value) == _FIRST_LINE
     assert "made-up" not in str(refused.value)
     assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        # A host in brackets after a login and a `:` is added by its URL: the form
+        # keeps the sentence of a remote that is no HTTPS or SSH URL.
+        (
+            "git@[2001:db8::1]:acme/api.git",
+            "repository must use HTTPS or SSH; local and file remotes are not allowed",
+        ),
+        # An address with a zone is an address to the read of the brackets, and no host
+        # the registry holds.
+        (
+            "https://[2001:db8::1%25eth0]/acme/api.git",
+            "repository host must be an ASCII name (punycode for any other)",
+        ),
+        # The sentence on a credential stands before the rule on a square bracket.
+        (
+            "https://ci@git.example/acme/[team]/api.git",
+            "repository URLs must not contain credentials; pass the access token separately",
+        ),
+    ],
+)
+def test_a_remote_refused_for_another_reason_keeps_its_own_fixed_words(
+    value: str, words: str
+) -> None:
+    """Fails when `parse_remote` refuses one of these values with other words than its
+    own sentence, or with the first line: each holds a square bracket, and each is
+    refused for what stands before the rule on brackets."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(value)
+    assert str(refused.value) == words
+
+
+# Each row: a remote that holds a square bracket outside the brackets of its host,
+# written or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or
+# `:`, and beside it the same remote without that character, which is taken.
+_OUTSIDE_THE_HOST = [
+    ("ssh://git@[git.example]@[2001:db8::1]/acme/api.git", "ssh://git@[2001:db8::1]/acme/api.git"),
+    (
+        "ssh://git%40%5Bgit.example%5D@[2001:db8::1]/acme/api.git",
+        "ssh://git%40corp@[2001:db8::1]/acme/api.git",
+    ),
+    (
+        "ssh://ci@[v1.made-up]@[2001:db8::1]/acme/api.git",
+        "ssh://ci@corp@[2001:db8::1]/acme/api.git",
+    ),
+    ("ssh://[2001:db8::1]/acme@[v1.made-up]/api.git", "ssh://[2001:db8::1]/acme@team/api.git"),
+    ("ssh://]@[2001:db8::1/acme/api.git", "ssh://[2001:db8::1]/acme/api.git"),
+    ("ssh://%5Bv1.made-up%5D@git.example/acme/api.git", "ssh://ci@git.example/acme/api.git"),
+    (
+        "ssh://git%40%5Bv1.made-up%5D@git.example/acme/api.git",
+        "ssh://git%40corp@git.example/acme/api.git",
+    ),
+    ("ssh://git@git.example/acme@[v1.made-up]/api.git", "ssh://git@git.example/acme@team/api.git"),
+    ("ssh://git.example/acme%40%5Bv1.made-up%5D/api.git", "ssh://git.example/acme%40team/api.git"),
+    ("git@git.example:acme@[v1.made-up]:api.git", "git@git.example:acme@team:api.git"),
+    ("ssh://[git.example]@v1.made-up:2222/acme/api.git", "ssh://git@v1.made-up:2222/acme/api.git"),
+    ("https://git.example/acme/[team]/api.git", "https://git.example/acme/team/api.git"),
+    ("https://[2001:db8::1]:8443/acme%5D/api.git", "https://[2001:db8::1]:8443/acme/api.git"),
+    ("ssh://v1.made-up%2Fteam@git.example/acme/api.git", "ssh://git.example/acme/api.git"),
+    ("ssh://git%3Aci@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
+]
+
+
+@pytest.mark.parametrize(("refused", "taken"), _OUTSIDE_THE_HOST)
+def test_a_square_bracket_stands_only_around_an_address_in_the_host_position(
+    refused: str, taken: str
+) -> None:
+    """Fails when `parse_remote` takes a remote that holds a square bracket anywhere but
+    around the address in its host position, written or percent-encoded, in a URL or in
+    `login@host:path`, or an SSH URL whose login holds a percent-encoded `/` or `:`;
+    when it refuses one with another text than its first line, which holds no part of
+    the value; or when it refuses the same remote without that character."""
+    with pytest.raises(ValueError) as error:
+        parse_remote(refused)
+    assert str(error.value) == _FIRST_LINE
+    assert error.value.__cause__ is None
+    spec = parse_remote(taken)
+    assert parse_remote(spec.url) == spec
+
+
+def test_text_beside_the_brackets_of_a_host_is_refused_whatever_the_url_split_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `parse_remote` leaves the place of a host's brackets to the URL split
+    of the interpreter: one that does not check it reads the address inside brackets
+    that follow other text, and the name before them would be dropped from the entry."""
+    monkeypatch.setattr(urllib.parse, "_check_bracketed_netloc", lambda netloc: None, raising=False)
+    urllib.parse.urlsplit.cache_clear()
+    try:
+        for value in (
+            "https://git.example[2001:db8::1]/acme/api.git",
+            "ssh://git@git.example[2001:db8::1]:2222/acme/api.git",
+        ):
+            with pytest.raises(ValueError) as refused:
+                parse_remote(value)
+            assert str(refused.value) == _FIRST_LINE
+    finally:
+        urllib.parse.urlsplit.cache_clear()
+
+
+# Every SSH form `parse_remote` takes: a URL with a login and without, with a port and
+# without, on a name and on an address, `login@host:path`, and the SSH remotes taken
+# beside the refused ones above.
+_SSH_FORMS = sorted(
+    {
+        "ssh://git@git.example:2222/acme/api.git",
+        "ssh://git@git.example/acme/api.git",
+        "ssh://git.example:2222/acme/api.git",
+        "ssh://git.example/acme/api.git",
+        "ssh://git@[2001:db8::1]:2222/acme/api.git",
+        "ssh://git@[2001:db8::1]/acme/api.git",
+        "ssh://[2001:db8::1]:2222/acme/api.git",
+        "ssh://[2001:db8::1]/acme/api.git",
+        "git@git.example:acme/api.git",
+        *(taken for _, taken in _OUTSIDE_THE_HOST if not taken.startswith("https:")),
+    }
+)
+
+
+def _handed_to_ssh(git: str, remote: str, tmp_path: Path) -> tuple[str, int]:
+    """The host and the port `git ls-remote <remote>` hands the ssh command: a stand-in
+    that writes its arguments to a file, each ended by a NUL, and exits, so nothing is
+    contacted."""
+    said = tmp_path / "arguments"
+    stub = tmp_path / "ssh"
+    stub.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$@\" > {shlex.quote(str(said))}\nexit 1\n")
+    stub.chmod(0o755)
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "GIT_SSH_COMMAND": shlex.quote(str(stub)),
+        "GIT_SSH_VARIANT": "ssh",  # the variant that is handed a port as `-p <port>`
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    subprocess.run(
+        [git, "ls-remote", "--", remote], env=env, cwd=tmp_path, capture_output=True, timeout=60
+    )
+    arguments = iter(said.read_text().split("\0")[:-1])
+    port = 22
+    for argument in arguments:
+        if argument == "-p":
+            port = int(next(arguments))
+        elif argument == "-o":
+            next(arguments)
+        elif not argument.startswith("-"):
+            # `[login@]host`: ssh reads the host after the last `@`.
+            return argument.rpartition("@")[2], port
+    raise AssertionError("git handed ssh no host")
+
+
+@pytest.mark.parametrize("value", _SSH_FORMS)
+def test_the_host_and_the_port_git_is_handed_are_the_ones_the_parser_names(
+    value: str, tmp_path: Path
+) -> None:
+    """Fails when git, given the remote `parse_remote` stores for an SSH form it takes,
+    hands ssh another host or port than `remote_host` and `remote_port` read from that
+    remote: the entry's name, key and id, the port a job may reach and the host the
+    outbound host check reads are all read from the same text. Skips without git."""
+    git = shutil.which("git") or pytest.skip("needs git")
+    spec = parse_remote(value)
+    assert _handed_to_ssh(git, spec.url, tmp_path) == (
+        remote_host(spec.url),
+        remote_port(spec.url),
+    )
 
 
 @pytest.mark.parametrize(

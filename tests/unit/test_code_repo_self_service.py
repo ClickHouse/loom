@@ -2640,6 +2640,9 @@ _REMOTES_NO_ROW_HOLDS = {
     "cannot-be-split": "https://user:ghp_operator@[x/acme/widgets.git",
     # brackets hold an IPv6 address alone: the split takes a name and a port inside them
     "name-in-brackets": "ssh://git@[v1.made-up:2222]/acme/api.git",
+    # a square bracket stands only around the address in the host position
+    "bracket-in-the-login": "ssh://[git.example]@v1.made-up:2222/acme/api.git",
+    "bracket-in-the-path": "git@git.example:acme@[v1.made-up]:api.git",
     "dot-segment": "https://github.com/acme/./widgets.git",  # an HTTPS URL as it is
     "file-url-host": "file://somehost/srv/mirrors/widgets.git",
     "file-url-localhost": "file://localhost/srv/mirrors/widgets.git",
