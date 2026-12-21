@@ -245,7 +245,8 @@ async def ensure_registered(
     True when a row was inserted. The row names the token `auth` as its first writer and
     `row_owner(org, auth)` as its owner; with no token (a single-user server's call), the
     single user as both, or nobody as owner where others reach the server, and the single
-    user's admin grant is written first (a row that then fails leaves the grant). Raises
+    user's admin grant is written first: a row that then fails leaves the grant, which puts
+    the name in use, so the next write registers it with no owner, its user still admin. Raises
     NewNameRefused for a new name of another alphabet than the rule's with no rows stored
     under it (`refuse_new_name`); nothing else: a failed read or write registers nothing
     and leaves the write to go on."""
@@ -317,7 +318,7 @@ async def ensure_registered(
             _ownerless.set((org, namespace))
         from server.identity.app.traffic_class_registry import note_registered
 
-        note_registered(org, namespace, row)
+        note_registered(org, namespace, row, cache=auth is not None)
         log.info(
             "namespace auto-registered: %s/%s kind=%s owner=%s via %s",
             log_value(org),

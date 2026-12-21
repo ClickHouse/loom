@@ -341,7 +341,8 @@ restricted one it holds no grant on; else the namespaces the caller holds an act
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
 exports its granted namespaces). For an org admin that includes every member's private
 namespaces, so check who can read the repository first. Without a token, on a single-user
-server such as Loom Lite, the listing is every namespace the single user holds a role on.
+server such as Loom Lite, the listing is every memory namespace registered in the
+server's org.
 The listing reads the namespace
 registry, where a namespace's first write registers it, a write without a token included
 on a single-user server. A namespace not listed (under a `*` claim, one whose rows were

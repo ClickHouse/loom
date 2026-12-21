@@ -5647,11 +5647,11 @@ class NamespaceSettings(BaseModel):
     # inserts one: owner = the person whose own token wrote (none on a name
     # already in use, for a service account's or delegated token, or from a token
     # of another org; on a single-user server, a write without a token names the
-    # single user), `kind = 'bench'` under a bench prefix,
-    # `retention_days = 0` (never a TTL). No ALTER. A first write into a new name
-    # of another alphabet than lowercase letters, digits and hyphens, with no rows
-    # stored under it, answers 422; with this off, a write registers nothing, so
-    # that refusal does not apply.
+    # single user, granted admin), `kind = 'bench'` under a bench prefix for a
+    # token's write (never without one), `retention_days = 0` (never a TTL). No
+    # ALTER. A first write into a new name of another alphabet than lowercase
+    # letters, digits and hyphens, with no rows stored under it, answers 422; with
+    # this off, a write registers nothing, so that refusal does not apply.
     namespace_autoregister_enabled: bool = True
     # Op-name prefixes the auto-register hook ignores: ops on a namespace
     # rather than into it, the code plane (registers `kind = 'code'` itself),
@@ -5661,8 +5661,8 @@ class NamespaceSettings(BaseModel):
         "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
-    # `kind = 'bench'` by `namespace.register` (when no kind is given) and
-    # auto-register, and scanned by `namespaces-gc`.
+    # `kind = 'bench'` by `namespace.register` (when no kind is given) and a
+    # token's first write, and scanned by `namespaces-gc`.
     namespace_bench_prefixes: str = (
         "lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,mab-,musique-"
     )
