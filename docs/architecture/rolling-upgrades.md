@@ -10021,9 +10021,12 @@ in ClickHouse as before.
      as unsettled until N's next pass at the head has read each path those commits left
      a wrong row for again, or one full `loom code backfill` run read every file at the
      head and retired every file the head lacks without a failure, and the row is
-     cleared. A run that resumed or failed on a file keeps the row and says so. A pass that
-     cannot read the head's ignore file or `.gitattributes` keeps the row too, and the next
-     pass reads them again.
+     cleared. A run keeps the row and says why when it resumed, failed on a file, found no
+     blob in the mirror for a file the head lists, or had a process that could not read the
+     head's ignore file or `.gitattributes`. A commit that leaves the branch while a run
+     indexes stays in the row too. A pass that cannot read one of those two files, or the
+     blob of a path it has to read again, keeps the row, and the next pass reads them again.
+     Both read the rows they replace or retire with sequential consistency.
      N-1 neither writes nor reads the row: it keeps such a cursor at the head, replaces it
      with the next commit's, and reads the index as settled once that commit lands, as
      before. After a rollback the row stays, unread, until N's next pass clears it.
