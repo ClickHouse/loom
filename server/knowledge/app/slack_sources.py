@@ -15,6 +15,15 @@ notice until a person confirms it was posted there (`confirm_channels`, with
 `members_notified`), and is read from that confirmation, so adding or changing the item
 needs no attestation.
 
+A source of private channels (`private_channels`, behind
+`knowledge_slack_private_channels_enabled`) goes only to a restricted namespace, never
+beside a public source of the same workspace (`require_private_allowed`,
+`require_one_audience`). Its access is fixed when it is added: `members` keeps each copy
+in the namespace's mirror for the channel's current members, with its channels' sync
+state there too (`state_of`); `namespace` shows the copies to every reader of the
+namespace, which a person attests (`audience_attested`). Its notice names who can find
+the copies.
+
 Every write of a slack source waits until each live process knows the kind
 (`source_gates`): an older build's sync would run its folder turn on the row. The
 notice names the source's retention and opt-out reaction from its controls; when those
@@ -26,10 +35,13 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth import authz
+from server.auth.context import current_auth
+from server.auth.directory import ClassificationUnavailable
 from server.clients import slack
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -43,7 +55,9 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_text
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
+from server.identity.app import namespace_classification
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceChannel,
@@ -52,7 +66,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import source_controls, source_gates, source_probes
+from server.knowledge.app import mirrors, source_controls, source_gates, source_probes
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import kinds, slack_follow
 from server.knowledge.domain import slack as slack_domain
@@ -69,14 +83,17 @@ from server.knowledge.domain.sources import (
     DEFAULT_BACKFILL_DAYS,
     MAX_BACKFILL_DAYS,
     MAX_SLACK_CHANNELS,
+    PRIVATE_CHANNEL_ID_RE,
     SLACK_CHANNEL_ID_RE,
     SLACK_FOLLOW_MIGRATION,
+    SLACK_PRIVATE_MIGRATION,
     KnowledgeSource,
     channel_items,
     follow_item,
 )
 from server.knowledge.store import sources as store
 from server.memory.app.provenance import writer_actor
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.source_controls import GovernanceView
@@ -93,9 +110,16 @@ OPTOUT_SCOPE = (
     "optout_reaction: the token lacks reactions:read; add the scope, reinstall the app and "
     "rotate the credential"
 )
+PRIVATE_OFF = (
+    "private channels are off on this deployment: an operator sets "
+    "knowledge_slack_private_channels_enabled"
+)
+ACCESS_FIXED = "a source's access is set when it is added; add a new source for another access"
 # Why a channel cannot be added, by its status: what a refusal says of it.
 _REFUSED_WORDS = {
     "channel_private": "Loom reads public channels only",
+    "channel_public": "this source reads private channels only",
+    "not_a_channel": "a group direct message is never read",
     "channel_external": "Loom does not read channels shared with another organisation",
     "not_in_channel": "invite the app to the channel, then try again",
     "channel_not_found": "no such channel in this workspace",
@@ -105,6 +129,8 @@ _REFUSED_WORDS = {
 _STATUS_WORDS = {
     "ok": "readable",
     "channel_private": "private",
+    "channel_public": "public",
+    "not_a_channel": "a group direct message",
     "channel_external": "shared with another organisation",
     "archived": "archived",
     "not_in_channel": "the app is not in it",
@@ -113,6 +139,9 @@ _STATUS_WORDS = {
 _NAMED = 10  # not a setting: channels one message names
 # The follow fields a followed channel's answer shows.
 _FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
+# The fields of a private source's channel a namespace admin who is not a platform admin
+# is shown: enough to confirm a waiting channel, and no reading position.
+_NAME_ONLY_FIELDS = ("id", "name", "status", "follow", "pending_since", "confirmed_at")
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
 # The sources whose lost config was logged by this process, by source id: once each.
@@ -147,14 +176,151 @@ async def require_attested(
     channel's notice is confirmed, so it asks none. Another kind takes no attestation."""
     if kind != "slack" or input.dry_run or input.members_notified or not channel_items(items):
         return
+    audience = audience_of(source_ops.sent_options(input.kind_options))
     notice = await notice_for(
         input.org,
         input.namespace,
         backfill_days=backfill_days,
-        mining=input.mine_decisions,
+        # Member access keeps the copies in the mirror, which is never mined.
+        mining=input.mine_decisions and audience != "members",
         retention_days=retention_days,
+        audience=audience,
     )
     raise BadConfigError(MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice)
+
+
+def audience_of(options: Mapping[str, Any]) -> str:
+    """Who can find a slack source's copies, as its notice names them
+    (`slack_domain.NOTICE_AUDIENCES`): its private access, else `public`."""
+    private = options.get("private_channels")
+    return str(private.get("access")) if isinstance(private, Mapping) else "public"
+
+
+async def require_private_allowed(
+    input: KnowledgeSourceAddInput, options: Mapping[str, Any]
+) -> None:
+    """A slack add of private channels (`options`, parsed), before any Slack request:
+    refused unless the deployment's switch is on, every live process reads such a source
+    (not on a dry run, which writes nothing), the namespace is restricted (its
+    classification unread refuses, never a guess), member access runs with sign-in, and
+    namespace access carries a person's attestation. Nothing for an add without either
+    option."""
+    private = options.get("private_channels")
+    if private is None and "audience_attested" not in options:
+        return
+    if not settings.knowledge_slack_private_channels_enabled:
+        raise BadConfigError(PRIVATE_OFF, reason="private_channels_disabled")
+    if not input.dry_run:
+        await source_gates.require_fleet(SLACK_PRIVATE_MIGRATION)
+    try:
+        restricted = await namespace_classification.is_restricted(input.org, input.namespace)
+    except ClassificationUnavailable:
+        raise BackendUnavailableError(
+            "the namespace's classification cannot be read; nothing is added"
+        ) from None
+    if not restricted:
+        raise BadConfigError(
+            "private channels go only to a restricted namespace; "
+            f"{quoted_name(input.namespace)} is not restricted",
+            reason="namespace_not_restricted",
+        )
+    access = private.get("access") if isinstance(private, Mapping) else None
+    if access != "namespace" and "audience_attested" in options:
+        raise BadConfigError(
+            "audience_attested goes with private_channels access namespace",
+            reason="audience_attested",
+        )
+    if access == "members" and not settings.auth_actually_required():
+        raise BadConfigError(
+            "member access needs sign-in; this deployment runs without auth",
+            reason="members_need_auth",
+        )
+    if access == "namespace" and "audience_attested" not in options:
+        raise BadConfigError(
+            "namespace access shows each channel's threads to every reader of "
+            f"{quoted_name(input.namespace)}: a person states that they are the channels' "
+            "intended audience (audience_attested)",
+            reason="audience_not_attested",
+        )
+
+
+def require_private_unchanged(input: KnowledgeSourceUpdateInput) -> None:
+    """A slack update never sets a private option: the access is fixed at add."""
+    sent = input.kind_options
+    if sent is None or (sent.private_channels is None and sent.audience_attested is None):
+        return
+    if not settings.knowledge_slack_private_channels_enabled:
+        raise BadConfigError(PRIVATE_OFF, reason="private_channels_disabled")
+    raise BadConfigError(ACCESS_FIXED, reason="access_fixed")
+
+
+async def require_one_audience(
+    org: str, namespace: str, team_id: str, *, private: bool, name: str
+) -> None:
+    """A namespace reads either the public or the private channels of one workspace: an
+    add of `name` is refused beside another active slack source of `team_id` that reads
+    the other kind. The caller runs it again under the sources lease, so two adds cannot
+    both pass."""
+    with sequential_reads():
+        others = [
+            s
+            for s in await store.list_sources(org, namespace)
+            if s.kind == "slack" and s.name != name and domain.private_slack(s) != private
+        ]
+        if not others:
+            return
+        states = await store.read_states(org, namespace, {s.name: s.source_id for s in others})
+    for s in others:
+        detail = domain.json_object((states.get(s.name) or {}).get("detail", ""))
+        if config_of(s, detail).get("team_id") != team_id:
+            continue
+        reads = "private" if domain.private_slack(s) else "public"
+        raise BadConfigError(
+            f"{s.name} reads this workspace's {reads} channels here; a namespace reads either "
+            "the public or the private channels of one workspace",
+            reason="workspace_audience_mixed",
+        )
+
+
+async def state_of(src: KnowledgeSource) -> dict[str, str]:
+    """The sync state that holds a slack source's channels, with its maps: a mirrored
+    source's own under its namespace's mirror (the turn's, `source_sync.mirror_state`),
+    {} while the namespace has none; any other's namespace row."""
+    if not domain.slack_mirrored(src):
+        return await source_ops._read_state(src)
+    mirror = await mirrors.live_mirror(src.org, src.namespace)
+    if not mirror:
+        return {}
+    with sequential_reads():
+        states = await store.read_states(src.org, mirror, {src.source_id: src.source_id}, maps=True)
+    return states.get(src.source_id) or {}
+
+
+async def _write_own(
+    src: KnowledgeSource, state: dict[str, str], keys: dict[str, Any], asked: dict[str, Any]
+) -> None:
+    """Merge `keys` into the sync state `state_of` read under the lease, and a sync
+    request (`asked`, {} for none) with them. A mirrored source keeps its channels under
+    its mirror and its request in its namespace row, which the turn reads it from."""
+    if not domain.slack_mirrored(src):
+        if keys or asked:
+            await source_ops._update_state(src, state, {**keys, **asked})
+        return
+    if keys:
+        mirror = await mirrors.live_mirror(src.org, src.namespace)
+        if not mirror:
+            raise BackendUnavailableError("the namespace's mirror was not found; retry")
+        detail = domain.json_object(state.get("detail", "")) | keys
+        await store.write_state(
+            src.org,
+            mirror,
+            src.source_id,
+            source_id=src.source_id,
+            state_value=state.get("state_value", ""),
+            detail=detail,
+        )
+    if asked:
+        await source_ops._update_state(src, await source_ops._read_state(src), asked)
 
 
 async def require_rule_scopes(credential: str, rules: Sequence[Rule]) -> None:
@@ -207,6 +373,7 @@ def _notice(
     mining: bool,
     retention_days: int = 0,
     optout_reaction: str = "",
+    audience: str = "public",
 ) -> str:
     if title is None:
         return ""
@@ -216,6 +383,7 @@ def _notice(
         retention_days=retention_days,
         optout_reaction=optout_reaction,
         mining=mining,
+        audience=audience,
     )
 
 
@@ -227,6 +395,7 @@ async def notice_for(
     mining: bool,
     retention_days: int = 0,
     optout_reaction: str = "",
+    audience: str = "public",
 ) -> str:
     """The notice the person adding channels posts in each, for a source of `namespace`
     with these options; '' when a read it needs failed, so a client offers no
@@ -237,6 +406,7 @@ async def notice_for(
         mining=mining,
         retention_days=retention_days,
         optout_reaction=optout_reaction,
+        audience=audience,
     )
 
 
@@ -249,7 +419,12 @@ async def _controls(src: KnowledgeSource) -> Controls | None:
 
 
 def _source_notice(
-    title: str | None, controls: Controls | None, *, backfill_days: int, mining: bool
+    title: str | None,
+    controls: Controls | None,
+    *,
+    backfill_days: int,
+    mining: bool,
+    audience: str = "public",
 ) -> str:
     """A stored source's notice, with its retention and reaction; '' without its controls."""
     if controls is None:
@@ -260,6 +435,7 @@ def _source_notice(
         mining=mining,
         retention_days=controls.retention_days,
         optout_reaction=controls.optout_reaction,
+        audience=audience,
     )
 
 
@@ -274,6 +450,7 @@ async def follow_notice(src: KnowledgeSource, controls: Controls | None, backfil
         controls,
         backfill_days=backfill_days,
         mining=domain.mines(src),
+        audience=audience_of(src.kind_options),
     )
 
 
@@ -334,14 +511,17 @@ def require_channels_readable(found: source_probes.Probe, ids: Iterable[str]) ->
 
 
 async def probe_for_add(
-    items: list[dict[str, Any]], backfill_days: int, credential: str
+    items: list[dict[str, Any]], backfill_days: int, credential: str, *, private: bool = False
 ) -> tuple[KnowledgeSourceProbe, dict[str, Any], source_probes.Probe]:
     """Probe the token and every channel item of a new source, refusing a channel that is
     not readable; the probe's answer, the config the source stores and the probe. A
-    follow-only source's probe checks the token and reads its workspace."""
+    follow-only source's probe checks the token and reads its workspace. A source of
+    private channels (`private`) checks its token's private scopes and refuses a channel
+    that is not private."""
     channels = channel_items(items)
+    probed = {source_probes.PRIVATE_KEY: True} if private else {}
     with source_ops._store_refusals():
-        found = await source_probes.probe("slack", {}, credential, items=channels)
+        found = await source_probes.probe("slack", probed, credential, items=channels)
     require_channels_readable(found, [i["id"] for i in channels])
     config = {"backfill_days": backfill_days, "team_id": found.found_config["team_id"]}
     return source_ops._probe_answer(found, len(channels), len(channels)), config, found
@@ -369,8 +549,9 @@ async def add_answer(
     notice = _notice(
         title,
         backfill_days=backfill_days,
-        mining=input.mine_decisions,
+        mining=domain.mines(src),
         retention_days=retention_days,
+        audience=audience_of(src.kind_options),
     )
     # An add writes no followed channel's entry, so no notice starts one's reading.
     channels = (
@@ -601,12 +782,24 @@ async def listed(
     holds many sources) only the followed channels read, and the rest are counted."""
     if src.kind != "slack":
         return {}
+    if domain.slack_mirrored(src):
+        state = await state_of(src)
     detail = domain.json_object((state or {}).get("detail", ""))
     backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
         titles[src.namespace] = await _title(src.org, src.namespace)
     notice, retention = "", 0
-    if view is not None and not view.controls_unreadable:
+    if view is None and not domain.served(src):
+        # A mirrored source takes no governance view: its notice names the controls'
+        # defaults, as its confirmation does.
+        notice = _source_notice(
+            titles[src.namespace],
+            await _controls(src),
+            backfill_days=backfill,
+            mining=domain.mines(src),
+            audience=audience_of(src.kind_options),
+        )
+    elif view is not None and not view.controls_unreadable:
         retention = view.retention_days
         notice = _notice(
             titles[src.namespace],
@@ -614,6 +807,7 @@ async def listed(
             mining=domain.mines(src),
             retention_days=retention,
             optout_reaction=view.optout_reaction,
+            audience=audience_of(src.kind_options),
         )
     channels = channels_answer(
         src,
@@ -624,12 +818,28 @@ async def listed(
         every_follow=whole,
     )
     return {
-        "channels": channels,
+        "channels": await shown_channels(src, channels),
         "backfill_days": backfill,
         "read_floor_days": slack_domain.read_floor_days(backfill, retention),
         "notice": notice,
         "follow": follow_answer(src, detail, notice=notice, skipped_names=whole),
     }
+
+
+async def shown_channels(
+    src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
+) -> list[KnowledgeSourceChannel]:
+    """The channel entries a caller is shown of `src`: every one in full for a public
+    source. A private source's go in full to a platform admin only; a namespace admin
+    gets each one's id, name, status and follow fields, enough to confirm a waiting
+    channel; anyone else none."""
+    if not domain.private_slack(src) or authz.is_platform_admin(current_auth()):
+        return channels
+    if not await source_controls.is_admin(src.org, src.namespace):
+        return []
+    return [
+        KnowledgeSourceChannel(**{k: getattr(c, k) for k in _NAME_ONLY_FIELDS}) for c in channels
+    ]
 
 
 def follow_answer(
@@ -780,7 +990,7 @@ async def _change(
             f"at most {MAX_SLACK_CHANNELS} items, channels and the follow item together, for a "
             "slack source"
         )
-    detail = domain.json_object((await source_ops._read_state(src)).get("detail", ""))
+    detail = domain.json_object((await state_of(src)).get("detail", ""))
     config = config_of(src, detail)
     held_days: int = config["backfill_days"]
     days = held_days if input.backfill_days is None else input.backfill_days
@@ -812,8 +1022,9 @@ async def _change(
         return change
     probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
+    private = {source_probes.PRIVATE_KEY: True} if domain.private_slack(src) else {}
     with source_ops._store_refusals():
-        found = await source_probes.probe("slack", config, credential, items=probed)
+        found = await source_probes.probe("slack", config | private, credential, items=probed)
     require_channels_readable(found, [i["id"] for i in probed])
     probe = source_ops._probe_answer(found, len(probed), len(probed))
     return change._replace(adds=True, found=found, probe=probe)
@@ -887,6 +1098,7 @@ async def _require_attested_update(
         change.controls,
         backfill_days=change.backfill,
         mining=mining,
+        audience=audience_of(src.kind_options),
     )
     channels = [{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels]
     if change.widens:
@@ -1022,7 +1234,7 @@ async def _write(
             await store.insert_source(updated)
         if optout is not None and controls is not None:
             await _write_optout(fresh, controls, optout)
-        state = await source_ops._read_state(updated)
+        state = await state_of(updated)
         detail = domain.json_object(state.get("detail", ""))
         keys: dict[str, Any] = {}
         if change.found is not None:
@@ -1040,13 +1252,13 @@ async def _write(
         if change.follow_changed and change.follow is None:
             keys |= slack_follow.cleared_state()
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
+        request: dict[str, Any] = {}
         if asked:
             # A full pass when a floor moved down: each channel's walk lists down to it. A
             # full request that waits stays full.
             full = change.deepens or source_ops._full_request_waiting(state)
-            keys |= source_ops._asked(full=full)
-        if keys:
-            await source_ops._update_state(updated, state, keys)
+            request = source_ops._asked(full=full)
+        await _write_own(updated, state, keys, request)
         if asked:
             await source_ops.start_soon(updated, state)
     return updated, detail
@@ -1064,18 +1276,8 @@ async def _confirm(
     attestation (with the notice to post), and when a channel no longer waits: another
     admin confirmed it, a pattern no longer matches it or the app left it."""
     await source_gates.require_fleet(SLACK_FOLLOW_MIGRATION)
-    changes = (input.add_items, input.add_links, input.remove_items, input.remove_links)
-    switches = (input.mine_decisions, input.repo, input.include, input.backfill_days)
-    if any(changes) or input.read_again or input.optout_reaction is not None:
-        raise BadConfigError(CONFIRM_ALONE)
-    if input.kind_options is not None or any(v is not None for v in switches):
-        raise BadConfigError(CONFIRM_ALONE)
-    ids = domain.channel_ids(input.confirm_channels)
-    if bad := next((i for i in ids if not SLACK_CHANNEL_ID_RE.fullmatch(i)), None):
-        raise BadConfigError(
-            f"confirm_channels: {domain.shown(bad)} is not a channel id of this source"
-        )
-    detail = domain.json_object((await source_ops._read_state(src)).get("detail", ""))
+    ids = _confirmed_ids(src, input)
+    detail = domain.json_object((await state_of(src)).get("detail", ""))
     backfill: int = config_of(src, detail)["backfill_days"]
     controls = await _controls(src)
     notice = await follow_notice(src, controls, backfill)
@@ -1110,7 +1312,7 @@ async def _confirm(
                 f"source {src.name!r} was removed and added again; confirm the current "
                 "source's channels"
             )
-        state = await source_ops._read_state(fresh)
+        state = await state_of(fresh)
         detail = domain.json_object(state.get("detail", ""))
         item = follow_item(fresh.items)
         # A removed follow item's entries wait for nothing, though no turn dropped them yet.
@@ -1132,10 +1334,11 @@ async def _confirm(
             "follow_confirmed": kept,
             "follow_pending_count": waiting,
             "follow_pending_oldest": oldest,
-            **source_ops._asked(full=source_ops._full_request_waiting(state)),
         }
-        await source_ops._update_state(fresh, state, keys)
+        request = source_ops._asked(full=source_ops._full_request_waiting(state))
+        await _write_own(fresh, state, keys, request)
         await source_ops.start_soon(fresh, state)
+        keys |= request
     detail |= keys
     retention = controls.retention_days if controls is not None else 0
     return KnowledgeSourceUpdateOutput(
@@ -1146,13 +1349,34 @@ async def _confirm(
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
         confirmed=ids,
-        channels=channels_answer(
-            fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
+        channels=await shown_channels(
+            fresh,
+            channels_answer(
+                fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
+            ),
         ),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
         notice=notice,
     )
+
+
+def _confirmed_ids(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> list[str]:
+    """The channel ids a confirmation names, refused unless it is alone in its call and
+    each is a channel id of this source: a private source's may start with G."""
+    changes = (input.add_items, input.add_links, input.remove_items, input.remove_links)
+    switches = (input.mine_decisions, input.repo, input.include, input.backfill_days)
+    if any(changes) or input.read_again or input.optout_reaction is not None:
+        raise BadConfigError(CONFIRM_ALONE)
+    if input.kind_options is not None or any(v is not None for v in switches):
+        raise BadConfigError(CONFIRM_ALONE)
+    ids = domain.channel_ids(input.confirm_channels)
+    pattern = PRIVATE_CHANNEL_ID_RE if domain.private_slack(src) else SLACK_CHANNEL_ID_RE
+    if bad := next((i for i in ids if not pattern.fullmatch(i)), None):
+        raise BadConfigError(
+            f"confirm_channels: {domain.shown(bad)} is not a channel id of this source"
+        )
+    return ids
 
 
 def _require_waiting(
@@ -1198,14 +1422,18 @@ async def update(
     notice and writes nothing."""
     if input.confirm_channels:
         return await _confirm(src, input)
+    require_private_unchanged(input)
     name = optout_asked(input)
     sent = source_ops.sent_options(input.kind_options)
     # Refused before the gate; only the sent keys, which the write lays over the stored ones.
     options = kinds.parse_kind_options("slack", sent, prior={})
     # The shapes the call writes: the items after it, the options it sends and the window.
     # A follow item it removes opens no gate.
-    added = source_ops._items_of("slack", input.add_items, input.add_links, "add_")
-    removed = source_ops._items_of("slack", input.remove_items, input.remove_links, "remove_")
+    private = domain.private_slack(src)
+    added = source_ops._items_of("slack", input.add_items, input.add_links, "add_", private=private)
+    removed = source_ops._items_of(
+        "slack", input.remove_items, input.remove_links, "remove_", private=private
+    )
     held = src.items if follow_item(removed) is None else channel_items(src.items)
     config = src.config
     if input.backfill_days is not None:
@@ -1229,7 +1457,13 @@ async def update(
     # The notice as it reads now, so a client can tell when the update changed it.
     in_force = await _controls(updated)
     backfill = change.backfill
-    notice = _source_notice(title, in_force, backfill_days=backfill, mining=domain.mines(updated))
+    notice = _source_notice(
+        title,
+        in_force,
+        backfill_days=backfill,
+        mining=domain.mines(updated),
+        audience=audience_of(updated.kind_options),
+    )
     retention = in_force.retention_days if in_force is not None else 0
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
@@ -1241,8 +1475,11 @@ async def update(
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),
-        channels=channels_answer(
-            updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
+        channels=await shown_channels(
+            updated,
+            channels_answer(
+                updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
+            ),
         ),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
@@ -1252,12 +1489,15 @@ async def update(
 
 
 __all__ = [
+    "ACCESS_FIXED",
     "CONFIRM_ALONE",
     "MEMBERS_NOT_NOTIFIED",
     "NOTICE_CHANGED",
     "OPTOUT_NAME",
     "OPTOUT_SCOPE",
+    "PRIVATE_OFF",
     "add_answer",
+    "audience_of",
     "channels_answer",
     "check_summary",
     "config_copy",
@@ -1274,7 +1514,12 @@ __all__ = [
     "require_add_fields",
     "require_attested",
     "require_channels_readable",
+    "require_one_audience",
+    "require_private_allowed",
+    "require_private_unchanged",
     "require_rule_scopes",
+    "shown_channels",
     "stamp",
+    "state_of",
     "update",
 ]

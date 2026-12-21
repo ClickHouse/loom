@@ -35,6 +35,9 @@ SAMPLE_TITLES = 5
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
+# The probe config key of a slack source that reads private channels; no stored config
+# holds it.
+PRIVATE_KEY = "private_channels"
 
 
 @dataclass(frozen=True)
@@ -357,9 +360,10 @@ def _slack_refusal(e: Exception) -> Exception:
     return e
 
 
-async def _slack_status(token: str, channel: str) -> tuple[str, str]:
+async def _slack_status(token: str, channel: str, *, private: bool) -> tuple[str, str]:
     """One channel's name and status; a channel Slack does not show the app, or shows
-    only as a private one, is a status, never a refusal."""
+    only as a private one, is a status, never a refusal. `private`: the source reads
+    private channels, whose token holds their scopes."""
     from server.clients import slack
 
     try:
@@ -367,7 +371,7 @@ async def _slack_status(token: str, channel: str) -> tuple[str, str]:
     except slack.ChannelNotFound:
         return "", "channel_not_found"
     except slack.MissingScope as e:
-        if not e.needed.startswith("groups:"):
+        if private or not e.needed.startswith("groups:"):
             raise
         return "", "channel_private"
     status = slack_domain.channel_status(
@@ -375,6 +379,8 @@ async def _slack_status(token: str, channel: str) -> tuple[str, str]:
         external=info.is_external,
         archived=info.is_archived,
         member=info.is_member,
+        private_source=private,
+        mpim=info.is_mpim,
     )
     return info.name, status
 
@@ -387,14 +393,17 @@ async def _probe_slack(
     if not isinstance(credential, str):
         raise CredentialRefused("a slack source takes its shared credential")
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)
+    # A source of private channels checks its token's private scopes, and its channels as
+    # private ones.
+    private = config.get(PRIVATE_KEY) is True
 
     async def status_of(channel: str) -> tuple[str, str]:
         async with gate:
-            return await _slack_status(token, channel)
+            return await _slack_status(token, channel, private=private)
 
     try:
         token = slack.parse_credential(credential)
-        auth = await slack.auth_test(token)
+        auth = await slack.auth_test(token, private=private)
         team = str(config.get("team_id") or "")
         if team and team != auth.team_id:
             raise CredentialRefused(
@@ -487,6 +496,7 @@ async def resolve(
 
 
 __all__ = [
+    "PRIVATE_KEY",
     "PROBES",
     "CredentialRefused",
     "Probe",

@@ -80,7 +80,7 @@ _UNWRITTEN: dict[_Unwritten, str] = {
 
 
 def unwritten_note(unwritten: set[_Unwritten]) -> str:
-    """What a turn records for the lists `_write_lists` left as they were."""
+    """What a turn records for the lists `write_lists` left as they were."""
     return "; ".join(_UNWRITTEN[reason] for reason in sorted(unwritten))
 
 
@@ -297,9 +297,9 @@ async def _refresh_lists(
                 if stored != access:
                     changed[uri] = access
         except _Refused:
-            await _write_lists(src, changed)  # what was read is written all the same
+            await write_lists(src, changed)  # what was read is written all the same
             raise
-        if unwritten := await _write_lists(src, changed):
+        if unwritten := await write_lists(src, changed):
             # A listing must not vouch for a list it could not write; later batches go on.
             _note(result, unwritten_note(unwritten))
             all_written = False
@@ -341,7 +341,7 @@ async def _file_access(
     return access_list.from_drive_permissions(f.get("permissions"))
 
 
-async def _write_lists(
+async def write_lists(
     src: KnowledgeSource, lists: dict[str, access_list.AccessList]
 ) -> set[_Unwritten]:
     """Write each stored document's new list as a new row with everything else as it
@@ -357,7 +357,7 @@ async def _write_lists(
         items = list(lists.items())
         unwritten: set[_Unwritten] = set()
         for start in range(0, len(items), _REWRITE_BATCH):
-            unwritten |= await _write_lists(src, dict(items[start : start + _REWRITE_BATCH]))
+            unwritten |= await write_lists(src, dict(items[start : start + _REWRITE_BATCH]))
         return unwritten
     pass_context.check_stop()
     async with source_claims.claim_sources(src.org, src.mirror, list(lists)) as held:
@@ -406,4 +406,4 @@ async def _rewrite_lists(
     )
 
 
-__all__ = ["PERMISSIONS_PACE_S", "turn", "unwritten_note"]
+__all__ = ["PERMISSIONS_PACE_S", "turn", "unwritten_note", "write_lists"]

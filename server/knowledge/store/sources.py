@@ -1738,6 +1738,13 @@ _SERVED_STATES = f"""
       SELECT namespace FROM loom.namespaces FINAL
       WHERE org = {{org:String}} AND active = false
   )"""
+# The waiting read's: also a shared Slack source whose copies sit in the namespace's mirror,
+# whose namespace row holds only codes and a waiting time, never a channel's id or name.
+_WAITING_STATES = _SERVED_STATES.replace(
+    f"AND access = '{NAMESPACE_ACCESS}'",
+    f"AND (access = '{NAMESPACE_ACCESS}' OR (access = '{MIRRORED_ACCESS}' "
+    "AND source_kind = 'slack'))",
+)
 
 
 # The served sources whose last turn failed, newest failure first, each row with how many
@@ -1762,7 +1769,8 @@ LIMIT {{limit:UInt64}}
 # The served sources whose oldest followed channel waits for its notice since `cutoff` or
 # earlier, the longest waiting first, each row with how many there are. The sync turn and a
 # confirmation keep `follow_pending_oldest` ({id, name, since}, `since` ISO UTC to the
-# second), so text order is time order.
+# second), so text order is time order. A mirrored source keeps `since` alone there, so its
+# row answers an empty channel id and name.
 def _notice_waiting_sql(scope: str) -> str:
     return f"""
 SELECT
@@ -1777,7 +1785,7 @@ WHERE org = {{org:String}}
   AND startsWith(state_key, {{prefix:String}})
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''
   AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {{cutoff:String}}
-  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
+  AND {not_reserved_sql()}{scope}{_WAITING_STATES}
 ORDER BY waiting_since, namespace, source_name
 LIMIT {{limit:UInt64}}
 """

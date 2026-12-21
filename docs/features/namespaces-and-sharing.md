@@ -57,6 +57,17 @@ right. For
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
 
+`classification: "restricted"` turns a registered namespace restricted, for good: a read
+or write then needs a token that names it and a live direct grant of the caller's own
+([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). Only a
+person whose token names the namespace and who holds a direct admin grant there sends it,
+over HTTP or with `loom namespace set <namespace> classification=restricted --apply`,
+which shows what changes and asks the person to type the namespace's name. MCP refuses
+the field, and a repository's or tracker's namespace is restricted by its own writer. The
+answer's `classification` is the one stored. A restricted namespace can take a Slack
+source that reads private channels
+([private channels](../guides/slack-channels.md#private-channels)).
+
 `review_policy` is `off` (the default) or `independent`, under which new shared memory from a service account or a
 pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). The rule also says who accepts a proposal
 and publishes a skill draft. With `off`, an administrator signed in as a person accepts their own proposal and

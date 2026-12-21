@@ -15,8 +15,9 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 | Threads started in each channel from the time you add it, and those started up to `backfill_days` before | File contents                                                                           |
 | Names and email addresses of members, when the app has `users:read` and `users:read.email`               | A channel shared with another organisation                                              |
 
-A thread started before a channel's window is never read, even when people reply to it
-later. The window can be widened or narrowed later
+A source on a restricted namespace can read private channels in place of public ones,
+when the operator allows it ([private channels](#private-channels)). A thread started
+before a channel's window is never read, even when people reply to it later. The window can be widened or narrowed later
 ([change how far back a source reads](#change-how-far-back-a-source-reads)).
 
 ## 1. Create an internal app
@@ -441,6 +442,88 @@ to `knowledge.source.update`; without `confirm` a new reaction is answered
 reaction the call stored (`""` when it cleared one), null when the call left it as it was.
 Adding channels and Read again stay the server CLI's `loom knowledge source update`. An
 agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_ON_MCP`.
+
+## Private channels
+
+A `slack` source reads the private channels the app is in, instead of public channels,
+when three things hold:
+
+1. The operator sets `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED=true`. Off, every
+   private-channel option is refused with `private_channels_disabled`, and a private
+   source's sync turns stop.
+2. The namespace is restricted. A person with a direct admin grant there restricts it with
+   `loom namespace set <namespace> classification=restricted --apply`, which cannot be
+   undone ([restrict a namespace](tokens-and-grants.md#restrict-a-namespace)). Otherwise
+   the add is refused with `namespace_not_restricted`.
+3. The namespace reads either the public or the private channels of one workspace: an add
+   next to a source of the same workspace with the other audience is refused with
+   `workspace_audience_mixed`.
+
+The app also needs `groups:history`, `groups:read`, `users:read` and `users:read.email`,
+beside `channels:history` and `channels:read`:
+
+```yaml
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - channels:read
+      - groups:history
+      - groups:read
+      - users:read
+      - users:read.email
+      - reactions:read # optional: the opt-out reaction
+```
+
+A public source's token that holds `groups:read` or `groups:history` is still refused.
+A private channel's id starts with `C` or `G`; give it as an item (`--item channel:G…`)
+or an id on the dashboard.
+
+Who can find the copies is set when the source is added, and an update never changes it:
+
+| Access      | Who finds the copies                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in on the server.           |
+| `namespace` | Every reader of the namespace, including people who are not members of the channel. A person states that they are the audience. |
+
+```bash
+loom knowledge source add --namespace research --name research-chat --kind slack \
+  --item channel:G0123ABCD --credential-file app-token.txt \
+  --private-channels members --dry-run
+loom knowledge source add --namespace research --name research-chat --kind slack \
+  --item channel:G0123ABCD --credential-file app-token.txt \
+  --private-channels namespace --audience-attested --dry-run
+```
+
+Over HTTP the same choices are `kind_options.private_channels: {"access": "members"}` and,
+for namespace access, `kind_options.audience_attested: true`, which only a person sends:
+MCP refuses it. On the dashboard, **Private channels** appears in the Slack form only
+where the deployment allows them and the namespace is restricted; on a standard
+namespace it shows the command that restricts it.
+
+The notice names who finds the copies, and nothing of a channel is read before it is
+confirmed, as for a public channel.
+
+- **Members access.** The copies live in the namespace's mirror. Each sync pass reads every
+  reading channel's members again and writes each copy's access list from them: bots, app
+  users, deactivated people and an unconfirmed email are left out, and a member who leaves
+  loses the copies at the next complete pass. A members read that fails marks the
+  channel's list unread and its copies admit nobody until a pass reads it; a channel with
+  more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` is not read
+  (`members_over_limit`). A pass that is not complete records no listing, and copies older
+  than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` since the last one admit nobody. Mining
+  is off for these copies.
+- **Namespace access.** The copies live in the namespace and every reader of it finds
+  them. Decisions are mined only when the source mines them.
+- A channel that turns public, is shared with another organisation or is a group message
+  is stopped and its copies are removed.
+- A platform admin sees each channel of a private source in full on `knowledge.source.list`
+  and `inspect`. A namespace admin sees each channel's id, name, status, follow state,
+  waiting and confirmation times and listing state, without a document count, so they can
+  confirm a waiting channel. Anyone else sees the source without its channels.
+- The incident for a private channel waiting for its notice names the source and how long
+  it has waited, never the channel. A confirmation clears it at the next sync pass, so the
+  incident can outlast a confirmation by one pass.
 
 ## Refusals
 

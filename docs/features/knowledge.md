@@ -340,7 +340,11 @@ operation.
   dashboard: no person renews a turn's share ([turns](#turns)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
-  Not served over MCP: its input carries a credential.
+  Not served over MCP: its input carries a credential. A Slack source's private channels
+  are chosen in the dashboard's **Private channels** section, shown where the deployment
+  allows them and the namespace is restricted, or with `loom knowledge source add
+--private-channels members|namespace [--audience-attested]`
+  ([private channels](../guides/slack-channels.md#private-channels)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
@@ -3603,6 +3607,12 @@ a stored token can never read a private channel or a direct message, or write. W
 organisation) or `channel_not_found`. `add`, and an update that adds channels, refuse
 every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
 `detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
+A source that reads private channels (`kind_options.private_channels`, on a restricted
+namespace where `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED` is on) takes the private
+scope set, answers `channel_public` for a channel that is public and `not_a_channel` for
+a group message, and keeps member access copies in the namespace's mirror, each readable
+by the channel's current members only
+([private channels](../guides/slack-channels.md#private-channels)).
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
 that names channels to add or widens `backfill_days`, need `members_notified: true`: the

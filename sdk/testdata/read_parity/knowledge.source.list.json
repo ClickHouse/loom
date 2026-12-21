@@ -13,7 +13,8 @@
     },
     "enabled": false,
     "accepts_sources": true,
-    "self_service": true
+    "self_service": true,
+    "slack_private_channels": false
   },
   "volatile": []
 }

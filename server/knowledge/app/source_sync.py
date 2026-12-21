@@ -221,8 +221,10 @@ from server.knowledge.domain.sources import (
     mirror_synced,
     mirror_uri,
     owner_only,
+    private_slack,
     prompt_not_before,
     served,
+    slack_mirrored,
     source_key,
     source_tag,
     turn_lease_name,
@@ -243,6 +245,9 @@ if TYPE_CHECKING:
     from server.memory.app.decision_extract import ExtractReport
 
 log = logging.getLogger("loom.knowledge.source_sync")
+# A slack source's channel waiting longest for its notice; a mirrored source's namespace
+# row keeps its time alone (`_write_mirrored_state`).
+PENDING_OLDEST = "follow_pending_oldest"
 
 WORKER = "knowledge_source_sync"
 # The worker whose turns start from a request marker; a prompt turn is recorded under it.
@@ -894,10 +899,14 @@ async def _start_mirrored(
 async def _usable(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs: those whose namespace is active, of the sources this
     build serves and the mirrored ones its worker writes (worker copies among them), the
-    latter only while auth is on."""
+    latter only while auth is on, and a slack source of private channels only while the
+    deployment's switch is on."""
     # With auth off there is no reader a mirror's lists could be checked against.
     mirrors_on = settings.auth_actually_required()
     syncable = [s for s in found if served(s) or (_mirrored(s) and mirrors_on)]
+    if not settings.knowledge_slack_private_channels_enabled:
+        # The switch off stops every private channel's reading, whoever reads the copies.
+        syncable = [s for s in syncable if not private_slack(s)]
     inactive = await store.inactive_namespaces(sorted({(s.org, s.namespace) for s in syncable}))
     return [s for s in syncable if (s.org, s.namespace) not in inactive]
 
@@ -1334,6 +1343,11 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_connected
 
         return source_sync_connected.turn
+    if slack_mirrored(src):
+        # Before the folder mirror's turn, which cannot read a channel.
+        from server.knowledge.app import source_sync_slack
+
+        return source_sync_slack.turn
     if mirror_synced(src):
         from server.knowledge.app import source_sync_mirror
 
@@ -1950,8 +1964,10 @@ def source_uri_of(f: dict[str, Any]) -> str:
 
 
 def bound_source_uri(src: KnowledgeSource, uri: str) -> str:
-    """Personal copies keep their source identity even when two sources list one URL."""
-    return mirror_uri(uri, src.source_id) if src.credential_mode == "connected" and uri else uri
+    """Personal copies, and a slack source's copies kept for its channels' members, keep
+    their source identity even when two sources list one URL."""
+    bound = src.credential_mode == "connected" or slack_mirrored(src)
+    return mirror_uri(uri, src.source_id) if bound and uri else uri
 
 
 def _spent(entry: Any) -> TypeGuard[list[Any]]:
@@ -3048,16 +3064,24 @@ async def _write_mirrored_state(
     the mirror. A turn that failed before it knew its mirror, or that raised (its
     result is then a fresh one), writes the codes only: the mirror row keeps what the
     last turn that returned recorded. The namespace row also keeps when a turn last
-    read a resource early on a change notice (`HINTED_AT`), a time and nothing else,
-    until a turn records a later one."""
+    read a resource early on a change notice (`HINTED_AT`), and since when a slack
+    source's oldest channel waits for its notice (`PENDING_OLDEST`), each a time and
+    nothing else, until a turn records another."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
-    kept = ("requested_at", "full", HINTED_AT)
+    kept = ("requested_at", "full", HINTED_AT, PENDING_OLDEST)
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     shown.update(last_synced_at=now, status=turn.status)
     if HINTED_AT in turn.kind_state:
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]
+    if PENDING_OLDEST in turn.kind_state:
+        shown[PENDING_OLDEST] = turn.kind_state[PENDING_OLDEST]
+    # A channel waiting for its notice shows in the namespace row by its waiting time
+    # alone, for the incident that names the source: never a private channel's id or name.
+    since = shown.pop(PENDING_OLDEST, None)
+    if isinstance(since, dict) and isinstance(since.get("since"), str) and since["since"]:
+        shown[PENDING_OLDEST] = {"since": since["since"]}
     if turn.complete and shown.get("requested_at") == asked:
         shown.pop("requested_at", None)
         shown.pop("full", None)

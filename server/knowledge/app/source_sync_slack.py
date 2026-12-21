@@ -53,6 +53,16 @@ message became a thread parent is retired, not removed. A rewrite that lost cont
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
 legs, and the turn's state is written however it ends.
+
+A source of private channels reads the private channels the app is in, with a token of
+the private scopes; a channel that turns public, is shared outside the organisation or
+is a group direct message is stopped and its copies removed. With member access its
+copies, and its sync state, live in the namespace's mirror (`_mirrored_turn`): each
+channel's members are read on every turn before its history (`_member_lists`), and
+each copy's access list holds the confirmed emails of the channel's human members. A
+members read that fails, or a channel past `knowledge_source_acl_max_entries` members,
+leaves its copies' lists unread and reads none of its history. The listing row that
+vouches for every list is written only after a complete turn that wrote them all.
 """
 
 from __future__ import annotations
@@ -60,11 +70,12 @@ from __future__ import annotations
 import bisect
 import functools
 import hashlib
+import json
 import logging
 import math
 import time
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
@@ -74,20 +85,24 @@ from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.hashing import sha256_text
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
     document_removals,
     document_state,
+    mirrors,
+    private_sync,
     slack_sources,
     source_gate,
     source_revocation,
+    source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import access_list, slack_follow
 from server.knowledge.domain import slack as slack_domain
-from server.knowledge.domain import slack_follow
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
@@ -102,11 +117,17 @@ from server.knowledge.domain.sources import (
     follow_item,
     home,
     json_object,
+    mirror_uri_suffix,
+    private_slack,
+    slack_mirrored,
 )
 from server.knowledge.store import discussion_turns, document_purge, documents, slack_removals
+from server.knowledge.store import mirrors as mirror_store
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
 from server.settings import settings
+from server.workers import pass_context
+from server.workers.status import set_worker_identity
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
@@ -169,6 +190,13 @@ _ROUND_KEYS: dict[str, Any] = {
 # in for one with it, nor the reverse.
 _CACHE: TtlCache[tuple[str, str, bool], Person] = TtlCache(
     USER_CACHE_TTL_S, name="knowledge.slack_people", maxsize=USER_CACHE_MAX
+)
+# The member identities a private source's access lists were built from: (team, member)
+# -> the identity and when it was read (monotonic). One older than
+# knowledge_source_acl_stale_seconds is read again, so no list rests on an identity older
+# than the permission lag. A channel's membership is read on every turn, never kept.
+_IDENTITIES: TtlCache[tuple[str, str], tuple[slack_domain.MemberIdentity, float]] = TtlCache(
+    USER_CACHE_TTL_S, name="knowledge.slack_member_identities", maxsize=USER_CACHE_MAX
 )
 
 
@@ -312,10 +340,34 @@ class _Turn:
     windows: dict[str, _Window] = field(default_factory=dict)
     beyond: set[str] = field(default_factory=set)
     stopped: bool = False
+    # A member-access source: each reading channel's access list this turn, whether every
+    # reading channel's members were read within the limit, and whether a copy's list
+    # was left as it was (`write_lists`).
+    acls: dict[str, access_list.AccessList] = field(default_factory=dict)
+    members_read: bool = False
+    lists_unwritten: bool = False
 
     @property
     def ns(self) -> str:
         return home(self.src)[0]
+
+    @property
+    def private(self) -> bool:
+        """Whether the source reads private channels."""
+        return private_slack(self.src)
+
+    def uri(self, address: str) -> str:
+        """`address` as this source's copy of it is stored: a mirrored copy's with its
+        source's suffix."""
+        return sync.bound_source_uri(self.src, address)
+
+    def lists(self, cid: str) -> dict[str, access_list.AccessList]:
+        """The access list a mirrored copy of `cid` is written with, as a write's
+        `permissions`: its members' this turn, unread when they were not read. A
+        namespace-access source's copies take none."""
+        if not slack_mirrored(self.src):
+            return {}
+        return {"permissions": self.acls.get(cid, access_list.UNREAD)}
 
     def name(self, cid: str) -> str:
         return str(self.entries.get(cid, {}).get("name") or cid)
@@ -361,8 +413,15 @@ class _Listed:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """One turn: the token and channels checked, then the legs; each channel's entry
-    written as the sync state keeps it (`slack_domain.stored_entry`)."""
-    result = await _turn(src, state, run)
+    written as the sync state keeps it (`slack_domain.stored_entry`). A member-access
+    source's runs in its namespace's mirror (`_mirrored_turn`)."""
+    if slack_mirrored(src):
+        return await _mirrored_turn(src, state, run)
+    result, _ = await _turn(src, state, run)
+    return _kept(result)
+
+
+def _kept(result: sync.TurnResult) -> sync.TurnResult:
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
         stored = {cid: slack_domain.stored_entry(e) for cid, e in entries.items()}
@@ -370,7 +429,48 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     return result
 
 
-async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
+async def _mirrored_turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> sync.TurnResult:
+    """A member-access source's turn in its namespace's mirror, where its copies and its
+    own state live; `state` is the namespace row, which holds only its request. The
+    listing row that `source_access.ReadPlan` requires of every copy is written only
+    after a complete turn that read every reading channel's members and wrote every
+    changed list, with no publication owed."""
+    await sync.require_current(src)
+    mirror = await mirrors.ensure_mirror(
+        src.org, src.namespace, still_current=functools.partial(sync.require_current, src)
+    )
+    own = await sync.mirror_state(src, mirror)
+    detail = json_object(own.get("detail", ""))
+    asked = json_object(state.get("detail", ""))
+    detail.update({key: asked[key] for key in ("requested_at", "full") if key in asked})
+    src = replace(src, mirror=mirror)
+    started = datetime.now(UTC)
+    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER):
+        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+        result, t = await _turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
+        result.mirror = mirror
+        if (
+            t is not None
+            and result.complete
+            and result.status == "ok"
+            and t.members_read
+            and not t.lists_unwritten
+            and not await documents.publications_owed(
+                src.org, mirror, mirror_uri_suffix(src.source_id)
+            )
+        ):
+            pass_context.check_stop()
+            await sync.require_current(src)
+            async with sync.publication_guard(src):
+                await mirror_store.record_listing(src.org, mirror, src.source_id, src.name, started)
+    return _kept(result)
+
+
+async def _turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> tuple[sync.TurnResult, _Turn | None]:
     detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
     sync.start_waits(result, detail)
@@ -388,32 +488,32 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
         result.fail("failed", "gate_missing")
-        return result
+        return result, None
     credential = source_ops.credential_of(src)
     if not credential:
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
-        return result
+        return result, None
     try:
         token = slack.parse_credential(credential)
-        auth = await slack.auth_test(token)
+        auth = await slack.auth_test(token, private=private_slack(src))
         team = str(config.get("team_id") or "") or await _team_of_documents(src)
     except slack.Throttled:
         _limited(result)
-        return result
+        return result, None
     except slack.CredentialRefused as e:
         await _refused(src, detail, result, e, now=now, run=run, held=gate.held)
-        return result
+        return result, None
     except slack.VendorError as e:
         result.fail("failed", sync.client_error(e))
-        return result
+        return result, None
     result.kind_state.update(source_revocation.note_turn(detail, refused_code=None, now=now))
     if team and team != auth.team_id:
         result.fail("credential_invalid", "the token belongs to another workspace; rotate it")
-        return result
+        return result, None
     if _reaction_unreadable(gate, auth):
         result.fail("credential_invalid", REACTIONS_LOST)
-        return result
+        return result, None
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
     t = _turn_of(src, run, result, token, auth, detail, config, now, gate)
@@ -433,7 +533,7 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
             len(t.beyond),
         )
     result.complete = not _stop_now(t) and _request_served(t)
-    return result
+    return result, t
 
 
 async def _refused(
@@ -533,6 +633,8 @@ async def _legs(t: _Turn) -> None:
     try:
         await _read_channels(t)
         await _remove_stopped(t)
+        if slack_mirrored(t.src):
+            await _member_lists(t)
         await _recent_legs(t)
         await _flush_removals(t)
         await _recheck(t)
@@ -752,14 +854,14 @@ def _raise_unless_channel(e: slack.VendorError) -> None:
 
 
 async def _app_channels(
-    token: str, *, pages: int = APP_CHANNEL_PAGES
+    token: str, *, pages: int = APP_CHANNEL_PAGES, private: bool = False
 ) -> tuple[dict[str, slack.ChannelInfo], bool]:
-    """The public channels the app is in, by id, from at most `pages` pages, and whether
-    the last page was reached."""
+    """The public channels the app is in (the private ones with `private`), by id, from
+    at most `pages` pages, and whether the last page was reached."""
     found: dict[str, slack.ChannelInfo] = {}
     cursor = ""
     for _ in range(pages):
-        page, cursor = await slack.app_channels(token, cursor=cursor)
+        page, cursor = await slack.app_channels(token, cursor=cursor, private=private)
         found.update((c.id, c) for c in page)
         if not cursor:
             return found, True
@@ -778,7 +880,7 @@ async def _probe_channels(t: _Turn, known: dict[str, slack.ChannelInfo] | None) 
     elif known is not None:
         listed = known
     else:
-        listed, _ = await _app_channels(t.token)
+        listed, _ = await _app_channels(t.token, private=t.private)
     stopped_at = slack_domain.iso_second(t.now)
     for channel in t.items:
         entry = t.entries[channel]
@@ -811,7 +913,7 @@ async def _status_of(
     except slack.ChannelNotFound:
         return await _channel_gone(t, channel), ""
     except slack.MissingScope as e:
-        if not e.needed.startswith("groups:"):
+        if t.private or not e.needed.startswith("groups:"):
             raise
         return "channel_private", ""
     status = slack_domain.channel_status(
@@ -819,6 +921,8 @@ async def _status_of(
         external=info.is_external,
         archived=info.is_archived,
         member=info.is_member,
+        private_source=t.private,
+        mpim=info.is_mpim,
     )
     return status, info.name
 
@@ -832,7 +936,7 @@ async def _channel_gone(t: _Turn, channel: str) -> str | None:
     except slack.ChannelNotFound:
         return "channel_not_found"
     except slack.MissingScope as e:
-        if not e.needed.startswith("groups:"):
+        if t.private or not e.needed.startswith("groups:"):
             raise
         return "channel_private"
     except (slack.Throttled, slack.CredentialRefused):
@@ -841,6 +945,111 @@ async def _channel_gone(t: _Turn, channel: str) -> str | None:
         return None
     # The history answers: the lookup's answer was not the channel's state.
     return None
+
+
+# ---- member lists -----------------------------------------------------------------------
+
+
+async def _member_lists(t: _Turn) -> None:
+    """Each reading channel's access list, from its members read now: written to every
+    stored copy of the channel whose list changed since the last one written
+    (`acl_sha256`), and to every copy this turn writes (`_Turn.acl`). A channel whose
+    members could not all be read, or that has more than
+    knowledge_source_acl_max_entries, has its copies' lists unread and none of its
+    history read this turn. `members_read` holds only when every reading channel's list
+    was read."""
+    reading = [
+        cid
+        for cid in t.items
+        if t.entries[cid]["status"] not in slack_domain.STOPPED and cid not in t.unreadable
+    ]
+    complete = True
+    for cid in reading:
+        complete = await _member_list(t, cid) and complete
+    t.members_read = complete
+
+
+async def _member_list(t: _Turn, cid: str) -> bool:
+    """One channel's access list (`_member_lists`); whether its members were read within
+    the limit."""
+    limit = settings.knowledge_source_acl_max_entries
+    members = await _channel_members(t, cid)
+    if members is None:
+        acl, state = access_list.UNREAD, "unread"
+    elif len(members) > limit:
+        acl, state = access_list.UNREAD, "members_over_limit"
+    else:
+        ids = {m: who for m in members if (who := await _identity(t, m)) is not None}
+        found = slack_domain.member_access(members, ids, limit=limit)
+        acl, state = (found, "ok") if found is not None else (access_list.UNREAD, "unread")
+    t.acls[cid] = acl
+    entry = t.entries[cid]
+    entry["members_read_at"] = slack_domain.iso_second(t.now)
+    entry["members_count"] = str(len(members)) if members is not None else ""
+    entry["acl_state"] = state
+    digest = sha256_text(access_list.to_json(acl))
+    if digest != entry["acl_sha256"]:
+        copies = {copy["source_uri"]: acl for _, copy in t.copies_of(cid)}
+        if await source_sync_mirror.write_lists(t.src, copies):
+            t.lists_unwritten = True
+        else:
+            entry["acl_sha256"] = digest
+    log.info(
+        "knowledge_source_sync: %s channel %s members=%d acl=%s",
+        t.src.source_id,
+        cid,
+        len(members or ()),
+        state,
+    )
+    if state == "ok":
+        return True
+    # No history is read under a list that admits nobody, and the turn says why.
+    t.unreadable.add(cid)
+    t.result.fail("failed", f"{state}: #{cid}")
+    return False
+
+
+async def _channel_members(t: _Turn, cid: str) -> list[str] | None:
+    """Every member id of `cid`, from all its pages; None when a page failed. A rate
+    limit and a refused token end the turn."""
+    members: list[str] = []
+    cursor = ""
+    try:
+        while True:
+            page, cursor = await slack.channel_members(t.token, cid, cursor=cursor)
+            members.extend(page)
+            if not cursor:
+                return list(dict.fromkeys(members))
+    except (slack.Throttled, slack.CredentialRefused):
+        raise
+    except slack.VendorError as e:
+        log.warning(
+            "knowledge_source_sync: %s channel %s members unread: %s",
+            t.src.source_id,
+            cid,
+            type(e).__name__,
+        )
+        return None
+
+
+async def _identity(t: _Turn, member: str) -> slack_domain.MemberIdentity | None:
+    """A member's identity for an access list, from the process's cache while younger
+    than knowledge_source_acl_stale_seconds, else one `users.info`; None when it could
+    not be read, which leaves the member out."""
+    key = (t.auth.team_id, member)
+    hit = _IDENTITIES.get(key)
+    if hit is not None and time.monotonic() - hit[1] < settings.knowledge_source_acl_stale_seconds:
+        return hit[0]
+    try:
+        user = await slack.user_info(t.token, member)
+    except (slack.Throttled, slack.CredentialRefused):
+        raise
+    except slack.VendorError:
+        return None
+    human = not (user.is_bot or user.is_app_user or user.deleted)
+    who = slack_domain.MemberIdentity(email=user.email if user.email_confirmed else "", human=human)
+    _IDENTITIES.put(key, (who, time.monotonic()))
+    return who
 
 
 # ---- the follow item --------------------------------------------------------------------
@@ -862,7 +1071,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         return None
     where = (t.src.namespace, t.src.name)
     try:
-        listed, complete = await _app_channels(t.token, pages=FOLLOW_CHANNEL_PAGES)
+        listed, complete = await _app_channels(
+            t.token, pages=FOLLOW_CHANNEL_PAGES, private=t.private
+        )
     except (slack.Throttled, slack.CredentialRefused):
         raise
     except slack.VendorError as e:
@@ -893,7 +1104,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         claimed=claimed or frozenset(),
         cap=settings.knowledge_source_follow_max_channels,
         notice_sha256=digest,
-        private_allowed=False,
+        private_allowed=t.private,
         looked_up=looked_up,
         confirmed=t.confirmed,
         now=slack_domain.iso_second(t.now),
@@ -1652,7 +1863,7 @@ async def _thread(
     its listing (`sync_item(meta=…)`); False when the turn must stop listing."""
     ts = str(parent["ts"])
     at = slack_domain.parse_ts(ts)
-    uri = slack_domain.thread_address(t.auth.team_id, cid, ts)
+    uri = t.uri(slack_domain.thread_address(t.auth.team_id, cid, ts))
     prior = t.stored.get(f"{cid}/{ts}")
     if at is None or uri in t.deferred or (at < t.floor(cid) and prior is None):
         return True
@@ -2028,7 +2239,7 @@ async def _day_item(
     opt-out reaction or a rule drops; a stored copy whose first message is older than all
     Slack returned is written again only to leave out a later message, or on Slack's word
     that older history exists (`_day_held`). False when the turn must stop listing."""
-    uri = slack_domain.day_address(t.auth.team_id, cid, d)
+    uri = t.uri(slack_domain.day_address(t.auth.team_id, cid, d))
     fid = f"{cid}/day/{d.isoformat()}"
     if uri in t.deferred or fid in t.handled:
         return True
@@ -2623,6 +2834,7 @@ async def _write(
             item,
             ingested_format="slack",
             description=f"{kind} in #{t.name(a.channel_id)}",
+            **t.lists(a.channel_id),
         )
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, t.result, e)
@@ -2931,7 +3143,7 @@ def _returned(t: _Turn, cid: str, m: Mapping[str, Any], cutoff: datetime) -> boo
     last = slack_domain.parse_ts(str(m.get("latest_reply") or ""))
     if last is None or last < cutoff:
         return False
-    uri = slack_domain.thread_address(t.auth.team_id, cid, str(m["ts"]))
+    uri = t.uri(slack_domain.thread_address(t.auth.team_id, cid, str(m["ts"])))
     file_id = f"{cid}/{m['ts']}"
     if file_id in t.stored or file_id in t.fetched:
         return False

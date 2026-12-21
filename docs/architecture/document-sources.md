@@ -3627,6 +3627,63 @@ Rejected: the Events API, which needs a public signed endpoint; the MCP source w
 which lists no thread as JSON and is never mined; `conversations.list`, which names every
 public channel of the workspace.
 
+### Private channels
+
+With `knowledge_slack_private_channels_enabled` on, a `slack` source on a restricted
+namespace may read the private channels the app is in (`kind_options.private_channels`,
+set at add only). A private channel's audience is its members, which a namespace's
+readers are not, so each copy is read by the people the upstream admits, or by the
+namespace only on a person's statement that its readers are the channels' audience:
+
+- **Why a restricted namespace.** Only there does reading the namespace need a token that
+  names it and a direct grant, so no group grant, inherited grant, wildcard token or
+  org-readable rule widens who reads the copies. `namespace.register` takes
+  `classification: "restricted"` for a namespace that is not a repository's or a
+  tracker's, from a person who would pass the restricted gate at admin once it holds
+  (`identity.app.namespace.admit_restrict`), so nobody is locked out of a namespace that
+  nothing widens again. The change is journalled as a restrictive governance record.
+- **One audience per workspace.** A namespace reads either the public or the private
+  channels of one workspace (`slack_sources.require_one_audience`, again under the sources
+  lease at insert): two sources of one token with two audiences would let a channel's
+  copies cross from one to the other.
+- **Member access** (`access: "members"`) stores the row as a mirrored source
+  (`MIRRORED_ACCESS`), whose copies, sync state and listing rows live in the namespace's
+  mirror at addresses ending in `#<source_id>` (`sync.bound_source_uri`; `parse_address`
+  strips the suffix). `_turn_of` sends it to the Slack turn before the generic mirrored
+  branch. After a complete channel check, each reading channel's members are read in
+  full (`conversations.members`); each member's identity comes from `users.info` through
+  a per-process cache no older than `knowledge_source_acl_stale_seconds`, while
+  membership is read at every turn. The list holds the confirmed emails of human members
+  (`slack.member_access`); a member whose identity could not be read is left out, which
+  narrows the list. A failed members read marks the channel `unread` and fails the turn; a
+  channel past `knowledge_source_acl_max_entries` members is not read
+  (`members_over_limit`). A changed list rewrites every stored copy of the channel through
+  `source_sync_mirror.write_lists`. The listing row (`mirror_store.record_listing`) is
+  written only after a complete turn with every list written and no publication owed: it
+  is the evidence `source_access.ReadPlan` needs within `knowledge_source_acl_stale_seconds`,
+  so a partial turn lets the copies age to admitting nobody rather than serve a list that
+  may be stale. The access list stores no `checked_at` of its own, since the listing row
+  is its time, which keeps its digest stable between turns. Mirrored copies are never
+  mined.
+- **Namespace access** (`access: "namespace"`) keeps the row in the namespace and needs
+  `audience_attested`, a person-only option stored as the SHA-256 of its fixed text and
+  the time (`kinds.slack.AUDIENCE_ATTESTATION`); the add's audit row holds the hash.
+- **Removal on a change of audience.** A private source's channel check answers
+  `channel_public` for a channel that turned public and `not_a_channel` for a group
+  message, and `channel_external` as for a public source; each stops the channel and
+  removes its copies with cause `channel_change`.
+- **Who sees a private source's channels.** `knowledge.source.list` and `inspect` give a
+  platform admin each channel in full, a namespace admin each channel's name-only fields
+  (`slack_sources.shown_channels`) without a document count, and anyone else none.
+- **Codes only in the namespace row.** A mirrored source's namespace row keeps codes and
+  `follow_pending_oldest` as `{since}` alone, so the notice-waiting incident and the
+  follow gauge read it without a private channel's id or name; the waiting read admits a
+  shared mirrored Slack source beside the namespace-access ones.
+
+Rejected: reading a private channel into a namespace that is not restricted, since any
+grant of the namespace would read it; a members list kept from the last turn on a failed
+read, since a member who left would keep reading.
+
 ## Native kinds
 
 Each kind Loom reads itself (`gdrive`, `linear`, `notion`, `recording`, `slack`)

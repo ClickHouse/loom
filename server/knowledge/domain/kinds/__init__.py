@@ -32,6 +32,7 @@ from server.knowledge.domain.kinds.base import (
     OptionSpec,
     Status,
     Support,
+    answer_attested,
 )
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
@@ -100,12 +101,6 @@ def option(src: KnowledgeSource, key: str) -> Any:
     if found is None:
         raise KeyError(key)
     return src.kind_options.get(key, found.default)
-
-
-def answer_attested(stored: Any) -> bool | None:
-    """An attestation's answer: true once one (`{at, sha256}`) is stored, else None. The
-    time and the hash stay in the registry and the audit row."""
-    return True if isinstance(stored, Mapping) and stored.get("at") else None
 
 
 def answer_withheld(stored: Any) -> None:
