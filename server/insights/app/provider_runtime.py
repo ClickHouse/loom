@@ -111,6 +111,15 @@ def apply_environment_configuration() -> None:
     embedder.reset()
 
 
+def setup_embedder(setup: ProviderSetupInput) -> embedder.SavedEmbedder:
+    """The embedder of the opened saved configuration `setup`, graded over the keys it
+    holds, one saved empty too, and then the environment's, as applying it serves it
+    (`embedder.saved_embedder`). `loom doctor` and the boot's embedder check before
+    enrolling read it; no key's value leaves this function."""
+    held: dict[str, bool] = {p: bool(key.get_secret_value()) for p, key in setup.keys.items()}
+    return embedder.saved_embedder(setup.embedding.model, setup.embedding.provider, held)
+
+
 def environment_embedding() -> embedding_space.Identity:
     return embedding_space.identity(environment_settings())
 
@@ -189,7 +198,14 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     embedder.reset()
 
 
-def _active_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
+def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
+    """The setup of the committed configuration `active`, opened from its envelope; None
+    for a reset to the environment's. A RuntimeError where the server refuses to start on
+    it: an envelope LOOM_JWT_SECRET (or LOOM_JWT_SECRET_PREVIOUS) does not open, or a reset
+    whose embedding space differs from the environment's. SealingUnavailable for an
+    envelope sealed under a sealing root the key manager has not unwrapped in this process.
+    The load, `served_settings` and the boot's embedder check before enrolling
+    (`boot.require_embedder_before_enrolling`) read it."""
     if active["state"] == "environment":
         expected = json.loads(active.get("progress", "{}")).get("environment")
         if expected and embedding_space.identity(json.loads(expected)) != environment_embedding():
@@ -315,7 +331,7 @@ async def load_active_configuration(
             return
         _applied_version = ""  # retry this revision until the host is allowed again
     try:
-        setup = _active_setup(active)
+        setup = committed_setup(active)
     except SealingUnavailable:
         if not hold_sealed:
             raise
@@ -385,7 +401,7 @@ def served_settings(rows: list[dict[str, Any]]) -> dict[str, Any]:
     active = committed_configuration(rows)
     if active is None:
         return served
-    setup = _active_setup(active)
+    setup = committed_setup(active)
     target = _embedding_target(setup)
     if setup is not None:
         if refusal := gateway_refusal(setup):

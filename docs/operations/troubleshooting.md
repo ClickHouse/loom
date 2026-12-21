@@ -174,8 +174,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ## Providers and search quality
 
-A provider failure can be silent: a fake fallback, a cache hit, a spend cap or an
-abstention can each return a result without a model call.
+A provider failure can be silent: an LLM's fallback to the fake client, a cache hit, a
+spend cap or an abstention can each return a result without a model call.
 [Diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures)
 lists the checks that prove a call reached the intended provider.
 
@@ -200,24 +200,105 @@ lists the checks that prove a call reached the intended provider.
   or search ranks by character overlap.
 - **Cause:** the process runs on a fake provider: configured as fake
   (`LOOM_LLM_PROVIDER=fake`, which every stock `.env` sets, or `fake-ngram-*`
-  embeddings in a checkout's `.env` or an upgraded install), or configured as real
-  without its key.
+  embeddings in an `.env` that names them), or an LLM configured as real without its
+  key.
 - **Check:** `curl -s localhost:7777/v1/health | jq '.problems[].code'` shows
-  `llm_key_missing`, `embedder_key_missing`, `fake_llm` or `fake_embedder`
-  (`fake_llm: true`, `fake_embedding: true` in the body).
-- **Fix:** set the key named in the problem's `fix` (`OPENAI_API_KEY`,
-  `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) and the provider block in `.env`, then recreate
-  the containers (`docker compose … up -d --force-recreate`). Setting a key alone does not
-  change a provider the `.env` pins to `fake`. On the local stack the vector width is
-  fixed when the tables are created, so switching from the fake embedder needs
-  `make down-all && make dev`. Rows embedded by the fake embedder need `loom reembed`.
-  Set `LOOM_REQUIRE_REAL_PROVIDERS=true` so this reads `status: degraded` next time.
+  `llm_key_missing`, `fake_llm` or `fake_embedder` (`fake_llm: true`,
+  `fake_embedding: true` in the body).
+- **Fix:** set the key named in the problem's `fix` (`OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY`) and the provider block in `.env`, then recreate the containers
+  (`docker compose … up -d --force-recreate`); a hosted embedder without its key does not
+  start at all ([the embedder needs a key](#the-server-refuses-to-start-the-embedder-needs-a-key)).
+  Setting a key alone does not change a provider the `.env` pins to `fake`. On the local
+  stack the vector width is fixed when the tables are created, so switching from the fake
+  embedder needs `make down-all && make dev`. Rows embedded by the fake embedder need
+  `loom reembed`. Set `LOOM_REQUIRE_REAL_PROVIDERS=true` so this reads `status: degraded`
+  next time.
 - **Or:** `/v1/health` shows `llm_jobs_enabled: false`. The server runs under
   `LOOM_LLM_PROVIDER=none` and runs no server-side LLM job by choice: a capture stores
   its turns and extracts no facts, and `memory.ask` returns
   `abstain_reason: "llm_disabled"`. Set a provider
   ([models and keys](../getting-started/models-and-keys.md)) to turn extraction and
   answers on.
+
+### The server refuses to start: the embedder needs a key
+
+- **Symptom:** the server or workers stop at boot with
+  `Embedder: LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set`
+  (or `GEMINI_API_KEY or GOOGLE_API_KEY` for `gemini-embedding-001`); an embedding command
+  such as `loom reembed` stops with the same message. Where the configuration saved in
+  Settings → Models & keys serves, the boot line and the command name it instead:
+  `Embedder: The configuration saved in Settings → Models & keys serves text-embedding-3-large, which needs OPENAI_API_KEY`,
+  then either `and neither that configuration nor the environment holds one` or
+  `and that configuration saves an empty OPENAI_API_KEY`, with the fix below.
+- **Cause:** the embedder the process serves, from the environment or from the
+  configuration saved in Settings → Models & keys, needs a key the process has in
+  neither. No other embedder stands in for it.
+- **Check:** `loom doctor` with the deployment's settings, `LOOM_JWT_SECRET` included,
+  shows `problem:embedder_key_missing`. It is a FAIL for the environment's embedder when
+  no configuration saved in Settings → Models & keys is active (none saved, a reset to
+  the environment's settings, or a deployment no server has booted yet), and a FAIL
+  naming the saved configuration when one is active and neither it nor the environment
+  holds the key its embedder needs, or it saves that key empty. It is a WARN when the
+  saved embedder has its key and only the environment's lacks one, when that secret does
+  not open the saved configuration, when the doctor cannot read the saved
+  configurations, naming what stopped the read, or while the gateway check refuses the
+  saved configuration, which `problem:model_configuration_refused` then names; the
+  `session_search` line names that hold too, with its fix. With a saved configuration,
+  the server's own log line says which embedder it loaded.
+- **Fix:** set the key in the environment of every server and workers process, or save
+  it in Settings → Models & keys on a server that still runs, then restart. The
+  environment's key does not replace a key the saved configuration saves empty, which a
+  save accepts only behind a keyless inference gateway: save the key in Settings →
+  Models & keys on a server that still runs, or, where none runs, start one with the
+  gateway that configuration was saved under (`LOOM_INFERENCE_TOKEN_URL`, or
+  `LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer`;
+  [through an inference gateway](../getting-started/models-and-keys.md#through-an-inference-gateway)),
+  which needs no key, and save it there. That save's check calls the gateway with the
+  gateway's token, not the key, so where the gateway no longer answers it fails with
+  `MODEL_VALIDATION_FAILED`: choose **Use environment configuration** on that server
+  instead, with the key and the saved configuration's embedding model and width in the
+  environment. Where the environment held another embedding model or width, publish that
+  environment before the reset (`loom deployment publish --yes` under Compose, or a new
+  `mustMatchChange.publish` token in the Helm upgrade that sets them): until then the
+  server answers the reset and the Models page's reads with 503 `CONFIG_DRIFT`
+  ([embedding key at boot](./upgrades.md#embedding-key-at-boot)). Then start every process
+  without the gateway settings. The reset drops the saved configuration's LLM and keys
+  too. Or choose an embedder that needs no key (`LOOM_EMBEDDING_MODEL=local`, or
+  `compatible` at your own endpoint); that is a new vector space, so rebuild stored
+  vectors ([models and keys](../getting-started/models-and-keys.md)). Vectors written under
+  `fake-ngram-*` stay out of a search by meaning until they are rebuilt under the served
+  model: [embedding key at boot](./upgrades.md#embedding-key-at-boot) names the step for
+  each store, the stores no command rebuilds, and the provider rebuild that covers them
+  all.
+
+### The server refuses to start: the local embedder lacks fastembed
+
+- **Symptom:** boot stops with
+  `Embedder: LOOM_EMBEDDING_MODEL=local runs on the local embedder's fastembed package, which this environment lacks`,
+  or, where the configuration saved in Settings → Models & keys serves a `local` model,
+  with
+  `Embedder: The configuration saved in Settings → Models & keys serves local, which runs on the local embedder's fastembed package`.
+  A server whose `LOOM_CODE_SEARCH_RERANK_DEFAULT` or
+  `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT` names `builtin:local` stops earlier, whatever
+  embedder serves, with
+  `refusing to start: LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT=builtin:local: builtin:local needs the fastembed package, which this install lacks`.
+- **Cause:** a server run from source without the `local-embedder` extra. The image
+  carries it.
+- **Check:** `loom doctor` with the same settings shows
+  `problem:local_embedder_extra_missing`: FAIL when the embedder that serves is a `local`
+  model, the environment's where no configuration saved in Settings → Models & keys is
+  active and the saved configuration's where one is. Where only the environment names a
+  `local` model, it is a WARN while a saved configuration serves, when the doctor's
+  `LOOM_JWT_SECRET` does not open that configuration, when it cannot read which serves,
+  naming what stopped the read, or while the gateway check refuses the saved
+  configuration (`problem:model_configuration_refused`). It stays a FAIL in each of these
+  cases when a search rerank default names `builtin:local`, as the server refuses that
+  default before it reads any saved configuration.
+- **Fix:** `make install` (or `pip install -e ".[dev,local-embedder]"`, or
+  `uv sync --extra local-embedder` with your other extras), then start the server again.
+  Without the package, a search rerank default of `builtin:local` needs another reranker
+  as well.
 
 ### Search quality dropped after an embedder change
 

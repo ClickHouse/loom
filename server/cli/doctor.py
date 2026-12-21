@@ -8,6 +8,7 @@ import functools
 import json
 import sys
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server import __version__
@@ -16,6 +17,7 @@ from server.core.ch_names import database, qualify, quote
 
 if TYPE_CHECKING:
     from server.core.object_store import ReplicaRule
+    from server.embedding.embedder import SavedEmbedder
 
 
 def _version() -> str:
@@ -883,19 +885,32 @@ _SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, 
 
 def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
     """The `session_search` lines `ops.health` reports, each with its fix: one WARN per
-    gap in past-session search (the extraction worker off, no embedder, old parts
+    gap in past-session search (the extraction worker off, no search by meaning, old parts
     without the text indexes, which `scripts/ops/materialize_partitions.py` builds), or
-    one PASS line when there is none."""
+    one PASS line when there is none. No search by meaning is graded on the embedder that
+    serves (`_doctor_models_served`): the environment's, or the saved configuration's
+    where that serves and opens. A WARN marked not checked where the saved configuration
+    does not open, or where the doctor cannot read which serves, whatever the
+    environment's embedder, with what stopped the read: its fix names the embedder's
+    `problem:` line where there is one, and is `UNREAD_REPAIR` otherwise. While the
+    gateway check refuses the saved configuration, the gap names
+    `model_configuration_refused`, whose hold stops model work, with that problem's fix."""
     import asyncio
 
     from server.core.ch import get_client
     from server.insights.app.ops import session_search_checks
 
-    async def read() -> list[Any]:
+    async def read(served: _Served) -> list[Any]:
         client = get_client()
         try:
             await connect_declared(client, org_free=reads("loom doctor reads session search"))
-            return await session_search_checks(client)
+            return await session_search_checks(
+                client,
+                models_served=served.models_served,
+                saved_embedder=served.saved_embedder,
+                models_unread=served.unread,
+                refused=served.refused,
+            )
         finally:
             first = sys.exception()
             try:
@@ -905,10 +920,12 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
                     raise
 
     try:
-        checks = asyncio.run(asyncio.wait_for(read(), timeout=_SESSION_SEARCH_READ_S))
+        served = _doctor_models_served()  # outside the read: it runs its own event loop
+        checks = asyncio.run(asyncio.wait_for(read(served), timeout=_SESSION_SEARCH_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        reason = str(e) or f"no answer within {_SESSION_SEARCH_READ_S:g} s"
-        return [("session_search", WARN, f"not checked: {type(e).__name__}: {reason}")]
+        return [
+            ("session_search", WARN, f"not checked: {_read_failure(e, _SESSION_SEARCH_READ_S)}")
+        ]
     return [
         (
             check.name,
@@ -1303,10 +1320,128 @@ def _doctor_egress() -> tuple[tuple[Any, ...], bool]:
         return (), False
 
 
+@dataclass(frozen=True)
+class _Served:
+    """Which model configuration serves, as the doctor grades it: whether the environment's
+    settings do (`HealthState.models_served`); where a saved configuration serves instead
+    (False), its embedder, None where this environment's LOOM_JWT_SECRET does not open it;
+    why the gateway check refuses the saved configuration ('' when it does not); and,
+    where which serves is unknown (None), why the read failed
+    (`HealthState.models_unread`)."""
+
+    models_served: bool | None
+    saved_embedder: SavedEmbedder | None = None
+    refused: str = ""
+    unread: str = ""
+
+
+@functools.cache  # `--json` builds the problem list twice; read once
+def _doctor_models_served() -> _Served:
+    """Which configuration serves, from the committed row of what
+    `_doctor_saved_configurations` reads, as the server picks it at boot
+    (`provider_runtime.load_active_configuration`): the environment's settings with none
+    saved or a reset to them, else the saved configuration, whose envelope is opened in
+    memory with this environment's LOOM_JWT_SECRET, as the server opens it, to read its
+    embedder and which keys it holds; no key's value leaves this function. Read whatever
+    the environment's embedder is, as the saved one replaces it. Where the gateway check
+    refuses the saved configuration the server keeps the environment's settings, holds
+    model work and starts without the embedder check, so they are graded as served."""
+    from server.insights.app.provider_credentials import open_configuration
+    from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
+    from server.insights.domain.provider_setup import saved_configuration
+
+    rows = _doctor_saved_configurations()
+    if isinstance(rows, str):
+        return _Served(None, unread=rows)
+    if (saved := saved_configuration(rows)) is None:
+        return _Served(True)
+    try:
+        setup = open_configuration(str(saved["envelope"]), warn=False)
+    except ValueError:
+        return _Served(False)
+    if refusal := gateway_refusal(setup):
+        return _Served(True, refused=refusal)
+    return _Served(False, setup_embedder(setup))
+
+
+_SAVED_CONFIGURATIONS_READ_S = 5.0  # not a setting: a bound on one diagnostic read
+
+
+def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
+    """The model provider configurations, newest first, as the boot reads them
+    (`boot.held_configuration_rows`): an empty list before the migrations or the first
+    boot. Where they cannot be read, why (`_read_failure`, or the setting that is not
+    set). The read returns the rows as stored, each envelope sealed, so its errors carry
+    no provider key, and `_read_failure` prints no Postgres driver text, which can quote
+    LOOM_PG_DSN; `_doctor_models_served` opens the envelope and prints nothing of it.
+    Which store holds them: docs/architecture/llm-architecture.md#selection."""
+    import asyncio
+
+    from server.boot import held_configuration_rows
+    from server.core import pg, pg_profile
+    from server.core.ch import BEFORE_MIGRATIONS_CODES, get_client
+    from server.core.ch_errors import error_code
+    from server.settings import settings
+
+    if not settings.ch_host:
+        return "LOOM_CH_HOST is not set"
+
+    async def read() -> list[dict[str, Any]]:
+        client = get_client()
+        try:
+            await connect_declared(
+                client, org_free=reads("loom doctor reads the saved model configuration")
+            )
+            if pg.enabled():
+                # No boot has recorded it (`loom migrate` ran, nothing booted): none saved.
+                if await pg_profile.recorded_authority(client) is None:
+                    return []
+                await pg_profile.check_configured(client)
+            return await held_configuration_rows(client)
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        return asyncio.run(asyncio.wait_for(read(), timeout=_SAVED_CONFIGURATIONS_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        # The connection or the authority record: no database or table yet, so the first
+        # boot migrates and finds nothing saved; anything else, or the bound, unknown.
+        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+            return []
+        return _read_failure(e, _SAVED_CONFIGURATIONS_READ_S)
+
+
+def _read_failure(e: Exception, bound_s: float) -> str:
+    """Why a diagnostic read failed, on one line: `<ExceptionType>: <message>` for an error
+    whose text ClickHouse, Loom's Postgres checks or the operating system writes; the type
+    and the code `error_summary` gives (a ClickHouse code, an HTTP status or a SQLSTATE)
+    alone for any other, whose text may quote a setting's value (a malformed LOOM_PG_DSN
+    quotes part of its password); the bound for a read that did not answer."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.core.error_summary import error_summary
+    from server.core.pg import AuthorityMismatch, PostgresUnavailableError
+
+    if isinstance(e, TimeoutError) and not str(e):
+        return f"TimeoutError: no answer within {bound_s:g} s"
+    text = " ".join(str(e).split())
+    if text and isinstance(
+        e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, OSError)
+    ):
+        return f"{type(e).__name__}: {text}"
+    return error_summary(e)
+
+
 def _doctor_problems() -> list[Any]:
     """The shared problem list as the doctor sees it: settings, and the failing
     code-index tiers, out-of-date coverage gaps and calls to unlisted outbound hosts read
-    once from ClickHouse, with their repositories, forge hosts and outbound hosts named —
+    once from ClickHouse, with their repositories, forge hosts and outbound hosts named,
+    and whether a saved model configuration serves instead of the environment's —
     no probed dim, breaker or lease before boot. When the code-index read runs (code
     intelligence on, ClickHouse and the registry read) it first adopts the deployment's
     runtime setting overrides, so every problem is graded as the server grades it;
@@ -1322,6 +1457,7 @@ def _doctor_problems() -> list[Any]:
 
         tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
         status, detail = _doctor_reader_probe(settings)
+        served = _doctor_models_served()
         egress_refusals, egress_pending = _doctor_egress()
         # Probed on every host: the probe's warning, printed above the checks, is where a
         # refused add sends the operator. A problem only where a repository job is owed.
@@ -1343,6 +1479,12 @@ def _doctor_problems() -> list[Any]:
                 egress_names="hosts",
                 egress_pending=egress_pending,
                 egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
+                # The settings and keys graded are the environment's; a saved
+                # configuration, when one serves, is graded by what it holds.
+                models_served=served.models_served,
+                models_unread=served.unread,
+                saved_embedder=served.saved_embedder,
+                refused_configuration=served.refused,
             ),
         )
         if status == "not_probed" and detail:

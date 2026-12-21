@@ -217,6 +217,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await boot.require_clickhouse_ready()
     ch = get_client()
     await ch.connect()
+    # Before this process enrolls, so a refused boot leaves no participant behind.
+    await boot.require_embedder_before_enrolling(ch)
     # What /v1/health/ready checks; each answers not-ready until its state loads.
     boot.register_readiness_checks(ch)
 
@@ -275,8 +277,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.core.background import register_buffer_drainer
 
     register_buffer_drainer("boot-writes", boot.drain_writes)
-    from server.insights.app.provider_runtime import refresh_loop
-
     await boot.open_sealed_values()
     await boot.load_entity_key()
 
@@ -356,7 +356,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(lease_loop)
 
     await boot.probe_providers(ch)
-    track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh"))
+    track(boot.start_configuration_refresh())
     for task in boot.start_health_snapshots():
         track(task)
     # SIGTERM: not ready first, the port closes LOOM_SHUTDOWN_READY_DELAY_S later.

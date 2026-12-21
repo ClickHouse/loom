@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
@@ -30,8 +30,11 @@ from server.insights.api.models_ops import (
 )
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
-from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
+from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
 from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
+
+if TYPE_CHECKING:
+    from server.embedding.embedder import SavedEmbedder
 
 log = logging.getLogger(__name__)
 
@@ -472,13 +475,98 @@ SESSION_BUILD_COMMANDS = (
 )
 
 
-async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
+# Where the saved configuration serves and does not open: what the session line says.
+UNOPENED_GAP = (
+    "not checked: session search by meaning — the configuration saved in Settings → Models "
+    "& keys serves, and this environment's LOOM_JWT_SECRET does not open it",
+    "run loom doctor with the LOOM_JWT_SECRET that configuration was saved under, which a "
+    "server needs to start too",
+)
+
+
+# Where which configuration serves could not be read and the settings read here embed:
+# the line's detail names what stopped the read.
+UNREAD_REPAIR = "run loom doctor again once it can read the saved model configurations"
+
+
+def _meaning_gap(
+    models_served: bool | None, saved: SavedEmbedder | None, *, unread: str, refused: str
+) -> tuple[str, str] | None:
+    """The `session_search` line's detail and repair for no search by meaning, graded on
+    the embedder that serves, with the fix of the problem that names the cause; None when
+    it embeds by meaning. Unread (`models_served` None), the line is not checked whatever
+    the settings read here embed, as a saved configuration may replace them."""
+    from server.embedding.embedder import saved_embedder_gap
+    from server.observability.problems import MODEL_CONFIGURATION_REFUSED_FIX
+
+    if refused:
+        return (
+            "unavailable: session search by meaning — the configuration saved in Settings → "
+            "Models & keys is not applied, and model work is held "
+            "(model_configuration_refused)",
+            MODEL_CONFIGURATION_REFUSED_FIX,
+        )
+    if saved is not None:
+        if (gap := saved_embedder_gap(saved)) is None:
+            return None
+        _, cause, fix = gap
+        return f"unavailable: session search by meaning — {cause}", fix
+    if models_served is False:
+        return UNOPENED_GAP
+    found = _no_meaning()
+    if models_served is None:
+        why = f": {unread}" if unread else ""
+        return (
+            "not checked: session search by meaning — which model configuration serves could "
+            f"not be read{why}",
+            f"see the problem:{found[0]} line" if found else UNREAD_REPAIR,
+        )
+    if found is None:
+        return None
+    _, cause, fix = found
+    return f"unavailable: session search by meaning — {cause}", fix
+
+
+def _no_meaning() -> tuple[str, str, str] | None:
+    """Why the configured embedder does not embed by meaning, as the code of the problem
+    that names it, the cause and that problem's fix: the fake serves (`embedder_is_fake`),
+    or it cannot embed (`cannot_embed`). None when it does, and for a model name no
+    provider serves, whose build fails with its own error."""
+    from server.embedding.embedder import (
+        FAKE_EMBEDDER_FIX,
+        cannot_embed,
+        embedder_gap,
+        embedder_is_fake,
+        provider_for,
+    )
+    from server.settings import settings
+
+    model = settings.embedding_model
+    if embedder_is_fake():
+        stub = "the fake n-gram stub, which ranks by character overlap"
+        return "fake_embedder", f"LOOM_EMBEDDING_MODEL={model} is {stub}", FAKE_EMBEDDER_FIX
+    try:
+        reason = cannot_embed(provider_for(model))
+    except ValueError:
+        return None
+    return None if reason is None else embedder_gap(model, reason)
+
+
+async def session_search_checks(
+    ch: Any,
+    *,
+    models_served: bool | None = True,
+    saved_embedder: SavedEmbedder | None = None,
+    models_unread: str = "",
+    refused: str = "",
+) -> list[OpsHealthCheck]:
     """The gaps in past-session search, a `warn` check named `session_search` each: the
     extraction worker is off (it writes the turns a client sends with `defer`, the only
-    ones a namespace keeps with recording off; a fake LLM still writes them), no embedder
-    (no search by meaning), or old parts without the text indexes (word search reads them
-    whole). One `ok` check when there is none. `ops.health` and `loom doctor` print them."""
-    from server.embedding.embedder import embedder_is_fake
+    ones a namespace keeps with recording off; a fake LLM still writes them), no search by
+    meaning, or old parts without the text indexes (word search reads them whole). One
+    `ok` check when there is none. `ops.health` and `loom doctor` print them. The keywords
+    say which model configuration serves (`_meaning_gap`); a running server can serve an
+    embedder that cannot embed, as only the boot refuses one."""
     from server.settings import settings
 
     def gap(detail: str, repair: str, **data: Any) -> OpsHealthCheck:
@@ -489,8 +577,10 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     checks = []
     if not settings.extraction_queue_enabled:
         checks.append(gap(GAP_EXTRACTION_OFF, "set LOOM_EXTRACTION_QUEUE_ENABLED=true"))
-    if embedder_is_fake():
-        checks.append(gap(GAP_NO_EMBEDDER, "set LOOM_EMBEDDING_MODEL to an embedding model"))
+    if meaning := _meaning_gap(
+        models_served, saved_embedder, unread=models_unread, refused=refused
+    ):
+        checks.append(gap(*meaning))
     try:
         lacking = {
             table: await ops_store.parts_lacking(table, indexes, ch=ch)
@@ -527,6 +617,17 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
             detail="session search reads recorded and kept turns by words and by meaning",
         )
     ]
+
+
+async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
+    """`session_search_checks` for the model configuration this server applied: the saved
+    one's embedder (`applied_saved_embedder`), and why the gateway check refuses it."""
+    from server.embedding.embedder import applied_saved_embedder
+    from server.insights.app.provider_runtime import refused_configuration
+
+    return await session_search_checks(
+        ch, saved_embedder=applied_saved_embedder(), refused=refused_configuration()
+    )
 
 
 def _probe_error(check: str, e: Exception) -> str:
@@ -645,7 +746,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
 
     checks.append(await _clickhouse_parts_check(ch))
     checks.append(await _memory_text_index_check(ch))
-    checks.extend(await session_search_checks(ch))
+    checks.extend(await _served_session_search_checks(ch))
 
     if counted != "read":
         checks.append(_not_counted("op_mix", counted))
