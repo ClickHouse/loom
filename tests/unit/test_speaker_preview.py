@@ -25,6 +25,7 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import speaker_items
 from server.knowledge.app import legal_holds, person_directory
+from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import Kind, Participant, Turn, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
@@ -694,10 +695,10 @@ async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_check
 async def test_the_sources_read_group_the_per_item_sources_by_their_namespaces_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a per-item source, a worker's or a Drive source, is left out of its
-    namespace's live mirror's line, a namespace-wide source is put on one, a per-item
-    source of a namespace with no live mirror yet (it holds no copy) gets a line, or the
-    line waits for a `mirror` the registry row never stores."""
+    """Fails when a per-item source, a Drive source shared per file or a worker's whatever
+    its access, is left out of its namespace's live mirror's line, a namespace-wide source
+    is put on one, a per-item source of a namespace with no live mirror yet (it holds no
+    copy) gets a line, or the line waits for a `mirror` the registry row never stores."""
     from server.knowledge.domain.assigned_source import (
         AssignedItem,
         AssignedSourceConfig,
@@ -742,6 +743,7 @@ async def test_the_sources_read_group_the_per_item_sources_by_their_namespaces_m
         assigned("Wiki", "mirrored"),
         assigned("Notes", "namespace"),
         drive("Team Drive"),
+        replace(drive("Shared Drive"), access="namespace"),
         drive("New Drive", ns="ops"),
     ]
     asked: list[list[str]] = []
@@ -755,9 +757,10 @@ async def test_the_sources_read_group_the_per_item_sources_by_their_namespaces_m
         return {MIRROR: "eng"}
 
     monkeypatch.setattr(docs.sources_store, "active_sources_in", active_sources_in)
-    monkeypatch.setattr(docs.mirrors_store, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(app_mirrors, "mirrors_of", mirrors_of)
     srcs = await docs.sources_of(ORG, ["eng", "ops"])
-    assert srcs.mirrors == {"eng": {MIRROR: ("Team Drive", "Wiki")}}
+    # A worker's source switched to the namespace keeps its copies there until retired.
+    assert srcs.mirrors == {"eng": {MIRROR: ("Notes", "Team Drive", "Wiki")}}
     assert asked == [["eng", "ops"]]  # one read, of the namespaces holding a per-item source
 
 
@@ -1224,6 +1227,24 @@ async def test_namespaces_left_at_the_deadline_are_unchecked(
     assert [b.namespace for b in out.namespaces] == ["ns0", "ns1"]
     assert out.unchecked_namespaces == ["ns2", "ns3", "ns4"]
     assert out.truncated and out.leads_with_unchecked
+
+
+async def test_the_deadline_counts_from_the_calls_start(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the deadline is taken after S0: a namespace list that took it whole
+    would leave the blocks another PREVIEW_DEADLINE_S, past the one the call states."""
+    world.discussion, world.docs = ["eng"], [_ana()]
+    now = [0.0]
+    listed = docs.discussion_namespaces
+
+    async def slow_s0(*args: Any, **kw: Any) -> list[str]:
+        now[0] += sp.PREVIEW_DEADLINE_S + 1
+        return await listed(*args, **kw)
+
+    monkeypatch.setattr(docs, "discussion_namespaces", slow_s0)
+    out = await sp.speaker_preview(_input(["*"]), caller=ORG_ADMIN, clock=lambda: now[0])
+    assert (out.namespaces, out.unchecked_namespaces) == ([], ["eng"])
 
 
 async def test_namespace_blocks_run_at_most_four_at_once(world: World) -> None:

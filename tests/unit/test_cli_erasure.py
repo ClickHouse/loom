@@ -217,7 +217,10 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
         "Not checked: 2 namespaces (sales, support). Preview them with --unchecked-from"
     )
     # Every cause is named, and the way past the one previewing again does not change.
-    assert "ran out of time, past the first 500 namespaces, or when the Slack" in lines[0]
+    assert (
+        "ran out of time, past the first 500 namespaces, when its chats store more than 100 "
+        "Slack member ids beside the emails, or when the Slack member ids found" in lines[0]
+    )
     assert lines[0].endswith(
         "preview it by --slack-user-id or --speaker-name without --email, which leaves out "
         "what matches only by the email."

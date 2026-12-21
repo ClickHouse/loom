@@ -156,8 +156,9 @@ text name the login as stored. Each entry of `matched_ids` holds the id in clear
 `no_display_name` when it has neither. The current names come from one names pass a chat workspace
 (`knowledge/app/person_directory.py`), on the workspaces the lookup by email already
 answered (no second `auth.test`), with the workspace's token on its drawer's budget
-(`users.info`): each workspace is asked every chat member id, since every block may answer
-each one. A pass that fails or runs out of time, or a chat source whose token opens no
+(`users.info`): each workspace a searched namespace reads is asked every chat member id,
+since every block may answer each one. A workspace that only namespaces left unsearched
+read is not asked, so it spends no budget and names no id. A pass that fails or runs out of time, or a chat source whose token opens no
 workspace that answered (`auth.test` failed, its budget refused the call, or its
 credential no longer opens), never reads as "no name" in that source's namespace: an id
 with no name carries no `no_display_name` there, and each such chat source answers
@@ -220,13 +221,16 @@ line `no_author_ids` named by the repository, with no count; under `["*"]` each 
 namespace in the caller's view is searched for that line, counted under the same bound.
 
 Each namespace with per-item sources answers one `mirrors` line for the namespace's live
-mirror, where their copies live (`mirrors.mirrors_of`, one read for every such namespace;
-a source's registry row names none): the mirror's name and the sources whose copies it
-holds, and the person's live documents there (S1c) for a platform admin only. A
-namespace with no live mirror yet holds no copy and answers no line. The line is the same whether the person
-has items there or not, so it tells nobody else anything. A person erasure changes
-neither the change-history rows nor a mirror's copies: removing the source or erasing
-the namespace removes the copies.
+mirror, where their copies live (`mirrors.live_mirrors`, one read for every such
+namespace, the first live mirror by name as the sync reads it; a source's registry row
+names none): the mirror's name and the sources whose copies it holds, and the person's
+live documents there (S1c) for a platform admin only. A per-item source is a mirrored
+one, or one assigned to a worker whatever its access: one switched to `namespace` keeps
+its copies in the mirror until they are retired (`mirrors.assigned_homes`). A namespace
+with no live mirror yet holds no copy and answers no line. The line is the same whether
+the person has items there or not, so it tells nobody else anything. A person erasure
+changes neither the change-history rows nor a mirror's copies: removing the source or
+erasing the namespace removes the copies.
 
 ## Statements
 

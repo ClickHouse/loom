@@ -434,11 +434,12 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
 # about the one previewing it again does not change.
 _UNCHECKED_WHY = (
     "A namespace goes unchecked when the preview ran out of time, past the first 500 "
-    "namespaces, or when the Slack member ids found for the emails there, with those of the "
-    "namespaces checked before it, would pass the 20 one erasure takes. One still unchecked "
-    "when previewed alone holds more member ids for the emails than one erasure takes: "
-    "preview it by --slack-user-id or --speaker-name without --email, which leaves out what "
-    "matches only by the email."
+    "namespaces, when its chats store more than 100 Slack member ids beside the emails, or "
+    "when the Slack member ids found for the emails there, with those of the namespaces "
+    "checked before it, would pass the 20 one erasure takes. One still unchecked when "
+    "previewed alone holds more member ids for the emails than one erasure takes: preview it "
+    "by --slack-user-id or --speaker-name without --email, which leaves out what matches "
+    "only by the email."
 )
 
 

@@ -190,8 +190,9 @@ export interface SpeakerPreview {
   leads_with_unchecked: boolean;
   as_of: string;
   truncated: boolean;
-  /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, or holding more
-   *  chat member IDs stored beside the person's emails than one read answers a namespace. */
+  /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, holding more
+   *  chat member IDs stored beside the person's emails than one read answers a namespace, or
+   *  whose chat member IDs would take the person's past the 20 an erasure request takes. */
   unchecked_namespaces: string[];
   /** Every form a text may name the person by, emails then ids then names; absent from an
    *  older server's answer during an upgrade. */
@@ -405,12 +406,7 @@ export function keptOutText(e: SuppressionEntry): string {
  *  It names the person by counts only, never an identifier. */
 export interface SuppressionEntry {
   entry_id: string;
-  identifiers: {
-    emails: number;
-    slack_user_ids: number;
-    speaker_names: number;
-    upstream_ids?: number;
-  };
+  identifiers: { emails: number; slack_user_ids: number; speaker_names: number; upstream_ids?: number };
   erasure_id: string;
   reference: string;
   created_at: string;
@@ -443,11 +439,7 @@ export function listSuppressions(
   id: { org: string; namespace: string },
   opts: { limit?: number; cursor?: string | null; personEmail?: string; signal?: AbortSignal } = {},
 ): Promise<SuppressionsPage> {
-  const body: Record<string, unknown> = {
-    org: id.org,
-    namespace: id.namespace,
-    limit: opts.limit ?? 50,
-  };
+  const body: Record<string, unknown> = { org: id.org, namespace: id.namespace, limit: opts.limit ?? 50 };
   if (opts.cursor) body["cursor"] = opts.cursor;
   if (opts.personEmail) body["person_email"] = opts.personEmail;
   return post("/v1/erasure.suppressions_list", body, opts.signal);

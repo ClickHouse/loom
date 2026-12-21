@@ -14,6 +14,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.scopes import MAX_IDENTIFIERS
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.app.person_directory import MemberNames
 from server.knowledge.domain.sources import KnowledgeSource
@@ -204,6 +205,28 @@ async def test_every_workspace_is_asked_every_member_id_once_by_the_lookups_dead
     ids = ["U07", "U42", "W09"]
     assert sorted(world.names_asked) == [("general", ids), ("random", ids)]
     assert all(by <= started + sp.LOOKUP_S + 1 for by in world.names_by)
+
+
+async def test_a_workspace_only_unsearched_namespaces_read_is_asked_no_names(
+    world: World,
+) -> None:
+    """Fails when the names pass asks a workspace that only a namespace left unsearched
+    reads (its ids would pass what an erasure request takes): the pass would spend that
+    workspace's budget, and an id would carry the name it shows there."""
+    _two_workspaces(world)
+    world.stored = [
+        *(docs.StoredId("eng", f"U{i:03d}", "ana@acme.com") for i in range(MAX_IDENTIFIERS + 1)),
+        docs.StoredId("ops", "W09", "ana@acme.com"),
+    ]
+    world.directory = {
+        "general": MemberNames(names={"W09": "Ana in eng"}),
+        "random": MemberNames(names={"W09": "Ana Ruiz"}),
+    }
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=["eng", "ops"])
+    assert out.unchecked_namespaces == ["eng"]
+    assert world.names_asked == [("random", ["W09"])]
+    [block] = out.namespaces
+    assert [(m.id, m.current_name) for m in block.matched_ids] == [("W09", "Ana Ruiz")]
 
 
 async def test_a_names_pass_that_failed_reads_as_unknown_only_where_its_sources_are(

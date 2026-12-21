@@ -59,7 +59,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about the one previewing it again does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, when its chats store more than 100 Slack member IDs beside the emails, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview names the person by accounts in other sources alone, which an erasure does not take: the change-history rows and mirror copies it lists are for review only.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {

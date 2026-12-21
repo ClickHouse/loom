@@ -274,7 +274,9 @@ describe("SpeakerErasure", () => {
     expect(screen.getByText("2 namespaces were not checked.")).toBeInTheDocument();
     // Every cause is named, and the way past the one previewing again does not change.
     expect(
-      screen.getByText(/ran out of time, past the first 500 namespaces, or when the Slack member IDs/),
+      screen.getByText(
+        /ran out of time, past the first 500 namespaces, when its chats store more than 100 Slack member IDs beside the emails, or when the Slack member IDs found/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/without the email, which leaves out what matches only by the email/)).toBeInTheDocument();
     expect(screen.getByText("No match by these identifiers in the documents Loom could check.")).toBeInTheDocument();

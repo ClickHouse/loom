@@ -36,6 +36,7 @@ from server.knowledge.app import (
     discussion_reads,
     document_removals,
     document_state,
+    mirrors,
     removal_audit,
     source_draw,
     writes,
@@ -51,6 +52,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
+    is_assigned,
     json_object,
     served,
     turn_lease_name,
@@ -59,7 +61,6 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR, paragrap
 from server.knowledge.domain.transcripts import drive_export_turn_map
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
-from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
@@ -314,30 +315,26 @@ class SpeakerSources:
     kinds: Mapping[tuple[str, str], str]  # (ns, source name) -> kind
     # (ns, source name) of recording sources whose last pass could not read participants.
     participants_unavailable: frozenset[tuple[str, str]]
-    # ns -> its live mirror -> the active sources whose per-item copies it holds
+    # ns -> its live mirror -> the active sources whose per-item copies it can hold
     mirrors: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
 
 
 async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
-    """The active sources of every namespace in one read, then, when a per-item source is
-    among them, the live mirrors of their namespaces in one more, and when a recording
-    source is, their sync states in one more. A registry row names no mirror: a per-item
-    source keeps its copies in its namespace's live mirror (`mirrors.homed`), and one in a
-    namespace with none yet holds no copy, so it is in no mirror's line."""
+    """The active sources of every namespace in one read, then, when one may keep copies in
+    a mirror, the live mirrors of their namespaces in one more (`mirrors.live_mirrors`, the
+    rule the sync reads), and when a recording source is, their sync states in one more.
+    A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`),
+    and a source assigned to a worker keeps them there after a switch to namespace access
+    until they are retired (`mirrors.assigned_homes`): each is on that mirror's line. One
+    in a namespace with no live mirror holds no copy in one, so it is on no line."""
     found = await sources_store.active_sources_in(org, list(namespaces))
-    per_item = [s for s in found if s.access == MIRRORED_ACCESS]
-    homes: dict[str, str] = {}
-    if per_item:
-        live = await mirrors_store.mirrors_of(
-            org, sorted({s.namespace for s in per_item}), live_only=True
-        )
-        for mirror, ns in live.items():
-            homes.setdefault(ns, mirror)  # the first by name, as `mirrors.live_mirror` reads
-    mirrors: dict[str, dict[str, list[str]]] = {}
+    per_item = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
+    homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in per_item}))
+    by_ns: dict[str, dict[str, list[str]]] = {}
     for s in per_item:
         if code := homes.get(s.namespace):
-            mirrors.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
+            by_ns.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
     unavailable = frozenset(key for key, state in states.items() if _no_participants(state))
@@ -349,7 +346,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
         participants_unavailable=unavailable,
         mirrors={
             ns: {code: tuple(sorted(names)) for code, names in sorted(by.items())}
-            for ns, by in mirrors.items()
+            for ns, by in by_ns.items()
         },
         served=served_,
     )
