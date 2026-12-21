@@ -139,7 +139,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` and the flush
   ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
   mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
-  (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
+  (code 241, shared by every query, or a mutation's code 341 that names that 241 as the
+  error a part failed with; the server log has `ClickHouse is short of memory` with
   ClickHouse's line, once per 5 s). A statement or health ping refused with code 202
   (`TOO_MANY_SIMULTANEOUS_QUERIES`, a `DatabaseError` rather than `OVERLOADED`) met one of
   ClickHouse's concurrent-query limits, a server's or a user's: ClickHouse's line names
