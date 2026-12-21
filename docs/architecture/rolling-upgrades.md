@@ -12793,7 +12793,7 @@ in ClickHouse as before.
      `tests/unit/test_ontology_refs_reconcile.py` checks the gate and the repair; the
      mixed-version gate does not check this rule.
 
-588. **A worker field profile** (`fields` in a read mapping, a resource profile's `read`
+589. **A worker field profile** (`fields` in a read mapping, a resource profile's `read`
      and a table profile; the counts `fields_dropped`, `redactions_domain`,
      `redactions_mask`, `redactions_drop`, `profile_refused` and `over_cap_moved` and
      the fields `fields_digest` and `absence_checked` on
