@@ -595,7 +595,9 @@ def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, An
             when = f"check expired at {utc_minute(row.get(EXPIRES_FIELD))}"
         else:
             passed = row.get(CHECK_OK_FIELD)
-            when = f"last passing check {_age(passed) if passed else '-'}"
+            # `_age` reads `-` for text that is no time.
+            age = _age(passed) if passed else "-"
+            when = "last passing check " + ("-" if age == "-" else f"{age} ago")
         name, engine = _line(row.get(NAME_FIELD)), _line(row.get("engine") or "-")
         lines.append(f"{name}  {engine}  {_line(state)}  {when}")
         if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):

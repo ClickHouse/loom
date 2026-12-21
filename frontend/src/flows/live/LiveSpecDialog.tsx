@@ -2,7 +2,8 @@
  * Set a live source's spec and approve it by its digest. Step one sends the spec's JSON,
  * typed or read from a file; step two shows what approving changes, operation by
  * operation, and the hosts it lets the source reach, and approves the whole digest of that
- * answer, never one read again. Opened from a pending spec, it starts at step two.
+ * answer, never one read again. Opened from a pending spec, it starts at step two. A
+ * digest refused as no longer pending gives way to the spec pending now, or to step one.
  * Approving runs the spec's golden check on the source, up to 60 s.
  */
 import { useId, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import {
   type LiveCheckItem,
   type LiveHeaderChange,
   type LiveOpChange,
+  type LivePendingSpec,
   type LiveSourceRow,
 } from "../../api/live";
 import { Alert } from "../../components/ui/Alert";
@@ -53,6 +55,16 @@ const NOT_JSON = "Enter the spec as a JSON object.";
 // Refusals that mean the spec shown is no longer the pending one: the list is read again.
 const GONE = new Set(["digest_mismatch", "spec_incomplete"]);
 
+const reviewOf = (pending: LivePendingSpec): Review => ({
+  digest: pending.digest,
+  changes: pending.diff.changes,
+  header: pending.diff.header,
+  hostsAdded: pending.hosts_added,
+  setBy: pending.set_by,
+  setAt: pending.set_at,
+  unchanged: false,
+});
+
 export function LiveSpecDialog({
   id,
   row,
@@ -75,19 +87,7 @@ export function LiveSpecDialog({
   const file = useRef<HTMLInputElement>(null);
   const pending = row.pending ?? null;
   const [text, setText] = useState("");
-  const [review, setReview] = useState<Review | null>(() =>
-    approve && pending
-      ? {
-          digest: pending.digest,
-          changes: pending.diff.changes,
-          header: pending.diff.header,
-          hostsAdded: pending.hosts_added,
-          setBy: pending.set_by,
-          setAt: pending.set_at,
-          unchanged: false,
-        }
-      : null,
-  );
+  const [review, setReview] = useState<Review | null>(() => (approve && pending ? reviewOf(pending) : null));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [textError, setTextError] = useState<string | null>(null);
@@ -156,7 +156,13 @@ export function LiveSpecDialog({
         setChecks(refusalChecks(e));
       } else {
         setError(refusalLine(e));
-        if (GONE.has(refusalReason(e))) void reload();
+        if (GONE.has(refusalReason(e))) {
+          // The refused digest is never offered again: the spec pending now is reviewed in
+          // its place, or, with none, the spec is set again.
+          const now = (await reload())?.find((r) => r.name === row.name)?.pending;
+          if (!mounted.current) return;
+          setReview(now && now.digest !== digest ? reviewOf(now) : null);
+        }
       }
     } finally {
       if (mounted.current) setBusy(false);

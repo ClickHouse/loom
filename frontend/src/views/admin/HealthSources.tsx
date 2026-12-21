@@ -57,6 +57,9 @@ const LIVE_EMPTY = "No live source ran in the last 24 hours or changed its break
 // A namespace's own list holds every live source registered in it, with no window.
 const NS_LIVE_EMPTY = "No live sources in the namespaces you administer.";
 const LIVE_UNREAD = "Live sources could not be read; this table may be missing rows.";
+// The live columns a namespace admin's table draws: the list reads no operation, budget or
+// pending spec for them.
+const LIVE_FIELDS = ["name", "engine", "breaker", "opened_at", "outcomes_24h"] as const;
 const RATE_UNREAD = "Upstream rates could not be read; the Rate column shows none.";
 const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
 
@@ -410,7 +413,7 @@ async function readNamespace(
   try {
     const [listed, live] = await Promise.all([
       listKnowledgeSources(id, { signal }),
-      listLiveSources(id, { signal }).catch((e: unknown) => {
+      listLiveSources(id, { signal, fields: LIVE_FIELDS }).catch((e: unknown) => {
         if (isOpAbsent(e)) return null;
         throw e;
       }),

@@ -863,8 +863,8 @@ async def _answer(row: SourceRow, ops: Iterable[ActiveOp] | None = None) -> Live
     return view(row, admin=True, operations=[_operation_card(ns, name, a) for a in ops])
 
 
-# The health columns of a namespace admin's list row.
-_HEALTH_FIELDS: Final = frozenset({"breaker", "opened_at", "outcomes_24h", "org_cap", "rate"})
+# The columns of a namespace admin's list row that the namespace's leg states fill.
+_LEG_FIELDS: Final = frozenset({"breaker", "opened_at", "outcomes_24h"})
 # One namespace's leg states, kept for half the dashboard's 30 s poll of the list: an open
 # breaker shows within one refresh, and open tabs share one read of a day of audit rows.
 # not a setting: tied to the dashboard's poll interval
@@ -890,22 +890,36 @@ async def _leg_states(org: str, ns: str) -> dict[str, broker.LiveLegState] | Non
     return states
 
 
-async def _health(org: str, ns: str, rows: Sequence[SourceRow]) -> list[dict[str, Any]]:
-    """Each row's breaker, outcomes and upstream budget, from the namespace's leg states
-    and the budgets the rows' legs draw on (`broker.budget_prefix`). A read that failed
-    leaves its columns null; a row with no leg in the last day reads closed."""
+async def _unasked() -> None:
+    """The answer of a read the caller's projection leaves out."""
+    return None
+
+
+async def _admin_columns(
+    org: str, ns: str, rows: Sequence[SourceRow], asked: AbstractSet[str]
+) -> list[dict[str, Any]]:
+    """Each row's columns a namespace admin alone is shown, from the reads the projection
+    `asked` needs, run at once: the breaker and outcomes from the namespace's leg states,
+    the rate from the budgets the rows' legs draw on (`broker.budget_prefix`) and the spec
+    waiting for approval. A read that failed leaves its columns null; a row with no leg in
+    the last day reads closed."""
     # Imported here: the live plane loads no knowledge app module at import time.
     from server.knowledge.app import sync_health
 
-    prefixes = {r.source_id: broker.budget_prefix(r.registration()) for r in rows}
-    states, rates = await asyncio.gather(
-        _leg_states(org, ns),
-        sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
+    prefixes = (
+        {r.source_id: broker.budget_prefix(r.registration()) for r in rows}
+        if "rate" in asked
+        else {}
     )
+    states, rates, pending = await asyncio.gather(
+        _leg_states(org, ns) if asked & _LEG_FIELDS else _unasked(),
+        sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
+        _pending_specs(org, rows) if "pending" in asked else _unasked(),
+    )
+    read = states is not None
     out = []
-    for r in rows:
+    for r, p in zip(rows, pending or [None] * len(rows), strict=True):
         s = states.get(r.source_id) if states is not None else None
-        read = states is not None
         out.append(
             {
                 "breaker": s.breaker if s else ("closed" if read else None),
@@ -913,6 +927,7 @@ async def _health(org: str, ns: str, rows: Sequence[SourceRow]) -> list[dict[str
                 "outcomes_24h": dict(s.outcomes_24h) if s else ({} if read else None),
                 "org_cap": settings.live_legs_in_flight_per_org,
                 "rate": rates.get(r.source_id) if rates is not None else None,
+                "pending": p,
             }
         )
     return out
@@ -979,8 +994,8 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
     admin = await authz.row_in_scope(org, ns, Role.ADMIN)
     found = await sources.list_namespace(org, ns, input.limit)
     rows = [SourceRow.of({**r, "credential_enc": ""}) for r in found]
-    # A projection that leaves out the operations, the health columns or the pending
-    # spec reads none of them.
+    # A projection that leaves out the operations, the breaker and outcomes, the rate or
+    # the pending spec reads none of them.
     asked = set(input.fields or LiveSourceRow.model_fields)
     keys = [(r.namespace, r.source_name, r.active_spec) for r in rows]
     shows_ops = "operations" in asked
@@ -996,15 +1011,9 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
         )
         for r in rows
     ]
-    if admin and rows and asked & _HEALTH_FIELDS:
-        health = await _health(org, ns, rows)
-        shown = [v.model_copy(update=h) for v, h in zip(shown, health, strict=True)]
-    if admin and "pending" in asked:
-        pending = await _pending_specs(org, rows)
-        shown = [
-            v.model_copy(update={"pending": p}) if p is not None else v
-            for v, p in zip(shown, pending, strict=True)
-        ]
+    if admin and rows:
+        columns = await _admin_columns(org, ns, rows, asked)
+        shown = [v.model_copy(update=c) for v, c in zip(shown, columns, strict=True)]
     return LiveSourceListOutput(
         sources=project_rows(
             shown,

@@ -3842,9 +3842,10 @@ A live row holds the registration's `engine`, its breaker (`closed`, `open` or
 `<state>:<reason>`) and `org_cap`, the live legs the org may run at once across the
 deployment (`live_legs_in_flight_per_org`), of which each process takes a share. A
 registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
-last 7 days; `live.source.list` lists every registration of a namespace. A registration
-removed and added again under its name is one row, with the outcomes of both and the worse
-breaker. No row counts the legs in flight, since each process holds its own count.
+last 7 days; `live.source.list` lists every registration of a namespace. A source removed
+and added again under its name shows the new registration's breaker and outcomes alone, as
+`live.source.list` shows them, and a removed source shows no row. No row counts the legs in
+flight, since each process holds its own count.
 
 A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
 Its cursor reads back only for the same org and `rows`: another org's or the other table's
@@ -3859,8 +3860,8 @@ error under its state, the first 120 characters with the rest behind **Show all*
 open breaker shows the failing outcome it most likely opened on. A namespace admin's tab
 reads the namespaces they administer five at a time with `knowledge.source.list` and
 `live.source.list`, and refreshes the first five. Those lists carry each source's kind,
-last sync, last error and rate and the engine of each live source, up to 1,000 a
-namespace, but no state, bound, breaker or outcomes, so those cells read "—".
+last sync, last error and rate, and each live source's engine, breaker and outcomes, up to
+1,000 a namespace, but no state or bound, so those cells read "—".
 
 ### A recording source
 

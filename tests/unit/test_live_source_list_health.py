@@ -1,11 +1,12 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """A namespace admin's live source list carries each source's breaker, outcomes, upstream
-budget and the org's cap, and the spec it waits to approve with what approving changes; a
-reader below admin reads none of them, and a read that fails leaves its columns null
-with a note, never the list."""
+budget and the org's cap, and the spec it waits to approve with what approving changes,
+read at once and only as the projection asks; a reader below admin reads none of them, and
+a read that fails leaves its columns null with a note, never the list."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import time
 from datetime import UTC, datetime
@@ -122,6 +123,48 @@ async def test_a_projection_without_health_reads_no_leg(store: Store, legs: Legs
     store.seed()
     await _list(fields=["check_state"])
     assert legs.reads == []
+
+
+async def test_the_health_tab_s_projection_reads_no_budget_and_no_spec(
+    store: Store, ch: SpecCH, legs: Legs, upstream_budgets: FakeBudgets
+) -> None:
+    store.seed(pending_spec=DIGEST)
+    # Down, so a budget read would leave a note.
+    upstream_budgets.down = True
+    degradations.begin()
+    ch.statements.clear()
+    [row] = await _list(fields=["name", "engine", "breaker", "opened_at", "outcomes_24h"])
+    assert (row.name, row.engine, row.breaker, row.outcomes_24h) == (
+        "events",
+        "clickhouse",
+        "closed",
+        {},
+    )
+    assert legs.reads == [("acme", ["team"])]
+    assert ch.statements == [] and degradations.current() == []
+
+
+async def test_the_leg_states_budgets_and_pending_specs_are_read_at_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.seed()
+    reading: set[str] = set()
+    together: list[set[str]] = []
+
+    async def read(name: str, answer: Any) -> Any:
+        reading.add(name)
+        await asyncio.sleep(0)
+        together.append(set(reading))
+        await asyncio.sleep(0)
+        reading.discard(name)
+        return answer
+
+    monkeypatch.setattr(handlers, "_leg_states", lambda org, ns: read("legs", {}))
+    monkeypatch.setattr(sync_health, "rate_views_for", lambda *_, **__: read("rates", {}))
+    monkeypatch.setattr(handlers, "_pending_specs", lambda org, rows: read("pending", [None]))
+    [row] = await _list()
+    assert row.breaker == "closed"
+    assert {"legs", "rates", "pending"} in together
 
 
 async def test_a_failed_leg_read_leaves_the_health_null_with_a_note(

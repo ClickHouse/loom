@@ -220,12 +220,35 @@ describe("approving a spec", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("reads the list again when the digest is no longer pending", async () => {
-    approve.mockRejectedValue(refusal("digest_mismatch", "this digest is not the source's pending spec"));
-    const { reload } = dialog(liveRow({ pending_spec: DIGEST, pending: pending() }), true);
-    fireEvent.click(screen.getByRole("button", { name: `Approve spec ${DIGEST.slice(0, 12)}` }));
+  // Fails when a refused digest stays on offer, so a second click sends it again.
+  it("reviews the spec pending now in place of a digest no longer pending", async () => {
+    const NEWER = "ab".repeat(32);
+    const now = liveRow({ pending_spec: NEWER, pending: pending({ digest: NEWER, set_by: "admin:ops" }) });
+    approve
+      .mockRejectedValueOnce(refusal("digest_mismatch", "this digest is not the source's pending spec"))
+      .mockResolvedValueOnce(now);
+    const reload = vi.fn(async () => [now]);
+    const { onApproved } = dialog(liveRow({ pending_spec: DIGEST, pending: pending() }), true, reload);
+    await userEvent.click(screen.getByRole("button", { name: `Approve spec ${DIGEST.slice(0, 12)}` }));
     expect(await screen.findByRole("alert")).toHaveTextContent("this digest is not the source's pending spec");
     expect(reload).toHaveBeenCalled();
+    expect(await screen.findByText(NEWER)).toBeInTheDocument();
+    expect(screen.getByText(/^Set by admin:ops/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: `Approve spec ${DIGEST.slice(0, 12)}` })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: `Approve spec ${NEWER.slice(0, 12)}` }));
+    await waitFor(() => expect(onApproved).toHaveBeenCalledWith(now.name));
+    expect(approve.mock.calls.map(([, , digest]) => digest)).toEqual([DIGEST, NEWER]);
+  });
+
+  // Fails when a spec the server cannot approve whole stays on offer instead of being set again.
+  it("returns to the spec form when no whole spec is pending", async () => {
+    approve.mockRejectedValue(refusal("spec_incomplete", "the pending spec is incomplete; set it again"));
+    const reload = vi.fn(async () => [liveRow({ pending_spec: DIGEST, pending: null })]);
+    dialog(liveRow({ pending_spec: DIGEST, pending: pending() }), true, reload);
+    await userEvent.click(screen.getByRole("button", { name: `Approve spec ${DIGEST.slice(0, 12)}` }));
+    expect(await screen.findByLabelText("Spec (JSON)")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("the pending spec is incomplete; set it again");
+    expect(screen.queryByRole("button", { name: /^Approve spec/ })).toBeNull();
   });
 
   // Fails when the person cannot tell an agent's staged spec from an admin's, or a moved

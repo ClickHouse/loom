@@ -202,9 +202,14 @@ function long(opts: RequestOpts): AbortSignal {
 /** The most live sources one `live.source.list` call answers. */
 export const LIVE_SOURCES_MAX = 1000;
 
-/** A namespace's live sources, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceRow[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
+/** A namespace's live sources, the first `LIVE_SOURCES_MAX`; with `fields`, only those
+ *  columns, and the server skips the reads of the columns left out. */
+export function listLiveSources(
+  id: Ns,
+  opts: RequestOpts & { fields?: readonly (keyof LiveSourceRow)[] } = {},
+): Promise<{ sources: LiveSourceRow[] }> {
+  const body = { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX };
+  return post("/v1/live.source.list", opts.fields ? { ...body, fields: opts.fields } : body, opts.signal);
 }
 
 export function addLiveSource(body: LiveSourceAddBody, opts: RequestOpts = {}): Promise<LiveSourceRow> {

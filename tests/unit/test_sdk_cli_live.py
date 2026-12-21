@@ -450,7 +450,7 @@ def test_list_prints_each_source_its_connection_its_operations_and_its_pending_s
     lines = out.splitlines()
     approvals = [i for i, line in enumerate(lines) if "approve it with" in line]
     assert [line for i, line in enumerate(lines) if i not in approvals] == [
-        "events  clickhouse  ready  last passing check 3h",
+        "events  clickhouse  ready  last passing check 3h ago",
         "  db.example.com  r",
         f"  {ADDRESS}  probe failing",
         f"  pending spec {DIGEST[:12]}, set by ana at 2026-12-01 10:00 UTC:",

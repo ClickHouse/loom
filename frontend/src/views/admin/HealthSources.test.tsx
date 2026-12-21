@@ -537,7 +537,8 @@ describe("HealthSources for a namespace admin", () => {
     expect(read.filter((ns) => ns === "ns-5")).toEqual(["ns-5"]);
   });
 
-  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do.
+  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do,
+  // or when the live list asks for columns the table does not draw.
   it("maps each entry's error, last sync, rate, breaker and outcomes, and reads what none holds as a dash", async () => {
     asNamespaceAdmin(["team-a"]);
     const last = ago(2 * 3600_000);
@@ -565,6 +566,14 @@ describe("HealthSources for a namespace admin", () => {
     expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
     expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual(["Half open", outcomeSummary(outcomes)]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
+    // The columns drawn, and no other: the list reads no operation, budget or pending spec.
+    expect(vi.mocked(listLiveSources).mock.calls[0][1]?.fields).toEqual([
+      "name",
+      "engine",
+      "breaker",
+      "opened_at",
+      "outcomes_24h",
+    ]);
   });
 
   // Fails when a namespace past the live list's page drops its other sources without a word.

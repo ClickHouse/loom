@@ -35,6 +35,7 @@ from server.live.api.models_sources import (
     LiveSourceSetSpecOutput,
 )
 from server.live.domain.checks import CHECK_ITEMS, sent_settings_for
+from server.memory.domain.trust import actor_for
 from tests.integration import _live_targets
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
@@ -361,14 +362,22 @@ async def test_an_external_clickhouse_is_registered_rotated_and_refused_after_a_
         assert stored is not None and stored["credential_enc"]
         sealed = password not in str(stored["credential_enc"])
 
-        # 4. Spec, approval by the digest set-spec printed, and one probe pass: every
-        # operation probes ok.
+        # 4. Spec, read back pending with who set it and when from its stored header row,
+        # approval by the digest set-spec printed, and one probe pass: every operation
+        # probes ok.
         spec_file = tmp_path / "spec.json"
         spec_file.write_text(json.dumps(_spec(live_targets)), encoding="utf-8")
         code, out, err = await loom(admin, *_source("set-spec", org, "--spec-file", str(spec_file)))
         assert code == 0, err
         printed = re.search(r"; digest ([0-9a-f]{64})$", out, re.MULTILINE)
         assert printed is not None, out
+        [waiting] = await _listed(loom, admin, org)
+        assert waiting.pending is not None and waiting.pending.set_at is not None
+        setter = actor_for(f"admin-{NS}@example.com", is_service_account=True)
+        assert (waiting.pending.digest, waiting.pending.set_by) == (printed[1], setter)
+        code, out, err = await loom(admin, *_source("list", org))
+        assert code == 0, err
+        assert f"  pending spec {printed[1][:12]}, set by {setter} at " in out, out
         code, out, err = await loom(admin, *_source("approve", org, "--digest", printed[1]))
         assert (code, out.splitlines()[0]) == (0, f"{NAME}: ready"), err
         _probe_only(monkeypatch, org)

@@ -164,7 +164,7 @@ It prints `<name>: <serving>` and each failing item, and exits 1 while an item f
 source), then each operation's probe state:
 
 ```text
-events  clickhouse  ready  last passing check 3h
+events  clickhouse  ready  last passing check 3h ago
   db.example.com  loom_live_reader
   analytics/events/errors_by_service  probe ok
 ```
@@ -429,7 +429,8 @@ and does there what the commands above do:
   operation (the audience first, each value before and after, a widened audience marked)
   and the hosts approving it lets this live source reach. **Approve spec** names the first
   12 characters of that digest and sends the whole digest shown: a spec set since then is
-  refused, and the dialog reads the source again.
+  refused, and the dialog reads the source again and shows the spec pending now in place of
+  the refused one, or the spec form when no whole spec is pending.
 - **Remove** shows the server's summary of what it would remove, then removes the source
   once its name is typed.
 

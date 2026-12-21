@@ -77,6 +77,14 @@ describe("the live source client", () => {
     expect(LIVE_SOURCES_MAX).toBe(1000);
   });
 
+  // Fails when a caller's projection is dropped, so the server reads every column's data.
+  it("sends the columns a caller asks for", async () => {
+    const fetchMock = stubFetch();
+    await listLiveSources(SCOPE, { fields: ["name", "breaker"] });
+    const [[, init]] = fetchMock.mock.calls;
+    expect(sent(init)).toEqual({ ...SCOPE, limit: LIVE_SOURCES_MAX, fields: ["name", "breaker"] });
+  });
+
   // Fails when approve sends anything but the whole digest it was given, or remove its
   // apply flag.
   it("sends the digest and the apply flag as given", async () => {
