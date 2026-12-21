@@ -9,12 +9,12 @@ size rule, to keys written once and to the keys version 1 has (`version`).
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterable, Iterator
 from typing import Any, Final, Literal
 
 from . import jsonpath, link_pattern
+from ._syntax import key_path, loads_once, walk
 
 # not settings: the complexity budget is the mapping format's contract
 MAX_SPEC_BYTES: Final = 65_536
@@ -76,8 +76,6 @@ _RESULT_KEYS: Final = frozenset(
 # at a line feed or a carriage return, as GraphQL's lexer ends it.
 _GRAPHQL_INERT: Final = re.compile(r'"""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\r\n]*')
 _GRAPHQL_TOKEN: Final = re.compile(r"[{}]|[_A-Za-z][_0-9A-Za-z]*")
-# A key a key path writes after a dot; any other is written in brackets.
-_PLAIN_KEY: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 
 class MappingRefused(ValueError):
@@ -87,42 +85,6 @@ class MappingRefused(ValueError):
     def __init__(self, rule: Rule, where: str) -> None:
         super().__init__(f"mapping refused by the {rule} rule at {where}")
         self.rule, self.where = rule, where
-
-
-class WrittenTwice(ValueError):
-    """A JSON object that writes a key twice: `where` is the key path of the key, never
-    a value."""
-
-    def __init__(self, where: str) -> None:
-        super().__init__(f"a key written twice at {where}")
-        self.where = where
-
-
-class _Twice(dict[str, Any]):
-    """A JSON object that writes `key` twice."""
-
-    def __init__(self, pairs: list[tuple[str, Any]], key: str) -> None:
-        super().__init__(pairs)
-        self.key = key
-
-
-def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """A JSON object's pairs as a dict, marked with the first key it writes twice."""
-    seen: set[str] = set()
-    for name, _ in pairs:
-        if name in seen:
-            return _Twice(pairs, name)
-        seen.add(name)
-    return dict(pairs)
-
-
-def key_path(where: str, key: str) -> str:
-    """The key path of `key` inside `where`, which is empty at the root: `where.key`,
-    or `where['key']` for a key that is no plain name, so a key that holds a dot or a
-    space reads as one key."""
-    if not _PLAIN_KEY.fullmatch(key):
-        return f"{where}[{key!r}]"
-    return f"{where}.{key}" if where else key
 
 
 def _at(document: Any, *keys: str) -> Any:
@@ -164,17 +126,6 @@ def _templates(call: dict[str, Any], where: str) -> Iterator[tuple[str, Any]]:
             yield f"{where}.{key}", call[key]
 
 
-def walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
-    """Every value inside `value`, with its key path; `where` is empty at the root."""
-    yield where, value
-    if isinstance(value, dict):
-        for key, inner in value.items():
-            yield from walk(inner, key_path(where, key))
-    elif isinstance(value, list):
-        for n, inner in enumerate(value):
-            yield from walk(inner, f"{where}[{n}]")
-
-
 def sent_values(document: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
     """Every value inside a call's template members, which the call sends upstream, as
     (key path, the call's kind, value)."""
@@ -207,21 +158,6 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
             tombstone = owner.get("tombstone")
             if isinstance(tombstone, dict) and "path" in tombstone:
                 yield f"{where}.tombstone.path", tombstone["path"]
-
-
-def loads_once(raw: bytes | str) -> Any:
-    """The JSON document `raw` holds, each of its keys written once: a key written twice
-    raises `WrittenTwice` at its key path, since an older build read the copy written
-    last and the operator deletes the earlier one. `ValueError` for a document that is
-    no JSON or nests too deep."""
-    try:
-        document = json.loads(raw, object_pairs_hook=_object)
-        for where, value in walk(document, ""):
-            if isinstance(value, _Twice):
-                raise WrittenTwice(key_path(where, value.key))
-    except RecursionError:
-        raise ValueError("the document nests too deep") from None
-    return document
 
 
 def _version(document: dict[str, Any], v2_keys: Iterable[str]) -> None:
@@ -272,6 +208,7 @@ def _placeholder(value: dict[str, Any], kind: str) -> bool:
 
 
 def is_number(value: Any) -> bool:
+    """A JSON number: an int or a float, and no bool."""
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
@@ -424,10 +361,10 @@ def check(raw: bytes, v2_keys: Iterable[str]) -> None:
     left to the model, which refuses it."""
     if len(raw) > MAX_SPEC_BYTES:
         raise MappingRefused("size", "$")
-    document = loads_once(raw)
-    if not isinstance(document, dict):
-        return
     try:
+        document = loads_once(raw)
+        if not isinstance(document, dict):
+            return
         _version(document, v2_keys)
         if document.get("version") == 2:
             for rule in (_expressions, _read_only, _pinned, _follow_ups, _levels):

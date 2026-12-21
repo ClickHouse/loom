@@ -25,11 +25,10 @@ import httpx
 from pydantic import ValidationError
 
 from ._startup import read_file, read_token
-from ._syntax import canonical, https_origin, loopback_http_origin
+from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
-from .mapping_budget import loads_once
 from .readers.sitemap import Resolver, SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
@@ -42,8 +41,8 @@ MAX_READERS = 16
 PROFILE_BYTES = 1024 * 1024
 # A reader's name, as an assignment may spell it.
 _READER = re.compile(r"[a-z][a-z0-9_]{0,31}")
-# The profile keys that are not the reader's own configuration.
-PROFILE_KEYS = frozenset({"reader", "origin", "credential_file", "conformance"})
+# The profile's own keys: every other key is its reader's configuration.
+PROFILE_OWN_KEYS = frozenset({"reader", "origin", "credential_file", "conformance"})
 # The address a recorded origin's name resolves to. A reader asks only a public address,
 # and no request reaches this one: the recorded epoch's transport answers each itself.
 _RECORDED_ADDRESS = ipaddress.IPv6Address("2600::10")
@@ -183,9 +182,9 @@ class ProfileRefused(ValueError):
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
-    """The profile `raw` holds; `ValueError` for bytes that are no JSON and, naming the
-    key, `WrittenTwice` for JSON that writes a key twice and `ProfileRefused` for JSON
-    that is no profile."""
+    """The profile `raw` holds. Bytes `loads_once` refuses raise as it raises them, a key
+    written twice as `WrittenTwice` at its key path, and JSON that is no profile raises
+    `ProfileRefused`, naming the key."""
     document = loads_once(raw.decode("utf-8"))
     if not isinstance(document, dict):
         raise ProfileRefused("a profile is a JSON object", "$")
@@ -220,7 +219,7 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
         upstream = Upstream(
             origin, Path(credential) if credential is not None else None, transport=transport
         )
-    config = {key: value for key, value in document.items() if key not in PROFILE_KEYS}
+    config = {key: value for key, value in document.items() if key not in PROFILE_OWN_KEYS}
     digest = hashlib.sha256(canonical(document)).hexdigest()
     return Profile(reader, digest, config, upstream, conformance)
 

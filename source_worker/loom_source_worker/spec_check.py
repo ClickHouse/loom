@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from . import service_backend
 from ._startup import read_file
-from ._syntax import canonical
+from ._syntax import WrittenTwice, canonical, key_path, walk
 from .conformance.spec import Conformance
 from .mapping import Mapping, digest, load
 from .mapping_budget import (
@@ -35,14 +35,11 @@ from .mapping_budget import (
     MAX_LISTING_LEVELS,
     MAX_SPEC_BYTES,
     MappingRefused,
-    WrittenTwice,
     is_number,
-    key_path,
     sent_values,
-    walk,
 )
 from .mapping_budget import Rule as BudgetRule
-from .service_backend import PROFILE_BYTES, PROFILE_KEYS, Profile, ProfileRefused, parse_profile
+from .service_backend import PROFILE_BYTES, PROFILE_OWN_KEYS, Profile, ProfileRefused, parse_profile
 
 PROG: Final = "loom-source-sync spec-check"
 _DESCRIPTION: Final = (
@@ -106,6 +103,17 @@ class Finding(NamedTuple):
         return f"{self.path}: {self.message} ({self.code})"
 
 
+_TOO_DEEP: Final = Finding("$", "the document nests too deep", "invalid")
+
+
+def _json_path(where: str) -> str:
+    """The JSON path of a key path: `$` at the root, which a key path leaves empty and
+    a budget names `$`."""
+    if where in ("", "$"):
+        return "$"
+    return f"${where}" if where.startswith("[") else f"$.{where}"
+
+
 def _written(value: Any) -> bool:
     """Whether a value is written in the file: a string or a number, and no object."""
     if isinstance(value, str):
@@ -129,16 +137,22 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
 
 
 def _call_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
-    """Each value a mapping's calls send upstream, with its JSON path."""
+    """Each value a mapping's calls send upstream, with its JSON path: a value inside a
+    call's template members, and a live operation's `golden` parameters, which its
+    golden run fills in. A golden value is no template, so the budget does not read it."""
     for where, _kind, value in sent_values(document):
-        yield f"$.{where}", value
+        yield _json_path(where), value
+    ops = document.get("live_ops")
+    for n, op in enumerate(ops if isinstance(ops, list) else ()):
+        if isinstance(op, dict) and "golden" in op:
+            yield from walk(op["golden"], f"$.live_ops[{n}].golden")
 
 
 def _reader_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     """Each value of a profile's reader keys, with its JSON path: the reader may send
     any of them upstream, except the text it matches against a page."""
     for key, value in document.items():
-        if key not in PROFILE_KEYS and key not in _MATCHED_TEXT:
+        if key not in PROFILE_OWN_KEYS and key not in _MATCHED_TEXT:
             yield from walk(value, key_path("$", key))
 
 
@@ -150,7 +164,9 @@ def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
     """The JSON document `raw` holds with its credential findings, or None and why
     there is none. A finding is a key named like a credential that holds a value written
     in it, or a value a request may carry, as `sent` answers them, that starts as a
-    credential does. A position is named, never the text at it."""
+    credential does. A position is named, never the text at it. A key written twice is
+    read in its copy written last, as `json` reads it: the file fails on that key, and
+    the copy the operator keeps is checked on the next run."""
     try:
         document = json.loads(raw.decode("utf-8"))
         findings = list(_inline_credentials(document, "$"))
@@ -166,7 +182,7 @@ def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
     except json.JSONDecodeError as e:
         return None, [Finding("$", f"not JSON: {e.msg} at line {e.lineno}", "invalid")]
     except RecursionError:
-        return None, [Finding("$", "the document nests too deep", "invalid")]
+        return None, [_TOO_DEEP]
 
 
 def _located(
@@ -212,8 +228,7 @@ def _validation_findings(error: ValidationError, document: Any, at: str = "$") -
 
 def _written_twice(e: WrittenTwice) -> Finding:
     """A key written twice, at its JSON path."""
-    path = f"${e.where}" if e.where.startswith("[") else f"$.{e.where}"
-    return Finding(path, "a key written twice", "invalid")
+    return Finding(_json_path(e.where), "a key written twice", "invalid")
 
 
 def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
@@ -230,9 +245,7 @@ def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
     try:
         mapping = load(raw)
     except MappingRefused as e:
-        # A budget's key path starts at a top-level key the format names.
-        where = "$" if e.where == "$" else f"$.{e.where}"
-        findings.append(Finding(where, BUDGET[e.rule], f"budget:{e.rule}"))
+        findings.append(Finding(_json_path(e.where), BUDGET[e.rule], f"budget:{e.rule}"))
     except WrittenTwice as e:
         findings.append(_written_twice(e))
     except ValidationError as e:
@@ -284,8 +297,10 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
         # The reader's keys sit at the profile's top level.
         findings += _validation_findings(e, document)
     except ValueError as e:
-        # A rule of the reader over more than one key, or a document nested too deep.
+        # A rule of the reader over more than one key.
         findings.append(Finding("$", str(e), "invalid"))
+    except RecursionError:
+        findings.append(_TOO_DEEP)
     return (None, sorted(set(findings))) if findings else (profile, [])
 
 

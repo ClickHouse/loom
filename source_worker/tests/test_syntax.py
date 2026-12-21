@@ -1,5 +1,11 @@
 import pytest
-from loom_source_worker._syntax import https_origin, loopback_http_origin, visible_ascii
+from loom_source_worker._syntax import (
+    WrittenTwice,
+    https_origin,
+    loads_once,
+    loopback_http_origin,
+    visible_ascii,
+)
 
 
 def test_visible_ascii_bounds_length_and_characters() -> None:
@@ -57,3 +63,21 @@ def test_a_plain_text_origin_elsewhere_is_refused(origin: str) -> None:
     """Fails when plain text is admitted for a name, which may resolve anywhere, or for
     an address that is not this machine's."""
     assert not loopback_http_origin(origin)
+
+
+@pytest.mark.parametrize(
+    ("raw", "where"),
+    [
+        ('{"a": 1, "a": 1}', "a"),
+        ('{"a": [{"b": 1}, {"c": 1, "c": "cnry-7d1e"}]}', "a[1].c"),
+        ('{"a": {"b c": 1, "b c": 2}}', "a['b c']"),
+        ('[{"b c": 1, "b c": 2}]', "[0]['b c']"),
+    ],
+)
+def test_a_key_written_twice_is_named_by_its_key_path(raw: str, where: str) -> None:
+    """Fails when a key written twice at any depth, even with one value, is read, or
+    is named otherwise than by its key path, or with a value."""
+    with pytest.raises(WrittenTwice) as refused:
+        loads_once(raw)
+    assert (refused.value.where, str(refused.value)) == (where, f"a key written twice at {where}")
+    assert loads_once('{"a": [{"b": 1}, {"b": 2}]}') == {"a": [{"b": 1}, {"b": 2}]}

@@ -327,9 +327,10 @@ mapping.json: $.removed: Field required (missing)
 | `too_large`         | the file is over its size bound and is not parsed                                                                                                                                                                                                                    |
 
 Only a value a request may carry is read for a scheme or a PEM block: one in a call's
-`path`, `query`, `headers`, `body` or `arguments`, or in a profile's reader keys other
-than `drop_leading_blockquote_prefix`. Free text, such as a matcher's `text_prefix` or a
-live operation's `description`, may start with `Bearer` or `Basic`.
+`path`, `query`, `headers`, `body` or `arguments`, in a live operation's `golden`
+parameters, which fill its call, or in a profile's reader keys other than
+`drop_leading_blockquote_prefix`. Free text, such as a matcher's `text_prefix` or a live
+operation's `description`, may start with `Bearer` or `Basic`.
 
 A line never shows a value, since a spec may hold a token pasted by mistake. The
 command exits 0 when nothing is found, 1 with a finding, and 2 for a usage error or a

@@ -27,8 +27,8 @@ import httpx
 from pydantic import Field
 
 from . import spec_check
-from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
-from ._syntax import https_origin, visible_ascii
+from ._startup import StartupError, Strict, read_file, read_token, tls_roots
+from ._syntax import https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .loom_client import HttpLoom, LoomOps
 from .service_backend import Profile, ServiceBackend, load_profiles
@@ -106,7 +106,7 @@ def parse_settings(raw: bytes) -> _Settings:
     """The settings `raw` holds. An unknown or repeated key, a Loom origin that is not
     https and a path that is not absolute are refused."""
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+        document = loads_once(raw.decode("utf-8"))
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
         paths = (settings.loom_token_file, settings.profiles_dir, settings.loom_ca_file or "/")
         if (

@@ -8,8 +8,9 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from loom_source_worker._syntax import WrittenTwice
 from loom_source_worker.mapping import load
-from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused, WrittenTwice
+from loom_source_worker.mapping_budget import MAX_SPEC_BYTES, MappingRefused
 from test_mapping_v2 import _LIVE_OP, json_fetch, v2
 
 # A value planted in every mapping below: no refusal may echo it.
@@ -299,7 +300,10 @@ def test_a_key_written_twice_is_refused_at_its_key_path(version: int) -> None:
 
 
 def test_a_deep_file_is_refused() -> None:
-    nested = '{"version": 2, "x": ' + "[" * 20_000 + "]" * 20_000 + "}"
-    with pytest.raises(ValueError) as too_deep:
-        load(nested.encode())
-    assert not isinstance(too_deep.value, MappingRefused)
+    """Fails when a mapping nested deeper than the parser reads, or than the walk for a
+    key written twice reads, is refused otherwise than as nested too deep."""
+    for depth in (2_000, 20_000):
+        nested = '{"version": 2, "x": ' + "[" * depth + "]" * depth + "}"
+        with pytest.raises(ValueError) as too_deep:
+            load(nested.encode())
+        assert str(too_deep.value) == "a mapping nests too deep"

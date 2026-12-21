@@ -209,12 +209,14 @@ def test_a_mapping_over_the_size_bound_is_refused_unparsed(
 def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a secret written under a credential's name, or a value a call sends
-    that starts with an authorization scheme in any case or with a PEM block, is not
-    refused `credential_inline`, or when the output holds it."""
+    """Fails when a secret written under a credential's name, or a value a request
+    carries that starts with an authorization scheme in any case or with a PEM block,
+    is not refused `credential_inline`, or when the output holds it. A request carries
+    a call's path parts, query values, headers, body and tool arguments, and the golden
+    parameters a live operation's call is filled with."""
     mapping = _mapping()
     mapping["fetch"]["client_secret"] = _CANARY
-    mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY}
+    mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY, "q": f"Bearer {_CANARY}"}
     mapping["fetch"]["http"]["headers"] = {
         "Authorization": f"Bearer {_CANARY}",
         "X-Api-Key": _CANARY,
@@ -228,8 +230,22 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
         body={"filter": {"key": f"-----BEGIN EXAMPLE KEY-----\n{_CANARY}"}},
     )
     lookup = {"tool": "lookup", "definition_sha256": "0" * 64}
-    mapping["fetch"]["follow_ups"] = [
-        {"name": "meta", "call": {**lookup, "arguments": {"authorization": f"Basic {_CANARY}"}}}
+    arguments = {"authorization": f"Basic {_CANARY}", "filter": f"Basic {_CANARY}"}
+    mapping["fetch"]["follow_ups"] = [{"name": "meta", "call": {**lookup, "arguments": arguments}}]
+    auth = {"type": "string", "maxLength": 200}
+    mapping["live_ops"] = [
+        {
+            "name": "search",
+            "description": "Search the pages",
+            "call": {"path": ["v1", "search"], "query": {"auth": {"$param": "auth"}}},
+            "parameters": {
+                "type": "object",
+                "properties": {"auth": auth},
+                "required": ["auth"],
+                "additionalProperties": False,
+            },
+            "golden": {"auth": f"Bearer {_CANARY}"},
+        }
     ]
     path = _file(tmp_path, "mapping.json", mapping)
     profile = _file(tmp_path, "profile.json", {**_SITEMAP, "token": _CANARY})
@@ -239,11 +255,14 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     for at in (
         "$.fetch.client_secret",
         "$.fetch.http.query.secret_key",
+        "$.fetch.http.query.q",
         "$.fetch.http.headers.Authorization",
         "$.fetch.http.headers.X-Api-Key",
         "$.fetch.http.headers.Accept",
         "$.fetch.http.headers.X-Note",
         "$.fetch.follow_ups[0].call.arguments.authorization",
+        "$.fetch.follow_ups[0].call.arguments.filter",
+        "$.live_ops[0].golden.auth",
         "$.list.http.path[2]",
         "$.list.http.body.filter.key",
     ):
@@ -309,6 +328,9 @@ def test_a_key_written_twice_is_named_by_its_json_path() -> None:
     profile = profile.replace('"mode"', f'"mode": "{_CANARY}", "mode"')
     twice = Finding("$.markdown_alternate.mode", "a key written twice", "invalid")
     assert check_profile(profile.encode()) == (None, [twice])
+    spaced = json.dumps(_SITEMAP)[:-1] + f', "max pages": "{_CANARY}", "max pages": 1}}'
+    twice = Finding("$['max pages']", "a key written twice", "invalid")
+    assert check_profile(spaced.encode()) == (None, [twice])
 
 
 def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
@@ -411,6 +433,20 @@ def test_a_file_that_is_no_json_or_cannot_be_read(
     assert capsys.readouterr().out == f"{path}: $: not JSON: Expecting value at line 2 (invalid)\n"
     assert _spec_check(monkeypatch, str(tmp_path / "absent.json")) == 2
     assert "absent.json cannot be read" in capsys.readouterr().err
+
+
+def test_a_file_nested_too_deep_is_one_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a mapping or a profile nested deeper than a check reads is not one
+    finding at `$`, whichever step of the check reaches the depth."""
+    deep = b'{"x": ' + b"[" * 5_000 + b"]" * 5_000 + b"}"
+    too_deep = Finding("$", "the document nests too deep", "invalid")
+    assert check_mapping(deep) == check_profile(deep) == (None, [too_deep])
+
+    def recursed(*_: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(spec_check, "parse_profile", recursed)
+    assert check_profile(json.dumps(_SITEMAP).encode()) == (None, [too_deep])
 
 
 def test_the_check_reads_no_settings_file_and_opens_no_socket(
