@@ -12659,6 +12659,67 @@ export interface LearningsReviewOutput {
   report_id?: string;
 }
 
+export interface LiveCallIn {
+  id?: string | null;
+  op: string;
+  params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
+  fields?: string[] | null;
+}
+
+export interface LiveQueryInput {
+  reply_chars?: number | null;
+  org: string;
+  calls: LiveCallIn[];
+  deadline_ms?: number | null;
+  max_age_s?: number | null;
+}
+
+export interface LiveCallResult {
+  id: string;
+  op: string;
+  source?: LiveCallSource | null;
+  status: "ok" | "partial" | "cut_off" | "rate_limited" | "refused" | "unavailable" | "not_found" | "skipped";
+  reason?: string | null;
+  retry_after_s?: number | null;
+  columns?: Array<[string, string]> | null;
+  rows?: Array<Record<string, unknown>> | null;
+  row_count?: number;
+  rows_total?: number | null;
+  rows_total_at_least?: number | null;
+  truncated?: boolean;
+  as_of?: string | null;
+  stats?: LiveCallStats | null;
+  operation_digest?: string | null;
+  rewrite?: Record<string, unknown> | null;
+}
+
+export interface LiveCallSource {
+  namespace: string;
+  name: string;
+  engine: string;
+  credential_mode: string;
+  mode?: "live";
+}
+
+export interface LiveCallStats {
+  elapsed_ms: number;
+  upstream_calls: number;
+  rows_read?: number | null;
+  bytes_read?: number | null;
+}
+
+export interface LiveQueryOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  request_id: string;
+  calls: LiveCallResult[];
+}
+
 export interface LiveLimits {
   /** Most rows an operation may read; default 1e9. */
   estimate_max_rows?: number;
@@ -22801,6 +22862,7 @@ export type OpName =
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
+  | "live.query"
   | "live.source.add"
   | "live.source.approve"
   | "live.source.check"
@@ -23372,6 +23434,7 @@ export interface OpMap {
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
+  "live.query": { input: LiveQueryInput; output: LiveQueryOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
   "live.source.approve": { input: LiveSourceApproveInput; output: LiveSourceRow };
   "live.source.check": { input: LiveSourceCheckInput; output: LiveSourceRow };
@@ -23943,6 +24006,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000 },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000 },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },

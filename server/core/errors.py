@@ -113,6 +113,9 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `live.query` answers it with `reason` `limit_exceeded`, `setting`
+    `live_query_max_calls` and `limit` for a request with more calls than that setting
+    allows; nothing was run.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -453,8 +456,9 @@ class SessionProtectionRequiredError(LoomServerError):
 
 class IdentityIncompleteError(LoomServerError):
     """A scoped token was presented without org+namespace in the request
-    body. NOT a permissions failure — the token may be perfectly
-    authorized; the request just didn't say for which namespace. Distinct
+    body, or a call without a token named a namespace but no org on a server
+    that is not single-user. NOT a permissions failure — the caller may be
+    authorized; the request did not say where. Distinct
     from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
     the real fix is 'put org/namespace in the body'."""
 

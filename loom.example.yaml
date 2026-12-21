@@ -784,9 +784,10 @@ settings:
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
-  # missing tokens are not rejected, a call without one acts as the single user, and so
-  # does the dashboard. identity_provider=single-user forces auth off regardless.
-  # [restart]
+  # missing tokens are not rejected, and the dashboard acts as the single user. An op
+  # call without one acts as the single user under the single-user identity provider,
+  # which auth off infers; under another, it names its org.
+  # identity_provider=single-user forces auth off regardless. [restart]
   # auth_required: true
 
   # Where an auth-off call that names no namespace lands, and the namespace the
@@ -4295,6 +4296,25 @@ settings:
   # Live results one process keeps cached at most; the least recently used leaves first.
   # [live]
   # live_cache_max_entries: 10000
+
+  # Seconds a live.query request waits for its calls when it names no deadline_ms. At
+  # most live_query_deadline_max_s. [live]
+  # live_query_deadline_s: 30.0
+
+  # Most seconds a live.query request may wait; a longer deadline_ms is lowered to this
+  # and named in applied. At most 600, the shipped proxy's read timeout, which is also
+  # the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK
+  # timeout raised. [live]
+  # live_query_deadline_max_s: 120.0
+
+  # Most calls one live.query request may hold; more is refused with 422 naming this
+  # setting. At most 256, the wire bound of calls. [live]
+  # live_query_max_calls: 16
+
+  # Most bytes of row JSON Loom reads for one live call; reading stops there and the
+  # call reads cut_off: bytes. A call also stops at its process's bound on the live rows
+  # it holds, a 32nd of the process's memory share. [live]
+  # live_result_max_bytes: 67108864
 
   # Run the live_registration_check worker, which runs each live source's checklist
   # again. Off, no source is checked again, so each stops serving at its check's maximum

@@ -8,6 +8,32 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `live.query`
+
+Run approved live operations and get current rows from a namespace's live sources.
+
+`POST /v1/live.query` · MCP `loom_query` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `calls` | `list[LiveCallIn]` | required | The calls, run in parallel; at most live_query_max_calls. |
+| `deadline_ms` | `int \| None` | `None` | Most milliseconds the request waits for its calls; live_query_deadline_s when unset, and at most live_query_deadline_max_s. |
+| `max_age_s` | `float \| None` | `None` | The oldest cached result, in seconds, a call may be answered from; 0 reads the upstream. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `request_id` | `str` | The request's id, which every statement's query id and log comment carry. |
+| `calls` | `list[LiveCallResult]` | Each call's answer, in the request's order. |
+
 ## `live.source.add`
 
 Register a ClickHouse database for live reads, or re-add one to change it.

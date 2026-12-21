@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, Final
@@ -69,18 +70,19 @@ TABLES_SQL: Final = (
 )
 
 
-@asynccontextmanager
-async def connection(
+async def client(
     target: Mapping[str, Any],
     *,
     password: str,
     address: str,
+    read_timeout_s: float = _CONNECT_TIMEOUT_S,
     query_settings: Mapping[str, Any] | None = None,
-) -> AsyncIterator[Any]:
+) -> Any:
     """A client of `target` (its `host`, `port`, `secure`, `database` and `login`) pinned
     to the vetted `address`, sending no `readonly` of its own: a user the target holds at
-    `readonly = 1` refuses a statement that sets it. Closed on exit."""
-    client = await asyncio.wait_for(
+    `readonly = 1` refuses a statement that sets it. Built within the connection bound;
+    `read_timeout_s` bounds each wait for the target's next bytes."""
+    return await asyncio.wait_for(
         connect(
             target["host"],
             address=address,
@@ -90,16 +92,28 @@ async def connection(
             user=target["login"],
             password=password,
             client_name="loom-live",
-            send_receive_timeout=int(_CONNECT_TIMEOUT_S),
+            send_receive_timeout=math.ceil(read_timeout_s),
             query_settings=dict(query_settings or {}),
             readonly=None,
         ),
         timeout=_CONNECT_TIMEOUT_S,
     )
+
+
+@asynccontextmanager
+async def connection(
+    target: Mapping[str, Any],
+    *,
+    password: str,
+    address: str,
+    query_settings: Mapping[str, Any] | None = None,
+) -> AsyncIterator[Any]:
+    """A `client` of `target`, closed on exit."""
+    held = await client(target, password=password, address=address, query_settings=query_settings)
     try:
-        yield client
+        yield held
     finally:
-        await client.close()
+        await held.close()
 
 
 async def _raw(

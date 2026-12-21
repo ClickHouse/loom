@@ -388,4 +388,5 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),
+    {"live.query": AGENT_READ},
 )
