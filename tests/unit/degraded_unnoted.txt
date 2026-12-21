@@ -253,6 +253,7 @@ server/knowledge/app/source_retirements.py::_expire_unverified::1               
 server/knowledge/app/source_retirements.py::_in_request::1                             write  # knowledge.source.remove's own retirement or removal for good of a source's copies; the removal is committed and documents_pending counts what is live
 server/knowledge/app/source_retirements.py::_judge::1                                  logged_only_nonanswer  # the source-retirement worker's copy age scan; one source's failure is counted
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
+server/knowledge/app/source_retirements.py::_stale_lists::1                            logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed count is counted and finds no stale source
 server/knowledge/app/source_revocation.py::_receipt::1                                 write  # the sync turn's purge receipt; an unwritten one is written by the next turn
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -614,7 +615,7 @@ server/memory/app/search/assemble.py::_assemble_final_hits::5                   
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
 server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
-server/memory/app/search/output.py::_serve_parked_page::1                              telemetry
+server/memory/app/search/output.py::_embedder_name::1                                  telemetry
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback

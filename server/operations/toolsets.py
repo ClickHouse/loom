@@ -82,6 +82,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides what history a chat source imports; an agent reads the job with
         # knowledge.source.inspect.
         "knowledge.source.import_archive",
+        # A namespace admin releases or purges a held secret on the dashboard or with
+        # `loom sources held`; an agent never lets a credential back in.
+        "knowledge.source.held",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",

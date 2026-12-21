@@ -1189,6 +1189,23 @@ A token whose claim covers every name (`*`), or names the namespace, is admitted
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
 
+A repository's [linked tracker](../features/tracker/overview.md#linking-a-tracker-to-a-repository)
+is gated again for each caller (`binding.authorized_tracker_namespace`), so a restricted
+tracker linked to a public repository adds nothing to a `code.search` history, a
+`code.ask` answer or a `memory.ask` record answer for a caller the gate refuses. A
+history of numbered items is read this way, the tracker's records or none by who asked,
+so neither cache that every reader of the repository shares keeps one: `code.search`
+does not store in its memo a search whose history looked up numbered items, and
+`code.ask` does not keep in its answer cache an answer built on such a history, nor an
+abstain on one, which would be served to a caller whose grant reads the record that
+answers the question. This holds for a repository with no linked tracker too, since one
+call cannot tell that none is linked: each replica reads the links from a snapshot up to
+`code_repos_refresh_seconds` old, kept when a refresh fails (`binding.refresh_overrides`),
+so a repository linked with `code.repo.set_source` on one replica reads as unlinked on
+another until it refreshes. The memo's version (`search_memo.MEMO_VERSION`) and the
+answer cache's policy (`answers_entry._ANSWER_POLICY`) are in their keys and change with
+these rules, so a row or an entry an earlier build stored is not served.
+
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
 `loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
@@ -3359,19 +3376,40 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   knowledge passage, the bound code index for a code grounding row, and, under a deep
   pass, each row of the ranked pool it selects from. A knowledge synthesis names the
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
-  bound memory namespace its excerpts come from. The retrieval judge names the namespace
+  bound memory namespace its excerpts come from, and the tracker its history lines'
+  records were read from. A code search over several namespaces or of a bound index
+  (`memory.ask`'s code grounding) names the namespace searched for its rerank, pick and
+  cause calls; memory search's rerank and relevance judge name each hit's namespace in the
+  searched org, which a bound index makes another than the call's. `code.draft_doc`'s
+  purpose call names the trunk whose index facts it sends, and the code link `revise`
+  judge the code namespace whose code it sends. The retrieval judge names the namespace
   storing each excerpt it grades, and knowledge search's span narrowing the namespace
-  storing each hit. An assistant answer's turns name the code namespace once a code read's
-  result is among their messages, and an answer whose token reads mirrored sources (a
-  namespace with them, asked under session protection) counts as carrying a mirror's text
-  from its first turn: its tools serve those documents under the namespace. A mirrored hit
-  or chunk is named by the mirror that stores it. The scope is restricted when one of
-  those is a mirror, a namespace classified [restricted](#restricted-namespaces), or no
-  single namespace: a call for the whole org may carry any of its namespaces' text, a
-  mirror's included. A directory that cannot be read counts as restricted. A search's
-  query embedding is the caller's own text, judged by the request's namespace. A call that
-  names no org is the deployment's own (the startup probe, the recalibration pairs) and
-  carries no tenant text.
+  storing each hit. An assistant answer's turns name the code namespace once a code
+  read's result is among their messages, and each namespace whose stored text a tool's
+  result holds, noted inside the tool call where the text goes into its answer or to a
+  model (`endpoint_posture.watch_quotes`): the tracker a code search's history records
+  were read from, the code namespace and the trackers a `memory.ask` record answer
+  quotes, the namespaces of a code read's lessons, and what the call's own model calls
+  carried. A result holding records of a kind the call noted no namespace for (a code
+  search's tracker records; a record answer's code items or tracker records, by its
+  keys) counts as no single namespace, whatever else the call noted. An answer whose token
+  reads mirrored sources (a namespace with them, asked under session protection) counts as
+  carrying a mirror's text from its first turn: its tools serve those documents under the
+  namespace. The stored text a search embeds beside its query is named too: the profile
+  section of `search.query` names the namespace of each section it embeds, the caller's
+  other namespaces under `all_mine` included; the tracker's vector leg names the tracker
+  for an item's own text and for the items its catch-up embeds, and a search of a
+  repository's linked trackers names the first one for the item text it searches the
+  others by. `code.bisect_candidates` names for its rerank the bound tracker and each
+  linked tracker whose pull requests its scan kept, and the bound tracker, when the caller
+  sends no text, for the issue text it embeds. A mirrored hit or chunk is named by the
+  mirror that stores it. The scope is restricted when one of those is a mirror, a
+  namespace classified [restricted](#restricted-namespaces), or no single namespace: a
+  call for the whole org may carry any of its namespaces' text, a mirror's included. A
+  directory that cannot be read counts as restricted. A search's query embedding is the
+  caller's own text, judged by the request's namespace. A call that names no org is the
+  deployment's own (the startup probe, the recalibration pairs) and carries no tenant
+  text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
   (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
   provider switch's rebuild target that names a plain-HTTP URL, or a host this process
@@ -3391,8 +3429,10 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   never retried) naming the endpoint's setting and the allowance, and the host only to a
   platform admin; a background job leaves the scope's rows for five minutes with no
   attempt spent, as for any held model call; a reranker keeps its input order and a
-  classifier the caller's type, and a knowledge search serves its hits unnarrowed, naming
-  `spans_unnarrowed` in `degraded`. A namespace's own classifier off the gateway sends no
+  classifier the caller's type; a knowledge search serves its hits unnarrowed, naming
+  `spans_unnarrowed` in `degraded`, and a search's other optional legs (a profile
+  section's vector, the tracker's catch-up) are left out as for any failure of their
+  call, named in `degraded` too. A namespace's own classifier off the gateway sends no
   key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
   hold is logged once a minute per host and scope, with the host, org and namespace, never
   the URL's path or the text, and not at all under [private
@@ -3526,14 +3566,16 @@ caller's context: its load is shared by every caller and owned by none
 a marked request, starts still counts, logs and writes the row for the model's host, which
 the deployment configures and no mirror's content decides. The
 reads across orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics
-export's `usage`) leave kind `egress` out; an older release serving beside this one
-during a rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule
-491). The row is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its
-default of 0. `/v1/health` reads the last hour's rows across replicas: the
-`egress_refused` problem counts the hosts, is `warn` when a call was refused and `info`
-when every one was only reported, and names the hosts and components only to a platform
-admin and `loom doctor`. `loom settings history outbound_hosts_allowlist` names who
-changed the list.
+export's `usage`) leave kind `egress` out, and the `insights.query` readiness probe signs
+its counts for a scope none of these rows sits in ([analyst
+provisioning](assistant.md#provisioning)); an older release serving beside this one
+during a rolling upgrade counts them, and its probe reads every kept row at each probe
+interval ([rolling upgrades](rolling-upgrades.md), rule 491). The row is kept as long as
+`LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads
+the last hour's rows across replicas: the `egress_refused` problem counts the hosts, is
+`warn` when a call was refused and `info` when every one was only reported, and names the
+hosts and components only to a platform admin and `loom doctor`.
+`loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release without the check, which would keep sending to unlisted hosts

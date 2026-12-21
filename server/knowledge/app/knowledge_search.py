@@ -25,7 +25,9 @@ from server.core.read_envelope import (
     Applied,
     Coverage,
     LegCoverage,
+    coverage_add_leg,
     fanout_leg,
+    finish_coverage,
     present_coverage,
 )
 from server.core.vectors.private_first import search_private_first
@@ -507,10 +509,25 @@ class SearchRequest:
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
+    if input.page.strip():
+        return _page_expired(input)
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):
         return await _knowledge_search(input)
+
+
+def _page_expired(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    """The answer to a `page`: no knowledge search parks one, so every handle is unknown
+    and answers no hits with `page_expired`, before any read."""
+    cov = Coverage(complete=True, summary="")
+    coverage_add_leg(cov, LegCoverage(leg="knowledge", state="searched", hits=0))
+    return KnowledgeSearchOutput(
+        results=[],
+        embedding_model=get_embedder().model_name,
+        coverage=finish_coverage(cov, empty=True, view=input.coverage),
+        abstain_code="page_expired",
+    )
 
 
 async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:

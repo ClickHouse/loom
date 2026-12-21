@@ -17,10 +17,11 @@ from server.identity.domain.relations import (
     ENUM_VALUES_MAX,
     TYPES_MAX,
 )
+from server.operations.reply_shape import ReplyChars
 from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
-class NamespaceTaxonomyInput(BaseModel):
+class NamespaceTaxonomyInput(ReplyChars):
     """The de-facto taxonomy of a namespace — tags + entities across its
     memories. Lets a writing agent reuse existing vocabulary instead of
     inventing new tags, reducing topic drift across sessions.
@@ -101,7 +102,7 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
-class NamespaceListCategoriesInput(BaseModel):
+class NamespaceListCategoriesInput(ReplyChars):
     org: str
     namespace: str
 
@@ -118,7 +119,7 @@ class NamespaceListCategoriesOutput(BaseModel):
     categories: list[_CategoryEntry]
 
 
-class NamespaceSearchCategoriesInput(BaseModel):
+class NamespaceSearchCategoriesInput(ReplyChars):
     org: str
     namespace: str
     # Text embedded and compared with each category's embedding.
@@ -142,7 +143,7 @@ class NamespaceSearchCategoriesOutput(BaseModel):
     results: list[_CategoryHit]
 
 
-class NamespaceSummaryInput(BaseModel):
+class NamespaceSummaryInput(ReplyChars):
     """Aggregated read-only metadata for one namespace, for a single-shot
     dashboard tile (category/memory counts, top entities, recent activity)."""
 
@@ -334,7 +335,7 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     entry: _OntologyEntry | None = None
 
 
-class NamespaceListOntologyInput(BaseModel):
+class NamespaceListOntologyInput(ReplyChars):
     org: str
     namespace: str
     kind: _OntologyKind | None = None  # None = both
@@ -354,7 +355,7 @@ class NamespaceListOntologyOutput(BaseModel):
 _ValidateSeverity = Literal["error", "warning", "info"]
 
 
-class NamespaceValidateInput(BaseModel):
+class NamespaceValidateInput(ReplyChars):
     """Integrity report for one namespace, in one call, shaped for the agent
     that just wrote to it.
 
@@ -432,7 +433,7 @@ class NamespaceValidateOutput(BaseModel):
 _AuditSeverity = Literal["info", "warning", "critical"]
 
 
-class NamespaceAuditInput(BaseModel):
+class NamespaceAuditInput(ReplyChars):
     """Usage report for one namespace: is it being used as a memory, or as an
     object store? Every check is one read over existing tables (loom.memory,
     loom.memory_embeddings, loom.memory_versions, loom.search_trace_log,

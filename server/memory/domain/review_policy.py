@@ -596,6 +596,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.add",
             "knowledge.source.check",
             "knowledge.source.exclude",
+            "knowledge.source.held",
             "knowledge.source.import_archive",
             "knowledge.source.push_configure",
             "knowledge.source.push_confirm",

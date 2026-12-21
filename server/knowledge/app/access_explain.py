@@ -9,9 +9,10 @@ the same reads, and gets the same answer, as a missing item. The person reads th
 namespace through a grant, their personal namespace, or the org admin or platform admin
 role a sign-in of theirs carries. Each copy is judged with the rule a read admits it by
 (`access_list.allows`): the person's verified identity, the list's canonical owner, the
-source's freshness bound and its group evidence. The answer never holds a title, a text, a
-name or a count, and nothing is written. A read that fails refuses 503, never a code it
-did not establish."""
+source's freshness bound and its group evidence; an admitted copy that search and listing
+leave out for the person (`access_list.discoverable`) is named so. The answer never holds a
+title, a text, a name or a count, and nothing is written. A read that fails refuses 503,
+never a code it did not establish."""
 
 from __future__ import annotations
 
@@ -278,7 +279,9 @@ def _platform_admin(reader: ReaderIdentity, *, every_source: bool) -> bool:
 async def _judged(
     org: str, held: list[_Copy], docs: dict[Pair, dict[str, Any]], reader: ReaderIdentity
 ) -> list[tuple[bool, list[AccessCode]]]:
-    """Each held copy's list judged for `reader`: whether it admits them, and why."""
+    """Each held copy's list judged for `reader`: whether it admits them, and why, with
+    whether search and listing show it to them, as a read decides from its source's row
+    (`source_access.opts_in`, `classifies`)."""
     at = source_access.now()
     lists = {c.pair: from_json(docs[c.pair].get("access_json") or "") for c in held}
     listings = {
@@ -304,6 +307,8 @@ async def _judged(
                 domains=reader.domains,
                 groups=current,
                 stale_groups=stale,
+                opted_in=source_access.opts_in(copy.source),
+                classified=source_access.classifies(copy.source),
             )
         )
     return judged

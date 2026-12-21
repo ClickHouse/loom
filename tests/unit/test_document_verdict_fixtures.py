@@ -80,18 +80,18 @@ async def test_removal_rows_carry_the_fixture_keys(
     assert _key_sets(event_type, mechanism=None) == {frozenset(subject)}
 
 
-@pytest.mark.parametrize("cause", get_args(speaker_documents.RewriteCause))
+@pytest.mark.parametrize("cause", get_args(speaker_documents.PurgeCause))
 async def test_older_version_purge_rows_carry_the_fixture_keys(
     emitted: list[tuple[str, dict[str, Any]]],
     monkeypatch: pytest.MonkeyPatch,
-    cause: speaker_documents.RewriteCause,
+    cause: speaker_documents.PurgeCause,
 ) -> None:
     async def purge_documents(*_: Any, **__: Any) -> PurgeResult:
         return PurgeResult(done=[ADDRESS], left=[], statements=1)
 
     monkeypatch.setattr(speaker_documents.document_purge, "purge_documents", purge_documents)
     await speaker_documents.purge_older_versions(
-        "acme", "legal", {ADDRESS: 3}, erasure_id="p_1", actor="w", cause=cause
+        "acme", "legal", {ADDRESS: 3}, pass_id="p_1", actor="w", cause=cause
     )
     ((event_type, subject),) = emitted
     assert event_type == removal_audit.PURGED

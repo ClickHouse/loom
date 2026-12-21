@@ -18,7 +18,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit, urlunsplit
 
 from server.erasure.domain.person_keys import person_keys
@@ -36,6 +36,17 @@ MAX_REASON_CHARS = 500  # not a setting: a stored reason is a sentence, not a do
 
 # A correction whose plan is in one of these states is still the opener's to finish.
 RESUMED_PLAN_STATES: frozenset[str] = frozenset({"awaiting_review", "partly_applied"})
+
+
+class CorrectionPage(NamedTuple):
+    """The rows of a list page, and where its walk stopped when it read the scan cap's rows
+    with more in its range (`resume`, the last row read's `(updated_at, correction_id)`):
+    the page may then hold fewer rows than asked while more match past it. ClickHouse-only
+    reads the namespace whole and answers `resume` None."""
+
+    rows: list[dict[str, Any]]
+    resume: tuple[datetime, str] | None = None
+
 
 # The review calls a caller may make on a correction, by state: op's last word -> the
 # states it is offered in. Whoever reads a correction, its opener or an admin of the

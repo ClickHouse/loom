@@ -8,16 +8,18 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from server.assistant.app import service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
+from server.code.app.history import holds_tracker_records
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
+from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
@@ -247,7 +249,28 @@ async def _call(
             state.spent += budget.cost_usd
     if receipt.op.startswith("code."):
         state.carried.add(tools.code_scope())
+    # What the result holds of other namespaces' stored text, noted where the call put it
+    # in its answer or handed it to a model: records of a kind the call noted no namespace
+    # for are of no single namespace, whatever else it noted.
+    state.carried |= receipt.quoted
+    if _records_held(receipt) - receipt.quoted_records:
+        state.carried.add((tools.org, endpoint_posture.UNNAMED))
     return receipt
+
+
+def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal["unknown"]]:
+    """The kinds of record another namespace stores that a result holds beside the
+    answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
+    history items with the tracker's; for a memory.ask answered from a record, the kind
+    each of its keys names (`ask_record_keys.record_kind`), and `unknown`, which no call
+    notes, for a key of no known form or an answer with no key."""
+    if receipt.op == "code.search":
+        # the predicate the search handler notes the tracker by
+        return {"tracker"} if holds_tracker_records(receipt.result.get("history")) else set()
+    if receipt.op != "memory.ask" or receipt.result.get("source") != "record":
+        return set()
+    keys = receipt.result.get("memory_keys") or []
+    return {record_kind(str(key)) or "unknown" for key in keys} or {"unknown"}
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:

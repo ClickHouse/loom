@@ -274,6 +274,9 @@ APPLIES = frozenset(
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.grep.run_grep",
+        "knowledge.app.held_items._admitted_item",
+        "knowledge.app.held_items._listable",
+        "knowledge.app.held_items.handle_knowledge_source_held",
         "knowledge.app.hit_documents._withheld",
         "knowledge.app.hit_documents.fill",
         "knowledge.app.hit_documents.page_rows",
@@ -377,6 +380,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    # the title of the one item `_admitted_item` admitted, which applied the bound
+    "knowledge.app.held_items._confirm_required": (
+        "inner",
+        "knowledge.app.held_items.handle_knowledge_source_held",
+    ),
+    "knowledge.app.held_items._head": "writer",
     "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",

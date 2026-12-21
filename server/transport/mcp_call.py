@@ -23,12 +23,13 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import idempotency, llm_free, ratelimit, request_work, tenant_slots
+from server.core import idempotency, llm_free, ratelimit, read_envelope, request_work, tenant_slots
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
     RateLimitedError,
+    ReplyBudgetTooSmallError,
     SessionProtectionRequiredError,
     UnknownBranchError,
     WrongCellError,
@@ -43,6 +44,7 @@ from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.memory.app import read_receipts
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -121,6 +123,7 @@ from server.transport.mcp_op import (
 from server.transport.mcp_outcome import (
     _emit_success,
     _handler_failed,
+    _mentor_hint,
     _record_success_telemetry,
     _span_identity,
     _success_response,
@@ -139,6 +142,7 @@ from server.transport.next_render import (
     mcp_listing,
     render_nexts,
 )
+from server.transport.reply_budget import connection_chars, reply_budget
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -564,40 +568,58 @@ async def _call_tool(
             ),
             **sli_columns(op.name, "mcp"),
         ):
-            # Timed from the request's start, so the gates before the handler count.
-            began = request_work.request_began()
-            try:
-                with (
-                    _handler_starts(op, input_obj),
-                    llm_free.serving(op),
-                    hint_naming(toolset, schema_profile) as namer,
-                ):
-                    result = await gates.handled(op, auth, target, input_obj, transport="mcp")
-            except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
-                return _handler_failed(
-                    await gates.handler_refusal(op, e, auth),
-                    req_id,
-                    name,
-                    op,
-                    arguments,
-                    input_obj,
-                    auth,
-                    request_id,
-                    mcp_session_id,
-                    rl_ns=rl_ns,
-                    rl_org=rl_org,
-                    elapsed_ms=request_work.ms_since(began),
-                )
-            elapsed_ms = request_work.ms_since(began)
-            mentor_hint = _emit_success(
-                op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
-            )
+            return await _handled_within_budget(call, name, input_obj, (idem_scope, idem_body_hash))
 
-            _record_success_telemetry(call, result)
 
-            return await _success_response(
-                call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint
-            )
+async def _handled_within_budget(
+    call: _AdmittedCall, name: str, input_obj: BaseModel, idem: tuple[Scope | None, str | None]
+) -> dict[str, Any]:
+    """The handler and its response under the call's reply budget, which binds the handler,
+    the fit and the receipts, which wait for the fitted reply. A handler error, and a reply
+    that does not fit its budget once its post-handler rows are written, answer as the
+    handler's failure (`_handler_failed`); a success's telemetry and ledger row follow the
+    fit, so a refused reply counts in no search metric, as over HTTP, and the row records
+    the cut."""
+    op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
+
+    def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
+        return _handler_failed(
+            e,
+            call.req_id,
+            name,
+            op,
+            arguments,
+            input_obj,
+            auth,
+            request_id,
+            call.mcp_session_id,
+            rl_ns=call.rl_ns,
+            rl_org=call.rl_org,
+            elapsed_ms=elapsed_ms,
+        )
+
+    # Timed from the request's start, so the gates before the handler count.
+    began = request_work.request_began()
+    budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
+    with read_envelope.bind_budget(budget), read_receipts.deferring():
+        try:
+            with (
+                _handler_starts(op, input_obj),
+                llm_free.serving(op),
+                hint_naming(call.toolset, call.schema_profile) as namer,
+            ):
+                result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
+        except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
+            return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
+        elapsed_ms = request_work.ms_since(began)
+        mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
+        try:
+            response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
+        except ReplyBudgetTooSmallError as e:
+            return failed(e, elapsed_ms)
+    _record_success_telemetry(call, result)
+    _emit_success(op, arguments, elapsed_ms, request_id, result)
+    return response
 
 
 def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:

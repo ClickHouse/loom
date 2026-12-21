@@ -605,7 +605,9 @@ and the newest results are read there with sequential consistency.
   erased user as `actor`, holding the org's lock exclusive, so a set commits wholly
   before it or reads the erasure after it. It runs after `schema_checks.delete` and
   `schema_checks.scrub`, which still reach the results, and a Postgres restore runs it
-  again from the erasure ledger.
+  again from the erasure ledger. The residue census and `loom reconcile` count a user's
+  definitions as the step finds them, by the user's spellings as `actor` whatever the
+  user id, through a bitmap read of the index on `(org, actor)`.
 - The first boot copies each attached target's newest ClickHouse definition into
   Postgres before the process serves, a page of 1,000 rows at a time read with
   sequential reads (step `heads_copied:knowledge_schema_checks`,
@@ -742,6 +744,10 @@ no decimal family. The account holds `SELECT` on both views and on `src`.
 | `start_of_hour` | `toStartOfHour(ts)`                            | `DateTime`       | `DateTime`         | as declared |
 | `yyyymm`        | `toYYYYMM(ts)`                                 | `UInt`           | `UInt32`           | as declared |
 | `date_diff`     | `dateDiff('day', ts, now())`                   | `Int`            | `Int64`            | as declared |
+
+Where `optimize_if_transform_const_strings_to_lowcardinality` is on, ClickHouse's default
+from 26.12, `multi_if` reads `LowCardinality(String)`. The comparison ignores the
+wrapper, so its finding is the same.
 
 ### Counts
 

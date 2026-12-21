@@ -7,8 +7,8 @@ answer carries only the fields its op has adopted, which the op's entry in the
 [operations reference](operations.md) lists: the answers about another time carry
 `coverage`, and `search.query`, `knowledge.search`, `memory.search` and `context.pack`
 always do. This page lists the fields, the coverage block and its vocabularies, the
-summary sentence, the evidence fields every document hit carries, and how `render_next`
-renders a continuation for each transport.
+summary sentence, the evidence fields every document hit carries, the reply budget, and how
+`render_next` renders a continuation for each transport.
 
 ## Envelope fields
 
@@ -413,6 +413,62 @@ A hit of a meeting or chat also names the author of each passage it cites in
 no speaker label), up to `knowledge_hit_authors_max`, and counts them all in
 `locator.authors_total`. Any other hit whose source names the item's author carries that
 one author.
+
+## Reply budget
+
+Every read op takes `reply_chars`, the most characters its reply may hold. The reply budget
+is the lowest of:
+
+- the call's `reply_chars`, from 1 to 1,000,000;
+- the connection's `?reply_chars=` on the MCP URL ([endpoint](mcp.md#endpoint));
+- over MCP, the live setting `mcp_reply_max_chars` (48,000 by default, from 8,000 to
+  1,000,000), read on every call.
+
+HTTP and the SDKs bound a reply only when the call sends `reply_chars`. Over MCP a reply is
+measured as the larger of its text and its structured content serialized with non-ASCII
+characters escaped; over HTTP, as the compact JSON body. A call's `reply_chars` that a lower bound replaced is named in
+`applied` as `{field: "reply_chars", requested, served}`, with
+`setting: "mcp_reply_max_chars"` when the transport ceiling replaced it, whether or not the
+reply was then cut.
+
+A reply over its budget is cut by its op's shape. The cut sets `truncated` and `cut`, whose
+`reason` is `transport_ceiling` when `mcp_reply_max_chars` bound the reply and
+`reply_budget` otherwise:
+
+| Shape    | Ops                                                                   | Cut                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items`  | `search.query`, `knowledge.search`, `memory.search`, `knowledge.list` | The last items in serve order are left out and counted in `dropped`. When not even the first fits, its longest text field (`content`, `content_excerpt`, `value`, `text`, `body` or `description`) is served in part, ending in `…[clipped: read the item by its address]`, and counted in `clipped`; `next` resumes after the clipped item, not inside it. A field rendered from a list's items is left out when the cut leaves out or clips one of them: the memory reader block and its instructions (`reader_block`, `reader_instructions`). A `knowledge.list` cut names the call that reads on in `next` and in `next_cursor`, and sets `next_cursor` to null when it has none. |
+| `rows`   | `insights.query`                                                      | The last rows are left out and counted in `dropped`, and `row_count` counts the rows served. There is no `next`: narrow `limit` or `sql`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ranges` | `context.fetch`                                                       | The text is cut. A `context.fetch` cut names the call that reads on in `next` and in `next_offset`: by characters, the offset after the text served; with `pattern`, the matches whose line was served whole, and at least one.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `self`   | `code.read`, `code.diagram`, `code.rename_plan`                       | The op fits its answer to the budget as it builds it. The transport cuts only an answer that still does not fit, as a `ranges` cut with no `next`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `whole`  | `erasure.speaker_preview`, `memory.chain`                             | Never cut, and refused over its budget: a confirmation erases what a preview lists, and a chain's edges name its nodes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+Any other read is cut as `items` in its largest top-level list, or as `ranges` in its
+longest top-level text when that is larger, with no `next`; the envelope's own fields are
+never cut. A cut with no `next` leaves the op's own cursor (`memory.search`'s `next_page`,
+another op's `next_cursor`) pointing past the items it left out: paging by that cursor
+skips them, so read them by narrowing the call. An answer that carries its own `cut` (`knowledge.catalog`) keeps its `reason`,
+and its `dropped` and `clipped` add the reply budget's.
+
+A reply that does not fit with one item kept, whole or clipped, or one character of its
+text, and a `whole` reply over its budget, is refused `422 VALIDATION_FAILED` with
+`detail.reason` `reply_budget_too_small`:
+
+| Field             | Meaning                                                                                                                                               |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `min_reply_chars` | The least budget that serves the reply: a retry with it serves at least one item, whole or clipped, or one character.                                 |
+| `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                           |
+| `narrow`          | The input fields that make the reply smaller.                                                                                                         |
+| `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own. |
+
+Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut
+or refused reply records no read receipt for an item it leaves out, and the ledger row of
+the call records the budget (`args.reply_chars`) and the cut (`args.cut`, as
+`<reason>:<dropped>:<clipped>`).
+
+A `page` that is unknown or expired answers no hits with `abstain_code: "page_expired"`:
+`search.query` then runs none of its sections, and `knowledge.search` answers so to every
+`page`. Run the search again.
 
 ## Continuation
 

@@ -336,6 +336,7 @@ class _Judged:
                 top_k=payload.top_k,
                 namespace_scope="this",
                 input=payload,
+                parked=None,
             )
             return fanout._memory_input(plan)
         return payload

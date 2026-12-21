@@ -6,10 +6,17 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
+from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
-from server.core.read_envelope import UNREAD_REASONS, Coverage, finish_coverage
+from server.core.read_envelope import (
+    UNREAD_REASONS,
+    Coverage,
+    LegCoverage,
+    coverage_add_leg,
+    finish_coverage,
+)
 from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.domain.search_match import check_every_token
@@ -25,10 +32,27 @@ from server.memory.app.loom_search.fanout import (
 from server.memory.app.loom_search.plan import build_plan
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
+from server.memory.app.search.output import page_expired_output
+from server.memory.app.search_pages import read_parked
 from server.observability import degradations, metrics
 
 # The kinds the search returns with no time field and not with one.
 _LEFT_OUT_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
+
+
+def _page_expired(input: SearchInput) -> SearchOutput:
+    """The answer to a `page` that is unknown or expired: empty, its memory section the
+    memory leg's own answer to that page (`page_expired`), and no leg run, so the caller
+    runs the search again rather than reading a later page's other sections as the whole
+    answer."""
+    cov = Coverage(complete=True, summary="")
+    coverage_add_leg(cov, LegCoverage(leg="memory", state="searched", hits=0))
+    return SearchOutput.model_validate(
+        {
+            "coverage": finish_coverage(cov, empty=True, view=input.coverage),
+            "memory": page_expired_output().model_dump(),
+        }
+    )
 
 
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
@@ -104,7 +128,12 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     )
     if instants is not None:
         return await _search_at(input, instants)
-    plan = await build_plan(input)
+    parked = None
+    if input.page.strip():
+        parked = await read_parked(get_client(), input.org, input.namespace, input.page)
+        if parked is None:
+            return _page_expired(input)
+    plan = await build_plan(input, parked=parked)
     payload, cov = await search_sections(plan, BudgetDeadline())
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)

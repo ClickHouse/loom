@@ -115,7 +115,8 @@ def test_every_claim_answers_the_servers_features(world: _World) -> None:
     server serves: a worker would then send no budget field to a server that reads them."""
     none = _claim(budget_want_rps=1.0)
     assert none.status == "none"
-    assert none.server_features == list(WORKER_FEATURES) == ["budget_reservations"]
+    assert none.server_features == list(WORKER_FEATURES)
+    assert WORKER_FEATURES == ("budget_reservations", "contract_v2")
     world.assign()
     claimed = _claim()
     assert claimed.status == "claimed"

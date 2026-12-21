@@ -16,6 +16,7 @@ Query the audit log (tamper-evident per-row hashes).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | None: every namespace the caller may read; naming one it cannot read gives an empty page. |
 | `event_type` | `str \| None` | `None` | exact match |

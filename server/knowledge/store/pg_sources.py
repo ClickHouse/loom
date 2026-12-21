@@ -595,15 +595,25 @@ async def connected_history(
     return [dict(r) for r in found]
 
 
+# Whether a row's stored options set `discover_org_wide` to true, as
+# `sources.discovers_org_wide` reads them: options that do not parse set nothing.
+_DISCOVERS = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'discover_org_wide') = 'true'::jsonb END, false) "
+    "AS discover_org_wide"
+)
+
+
 async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its config and worker subject, which the caller filters (`source_access`)."""
+    its config, worker subject and `discover_org_wide`, which the caller filters
+    (`source_access`)."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json FROM {TABLE} WHERE org = $1 "
+        f"worker_subject, config_json, {_DISCOVERS} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,

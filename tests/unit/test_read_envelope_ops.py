@@ -152,6 +152,22 @@ def test_every_read_op_answers_with_the_envelope() -> None:
     assert sorted(set(LEGACY) - set(found)) == [], "drop LEGACY entries that match no field"
 
 
+def test_every_answer_the_transport_cuts_types_the_cut_as_the_envelope() -> None:
+    """The transport writes `truncated` and `cut` on any reply it cuts to its budget (every
+    read op's but one served whole), so an answer that declares either declares the
+    envelope's type: a client decodes the field the transport writes."""
+    from server.transport.reply_budget import shape_of
+
+    wrong = {
+        (op.name, name): info.annotation
+        for op in ALL_OPERATIONS
+        if (shape := shape_of(op)) is not None and shape.kind != "whole"
+        for name, info in op.output_model.model_fields.items()
+        if name in ("truncated", "cut") and _bare(info.annotation) != ENVELOPE_TYPES[name]
+    }
+    assert wrong == {}
+
+
 def test_every_legacy_reason_starts_with_the_op_maturity() -> None:
     for (op, path), reason in LEGACY.items():
         maturity = OPERATIONS_BY_NAME[op].maturity

@@ -58,7 +58,8 @@ carried: a put without one stores nothing and answers `access_missing`, and the 
 put with one makes the mirror. A reader of the namespace reads such a copy only while
 its list admits the reader and is younger than the source's bound
 (docs/architecture/access-lists.md). Such a source is offered, and the claim answers
-`access_lists` among its `server_features`, only once every live process stores lists.
+`access_lists` among its `server_features`, only once every live process stores lists,
+and `discoverability`, a list's class, once every live process reads that too.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -83,7 +84,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import agents, authz
+from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
@@ -114,6 +115,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerItem,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
+    KnowledgeSourceWorkerQualify,
     KnowledgeSourceWorkerRateLimitAnswer,
     KnowledgeSourceWorkerRenewInput,
     KnowledgeSourceWorkerRenewOutput,
@@ -126,6 +128,7 @@ from server.knowledge.app import (
     assigned_sources,
     catalog_probe,
     catalog_tags,
+    conformance,
     copy_freshness,
     coverage_sources,
     document_effects,
@@ -199,6 +202,9 @@ _REPORTED = retirement_queue.REPORTED
 # The word a claim adds to `server_features` once every live process stores the access
 # list a mirrored source's upload carries.
 ACCESS_LISTS_FEATURE = "access_lists"
+# The word a claim adds beside it once every live process reads a list's
+# `discoverability`, which an older build's wire model refuses as an unknown key.
+DISCOVERABILITY_FEATURE = "discoverability"
 
 # A turn's secret policy, by source and holder: its puts read the source's controls and
 # compile its allow patterns once, and screen under a policy at most 30 s old.
@@ -368,7 +374,10 @@ async def handle_knowledge_source_worker_claim(
     lists_stored = await assigned_sources.access_lists_stored()
     answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
-    answer.server_features = [*WORKER_FEATURES, *([ACCESS_LISTS_FEATURE] if lists_stored else [])]
+    features = [ACCESS_LISTS_FEATURE] if lists_stored else []
+    if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
+        features.append(DISCOVERABILITY_FEATURE)
+    answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
 
@@ -475,10 +484,12 @@ async def _claim(
 
 class _Started(NamedTuple):
     """What a claimed turn starts from: the source with the sync state read under its
-    lease, how many copies it holds, the upstream ids of its exclusion list, and the
-    turn's upstream share (None for a claim that asked for none)."""
+    lease and that state's detail, how many copies it holds, the upstream ids of its
+    exclusion list, and the turn's upstream share (None for a claim that asked for
+    none)."""
 
     found: _Due
+    detail: dict[str, Any]
     copies: int
     excluded: list[str]
     budget: KnowledgeSourceWorkerBudget | None
@@ -527,7 +538,8 @@ async def _under_lease(
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
-        return _Started(fresh, copies, exclusions.upstream_ids(src.source_id, listed), budget)
+        excluded = exclusions.upstream_ids(src.source_id, listed)
+        return _Started(fresh, detail, copies, excluded, budget)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -561,6 +573,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
     mirrored = src.access == MIRRORED_ACCESS
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
+    reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -587,6 +600,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
             excluded=started.excluded,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
+            qualify=KnowledgeSourceWorkerQualify(reason=reason) if reason else None,
         ),
         budget=started.budget,
     )
@@ -742,21 +756,27 @@ async def handle_knowledge_source_worker_commit(
     return answer
 
 
-async def _commit(
-    input: KnowledgeSourceWorkerCommitInput,
-) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
-    """Record the commit `input`: the turn it proved and the answer."""
+def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
+    """Refuse a commit whose error code, checkpoint or count of observations is out of
+    bounds, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
-    report = _reader_report(input)
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
     most = min(
         int(settings.knowledge_source_retire_documents_per_pass), source_retirements.ASSIGNED_PAGE
     )
     if len(input.observations) > most:
         raise ValidationError(f"observations: at most {most} a commit")
+
+
+async def _commit(
+    input: KnowledgeSourceWorkerCommitInput,
+) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
+    """Record the commit `input`: the turn it proved and the answer."""
+    _check_commit(input)
+    report = _reader_report(input)
     name = domain.normalize_name(input.name)
     revoked = input.done and input.error == "access_revoked"
     async with source_ops.sources_lease(input.org, input.namespace):
@@ -834,6 +854,14 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and whole),
             **report,
         )
+        if input.qualification is not None:
+            after, answer.qualification = conformance.recorded(
+                after,
+                input.qualification,
+                profile_digest=turn.config.profile_digest,
+                done=input.done,
+                now=now,
+            )
         await store.write_state(
             src.org,
             src.namespace,
@@ -842,6 +870,8 @@ async def _commit(
             state_value=turn.stored.get("state_value", ""),
             detail=after,
         )
+        if answer.qualification == "stored":
+            _qualified(src, after[conformance.REPORT_KEY])
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -849,6 +879,22 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
+    """Count and log the results of the report as stored, a held `document_permissions`
+    pass as failed: words and codes, never a value."""
+    outcomes = [result["outcome"] for result in stored["results"]]
+    for result in stored["results"]:
+        metrics.record_source_qualification(stored["stage"], result["word"], result["outcome"])
+    proven, failed = outcomes.count("proven"), outcomes.count("failed")
+    log.info(
+        "source qualification: source=%s/%s status=stored proven=%d failed=%d",
+        src.namespace,
+        src.name,
+        proven,
+        failed,
+    )
 
 
 async def _past_lease(
@@ -1320,6 +1366,14 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         raise ValidationError(e.rule) from None
     if sha256_text(text) != input.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
+    if permissions is not None and not access_list.fresh(
+        permissions, bound_s=turn.bound_s, now=now
+    ):
+        # A whole upload sent with a list already past the source's bound: the worker
+        # reads lists too seldom, and a copy stored with it is shown to no reader.
+        # Counted here, with no source or address, as the write's private scope drops
+        # every public metric.
+        metrics.record_access_withheld("acl_stale", 1)
     async with _mirror_scope(turn.src, home):
         return await _store_upload(turn, input, text, permissions, home, now)
 
@@ -1341,6 +1395,15 @@ async def _write_home(
         if input.access is not None
         else None
     )
+    if (
+        permissions is not None
+        and permissions.discoverability
+        and not await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION)
+    ):
+        # A live older build reads a list with a key it does not know as unread, so the
+        # class is left out until every process reads it, and the list is derived from
+        # its entries meanwhile. The first upload after that stores it.
+        permissions = dataclasses.replace(permissions, discoverability="")
     if src.access == MIRRORED_ACCESS and permissions is not None and not turn.home:
         mirror = await mirrors.ensure_mirror(
             src.org, src.namespace, still_current=functools.partial(_still_current, turn)
@@ -1366,7 +1429,8 @@ async def _mirror_scope(src: KnowledgeSource, home: str) -> AsyncIterator[None]:
 
 
 def _entries(access: access_list.AccessList) -> access_list.AccessList:
-    """`access` without the time it was read, so two lists compare by who they admit."""
+    """`access` without the time it was read, so two lists compare by who they admit and
+    who finds the copy (`discoverability`)."""
     return dataclasses.replace(access, checked_at="")
 
 

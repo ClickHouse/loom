@@ -16,7 +16,7 @@ from itertools import accumulate
 from typing import Any, Final
 
 from server.core import ch_params
-from server.core.ch import decision_settings, query_tag
+from server.core.ch import decision_settings, query_tag, sequential_reads
 from server.core.ch_writes import encodable_row
 from server.core.invisible_chars import escape_invisible
 from server.core.repo_base import _CHClient, _default_client
@@ -35,6 +35,10 @@ _CARRIED_COLUMNS = (
     "match_hmac, placeholder_ref, kind, source_name, sealed_span, held_at, agent, user_id, "
     "session_id, actor, source_class"
 )
+# Each address's floor (`carry_decisions`); an address outside the bound array has none.
+_FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUInt64(0))"
+# A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
+_NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
 # Every column but `version`: what a write that did not land puts back (`restore`).
 _ROW_COLUMNS = (
     "org, namespace, source_uri, item_id, revision, chunk_idx, char_starts, preview, state, "
@@ -167,17 +171,31 @@ def chunk_in(chunks: Sequence[Chunk]) -> Callable[[tuple[int, int]], int]:
     return of
 
 
-async def insert_held(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+def decided(
+    row: Mapping[str, Any], state: Decision, *, at: datetime, **changed: Any
+) -> dict[str, Any]:
+    """`row` (every column but `version`) as a person's decision leaves it: `state`, when,
+    and `changed` columns (a purge empties the sealed value and the preview). Who decided
+    is not stored (`decided_by` ''): the op's audit row names them, so no row here holds a
+    person for a user erasure to find."""
+    return encodable_row(
+        {**row, **changed, "state": state, "decided_by": "", "decided_at": at, "removed": 0}
+    )
+
+
+async def insert_held(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> int:
     """The held rows of one write (one namespace's documents), each a new version of its
-    key past every row of the namespace, in one insert."""
+    key past every row of the namespace, in one insert; the version they took, 0 for
+    none."""
     if not rows:
-        return
+        return 0
     client = ch or _default_client()
     key = {c: rows[0][c] for c in ("org", "namespace")}
     version = await next_version(client, TABLE, key)
     await client.insert(
         TABLE, [{**r, "version": version} for r in rows], settings={"async_insert": 0}
     )
+    return version
 
 
 async def stored_rows(
@@ -361,3 +379,132 @@ async def retire_absent(
                     "kept": [p for uri in part for p in pairs[uri]],
                 },
             )
+
+
+async def listed(
+    org: str,
+    namespace: str,
+    source_name: str,
+    after: tuple[str, str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` held rows of the source's documents in key order after `after`, a
+    (source_uri, match_hmac) position: what the held list shows of each, never the sealed
+    value."""
+    client = ch or _default_client()
+    with query_tag("knowledge.held.list"):
+        rows = await client.query_all(
+            "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at "
+            f"FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
+            "AND state = 'held' AND removed = 0 "
+            "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String}) "
+            "ORDER BY source_uri, match_hmac LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "name": source_name,
+                "after_uri": after[0],
+                "after_key": after[1],
+                "limit": limit,
+            },
+        )
+    return [dict(r) for r in rows]
+
+
+async def item(
+    org: str, namespace: str, source_name: str, item_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The source's held row `item_id` names, in any state, every column; None when there
+    is none. It reads the namespace's rows by their key prefix: rows exist
+    only for held values, and a document that drops one deletes its row. A decision
+    statement: what it answers is released or purged."""
+    client = ch or _default_client()
+    with query_tag("knowledge.held.item"):
+        rows = await client.query_all(
+            f"SELECT {_ROW_COLUMNS}, version FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND item_id = {id:String} "
+            "AND source_name = {name:String} AND removed = 0 LIMIT 1",
+            params={"org": org, "ns": namespace, "id": item_id, "name": source_name},
+            settings=decision_settings(),
+        )
+    return dict(rows[0]) if rows else None
+
+
+async def carry_decisions(
+    org: str, namespace: str, floors: Mapping[str, int], *, ch: _CHClient | None = None
+) -> None:
+    """Each released or purged row of the documents at a revision below its address's
+    floor (`floors`: source_uri -> revision), stored again at the floor with no
+    placeholders, sealed value or preview: a purge of the versions below keeps every
+    person's decision, and none of the purged revisions' text. One statement, run in
+    ClickHouse; the addresses and floors fit one parameter each (`document_purge`'s
+    slices). A decision statement: a row it misses loses a person's decision."""
+    uris = sorted(floors)
+    client = ch or _default_client()
+    # Sequential: a decision inserted just before, on another replica, is read too.
+    with query_tag("knowledge.held.carry"), sequential_reads():
+        await client.execute(
+            f"INSERT INTO {TABLE} SELECT * REPLACE ({_FLOOR} AS revision, "
+            "CAST([], 'Array(UInt32)') AS char_starts, '' AS preview, '' AS sealed_span, "
+            f"{_NEWER} AS version) FROM (SELECT * FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} AND state != 'held' AND removed = 0 "
+            f"AND revision < {_FLOOR})",
+            params={"org": org, "ns": namespace, "uris": uris, "revs": [floors[u] for u in uris]},
+            settings=decision_settings(),
+        )
+
+
+async def drop_superseded(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    match_hmac: str,
+    version: int,
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the versions of one value's row older than `version`, its purge's decision:
+    they still hold the sealed value until a merge would drop them."""
+    client = ch or _default_client()
+    with query_tag("knowledge.held.purge"):
+        await client.execute(
+            f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            "AND source_uri = {uri:String} AND match_hmac = {key:String} "
+            "AND version < {v:UInt64}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "uri": source_uri,
+                "key": match_hmac,
+                "v": version,
+            },
+        )
+
+
+async def held_counts(
+    org: str,
+    namespace: str,
+    source_names: Collection[str],
+    *,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """{source_name: held rows, at most `cap`} of the sources whose documents hold a held
+    value; one grouped statement for each list of names a parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, int] = {}
+    for part in ch_params.chunks(sorted(set(source_names))):
+        with query_tag("knowledge.held.count"):
+            rows = await client.query_all(
+                f"SELECT source_name, least(count(), {{cap:UInt32}}) AS n FROM {TABLE} FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0 "
+                "GROUP BY source_name LIMIT {limit:UInt32}",
+                params={"org": org, "ns": namespace, "names": part, "cap": cap, "limit": len(part)},
+            )
+        out |= {str(r["source_name"]): int(r["n"]) for r in rows}
+    return out

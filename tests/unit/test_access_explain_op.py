@@ -269,15 +269,87 @@ async def test_the_namespaces_own_document_needs_only_the_grant(world):
     )
 
 
+@pytest.mark.parametrize(
+    "mirrors",
+    [
+        pytest.param({"crs-" + "1" * 24: NS}, id="a code store is no mirror"),
+        pytest.param({MIRROR: NS, "acl-" + "2" * 24: NS}, id="two live mirrors"),
+    ],
+)
+async def test_no_copy_is_explained_while_the_namespace_has_no_single_live_mirror(
+    world, monkeypatch, mirrors
+):
+    """No read binds a copy while the namespace has no single live mirror, so a document
+    stored where a source's copy would be adds nothing to the answer."""
+    monkeypatch.setattr(ae.mirrors_repo, "mirrors_of", AsyncMock(return_value=mirrors))
+    world.doc(NS, ITEM)
+    for name in mirrors:
+        world.doc(name, mirror_uri(ITEM, SHARED), AccessList(emails=("bob@example.com",)))
+
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+    assert await explain("bob@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+
+
+async def test_a_mirror_written_deleted_leaves_the_live_one_its_copy(world, monkeypatch):
+    """Only the live mirrors of the namespace are counted: one written deleted beside the
+    live one leaves the copy in the live one explained."""
+
+    async def mirrors_of(org, namespaces, *, live_only=False):
+        return {MIRROR: NS} if live_only else {MIRROR: NS, "acl-" + "2" * 24: NS}
+
+    monkeypatch.setattr(ae.mirrors_repo, "mirrors_of", mirrors_of)
+    world.copy(SHARED, AccessList(emails=("ana@example.com",)))
+
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_email"]
+    )
+
+
 async def test_a_listed_but_ungranted_person_does_not_read(world):
     world.copy(SHARED, AccessList(domains=("example.com",)))
 
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["namespace_grant", "listed_domain"]
+        reads=True, codes=["namespace_grant", "listed_domain", "not_discoverable"]
     )
     world.grants.clear()
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["no_namespace_grant", "listed_domain"]
+        reads=False, codes=["no_namespace_grant", "listed_domain", "not_discoverable"]
+    )
+
+
+async def test_a_copy_search_leaves_out_is_explained_as_not_discoverable(world):
+    """Fails when an org-wide or link-shared copy of a source that does not set
+    `discover_org_wide` is explained without `not_discoverable` to a person its list
+    admits by a domain or `anyone` entry alone, or with it to a person a named entry
+    admits, to any person on a source that sets the switch, or for a copy shared so anyone
+    may find it. `reads` stays as the list decides."""
+    world.copy(SHARED, AccessList(emails=("bob@example.com",), domains=("example.com",)))
+    world.grants["bob"] = Role.VIEWER
+    hidden = KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_domain", "not_discoverable"]
+    )
+
+    assert await explain("ana@example.com") == hidden
+    assert await explain("bob@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_email"]
+    )
+    world.sources = [_source(SHARED, discover_org_wide=True)]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_domain"]
+    )
+    world.sources = [_source(SHARED)]
+    # The server reads this source itself, so an unclassed `anyone` share is public.
+    world.copy(SHARED, AccessList(anyone=True))
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "anyone"]
+    )
+    world.copy(SHARED, AccessList(anyone=True, discoverability="link"))
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "anyone", "not_discoverable"]
     )
 
 
@@ -743,6 +815,8 @@ async def test_a_workers_copy_for_its_owner_admits_no_one_else(world, monkeypatc
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
         reads=False, codes=["namespace_grant", "not_listed"]
     )
+    # A worker classes its lists, so its unclassed `anyone` share is link-shared, which
+    # search and listing leave out, as for any other reader its list names by no entry.
     assert await explain("lee@example.com") == KnowledgeAccessExplainOutput(
-        reads=True, codes=["namespace_grant", "anyone"]
+        reads=True, codes=["namespace_grant", "anyone", "not_discoverable"]
     )

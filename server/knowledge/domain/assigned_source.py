@@ -18,6 +18,7 @@ import hashlib
 import json
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
+from dataclasses import replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from pydantic import (
 )
 
 from server.knowledge.domain.sources import (
+    DISCOVER_ORG_WIDE,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     WorkerSourceHistory,
@@ -253,15 +255,8 @@ class AssignedSourceConfig(BaseModel):
     # Seconds a copy's access list is trusted after its `checked_at`; None for the
     # deployment's default (`default_bound_s`). Only a mirrored assignment holds one. The
     # deployment's floor and ceiling are checked where it is set, and the ceiling is
-    # applied where it is read (`lag_bound_s`).
+    # applied where it is read (`stated_bound_s`).
     permission_lag_bound_s: Annotated[int, Field(ge=60, le=604_800)] | None = None
-
-
-def lag_bound_s(config: AssignedSourceConfig, *, default_s: int, max_s: int) -> int:
-    """The bound a reader applies to a copy's list: the assignment's own, else
-    `default_s`, never above `max_s`, so a lowered ceiling narrows every source at its
-    next read."""
-    return min(config.permission_lag_bound_s or default_s, max_s)
 
 
 def bound_floor_s() -> int:
@@ -281,11 +276,17 @@ def default_bound_s() -> int:
 
 
 def assigned_bound_s(config: AssignedSourceConfig) -> int:
-    """`lag_bound_s` under the deployment's settings, read on every call."""
-    return lag_bound_s(
-        config,
-        default_s=default_bound_s(),
-        max_s=int(settings.knowledge_source_permission_lag_max_seconds),
+    """The bound a reader applies to the lists of `config`'s copies (`stated_bound_s`)."""
+    return stated_bound_s(config.permission_lag_bound_s)
+
+
+def stated_bound_s(stated_s: int | None) -> int:
+    """The bound a reader applies to a copy's list under the deployment's settings, read
+    on every call: the assignment's own `stated_s`, else `default_bound_s` (for None or
+    0), never above the ceiling, so a lowered ceiling narrows every source at its next
+    read."""
+    return min(
+        stated_s or default_bound_s(), int(settings.knowledge_source_permission_lag_max_seconds)
     )
 
 
@@ -375,11 +376,13 @@ def encode_assigned_source(
     access: str,
     config: AssignedSourceConfig,
     items: tuple[AssignedItem, ...],
+    discover_org_wide: bool = False,
 ) -> KnowledgeSource:
     """The registry row of an assignment whose copies `access` places, as the raw history
     columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
     decode. The config is stored without its unset fields, so a namespace assignment's
-    row holds what a build before `permission_lag_bound_s` wrote."""
+    row holds what a build before `permission_lag_bound_s` wrote, and its options hold
+    `discover_org_wide` only when on (`with_discovery`)."""
     try:
         checked = _checked_items(config, items)
         row = KnowledgeSource(
@@ -405,7 +408,17 @@ def encode_assigned_source(
     except (ValueError, TypeError, RecursionError):
         raise AssignedSourceRefused("assigned source unavailable") from None
     decode_assigned_source(row)
-    return row
+    return with_discovery(row, discover_org_wide)
+
+
+def with_discovery(row: KnowledgeSource, on: bool) -> KnowledgeSource:
+    """The assigned row `row` with `discover_org_wide` set to `on`, in its field and in
+    its stored options, which hold that one key when on and nothing otherwise."""
+    history = row.worker_history
+    if history is None:
+        raise AssignedSourceRefused("assigned source unavailable")
+    options = json.dumps({DISCOVER_ORG_WIDE: True}, separators=(",", ":")) if on else "{}"
+    return replace(row, discover_org_wide=on, worker_history=replace(history, options_json=options))
 
 
 __all__ = [
@@ -430,6 +443,7 @@ __all__ = [
     "default_bound_s",
     "encode_assigned_source",
     "is_copy_address",
-    "lag_bound_s",
+    "stated_bound_s",
+    "with_discovery",
     "withheld_sql",
 ]

@@ -395,7 +395,7 @@
  "assigned_sources_page": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, access FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
+   "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, JSONExtractUInt(JSONExtractString(config_json, {key:String}), 'permission_lag_bound_s') AS stated_bound_s, access FROM loom.knowledge_sources FINAL WHERE active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject != '' AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) ORDER BY org_cursor, namespace, name LIMIT 1000",
    "",
    {
     "key": "worker_assignment",
@@ -779,7 +779,7 @@
  "active_sources": [
   [
    "query_all",
-   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
+   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
    "",
    {
     "names": [
@@ -792,7 +792,7 @@
  "active_sources_workers": [
   [
    "query_all",
-   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
+   "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, owner_subject, worker_subject, JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'mirrored' AND (NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker') OR (credential_mode = 'worker' AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'mode') IN ('snapshot', 'selected_refresh') AND JSONExtractString(JSONExtractString(config_json, 'worker_registration'), 'reader_policy') = 'owner_only') OR ((owner_subject = '' AND credential_mode = 'worker') AND worker_subject != '' AND JSONHas(config_json, 'worker_assignment'))) ORDER BY namespace, name",
    "",
    {
     "names": [

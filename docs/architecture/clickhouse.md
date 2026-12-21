@@ -2802,6 +2802,27 @@ versions.
   failed rewrite leaves the head to retry from. No build writes a later ClickHouse version
   that a merge would keep in their place ([knowledge
   reports](knowledge-reports.md#storage)).
+- **A copied correction's redaction**: under the Postgres authority a correction is a
+  Postgres head, and the ClickHouse versions the first boot copied stay, frozen. When a
+  redaction removes a plan item's value from such a correction (`copied_at` set), one
+  `ALTER TABLE loom.corrections UPDATE plan = multiIf(…), stages = multiIf(…), …` with
+  `mutations_sync = 2` writes each frozen version's plan without the value, its stages
+  without their reasons and empty closing and decision reasons, before the head changes, so
+  a failed rewrite leaves the head to retry from ([corrections](corrections.md#storage)).
+  It is sent before the correction's claim, under the DDL deadline (`ch_timeout_ddl_s`):
+  the claim orders the head's writers, and its statement bound is too short for a mutation
+  that rewrites a large part. Each `multiIf` case finds the text it replaces by its SHA-256,
+  so a text another redaction replaced since the read is left as that one wrote it, and the
+  redaction reads the versions again and rewrites what is left, up to three times, then
+  reads them once more to tell whether the last rewrite landed. No mutation is sent once no
+  frozen version holds anything to remove: a retry after a rewrite that landed, or after an
+  erasure deleted every frozen version, goes on to the head.
+  The parameters travel as form fields in the request's body (`execute(form_params=True)`),
+  since the URL holds 1 MiB at most (`http_max_uri_size`), percent-encoded. A text longer
+  than one form field (`http_max_field_value_size`, 128 KiB by default) is bound in parts
+  joined with `concat` (`server/core/ch_params.py`), and each distinct text read is one
+  case (the versions of a closed plan share one), so the statement grows with the distinct
+  texts alone.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
@@ -3126,6 +3147,16 @@ adds `select_sequential_consistency = 1` where it matters:
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
+- **A read of a namespace setting** that `namespace.register` drops from a process's
+  cache (the capture switches, the capture consent, the coverage sweep switch, the proposal
+  policy, the retention stamps) reads its row with sequential consistency on ClickHouse
+  alone (under the Postgres authority each reads the head): at a miss of that cache, and
+  at each read that skips it, the consent of a curator gate, a gap draft or a knowledge
+  gaps build (`capture_consent.level_uncached`) and the proposal policy a grade applies
+  (`proposals.apply_policy`). A miss of the history rules cache reads them that way under
+  either authority. The read after a register or a policy write may otherwise reach a
+  replica its insert has not, and a caller that drops data on a consent of `off`, or
+  rejects proposals under an `auto` policy, acts on the latest write.
 - **Searches of a namespace written recently** (within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`,
   20 s) run under `sequential_reads()` on ClickHouse alone. A write is known through
   `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by

@@ -1352,12 +1352,13 @@ async def _stamp_run(
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     logged = await ch.query_all(
         "SELECT http_user_agent AS process, tables[1] AS read, "
+        "position(query, 'startsWith(state_key') > 0 AS switches, "
         "extract(query, '(stamp-ns-[0-9a-z]+)') AS namespace, count() AS statements "
         "FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday() "
         "AND event_time_microseconds >= toDateTime64({began:String}, 6) "
         "AND startsWith(log_comment, 'knowledge.copy_stamps') "
         "AND multiSearchAny(query, {orgs:Array(String)}) "
-        "GROUP BY process, read, namespace",
+        "GROUP BY process, read, switches, namespace",
         params={"orgs": [org, plain], "began": began_at},
     )
     return logged, took, names, aside.namespace
@@ -1373,9 +1374,10 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
     connected: Any,  # noqa: F811
 ) -> None:
     """Fails when the calls of `_stamp_run` answer wrongly; when a process of the server
-    reads a namespace's stamps more often than its cache allows, one registry statement
-    and one state statement in each 30 seconds, however many calls name the namespace;
-    or when a get of an address that is no copy address reads a stamp at all."""
+    reads a namespace's stamps more often than its cache allows, one registry statement,
+    one state statement and one statement of the switches still retiring copies in each
+    30 seconds, however many calls name the namespace; or when a get of an address that
+    is no copy address reads a stamp at all."""
     from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
 
     logged, took, names, aside = await _stamp_run(
@@ -1383,11 +1385,12 @@ async def test_gets_of_copy_addresses_read_a_namespaces_stamps_once_in_a_cache_l
     )
     read = {str(row["namespace"]) for row in logged}
     assert aside not in read, "a stamp was read for an address that is no copy address"
-    # Every namespace's stamps were read in the run, by the two statements of the read.
+    # Every namespace's stamps were read in the run, by the three statements of the read.
     assert read == set(names), sorted(read ^ set(names))[:5]
-    assert {str(row["read"]) for row in logged} == {
-        "loom.knowledge_sources",
-        "loom.code_index_state",
+    assert {(str(row["read"]), bool(row["switches"])) for row in logged} == {
+        ("loom.knowledge_sources", False),
+        ("loom.code_index_state", False),
+        ("loom.code_index_state", True),
     }
     # One read when the run begins, and one more each time the kept stamps run out.
     allowed = int(took // STAMP_CACHE_SECONDS) + 1

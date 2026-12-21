@@ -40,6 +40,7 @@ The scope's policy and the one its extractions run under: the org's admin reads 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope` | `Literal['org', 'namespace']` | required | `org` reads the org's own policy; `namespace` reads `namespace`'s. |
 | `namespace` | `str` | `''` | The namespace whose policy to read; ignored for scope `org`. |

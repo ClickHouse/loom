@@ -1106,7 +1106,7 @@ def test_the_code_link_judge_names_the_links_org(metered, monkeypatch, caplog) -
         "server.llm.client.get_llm_client_for_model",
         lambda model: _MeteredLLM('{"verdict": "unsure"}'),
     )
-    link: Any = {"org": "acme"}
+    link: Any = {"org": "acme", "code_namespace": "code-acme"}
     out = asyncio.run(
         code_link_judge.judge("f adds", link, "old", "new", Definition("a.py", "a.f", "f"), "h")
     )

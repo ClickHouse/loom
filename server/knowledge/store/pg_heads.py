@@ -33,7 +33,7 @@ from server.core.errors import ValidationError
 BIGINT_MAX = 2**63 - 1  # not a setting: the bigint columns bound it
 
 
-def _millisecond(value: datetime) -> datetime:
+def millisecond(value: datetime) -> datetime:
     """`value` aware UTC, cut to the millisecond as ClickHouse's DateTime64(3) cuts it;
     timestamptz(3) would round it."""
     return as_aware_utc(value.replace(microsecond=value.microsecond // 1000 * 1000))
@@ -133,7 +133,7 @@ class HeadTable:
                 if pg.unstorable(val):
                     val = json.dumps(text)
             elif kind == "timestamptz":
-                val = _millisecond(val)
+                val = millisecond(val)
             elif kind == "text[]":
                 val = [str(v) for v in val]
             elif kind in ("bigint", "smallint"):

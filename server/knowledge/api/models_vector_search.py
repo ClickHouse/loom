@@ -25,9 +25,10 @@ from pydantic import BaseModel, Field
 
 from server.core.vectors.index import classes
 from server.knowledge.domain.vector_search_option import Method, Reason, State
+from server.operations.reply_shape import ReplyChars
 
 
-class VectorSearchStatusInput(BaseModel):
+class VectorSearchStatusInput(ReplyChars):
     """Read a namespace's document vector search method and the status of its index."""
 
     org: str

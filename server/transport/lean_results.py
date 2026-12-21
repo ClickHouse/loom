@@ -234,7 +234,8 @@ PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance")
 def lean_pack(payload: Any) -> Any:
     """The MCP shape of a context.pack: the rendered bundle once, the
     citations of its blocks (deduplicated, in pack order), guidance for
-    rendered items, `truncated` when set, and the memory section's abstain / retrieval_risk verdict.
+    rendered items, `truncated` when set, and the memory search's abstain / retrieval_risk
+    verdict, which the decisions entry carries alone when every hit is a decision.
     """
     if not isinstance(payload, dict) or "rendered" not in payload:
         return payload
@@ -247,10 +248,14 @@ def lean_pack(payload: Any) -> Any:
                 cites.append(c)
     if cites:
         out["citations"] = cites
-    mem = (payload.get("section_meta") or {}).get("memories") or {}
+    meta = payload.get("section_meta") or {}
+    # Both entries carry the verdict of the one search behind them. The decisions entry
+    # has it also when the memories entry is absent or holds only the not-an-entity lines.
+    decisions = meta.get("decisions") or {}
+    verdict = decisions if "abstain" in decisions else meta.get("memories") or {}
     for k in ("abstain", "retrieval_risk"):
-        if mem.get(k):
-            out[k] = mem[k]
+        if verdict.get(k):
+            out[k] = verdict[k]
     return out
 
 

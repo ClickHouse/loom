@@ -285,6 +285,7 @@ def probe_reads(probe: Probe) -> list[tuple[str, dict[str, Any]]]:
         ("knowledge.source.inspect", {"name": probe.source}),
         ("knowledge.vector_search_status", {}),
         ("knowledge.inspect", {}),
+        ("knowledge.reports.list", {}),
         ("run.reliance", {"request_id": probe.request_id or uuid.uuid4().hex}),
     ]
 
@@ -333,19 +334,23 @@ def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
         return answer.text
 
 
-def assert_invisible(probe: Probe, principals: Iterable[Principal]) -> None:
+def assert_invisible(
+    probe: Probe, principals: Iterable[Principal], *, by_address: bool = True
+) -> None:
     """Fails when a read of any of `principals` names the probe's word, title, either of its
     addresses or the mark only a mirror copy's address ends with (`#<source id>`) in any
     value but an echo of one the call sent, or answers or counts other than the same read
     of the control org. The source id alone is no leak: the source list shows every reader
-    its address prefix."""
+    its address prefix. Without `by_address` the reads of the copy's own address are left
+    out: a copy shared org-wide or by link is served there to every reader its list
+    admits, and hidden only from search and listing."""
     from server.knowledge.domain.sources import mirror_uri_suffix
 
     mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])
     hidden = (probe.word, probe.title, probe.address, probe.copy_uri, mark)
     for principal in principals:
         for op, body in probe_reads(probe):
-            if not registered(op):
+            if not registered(op) or (not by_address and op == "knowledge.get"):
                 continue
             seen = probe.read(principal, op, body)
             leaked = [s for s in hidden if s in _unsent(seen, body.values())]
