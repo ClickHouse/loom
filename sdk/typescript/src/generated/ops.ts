@@ -24288,7 +24288,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"upstream_key": ""} },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
-  { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"cursor": ""} },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },

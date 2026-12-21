@@ -159,9 +159,9 @@ def test_s4_samples_the_same_document_whatever_order_the_maps_are_read_in(
     sample is the last address where it speaks, of the first source, however the maps
     were written."""
     label = "name:ana ruiz"
-    uris = [f"zoom://{source}-{n}" for source in ("a", "b") for n in order]
-    maps = [_map("eng", uri, 1, 1, [label], ["Ana Ruiz"]) for uri in uris]
-    heads = [_doc("eng", uri, 1, tags=[f"source:{uri[7]}"]) for uri in uris]
+    pairs = [(source, n) for source in ("a", "b") for n in order]
+    maps = [_map("eng", f"zoom://{s}-{n}", 1, 1, [label], ["Ana Ruiz"]) for s, n in pairs]
+    heads = [_doc("eng", f"zoom://{s}-{n}", 1, tags=[f"source:{s}"]) for s, n in pairs]
     params = {"org": "acme", "ns": "eng", "labels": [label], "per_source": 1}
     rows = _rows(maps + heads, sm.LABEL_COUNTS, params)
     assert [(r["source_tag"], int(r["items"]), r["sample_uri"]) for r in rows] == [

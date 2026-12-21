@@ -654,6 +654,7 @@ module ClickHouse
         "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
         "memory.set_from_messages" => { "source_class" => "" }.freeze,
         "namespace.worklist" => { "upstream_key" => "" }.freeze,
+        "ops.capabilities" => { "cursor" => "" }.freeze,
         "run.active" => { "my_repos" => "", "pr_number" => "" }.freeze,
         "search.query" => { "contains" => "", "contains_whole" => "", "exclude_tags" => "", "include_turns" => "", "lifecycle" => "", "live_deadline_ms" => "", "match" => "", "reply_chars" => "", "since" => "", "tags_every" => "", "until" => "", "uri_prefix" => "" }.freeze,
         "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "" }.freeze,

@@ -14906,6 +14906,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.set_from_messages":               {{"source_class", ""}},
 	"namespace.worklist":                     {{"upstream_key", ""}},
+	"ops.capabilities":                       {{"cursor", ""}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}},
 	"search.query":                           {{"contains", ""}, {"contains_whole", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"reply_chars", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},

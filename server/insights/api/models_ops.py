@@ -195,7 +195,8 @@ class OpsCapabilitiesOutput(BaseModel):
     build_commit: str = ""
     # The wire schema version, as the `X-Schema-Version` header names it.
     schema_version: str = ""
-    # Every registered operation after `cursor`, sorted by name, hidden ones included.
+    # The registered operations after `cursor`, sorted by name, hidden ones included; a
+    # reply cut to its budget ends early and names the rest in `next_cursor`.
     ops: list[OpCapability] = Field(default_factory=list)
     # Pass as `cursor` to list the ops a reply cut to its budget left out; None when it
     # left none out.

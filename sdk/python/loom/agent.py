@@ -433,9 +433,10 @@ class Agent:
         if cached is not None and time.monotonic() - cached.fetched_at <= max_age_s:
             return cached
         raw = await read_every_op(lambda body: self.transport.post("/v1/ops.capabilities", body))
+        assert raw is not None  # `post` answers a dict or raises
         # A bot's or a session's token may be fetched here: off the event loop.
         claims = await asyncio.to_thread(self.transport.token_claims)
-        caps = Capabilities.from_response(raw or {}, claims)
+        caps = Capabilities.from_response(raw, claims)
         self._caps = caps
         return caps
 

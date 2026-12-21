@@ -25,7 +25,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | --- | --- | --- |
 | `build_commit` | `str` | The git commit the serving image was built from; empty in a source run. |
 | `schema_version` | `str` | The wire schema version, as the `X-Schema-Version` header names it. |
-| `ops` | `list[OpCapability]` | Every registered operation after `cursor`, sorted by name, hidden ones included. |
+| `ops` | `list[OpCapability]` | The registered operations after `cursor`, sorted by name, hidden ones included; a reply cut to its budget ends early and names the rest in `next_cursor`. |
 | `next_cursor` | `str \| None` | Pass as `cursor` to list the ops a reply cut to its budget left out; None when it left none out. |
 | `consumer_field` | `str` | Every field of every request model that names the consumer — the tag stored on every ledger row. |
 | `extractors` | `list[ExtractorRoute]` | Additive: the extractor services the checked formats go to, from this process's last read of their capabilities; empty before the first read or with none set. |

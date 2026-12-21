@@ -26,11 +26,12 @@ async def read_every_op(
 ) -> dict[str, Any] | None:
     """The `ops.capabilities` answer `read` returns for `{}`, with the ops of each later
     reply its `next_cursor` names: a reply cut to its budget lists the rest from there.
+    Its other fields are the last reply's, so a walk read to its end carries no cut.
     None when a read answers none."""
-    first = await read({})
-    if first is None:
+    answer = await read({})
+    if answer is None:
         return None
-    answer, ops, sent = first, list(first.get("ops") or []), ""
+    ops, sent = list(answer.get("ops") or []), ""
     # A cursor that does not read past the last one ends the walk.
     while isinstance(after := answer.get("next_cursor"), str) and after > sent:
         page = await read({"cursor": after})
@@ -38,7 +39,7 @@ async def read_every_op(
             return None
         ops += page.get("ops") or []
         answer, sent = page, after
-    return {**first, "ops": ops, "next_cursor": None}
+    return {**answer, "ops": ops}
 
 
 @dataclass(frozen=True)
