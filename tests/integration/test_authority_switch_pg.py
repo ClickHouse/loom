@@ -155,10 +155,14 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
     assert (plain.body, plain.handler_checks) == (None, {})
 
 
-async def test_the_switch_copies_each_ended_erasure_of_the_ledger(ch: Any) -> None:
+async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A completed and an abandoned request land with every column the Postgres ledger
     holds; the saga's Postgres steps, the shared versions it erased and its key deletion
-    keep their defaults, since an erasure under the ClickHouse authority recorded none."""
+    keep their defaults, since an erasure under the ClickHouse authority recorded none.
+    One row a page: each page reads on from the last row's `requested_at` and id, bound
+    as read."""
     import asyncpg
 
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
@@ -196,6 +200,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(ch: Any) -> No
                 "urgency": "normal",
                 "status": "failed",
                 "failure_reason": f"{ABANDONED_REASON_PREFIX}5): a step kept failing",
+                "requested_at": now - timedelta(hours=3),
                 "completed_at": now - timedelta(minutes=30),
                 "purge": False,
                 "mirror_marked": False,
@@ -207,6 +212,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(ch: Any) -> No
         conn = await asyncpg.connect(dsn)
         try:
             await pg.init_connection(conn)
+            monkeypatch.setattr(authority_switch, "PAGE", 1)
             await authority_switch._copy_ledger(ch, conn)
             rows = await conn.fetch("SELECT * FROM loom.erasure_ledger WHERE org = $1", org)
         finally:
@@ -236,6 +242,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(ch: Any) -> No
         gave_up: {
             **common,
             "id": gave_up,
+            "requested_at": at - timedelta(hours=3),
             "scope_type": "user",
             "scope_value": "u-7",
             "purge": False,
