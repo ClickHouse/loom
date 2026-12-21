@@ -12917,6 +12917,23 @@ in ClickHouse as before.
      `tests/unit/test_live_handles.py` checks the gate and the refusals; the
      mixed-version gate does not check this rule.
 
+592. **A page of the hits a reply budget cut** (no migration; `search_pages.store_page`).
+     A `search.query` or `knowledge.search` reply that N cuts to its budget parks the
+     hits it left out as a version 3 list in `loom.context_blobs`, holding their
+     addresses only, and its `cut.next` names a `page` of it. N-1 reads only the version
+     2 list a memory search parks: its `search.query` answers a version 3 page
+     `page_expired` with no hits, and its `knowledge.search` answers every page so, and
+     the caller runs the search again. N serves a version 2 page that N-1 parked as the
+     memory section's next page. N's `search.query` names the memory section's next page
+     in `memory.cut.next`, where N-1 answers `memory.next_page`. The setting
+     `memory_search_page_ttl_s` is named `search_page_ttl_s` on N. Each build reads only
+     its own name, from the environment, the settings file and a runtime override, and
+     logs the other as unknown, so a deployment that changed the value sets it under
+     both names until every replica runs N. After a rollback N-1 answers the version 3
+     lists `page_expired` until they expire. `tests/unit/test_parked_refs.py` checks
+     that a version 2 reader answers a version 3 list as missing; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

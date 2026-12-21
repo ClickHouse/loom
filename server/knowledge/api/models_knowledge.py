@@ -606,9 +606,13 @@ class KnowledgeSearchInput(ReplyChars):
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
-    # The handle a cut reply's continuation names for the rest of its hits. One that is
-    # unknown or expired answers no hits with `abstain_code: "page_expired"`: run the
-    # search again. Empty (the default) runs the search.
+    # The handle a reply cut by its budget names in `cut.next` for the hits it left out.
+    # A page runs no search: each hit is read again under the caller's current access, in
+    # its first place, and one that changed or that the caller may no longer read is
+    # counted in `coverage.withheld.changed_since_page`. One unknown, expired (after
+    # `search_page_ttl_s`) or parked for another caller answers no hits with
+    # `abstain_code: "page_expired"`: run the search again. Empty (the default) runs the
+    # search.
     page: str = Field(default="", max_length=120)
     # all: keep only chunks whose text or context holds every word of the query (a run
     # of letters or digits of three bytes or more), in every mode; a query of more than
@@ -872,6 +876,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
     # which the op's handler counts in `coverage.trimmed`.
     _archived_trimmed: int = PrivateAttr(default=0)
+    # Not on the wire: on a parked page, the blob it was read from and the index in it of
+    # each served hit's ref, where a further cut continues (`parked.park`).
+    _parked_page: tuple[str, list[int]] | None = PrivateAttr(default=None)
 
     @property
     def query_vec(self) -> list[float]:

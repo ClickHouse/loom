@@ -191,13 +191,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out. One a release behind answers past `reply_chars`.
+    # behind leaves no tag out. One a release behind answers past `reply_chars`, and runs
+    # the search again for a `page`, serving its first hits.
     "knowledge.search": {
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "page": "",
         "reply_chars": "",
     },
     # A server a release behind assigns a source every reader of the namespace reads, and

@@ -8378,6 +8378,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
+        "page": "",
         "reply_chars": "",
     },
     "knowledge.source.worker_assign": {
@@ -36999,6 +37000,7 @@ class SearchQueryOutput(TypedDict, total=False):
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     applied: NotRequired[list["Applied"]]
+    abstain_code: NotRequired[Optional[str]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]

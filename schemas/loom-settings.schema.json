@@ -6677,12 +6677,6 @@
           "type": "integer",
           "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). Under the Postgres authority, the org's own scan slots, counted across the cell, which every statement of its searches holds (server/core/scan_slots.py). 0 = no cap."
         },
-        "memory_search_page_ttl_s": {
-          "default": 1800,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds a parked page (a `paging=true` search's tail) stays fetchable before the TTL merge reclaims it."
-        },
         "memory_search_per_key_cap": {
           "default": 3,
           "type": "integer",
@@ -8403,6 +8397,13 @@
           "minimum": 0.0,
           "type": "number",
           "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
+        },
+        "search_page_ttl_s": {
+          "default": 1800,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`."
         },
         "search_scope_ceiling_rows": {
           "default": 1000000,

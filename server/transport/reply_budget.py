@@ -38,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
@@ -58,6 +59,7 @@ from server.core.read_envelope import (
     current_budget,
     with_clamp,
 )
+from server.memory.app.loom_search import parked
 from server.observability import metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import NARROW_HINTS, REPLY_CHARS_WIRE_MAX, ReplyShape
@@ -87,7 +89,17 @@ Arguments = Mapping[str, Any] | Callable[[], Mapping[str, Any]]
 # validated input the handler ran on. The parker it returns reads the answer's items by
 # position, never the dropped wire items, which lost the private attributes a serve-time
 # check reads.
-PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {}
+PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
+    # The relevance searches park the hits a cut left out as references (`parked.park`).
+    op: parked.parker(op)
+    for op in ("search.query", "knowledge.search")
+}
+
+
+def parked_refs(op_name: str) -> AbstractContextManager[object]:
+    """The ref book a parker of `op_name` reads (`parked.ref_book`), bound around the
+    handler and the fit; nothing for an op no parker serves."""
+    return parked.ref_book() if op_name in PARKERS else nullcontext()
 
 
 class InvalidConnectionParam(ValueError):

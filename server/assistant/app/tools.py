@@ -303,12 +303,18 @@ class Tools:
 
 def _answered_refusal(result: dict[str, Any]) -> dict[str, Any] | None:
     """An `isError` result the model acts on as the tool's answer, as its text and reason:
-    a reply past its budget, which names how to narrow the call. None for any other, which
-    ends the answer. An expired page is an answer, not an error, and needs nothing here."""
+    a reply past its budget, which names how to narrow the call, and an expired page,
+    which names the fresh search to run. None for any other, which ends the answer."""
     structured = result.get("structuredContent")
-    if not isinstance(structured, dict) or structured.get("reason") != "reply_budget_too_small":
+    if not isinstance(structured, dict):
+        return None
+    if structured.get("reason") == "reply_budget_too_small":
+        reason = "reply_budget_too_small"
+    elif structured.get("abstain_code") == "page_expired":
+        reason = "page_expired"
+    else:
         return None
     text = " ".join(
         str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)
     )
-    return {"tool_error": text, "reason": "reply_budget_too_small"}
+    return {"tool_error": text, "reason": reason}

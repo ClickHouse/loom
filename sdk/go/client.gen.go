@@ -15023,7 +15023,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
 	"knowledge.ingest":                       {{"recheck_hidden", ""}, {"transcription", ""}},
 	"knowledge.outline":                      {{"include_hidden", ""}},
-	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"reply_chars", ""}},
+	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"page", ""}, {"reply_chars", ""}},
 	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},

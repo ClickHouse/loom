@@ -166,6 +166,21 @@ class TrackerSearchPlan:
     duplicate: DuplicateCheckPlan | None = None
 
 
+def _namespace_limit() -> int:
+    """The tracker namespaces a general search reads at most."""
+    from server.settings import settings
+
+    return max(1, min(settings.tracker_dupcheck_fanout_namespaces, 8))
+
+
+async def readable_trackers(org: str) -> list[str]:
+    """The tracker namespaces of `org` a general search reads for the caller now: a parked
+    record of any other is not served again."""
+    from server.tracker.app.dupcheck_fanout import readable_tracker_namespaces
+
+    return list(await readable_tracker_namespaces(org, "", [], _namespace_limit()))
+
+
 async def prepare_tracker_search(
     query: str, *, org: str, top_k: int = TRACKER_LEG_TOP_K, timeout_s: float | None = None
 ) -> TrackerSearchPlan | None:
@@ -180,7 +195,7 @@ async def prepare_tracker_search(
     deadline = asyncio.get_running_loop().time() + (
         settings.mcp_loom_search_tracker_timeout_s if timeout_s is None else timeout_s
     )
-    cap = max(1, min(settings.tracker_dupcheck_fanout_namespaces, 8))
+    cap = _namespace_limit()
     async with asyncio.timeout_at(deadline):
         scope = current_code_scope()
         shape = defect_report_shape(query)

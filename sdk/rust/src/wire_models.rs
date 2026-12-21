@@ -3083,6 +3083,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_hidden", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
+            ("page", ""),
             ("reply_chars", ""),
         ],
     ),
@@ -103815,6 +103816,8 @@ pub struct SearchOutput {
     pub live: Option<LiveSearchResults>,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
+    #[serde(default = "default_search_output_abstain_code")]
+    pub abstain_code: Option<String>,
     #[serde(default = "default_search_output_memory")]
     pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_knowledge")]
@@ -131133,6 +131136,9 @@ fn default_search_output_live() -> Option<LiveSearchResults> {
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_search_output_abstain_code() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_memory() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")

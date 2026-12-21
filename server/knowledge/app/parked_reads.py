@@ -1,0 +1,176 @@
+"""The document half of a parked page's serve-time check: each parked chunk read again by
+its key, at the document version it was served at, under the scope the fresh search would
+read with now.
+
+A ref's namespace must still be one the caller reads. A chunk of the namespace's own
+documents is read through the fresh search's statement scope (`search._where`), its filters
+and the copy freshness check included, so a predicate that scope gains holds on a page too.
+A mirrored copy is admitted to the reader as a search admits one (`ReadPlan.check`), under
+the original namespace it was served in, and read at its key once admitted (`hydrate`). The
+survivors get their document's fields as a search serves them (`dressed_hits`). A ref that
+any step leaves out fails: a document changed or removed since, an excluded one, a copy
+whose access list no longer admits the reader, a read that failed.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
+from typing import Any
+
+from server.core.ch import get_client
+from server.core.diagnostics import private_work
+from server.embedding import get_embedder
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
+from server.knowledge.app import bm25, search, source_access
+from server.knowledge.app.knowledge_search import _as_search_hits, dressed_hits, scoped_query
+from server.knowledge.app.readable import readable_subset
+from server.knowledge.app.search import ChunkHit
+from server.knowledge.app.source_search import hydrate
+from server.knowledge.domain.document_access import public_tags
+from server.knowledge.store import source_candidates
+from server.knowledge.store.source_candidates import HIT_FIELDS, ChunkKey, VersionKey
+
+# A parked ref of a document chunk, with its index in the parked list.
+Ref = tuple[int, Mapping[str, Any]]
+# The keys a keyed chunk read takes at a time.
+# not a setting: `source_candidates.chunks_at` refuses more in one statement.
+_BATCH = 64
+
+
+async def serve_parked_chunks(
+    input: KnowledgeSearchInput, refs: Sequence[Ref]
+) -> tuple[list[tuple[int, _SearchHit]], int]:
+    """The hits of the parked chunk refs `refs` that the caller reads now, each with its
+    ref's index, in the order of `refs`, as `input`'s search serves its hits; and how many
+    refs failed. Their scores are left at zero: a page serves the order it was parked in."""
+    if not refs:
+        return [], 0
+    readable = await readable_subset(
+        input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in refs})
+    )
+    held = [(i, ref) for i, ref in refs if ref.get("ns") in readable]
+    mirrored = [(i, ref) for i, ref in held if ref.get("stored")]
+    model = get_embedder().model_name
+    plan = await source_access.prepare(input.org, readable) if mirrored else None
+    chunks = await _own_chunks(input, model, [(i, r) for i, r in held if not r.get("stored")])
+    if plan is not None:
+        chunks |= await _mirrored_chunks(plan, model, mirrored)
+    order = [(i, chunks[i]) for i, _ in refs if i in chunks]
+    with private_work() if plan is not None and plan.marked else nullcontext():
+        hits = _as_search_hits([(chunk.namespace, [chunk]) for _, chunk in order])
+        index_of = {id(hit): i for hit, (i, _) in zip(hits, order, strict=True)}
+        # In any order but relevance a mark keeps each hit in its place.
+        hits = await dressed_hits(
+            input,
+            hits,
+            documents=True,
+            lmap=None,
+            read_lifecycles=True,
+            proofs=None,
+            order="recent",
+        )
+    served = [(index_of[id(hit)], hit) for hit in hits]
+    return served, len(refs) - len(served)
+
+
+def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(str(m) for m in ref.get("matched_by") or ())
+
+
+async def _own_chunks(
+    input: KnowledgeSearchInput, model: str, refs: Sequence[Ref]
+) -> dict[int, ChunkHit]:
+    """The chunks of namespaces' own documents among `refs`, read at their keys under the
+    fresh search's scope, by ref index."""
+    if not refs:
+        return {}
+    ch = get_client()
+    query = scoped_query(
+        input,
+        sorted({str(ref["ns"]) for _, ref in refs}),
+        model=model,
+        query_vec=[],
+        top_k=len(refs),
+        words=bm25.tokenize(input.query),
+    )
+    where, params = await search._where(query, ch)
+    # The ranked statements' vector and page size, which a keyed read names neither of.
+    params = {k: v for k, v in params.items() if k not in ("q", "top_k")}
+    wanted: dict[VersionKey, Ref] = {
+        (str(r["ns"]), str(r["uri"]), int(r["chunk"]), int(r["doc_version"])): (i, r)
+        for i, r in refs
+    }
+    keys = list(wanted)
+    out: dict[int, ChunkHit] = {}
+    for start in range(0, len(keys), _BATCH):
+        batch = keys[start : start + _BATCH]
+        for row in await source_candidates.chunks_at(batch, HIT_FIELDS, where, params, ch=ch):
+            key = (
+                row["namespace"],
+                row["source_uri"],
+                int(row["chunk_idx"]),
+                int(row["doc_version"]),
+            )
+            if (found := wanted.get(key)) is not None:
+                i, ref = found
+                out[i] = dataclasses.replace(search.vector_hit(row, 1.0), matched=_matched(ref))
+    return out
+
+
+async def _mirrored_chunks(
+    plan: source_access.ReadPlan, model: str, refs: Sequence[Ref]
+) -> dict[int, ChunkHit]:
+    """The mirrored copies among `refs` the reader is admitted to now, under the namespace
+    each was served in, read at their keys, by ref index. A plan that cannot be read admits
+    none."""
+    if not refs:
+        return {}
+    wanted: dict[ChunkKey, Ref] = {
+        (
+            str(r["stored"][0]),
+            str(r["stored"][1]),
+            int(r["chunk"]),
+            int(r["doc_version"]),
+            int(r.get("revision") or 0),
+        ): (i, r)
+        for i, r in refs
+    }
+    candidates = [
+        {
+            "namespace": k[0],
+            "source_uri": k[1],
+            "chunk_idx": k[2],
+            "doc_version": k[3],
+            "revision": k[4],
+        }
+        for k in wanted
+    ]
+    admitted = []
+    with private_work():
+        for start in range(0, len(candidates), _BATCH):
+            admitted += await plan.check(candidates[start : start + _BATCH], chunks=True)
+        admitted = [
+            item
+            for item in admitted
+            if item.namespace == wanted[source_candidates.chunk_key(item.candidate)][1]["ns"]
+            and plan.discoverable(item)
+        ]
+        pools = await hydrate(plan, {"semantic": admitted}, model=model, discovery=True)
+    out: dict[int, ChunkHit] = {}
+    for item in pools.get("semantic", []):
+        i, ref = wanted[source_candidates.chunk_key(item.admitted.candidate)]
+        stored = search.vector_hit(item.row, 1.0)
+        out[i] = dataclasses.replace(
+            stored,
+            namespace=item.admitted.namespace,
+            source_uri=str(ref["uri"]),
+            tags=public_tags(stored.tags),
+            stored_at=(stored.namespace, stored.source_uri),
+            matched=_matched(ref),
+        )
+    return out
+
+
+__all__ = ["serve_parked_chunks"]

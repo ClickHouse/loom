@@ -1347,6 +1347,8 @@ jobs:
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
+          tests/integration/test_parked_pages.py::test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_served
+          tests/integration/test_parked_pages.py::test_a_page_of_another_caller_or_past_its_lifetime_answers_page_expired
           tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody

@@ -30,7 +30,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Applied, Coverage, CoverageView, NextCall
+from server.core.read_envelope import Applied, Coverage, CoverageView, Cut, NextCall
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
@@ -60,8 +60,8 @@ class SearchInput(ReplyChars):
     `namespace` is the namespace the search addresses (and is authorized
     against); `namespace_scope="all_mine"` also reads the caller's own
     memory-kind namespaces, see
-    docs/concepts/identities-and-namespaces.md#reading-several-namespaces. `page` is a
-    `memory.next_page` handle from an earlier answer."""
+    docs/concepts/identities-and-namespaces.md#reading-several-namespaces. `page` is the
+    handle of an earlier answer's `cut.next` or `memory.cut.next`."""
 
     org: str
     namespace: str
@@ -156,8 +156,13 @@ class SearchInput(ReplyChars):
             "default false leaves them out."
         ),
     )
-    # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
-    # empty = the first page.
+    # A page handle from an earlier answer, to read the hits it left out: the `page` of a
+    # cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory
+    # leg's next page. A cut reply's page runs no search: each hit is read again under the
+    # caller's current access, in its first place, and one that changed or that the caller
+    # may no longer read is counted in `coverage.withheld.changed_since_page`. One unknown,
+    # expired (after `search_page_ttl_s`) or parked for another caller answers no hits with
+    # `abstain_code: "page_expired"`: run the search again. Empty = the first page.
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
@@ -275,6 +280,9 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
 
     results: list[Annotated[SearchSectionHit, WrapValidator(_preserve_section_order)]]
     error: str
+    # Where the section's own list stops short: the memory section's `cut.next` reads the
+    # memory leg's next page. Absent when the section holds every hit it found.
+    cut: Cut
 
 
 class SearchOutput(BaseModel):
@@ -292,6 +300,9 @@ class SearchOutput(BaseModel):
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
+    # On a parked page, the blob it was read from and the index in it of each served hit's
+    # ref, where a further cut continues (`parked.park`). Private, never on the wire.
+    _parked_page: tuple[str, list[int]] | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -301,6 +312,8 @@ class SearchOutput(BaseModel):
                 data.pop(key, None)
         if not data.get("applied"):
             data.pop("applied", None)
+        if data.get("abstain_code") is None:
+            data.pop("abstain_code", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a
@@ -321,6 +334,9 @@ class SearchOutput(BaseModel):
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)
+    # `page_expired` when the request's `page` is unknown, expired or parked for another
+    # caller, with no hits: run the search again. Absent otherwise.
+    abstain_code: str | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).

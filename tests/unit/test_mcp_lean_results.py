@@ -95,7 +95,18 @@ PAYLOAD = {
         "tokens_returned": 0,
         "namespaces_searched": ["alice"],
         "candidates_total": 38,
-        "next_page": "page/e533e035bf78456a6d5d@0",
+        "cut": {
+            "reason": "limit",
+            "next": {
+                "op": "search.query",
+                "arguments": {
+                    "page": "page/e533e035bf78456a6d5d@0",
+                    "query": "where do I go",
+                    "namespace": "alice",
+                    "sections": ["memory"],
+                },
+            },
+        },
         "page_offset": 0,
         "chunk_share": 0.6,
         "embedding_model": "text-embedding-3-large",
@@ -188,7 +199,7 @@ def test_lean_keeps_the_answer_and_drops_the_ranking() -> None:
     assert out["knowledge"]["results"] == [] and out["profile"]["results"] == []
     # what a reader still needs to trust the answer
     assert out["memory"]["retrieval_confidence"] == 0.597
-    assert out["memory"]["next_page"].startswith("page/")
+    assert out["memory"]["cut"]["next"]["arguments"]["page"].startswith("page/")
     assert out["memory"]["abstain"] is False
     assert out["conversations"]["results"][0]["content_excerpt"] == "which location u r on?"
 

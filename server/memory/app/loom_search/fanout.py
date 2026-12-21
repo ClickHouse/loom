@@ -35,6 +35,7 @@ from server.core.read_envelope import (
     Applied,
     Coverage,
     CoverageNotes,
+    Cut,
     LegCoverage,
     LegState,
     NextCall,
@@ -982,7 +983,25 @@ def _served_memory(
         if (quote := decision_quote(m._quote)) is not None:
             d["quote"] = quote.model_dump()
     moved = frozenset(i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m))
-    return drop_flagged_hits(dumped), models, found._settled_input, moved
+    section = memory_section(dumped, plan.query, plan.namespace)
+    return drop_flagged_hits(section), models, found._settled_input, moved
+
+
+def memory_section(dumped: dict[str, Any], query: str, namespace: str) -> dict[str, Any]:
+    """A dumped `memory.search` answer as the memory section of a `search.query` answer
+    to `query` in `namespace`: its `next_page` handle as the section's `cut`, whose `next`
+    reads the memory leg's next page; no `cut` when it has none."""
+    out = dict(dumped)
+    if next_page := out.pop("next_page", ""):
+        arguments = {
+            "page": next_page,
+            "query": query,
+            "namespace": namespace,
+            "sections": ["memory"],
+        }
+        cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
+        out["cut"] = cut.model_dump(exclude_none=True)
+    return out
 
 
 def decision_quote(t: TrustFields | None) -> DecisionQuoteHit | None:

@@ -142,7 +142,7 @@ from server.transport.next_render import (
     mcp_listing,
     render_nexts,
 )
-from server.transport.reply_budget import connection_chars, reply_budget
+from server.transport.reply_budget import connection_chars, parked_refs, reply_budget
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -602,7 +602,7 @@ async def _handled_within_budget(
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
     budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
-    with read_envelope.bind_budget(budget), read_receipts.deferring():
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name):
         try:
             with (
                 _handler_starts(op, input_obj),

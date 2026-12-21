@@ -95,7 +95,7 @@ async def build_plan(input: SearchInput, *, parked: ParkedPage | None = None) ->
     # The knowledge plane records no review by another person: under `reviewed_only` its
     # section is skipped, and no scope is resolved for it.
     knowledge = (
-        await _prepare_knowledge(_knowledge_input(input, namespace_scope), repo_namespace)
+        await _prepare_knowledge(knowledge_input(input, namespace_scope), repo_namespace)
         if "knowledge" in sections and not input.reviewed_only
         else None
     )
@@ -156,9 +156,11 @@ async def _tracker(input: SearchInput) -> TrackerSearchPlan | Exception | None:
         return e
 
 
-def _knowledge_input(
+def knowledge_input(
     input: SearchInput, namespace_scope: Literal["this", "all_mine"]
 ) -> KnowledgeSearchInput:
+    """The `knowledge.search` input the knowledge section of `input` searches with, over
+    `namespace_scope`; a parked page reads its document refs under the same filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
     return KnowledgeSearchInput(
