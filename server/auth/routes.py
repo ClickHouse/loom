@@ -113,8 +113,8 @@ async def whoami(request: Request) -> dict[str, object]:
     subject), the flags it carries, in the shape `bots.list` answers.
     `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
     only what that subject may read, within the caller's roles) or `attribution`.
-    `ceiling`: for a bot's token, or one acting strictly, the roles that bound every
-    call (`[{"namespace", "role"}]`).
+    `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
+    those roles, which bound every call (`[{"namespace", "role"}]`).
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -181,7 +181,7 @@ async def whoami(request: Request) -> dict[str, object]:
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
     if acting.impersonated_by:
         body["acting_for_mode"] = info.bot_flags.acting_for
-    if info.subject.startswith("sa:") or acting.ceiling_bound:
+    if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
         body["ns_roles"] = dict(info.ns_roles)

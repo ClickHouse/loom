@@ -1289,7 +1289,8 @@ A build serves a flag only where it enforces it, so a replica never serves a bot
 than its flags. This one enforces three:
 
 - `read_only`: every role of the bot's token is viewer, its agent's own namespace's too,
-  so a write is refused as for any viewer.
+  and every write is refused: the repository member rule, which lets a viewer member write
+  their own team rules, admits no read-only token (`member_writes`).
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
   hint or next step that would tell the two apart; `grants.list`, `grants.create` and

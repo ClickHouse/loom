@@ -64377,7 +64377,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "With --replace: drop the flags and attributes the bot carries that this command leaves out",
+           "help": "Over a saved bot (--replace, or a disabled one of the name): drop the flags and attributes it carries that this command leaves out",
            "metavar": null
           }
          ]
