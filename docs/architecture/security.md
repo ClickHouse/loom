@@ -254,7 +254,8 @@ its assertion or code, so a refused proof (400 `invalid_dpop_proof`) leaves them
 A bound token is served, on every route and transport and whatever the setting says later,
 only with `Authorization: DPoP <token>` and one `DPoP` proof for the request
 (`dpop.enforce`, called from `jwt.authenticate_token`). The proof is a JWT of type
-`dpop+jwt` signed with ES256, EdDSA, RS256 or PS256 (an RSA key of at least 2048 bits) by
+`dpop+jwt` signed with ES256, EdDSA, RS256 or PS256 (an RSA key of 2048 to 4096 bits whose
+exponent fits 32 bits, so a key the caller picks costs no more to check than a usual one) by
 the public key in its `jwk` header, whose thumbprint must be the token's `cnf.jkt`; it names
 the request's method (`htm`) and URL (`htu`, compared without query and fragment, scheme and
 host in lower case and the default port dropped, against the path at the issuer origin the
@@ -284,21 +285,33 @@ by, and the orgs it reaches by name (no `*`); a transmitter is never also a toke
 An event verifies only against its own transmitter: an asymmetric signature by one of its
 keys (`issuer_keys`, never a federated one), its audience, an `iat` at most a day old, a
 `jti`, and exactly one event. A session-revoked event (OpenID CAEP) whose subject is an
-email (RFC 9493 `email`, or a `complex` subject whose `user` is one) revokes, in each listed
-org this cell holds (`tenancy.is_held`), every token issued before the event's
+email (RFC 9493 `email`, or a `complex` subject whose `user` is one) names a person only in
+a listed org this cell holds (`tenancy.is_held`) that has an account with the email
+verified (`aliases.verified_tie`). There it revokes every token issued before the event's
 `event_timestamp` (else its `iat`) to every spelling the org's directory pairs with the
 email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
 `security-event:<issuer>`). Sessions end and a later sign-in works; every replica reloads
-revocations within `jwt_revocation_cache_ttl_seconds`. Other events and subject formats are
-accepted (202) and ignored. An event that fails a check answers 400 with its RFC 8935 code
-(`invalid_request`, `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores
-that cannot be read answer 503 with `Retry-After: 30`, which the transmitter retries, and
-the setting unset answers 404. A replay computes the same cutoff, which the stored one
-already covers, so it changes nothing; the day-long `iat` bound limits what a stolen event
-can still do. The receiver reads no bearer and acts on no caller's org, and logs no subject
-or event: `loom.auth.security_events` counts each outcome. Each cell revokes only for the
-orgs it holds, so a deployment of several cells registers the receiver of each cell with
-the transmitter.
+revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
+emails are accepted (202) and ignored.
+
+A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
+sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
+revocation exists only for an org's own SCIM token under the Postgres authority, on that
+SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
+revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
+end the sessions of a person outside its orgs, and one it may name loses their earlier
+tokens everywhere.
+
+An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
+`invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
+answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
+answers 404. An `event_timestamp` later than the event's `iat` (with `jwt_leeway_seconds`)
+is refused, so an event's cutoff never passes its own time: a replay, within the day-long
+`iat` bound, ends nothing issued after the event, and audits the revocation again as kept.
+The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
+`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
+holds, so a deployment of several cells registers the receiver of each cell with the
+transmitter.
 
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a

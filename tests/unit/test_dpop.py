@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from typing import Any
 
 import jwt as pyjwt
@@ -115,12 +116,35 @@ def test_alg_none_and_a_shared_secret_are_refused() -> None:
 def test_a_short_rsa_key_and_a_curve_its_alg_does_not_take_are_refused() -> None:
     short = rsa.generate_private_key(public_exponent=65537, key_size=1024)
     jwk = RSAAlgorithm.to_jwk(short.public_key(), as_dict=True)
-    _refused(_proof("RS256", header={"jwk": jwk}, signer=short), "fewer than 2048 bits")
+    _refused(_proof("RS256", header={"jwk": jwk}, signer=short), "not of 2048 to 4096 bits")
     # Labelled ES256 though its key is P-384: refused before any signature is read.
     jwk = ECAlgorithm.to_jwk(ec.generate_private_key(ec.SECP384R1()).public_key(), as_dict=True)
     head = {"typ": "dpop+jwt", "alg": "ES256", "jwk": jwk}
     body = {"jti": "j-1", "htm": "POST", "htu": TARGET, "iat": int(NOW)}
     _refused(f"{_part(head)}.{_part(body)}.{_part('sig')}", "P-256")
+
+
+def _unsigned(jwk: dict[str, Any], alg: str = "RS256") -> str:
+    """A proof whose header names `jwk`, with no valid signature: refused before one is read."""
+    head = {"typ": "dpop+jwt", "alg": alg, "jwk": jwk}
+    body = {"jti": "j-1", "htm": "POST", "htu": TARGET, "iat": int(NOW)}
+    return f"{_part(head)}.{_part(body)}.{_part('sig')}"
+
+
+def _int_member(n: int) -> str:
+    return (
+        base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+    )
+
+
+def test_an_rsa_key_whose_verification_would_cost_more_is_refused_before_it_runs() -> None:
+    """The proof key is the caller's: a modulus past 4096 bits, or an exponent past 32 bits,
+    would make each refused proof as costly as the caller likes."""
+    n = int.from_bytes(base64.urlsafe_b64decode(KEYS["RS256"][1]["n"] + "=="), "big")
+    exponent = {"kty": "RSA", "n": _int_member(n), "e": _int_member((1 << 40) + 1)}
+    _refused(_unsigned(exponent), "exponent is longer than 32 bits")
+    wide = (1 << 4103) | 1  # an odd modulus of 4104 bits, with the usual exponent
+    _refused(_unsigned({"kty": "RSA", "n": _int_member(wide), "e": "AQAB"}), "4096 bits")
 
 
 def test_a_signature_by_another_key_is_refused() -> None:
@@ -143,9 +167,35 @@ def test_a_proof_older_than_the_window_or_from_the_future_is_refused() -> None:
     leeway = settings.jwt_leeway_seconds
     oldest = int(NOW) - dpop.PROOF_WINDOW_S - leeway
     assert _verify(_proof(iat=oldest))
-    _refused(_proof(iat=oldest - 1), "older than 60 seconds")
+    _refused(_proof(iat=oldest - 1), "more than 60 seconds ago")
     assert _verify(_proof(iat=int(NOW) + leeway))
     _refused(_proof(iat=int(NOW) + leeway + 1), "future")
+
+
+@pytest.mark.parametrize("iat", [math.nan, math.inf, -math.inf])
+def test_a_proof_whose_iat_is_no_time_is_refused(iat: float) -> None:
+    """JSON as PyJWT reads it takes NaN and Infinity: a NaN compares false either way, and
+    would otherwise never age out of the window."""
+    _refused(_proof(iat=iat), "the proof was made")
+
+
+def test_a_percent_encoded_path_is_compared_as_the_client_sent_it() -> None:
+    """The client signs the path it sends, still encoded; the server's decoded path would
+    name another URL."""
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "scheme": "https",
+        "server": ("loom.example", 443),
+        "path": "/v1/documents/a/b",
+        "raw_path": b"/v1/documents/a%2Fb",
+        "headers": [(b"host", b"loom.example")],
+    }
+    assert "https://loom.example/v1/documents/a%2Fb" in dpop.targets(Request(scope))
+    del scope["raw_path"]
+    assert "https://loom.example/v1/documents/a/b" in dpop.targets(Request(scope))
 
 
 def test_a_proof_for_another_token_is_refused() -> None:

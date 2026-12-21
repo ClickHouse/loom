@@ -97,6 +97,22 @@ def test_a_server_that_binds_no_token_is_sent_a_bearer_token(monkeypatch) -> Non
     assert sent.headers["Authorization"] == "Bearer t1" and "DPoP" not in sent.headers
 
 
+def test_a_token_is_sent_as_it_was_issued_after_a_renewal_changed_the_binding(
+    monkeypatch,
+) -> None:
+    """A request still sending the token a renewal replaced signs it as it was issued."""
+    server = Server(monkeypatch)
+    login = machine.MachineLogin(SERVER, "deploy", dpop=True)
+    held = login.token()
+    server.token_type = "Bearer"  # the server stopped binding meanwhile
+    assert login.token(refused=held) == "t2"
+    url = f"{SERVER}/v1/whoami"
+    sent = login.authorization(held, "GET", url)
+    assert sent["Authorization"] == "DPoP t1"
+    assert _checked(sent["DPoP"], "GET", f"{ISSUER}/v1/whoami", "t1")
+    assert login.authorization("t2", "GET", url) == {"Authorization": "Bearer t2"}
+
+
 def test_without_dpop_no_proof_is_sent_and_a_bound_answer_is_refused(monkeypatch) -> None:
     server = Server(monkeypatch)
     with pytest.raises(AuthInvalid, match="DPoP token was answered"):

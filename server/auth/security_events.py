@@ -2,21 +2,26 @@
 tokens, push delivery RFC 8935): `POST /v1/auth/security-events`.
 
 `auth_security_event_transmitters_json` names each transmitter by its issuer, with the URL
-of its keys, the audience its events name this receiver by, and the orgs whose directories
-may map an event's subject to people. An event is verified (`verify_set`) against that
-transmitter alone: an asymmetric signature by one of its keys, its audience, an `iat` no
-older than `MAX_AGE_S`, a `jti`, and exactly one event. A session-revoked event (OpenID
-CAEP) whose subject is an email revokes, in each listed org this cell holds, every token
-issued to the people the org's directory pairs with that email before the event
-(`subject_revocation.revoke_in_org` with a cutoff): sessions end, and a later sign-in
-works. Every replica reloads revocations within `jwt_revocation_cache_ttl_seconds`. Other
-event types and subject formats are accepted and ignored.
+of its keys, the audience its events name this receiver by, and the orgs whose people its
+events may name. An event is verified (`verify_set`) against that transmitter alone: an
+asymmetric signature by one of its keys, its audience, an `iat` no older than `MAX_AGE_S`, a
+`jti`, and exactly one event. A session-revoked event (OpenID CAEP) whose subject is an
+email reaches a person only where a listed org this cell holds has an account with that
+email verified (`aliases.verified_tie`); there it revokes every token issued before the
+event to each spelling the org's directory pairs with the email
+(`subject_revocation.revoke_in_org` with a cutoff): sessions end, and a later sign-in works.
+That revocation is the person's, as an operator's revocation of a subject is: it holds in
+every org, not only the listed one. Every replica reloads revocations within
+`jwt_revocation_cache_ttl_seconds`. Other event types, subject formats and emails are
+accepted and ignored.
 
-A replayed event computes the same cutoff, which the stored one already covers, so a replay
-changes nothing; a stale event revokes only what was issued before it. The receiver acts on
-no caller's org and reads no bearer. It logs no subject and no event: it counts outcomes in
-`loom.auth.security_events`. An unset setting answers 404; keys or stores that cannot be
-read answer 503 with `Retry-After`, which a transmitter retries.
+An event's cutoff is never later than the one its own `event_timestamp` gives, and that
+time may not be later than its `iat`, so a replay ends nothing issued after the event: it
+finds the revocation in force and audits it again as kept. A stale event revokes only what
+was issued before it. The receiver acts on no caller's org and reads no bearer. It logs no
+subject and no event: it counts outcomes in `loom.auth.security_events`. An unset setting
+answers 404; keys or stores that cannot be read answer 503 with `Retry-After`, which a
+transmitter retries.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ import jwt
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from server.auth import issuer_keys, subject_revocation, tenancy
+from server.auth import aliases, issuer_keys, subject_revocation, tenancy
 from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.principals import revocation_refusal
@@ -48,7 +53,7 @@ MAX_SET_BYTES: Final = 65536  # not a setting: an event is a few hundred bytes
 # The oldest event accepted: a transmitter retries for hours, not days.
 MAX_AGE_S: Final = 86400  # not a setting: the replay bound of a stolen event
 _ALGORITHMS: Final = frozenset({"RS256", "PS256", "ES256", "EdDSA"})
-_MAX_EMAIL: Final = 320
+_MAX_EMAIL: Final = 320  # not a setting: the longest address an email may be (RFC 5321)
 
 
 class SetRefused(Exception):
@@ -127,7 +132,9 @@ def _check_claims(claims: Mapping[str, Any]) -> None:
 def session_revoked(claims: Mapping[str, Any]) -> SessionRevoked | None:
     """The session-revoked event `claims` carry, when its subject is an email (the format
     `email`, or `complex` with an email `user`); None for any other event or subject.
-    SetRefused for an `event_timestamp` that is not a number."""
+    SetRefused for an `event_timestamp` that is not a time at or before the event's `iat`
+    (with `jwt_leeway_seconds`), so the cutoff never passes the event's own time, whenever
+    the event lands."""
     event = claims["events"].get(SESSION_REVOKED)
     if not isinstance(event, dict):
         return None
@@ -137,7 +144,13 @@ def session_revoked(claims: Mapping[str, Any]) -> SessionRevoked | None:
     ts = event.get("event_timestamp", claims["iat"])
     if isinstance(ts, bool) or not isinstance(ts, int | float):
         raise SetRefused("invalid_request", "event_timestamp is not a number")
-    return SessionRevoked(email, subject_revocation.cutoff(datetime.fromtimestamp(ts, UTC)))
+    if not ts <= claims["iat"] + settings.jwt_leeway_seconds:  # a NaN fails it too
+        raise SetRefused("invalid_request", "event_timestamp is not a time at or before iat")
+    try:
+        at = datetime.fromtimestamp(ts, UTC)
+    except (OverflowError, ValueError, OSError):
+        raise SetRefused("invalid_request", "event_timestamp is out of range") from None
+    return SessionRevoked(email, subject_revocation.cutoff(at))
 
 
 def _email_of(subject: object) -> str | None:
@@ -158,9 +171,10 @@ def _email_of(subject: object) -> str | None:
 
 async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     """What a verified event does, as its outcome: `applied` when a session-revoked event
-    revoked its person's earlier tokens in at least one of `t.orgs` this cell holds,
-    `ignored` otherwise. Raises BackendUnavailableError when whether an org is held, its
-    directory or the revocations cannot be read or written, revoking what it could."""
+    revoked its person's earlier tokens in at least one of `t.orgs` this cell holds and
+    whose directory has an account with the email verified, `ignored` otherwise. Raises
+    BackendUnavailableError when whether an org is held, its directory or the revocations
+    cannot be read or written, revoking what it could."""
     event = session_revoked(claims)
     if event is None:
         return "ignored"
@@ -169,6 +183,10 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     for org in t.orgs:
         if not await tenancy.is_held(org, unread_raises=True):
             continue  # another cell's org
+        # The revocation holds in every org: only a person of a listed org may be named.
+        _, held = await aliases.verified_tie(org, event.email, with_aliases=False)
+        if not held:
+            continue
         await subject_revocation.revoke_in_org(
             org, event.email, by=f"security-event:{issuer}", reason=reason, at=event.at
         )
@@ -193,26 +211,26 @@ async def receive(request: Request) -> Response:
     if not transmitters:
         return Response(status_code=404)
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != CONTENT_TYPE:
-        metrics.record_security_event("unverifiable")
+        metrics.record_security_event(outcome="unverifiable")
         return _refusal(400, "invalid_request", f"send the event as {CONTENT_TYPE}")
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > MAX_SET_BYTES:
-            metrics.record_security_event("unverifiable")
+            metrics.record_security_event(outcome="unverifiable")
             return Response(status_code=413)
         raw.extend(chunk)
     try:
         issuer, claims = await verify_set(bytes(raw), transmitters)
         outcome = await apply(issuer, claims, transmitters[issuer])
     except SetRefused as e:
-        metrics.record_security_event("unverifiable")
+        metrics.record_security_event(outcome="unverifiable")
         log.info("security event refused: %s", e.err)  # never the subject or the token
         return _refusal(400, e.err, e.description)
     except (issuer_keys.KeysUnavailable, BackendUnavailableError) as e:
-        metrics.record_security_event("unavailable")
+        metrics.record_security_event(outcome="unavailable")
         log.warning("security event not applied, the transmitter retries: %s", type(e).__name__)
         return Response(status_code=503, headers={"Retry-After": "30"})
-    metrics.record_security_event(outcome)
+    metrics.record_security_event(outcome=outcome)
     return Response(status_code=202)
 
 

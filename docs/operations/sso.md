@@ -1306,21 +1306,28 @@ theirs, without waiting for the next refresh. Register Loom as a push receiver a
 
 The key is the `iss` of the provider's events; `jwks_url` is where it publishes its signing
 keys (https), and `audience` the `aud` it puts on events for this receiver. `orgs` names the
-orgs whose people its events reach, each by name: a pattern would reach orgs no one listed.
-A transmitter's issuer may not also be a token issuer (`LOOM_JWT_TRUSTED_ISSUERS`,
-`LOOM_JWT_END_USER_ISSUERS_JSON`).
+orgs whose people its events may name, each by name: a pattern would reach orgs no one
+listed. List only orgs whose people the provider signs in. A transmitter's issuer may not
+also be a token issuer (`LOOM_JWT_TRUSTED_ISSUERS`, `LOOM_JWT_END_USER_ISSUERS_JSON`).
 
 A `session-revoked` event whose subject is an email (format `email`, or `complex` with an
-email `user`) revokes, in each listed org, every token issued before the event to the
-people the org's directory pairs with that email: their sessions, and the tokens they made.
-They sign in again as usual. Every replica refuses those tokens within
-`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`. Other event types and subject formats are
-accepted and ignored. Loom answers 202 to an event it took, 400 with the RFC 8935 error
-code (`invalid_issuer`, `invalid_key`, `invalid_audience`, `invalid_request`) to one that
-does not verify, 503 with `Retry-After` while it cannot read the provider's keys or its
-stores (the provider retries), and 404 while the setting is unset. An event older than a
-day is refused. `loom.auth.security_events` counts events by `outcome`; a rising
-`unverifiable` count usually means the provider's keys URL or audience changed.
+email `user`) names a person only when a listed org has an account with that email
+verified: one made by single sign-on, or linked to the address. It then revokes every token
+issued before the event to the people that org's directory pairs with the email: their
+sessions, and the tokens they made. They sign in again as usual. As with
+`loom revoke-token --subject`, the revocation is the person's: it ends their tokens issued
+before the event in every org, not only the listed one. An email no listed org holds is
+ignored, so a provider cannot end the sessions of someone outside its orgs. Every replica
+refuses those tokens within `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`. Other event types and
+subject formats are accepted and ignored.
+
+Loom answers 202 to an event it took, 400 with the RFC 8935 error code (`invalid_issuer`,
+`invalid_key`, `invalid_audience`, `invalid_request`) to one that does not verify, 503 with
+`Retry-After` while it cannot read the provider's keys or its stores (the provider
+retries), and 404 while the setting is unset. An event older than a day is refused, and so
+is one whose `event_timestamp` is later than its `iat`. A replay of an event revokes
+nothing issued after the event. `loom.auth.security_events` counts events by `outcome`; a
+rising `unverifiable` count usually means the provider's keys URL or audience changed.
 
 With several cells, each cell revokes only for the orgs it holds: register the receiver of
 every cell with the provider, with the same setting on each.

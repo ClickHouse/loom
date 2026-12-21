@@ -28,7 +28,7 @@ import hmac
 import json
 import time
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
@@ -49,6 +49,11 @@ ALGORITHMS: Final = ("ES256", "EdDSA", "RS256", "PS256")
 # RFC 9449 section 11.1: a proof is accepted for a limited time after it was made.
 PROOF_WINDOW_S: Final = 60  # not a setting: the replay bound the docs state
 MAX_PROOF_BYTES: Final = 8192  # not a setting: a proof with an RSA key of 4096 bits fits
+# The key is the caller's, checked before the caller is known, and an RSA verification costs
+# an exponentiation as long as the key's exponent: a larger modulus or exponent would make
+# each refused proof as costly as the caller likes.
+MAX_RSA_BITS: Final = 4096  # not a setting: a bound on what one check may cost
+_MAX_RSA_EXPONENT_BITS: Final = 32  # not a setting: 65537 takes 17; a bound on cost
 # The refusal reasons of a bound token, whose 401 names the DPoP scheme as its challenge.
 PROOF_REASONS: Final = frozenset({"dpop_proof_required", "dpop_proof_invalid"})
 CHALLENGE: Final = f'DPoP error="invalid_token", algs="{" ".join(ALGORITHMS)}"'
@@ -59,7 +64,8 @@ _THUMBPRINT_MEMBERS: Final = {
     "RSA": ("e", "kty", "n"),
     "OKP": ("crv", "kty", "x"),
 }
-# The key type and curve each proof algorithm takes; RSA keys are held to MIN_RSA_BITS.
+# The key type and curve each proof algorithm takes; RSA keys are held to MIN_RSA_BITS to
+# MAX_RSA_BITS.
 _KEY_SHAPE: Final = {
     "ES256": ("EC", "P-256"),
     "EdDSA": ("OKP", "Ed25519"),
@@ -162,8 +168,13 @@ def _public_key(jwk: dict[str, Any], alg: str) -> Any:
         key = jwt.PyJWK(jwk, algorithm=alg).key
     except (jwt.PyJWTError, ValueError, TypeError, KeyError):
         raise ProofError("the proof's jwk is not a usable key") from None
-    if kty == "RSA" and key.key_size < MIN_RSA_BITS:
-        raise ProofError(f"the proof's RSA key has fewer than {MIN_RSA_BITS} bits")
+    if kty == "RSA":
+        if not MIN_RSA_BITS <= key.key_size <= MAX_RSA_BITS:
+            raise ProofError(f"the proof's RSA key is not of {MIN_RSA_BITS} to {MAX_RSA_BITS} bits")
+        if key.public_numbers().e.bit_length() > _MAX_RSA_EXPONENT_BITS:
+            raise ProofError(
+                f"the proof's RSA exponent is longer than {_MAX_RSA_EXPONENT_BITS} bits"
+            )
     return key
 
 
@@ -187,10 +198,9 @@ def _check_claims(
     if normalized_url(htu) not in targets:
         raise ProofError("the proof's htu is not this request's URL")
     leeway = settings.jwt_leeway_seconds
-    if iat > now + leeway:
-        raise ProofError("the proof was made in the future")
-    if iat < now - PROOF_WINDOW_S - leeway:
-        raise ProofError(f"the proof is older than {PROOF_WINDOW_S} seconds")
+    if not now - PROOF_WINDOW_S - leeway <= iat <= now + leeway:  # a NaN fails it too
+        when = "in the future" if iat > now else f"more than {PROOF_WINDOW_S} seconds ago"
+        raise ProofError(f"the proof was made {when}")
     if access_token is not None:
         ath = claims.get("ath")
         if not isinstance(ath, str) or not hmac.compare_digest(ath, ath_of(access_token)):
@@ -204,12 +214,15 @@ def _check_claims(
 class ProofRequest:
     """What an HTTP request offers to prove a bound token: its method, its scope (the host
     and scheme its URL is told by), its `Authorization` scheme in lower case ("" without
-    one) and its `DPoP` headers."""
+    one) and its `DPoP` headers. `proven` keeps, by token, the key thumbprint its proof was
+    verified to: the tenancy gate and the route each authenticate the token, and the proof
+    is checked once."""
 
     method: str
     scope: Scope
     scheme: str
     proofs: tuple[str, ...]
+    proven: dict[str, str] = field(default_factory=dict, compare=False)
 
 
 _request: contextvars.ContextVar[ProofRequest | None] = contextvars.ContextVar(
@@ -232,11 +245,13 @@ def current_request() -> ProofRequest | None:
 def targets(request: Request) -> frozenset[str]:
     """The URLs a proof for `request` may name: its path at the origin this host's metadata
     advertises (`oauth.issuer`) and at this host's own origin (`public_url.own_origin`), so a
-    client reaching Loom by an internal URL signs the public one."""
+    client reaching Loom by an internal URL signs the public one. The path is the one the
+    client sent (`raw_path`), still percent-encoded as the client signs it."""
     from server.auth.oauth import issuer
     from server.auth.public_url import own_origin
 
-    path = request.url.path
+    raw = request.scope.get("raw_path")
+    path = raw.decode("latin-1") if raw else request.url.path
     found = (normalized_url(base + path) for base in (issuer(request), own_origin(request)))
     return frozenset(url for url in found if url)
 
@@ -289,16 +304,19 @@ def enforce(auth: AuthorizationClaims, token: str) -> None:
         )
     if len(r.proofs) != 1:
         raise TokenError("send one DPoP proof", reason="dpop_proof_invalid")
-    try:
-        key = verify_proof(
-            r.proofs[0],
-            method=r.method,
-            targets=targets(Request(r.scope)),
-            access_token=token,
-            now=time.time(),
-        )
-    except ProofError as e:
-        raise TokenError(f"the DPoP proof was refused: {e}", reason="dpop_proof_invalid") from e
+    key = r.proven.get(token)
+    if key is None:
+        try:
+            key = verify_proof(
+                r.proofs[0],
+                method=r.method,
+                targets=targets(Request(r.scope)),
+                access_token=token,
+                now=time.time(),
+            )
+        except ProofError as e:
+            raise TokenError(f"the DPoP proof was refused: {e}", reason="dpop_proof_invalid") from e
+        r.proven[token] = key
     if not hmac.compare_digest(key, auth.bound_key):
         raise TokenError(
             "the DPoP proof is signed by another key than the token's", reason="dpop_proof_invalid"

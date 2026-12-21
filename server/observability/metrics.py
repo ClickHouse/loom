@@ -1081,9 +1081,9 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Security events a transmitter pushed, by outcome: applied (a session-revoked"
             " event revoked the person's earlier tokens), ignored (another event type or"
-            " subject format, or no listed org held here), unverifiable (refused 400) or"
-            " unavailable (keys or stores unreadable; answered 503, which the transmitter"
-            " retries)"
+            " subject format, or an email no listed org held here has verified),"
+            " unverifiable (refused 400) or unavailable (keys or stores unreadable; answered"
+            " 503, which the transmitter retries)"
         ),
         unit="1",
     )
@@ -1485,7 +1485,7 @@ def record_delegation(*, outcome: str) -> None:
 
 
 @public_only
-def record_security_event(outcome: str) -> None:
+def record_security_event(*, outcome: str) -> None:
     """One tick of `loom.auth.security_events`; `outcome` is one of
     SECURITY_EVENT_OUTCOMES. Never raises."""
     if _security_events is None:

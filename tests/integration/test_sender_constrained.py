@@ -1,8 +1,8 @@
 """A bot's token bound to its proof key (RFC 9449, DPoP) on the stores a server uses,
 through the real routes in this process: with `auth_sender_constrained_tokens` on, a keyed
 bot that sends a proof to /oauth/token gets a DPoP token. The token reads with a proof of
-its key, is refused as a bearer token and with a proof made for another path, and reaches
-no other org's namespace."""
+its key over HTTP and MCP, is refused as a bearer token on both with the DPoP challenge,
+and with a proof made for another path, and reaches no other org's namespace."""
 
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ PROOF_JWK = ECAlgorithm.to_jwk(PROOF_KEY.public_key(), as_dict=True)
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The consent tests' server with `/v1/whoami`, the security event receiver, a fixed
-    issuer and each request's proof context, binding bot tokens."""
+    """The consent tests' server with `/v1/whoami`, `/mcp`, the security event receiver, a
+    fixed issuer and each request's proof context, binding bot tokens."""
     from fastapi import FastAPI
 
     from server.auth import oauth, revocation, routes, security_events
@@ -42,12 +42,14 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport import mcp
     from server.transport.proof_context import ProofContextMiddleware
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "oauth_issuer", ISSUER)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
     monkeypatch.setattr(settings, "auth_sender_constrained_tokens", "on")
     set_query_tag("test.sender_constrained")
     async with _in_process.stores() as ch:
@@ -55,6 +57,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app = FastAPI()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
+        mcp.attach(app)
         routes.attach(app)
         oauth.attach(app)
         security_events.attach(app)
@@ -163,6 +166,38 @@ async def test_a_bound_token_reads_only_with_a_proof_of_its_key(world: World) ->
     elsewhere = await _search(w, token, proof_path="/v1/memory.get")
     assert elsewhere.status_code == 401, elsewhere.text[:300]
     assert elsewhere.json()["detail"]["reason"] == "dpop_proof_invalid"
+
+
+async def _over_mcp(w: World, token: str, scheme: str) -> httpx.Response:
+    """A `tools/call` of `memory.search` on the ordinary namespace, with `token` under
+    `scheme`, and a proof for /mcp under DPoP."""
+    search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
+    call = {"name": "loom_op", "arguments": {"op": "memory.search", "arguments": search}}
+    headers = {"Authorization": f"{scheme} {token}"}
+    if scheme == "DPoP":
+        headers["DPoP"] = _proof("POST", "/mcp", token)
+    return await w.client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+        headers=headers,
+    )
+
+
+async def test_on_mcp_a_bound_token_reads_with_its_proof_and_is_challenged_without(
+    world: World,
+) -> None:
+    from server.auth import dpop
+
+    w = world
+    token = await _bound_token(w)
+    served = await _over_mcp(w, token, "DPoP")
+    assert served.status_code == 200, served.text[:400]
+    assert served.json()["result"].get("isError") is not True, served.text[:400]
+
+    bearer = await _over_mcp(w, token, "Bearer")
+    assert bearer.status_code == 401, bearer.text[:300]
+    assert bearer.json()["error"]["data"]["reason"] == "dpop_proof_required"
+    assert bearer.headers["WWW-Authenticate"].endswith(dpop.CHALLENGE)
 
 
 async def test_a_bound_token_with_its_proof_reads_nothing_of_another_org(world: World) -> None:

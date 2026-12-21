@@ -94,10 +94,11 @@ class MachineLogin(httpx.Auth):
         self._audience = audience
         self._token, self._expires_at, self._renew_at, self._token_endpoint = "", 0.0, 0.0, ""
         # The proof key, the origin the server's metadata names, and whether the token in
-        # hand is bound to the key.
+        # hand, and the one it replaced (a request may still be sending it), are bound to the
+        # key: a request signs as its own token was issued, whatever a renewal got since.
         self._proof_key = ProofKey.generate() if dpop else None
         self._proof_origin = ""
-        self._bound = False
+        self._bound: dict[str, bool] = {}
         self._lock = threading.Lock()
 
     def current_token(self) -> str:
@@ -109,7 +110,9 @@ class MachineLogin(httpx.Auth):
         with self._lock:
             if not self._token or self._token == refused or time.time() > self._renew_at:
                 try:
-                    self._token, self._expires_at, self._bound = self._fetch()
+                    token, self._expires_at, bound = self._fetch()
+                    self._bound = {self._token: self._bound.get(self._token, False), token: bound}
+                    self._token = token
                     # Five minutes before it runs out, or halfway for a token
                     # a short-lived CI proof capped.
                     life = self._expires_at - time.time()
@@ -229,7 +232,7 @@ class MachineLogin(httpx.Auth):
         """The headers that send `token` on a `method` request to `url`: a bearer token, or,
         bound to this login's key, the DPoP scheme and a fresh proof for that request."""
         header = _bearer(token, f"the token from bot:{self.profile}")
-        if not (self._bound and self._proof_key is not None):
+        if not (self._bound.get(token) and self._proof_key is not None):
             return {"Authorization": header}
         sent = header.removeprefix("Bearer ")
         proof = self._proof_key.proof(method, self._proof_url(url), sent)

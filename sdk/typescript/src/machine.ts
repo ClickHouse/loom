@@ -113,8 +113,11 @@ export class MachineLogin implements TokenProvider {
   /** The origin the server's metadata names, which proofs are signed for. */
   #proofOrigin = "";
   #token = "";
-  /** Whether the token in hand is bound to the proof key. */
-  #bound = false;
+  /**
+   * Whether the token in hand, and the one it replaced (a request may still be sending it),
+   * are bound to the proof key: a request signs as its own token was issued.
+   */
+  #bound = new Map<string, boolean>();
   #expiresAt = 0;
   #renewAt = 0;
   #tokenEndpoint = "";
@@ -157,8 +160,11 @@ export class MachineLogin implements TokenProvider {
     if (this.#token && this.#token !== refused && this.#now() <= this.#renewAt) return this.#token;
     try {
       const [token, expiresAt, bound] = await this.#fetchToken();
+      this.#bound = new Map([
+        [this.#token, this.#bound.get(this.#token) === true],
+        [token, bound],
+      ]);
       this.#token = token;
-      this.#bound = bound;
       this.#expiresAt = expiresAt;
       // Five minutes before it runs out, or halfway for a token a short-lived CI proof capped.
       const life = expiresAt - this.#now();
@@ -174,7 +180,7 @@ export class MachineLogin implements TokenProvider {
 
   /** The headers of a request that sends `token`: under the DPoP scheme with a fresh proof when the token is bound. */
   async authorization(token: string, method: string, url: string): Promise<Record<string, string> | undefined> {
-    if (!this.#bound || !this.#proofKey) return undefined;
+    if (!this.#bound.get(token) || !this.#proofKey) return undefined;
     const proof = await (await this.#proofKey).proof(method, this.#proofUrl(url), token, this.#now());
     return { Authorization: `DPoP ${token}`, DPoP: proof };
   }

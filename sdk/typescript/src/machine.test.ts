@@ -940,6 +940,18 @@ describe("a bot with a proof key (DPoP)", () => {
     expect(sent).not.toHaveProperty("DPoP");
   });
 
+  it("signs each token as it was issued, though a renewal changed the binding since", async () => {
+    const srv = server({ metadata, token: [issued(1, "DPoP"), issued(2, "Bearer")] });
+    const login = bot(srv);
+    const held = await login.token();
+    expect(await login.token(held)).toBe(accessToken(2));
+    const url = `${BASE}/v1/whoami`;
+    const sent = await login.authorization(held, "GET", url);
+    expect(sent?.Authorization).toBe(`DPoP ${held}`);
+    expect(proved(sent?.DPoP ?? "").claims).toMatchObject({ htm: "GET", htu: `${ISSUER}/v1/whoami`, ath: ath(held) });
+    expect(await login.authorization(accessToken(2), "GET", url)).toBeUndefined();
+  });
+
   it("refuses a DPoP answer to a token request that proved no key", async () => {
     const srv = server({ token: [issued(1, "DPoP")] });
     vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");

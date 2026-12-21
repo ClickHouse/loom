@@ -305,9 +305,9 @@ async def _plane_namespace(
 async def _verify_bearer(request: Request) -> AuthInfo | None:
     """Verify the JWT on an MCP request.
 
-    The bearer comes from the ``Authorization: Bearer <jwt>`` header only. A
-    token in the URL is never read: request lines land in proxy and access
-    logs, so a URL credential would be written to disk in the clear.
+    The token comes from the ``Authorization`` header only, under the ``Bearer``
+    or ``DPoP`` scheme. A token in the URL is never read: request lines land in
+    proxy and access logs, so a URL credential would be written to disk in the clear.
 
     Returns AuthInfo on success, None when the request carries no
     credential. Raises TokenError on a malformed or invalid one (the caller

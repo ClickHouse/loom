@@ -808,9 +808,10 @@ class AuthSettings(BaseModel):
     auth_sender_constrained_tokens: Annotated[Literal["off", "on"], LIVE] = "off"
     # Security event transmitters whose session-revoked events (OpenID CAEP) revoke a
     # person's tokens issued before the event: JSON (or base64 JSON) {issuer: {"jwks_url":
-    # "https://…", "audience": "<this receiver's aud>", "orgs": ["acme", …]}}. An event's
-    # email reaches the people each listed org's directory pairs with it; `orgs` names
-    # orgs, with no `*`. Empty: POST /v1/auth/security-events answers 404.
+    # "https://…", "audience": "<this receiver's aud>", "orgs": ["acme", …]}}. An event
+    # names a person only where a listed org has an account with the email verified, and
+    # revokes their earlier tokens in every org; `orgs` names orgs, with no `*`. Empty:
+    # POST /v1/auth/security-events answers 404.
     auth_security_event_transmitters_json: str = ""
 
     def security_event_transmitters(self) -> dict[str, Transmitter]:

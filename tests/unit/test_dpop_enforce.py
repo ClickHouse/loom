@@ -220,9 +220,7 @@ def test_a_proof_refusal_names_the_dpop_challenge_and_others_do_not() -> None:
     assert dpop.CHALLENGE == 'DPoP error="invalid_token", algs="ES256 EdDSA RS256 PS256"'
 
 
-def test_an_mcp_call_with_a_bound_token_and_no_proof_is_challenged_for_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _mcp(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     from server.transport import mcp as mcp_mod
 
     monkeypatch.setattr(settings, "auth_required", True)
@@ -232,14 +230,72 @@ def test_an_mcp_call_with_a_bound_token_and_no_proof_is_challenged_for_one(
     app = FastAPI()
     mcp_mod.attach(app)
     app.add_middleware(ProofContextMiddleware)
-    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-    r = TestClient(app, base_url=ORIGIN).post(
-        "/mcp", json=initialize, headers={"Authorization": f"Bearer {_bound()}"}
+    return TestClient(app, base_url=ORIGIN)
+
+
+INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+
+
+def test_an_mcp_call_with_a_bound_token_and_no_proof_is_challenged_for_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r = _mcp(monkeypatch).post(
+        "/mcp", json=INITIALIZE, headers={"Authorization": f"Bearer {_bound()}"}
     )
     assert r.status_code == 401, r.text
     challenge = r.headers["WWW-Authenticate"]
     assert challenge.startswith('Bearer realm="loom"') and challenge.endswith(dpop.CHALLENGE)
     assert r.json()["error"]["data"]["reason"] == "dpop_proof_required"
+
+
+def test_an_mcp_call_with_a_bound_token_and_its_proof_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _bound()
+    proof = _proof(token, method="POST", url=f"{ORIGIN}/mcp")
+    r = _mcp(monkeypatch).post(
+        "/mcp", json=INITIALIZE, headers={"Authorization": f"DPoP {token}", "DPoP": proof}
+    )
+    assert r.status_code == 200, r.text
+    assert "result" in r.json(), r.json()
+
+
+def test_a_requests_proof_is_verified_once_however_often_its_token_is_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tenancy gate and the route each authenticate the token of one request."""
+    from server.auth.jwt import verify_token
+    from server.transport.proof_context import proof_request
+
+    verified: list[str] = []
+    real = dpop.verify_proof
+
+    def counted(proof: str, **kw: Any) -> str:
+        verified.append(proof)
+        return real(proof, **kw)
+
+    monkeypatch.setattr(dpop, "verify_proof", counted)
+    token = _bound()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "scheme": "https",
+        "server": ("loom.example", 443),
+        "path": "/v1/whoami",
+        "headers": [
+            (b"host", b"loom.example"),
+            (b"authorization", f"DPoP {token}".encode()),
+            (b"dpop", _proof(token).encode()),
+        ],
+    }
+    auth = verify_token(token)
+    bound = dpop.bind_request(proof_request(scope))
+    try:
+        dpop.enforce(auth, token)
+        dpop.enforce(auth, token)
+    finally:
+        dpop.unbind_request(bound)
+    assert len(verified) == 1
 
 
 def test_the_proof_context_wraps_the_tenancy_check() -> None:
