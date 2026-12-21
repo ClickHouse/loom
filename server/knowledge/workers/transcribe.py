@@ -10,10 +10,11 @@ first, so jobs wait rather than run once a replica that does not transcribe appe
 deployment that routes no audio or video starts nothing: no such job is queued there.
 
 At most once an AGE_EVERY_S, at its next turn, gated or unrouted too, a pass reads for
-audio and video each the age of the lane's oldest open job of the format and whether a
-route declares the format, which the queue-age gauge reports (`LoomTranscriberQueueOld`
-fires on an old job of a format no route declares): jobs queued before their route was
-removed wait, and page.
+audio and video each the age of the lane's oldest open job of the format that a run could
+take and whether a route declares the format, which the queue-age gauge reports
+(`LoomTranscriberQueueOld` fires on an old job of a format no route declares): jobs queued
+before their route was removed wait, and page. A job waiting out its namespace's quota or
+spend share, or of an org the passes refuse, waits whatever the route, and is left out.
 """
 
 from __future__ import annotations
@@ -91,10 +92,12 @@ def _may_fill(running: int, began: float) -> bool:
 
 async def _read_queue_age() -> None:
     """The queue-age gauge's reading, at most once an AGE_EVERY_S: for audio and video each,
-    the age of the lane's oldest open job of the format, mirrors left out, and whether a
-    service the format can go to declares it (`extractors.available_formats`: its own route,
-    else each media type's that names it, each read within CAPABILITIES_READ_S; one not
-    read is down). A reading that fails sets nothing: the gauge goes stale rather than
+    the age of the lane's oldest open job of the format that a run could take
+    (`ingest_jobs.oldest_open`: mirrors, quota and spend waits and the refused orgs' jobs
+    left out), and whether a service the format can go to declares it
+    (`extractors.available_formats`: its own route, else each media type's that names it,
+    each read within CAPABILITIES_READ_S; one not read is down). A reading that fails, or
+    finds the orgs a pass refuses unknown, sets nothing: the gauge goes stale rather than
     wrong."""
     global _aged_at
     now = time.monotonic()
@@ -102,7 +105,10 @@ async def _read_queue_age() -> None:
         return
     _aged_at = now
     try:
-        oldest = await ingest_jobs.oldest_open(Lane.TRANSCRIBE)
+        refused = await org_registry.work_refused()
+        if refused is None:
+            return
+        oldest = await ingest_jobs.oldest_open(Lane.TRANSCRIBE, refused=refused)
         declared = await extractors.available_formats(MEDIA_FORMATS)
     except Exception as e:  # noqa: BLE001 — the queue-age gauge must not cut running calls
         pass_context.note_failure(e, "transcribe.queue_age")

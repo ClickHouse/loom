@@ -25,6 +25,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import to_naive_utc
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.media import Waits
 
 UPLOADS = "loom.knowledge_uploads"
 INGESTIONS = "loom.knowledge_ingestions"
@@ -339,6 +340,9 @@ _SELECT = (
 # offers or waits on them, and `knowledge.inspect` leaves them out (`pg_jobs.TTL` is the
 # same window).
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
+# The waits of a job its namespace's own daily audio quota or spend share holds back, a SQL
+# list: such a job waits on purpose whatever its route, so the queue's age leaves it out.
+QUOTA_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}')"
 
 
 def _job(row: dict[str, Any]) -> dict[str, Any]:
@@ -457,15 +461,23 @@ async def open_in_lane(
     return int(row["n"]) if row else 0
 
 
-async def oldest_open(lane: Lane, *, ch: _CHClient | None = None) -> dict[str, datetime]:
+async def oldest_open(
+    lane: Lane, *, refused: Sequence[str], ch: _CHClient | None = None
+) -> dict[str, datetime]:
     """When the oldest unexpired open job of `lane` of each format across every org was
-    queued (naive UTC); a format with none is absent. Mirrors are left out: a figure read
-    here leaves the mirror. A scan of the open jobs, as `due` reads them."""
+    queued (naive UTC); a format with none is absent. Left out: mirrors (a figure read here
+    leaves the mirror), a job waiting out its namespace's quota or spend share
+    (`QUOTA_WAITS_SQL`), and the jobs of the `refused` orgs, which `due` never offers. A
+    scan of the open jobs, as `due` reads them."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
     rows = await ch.query_all(
         f"SELECT format, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND {not_reserved_sql()} GROUP BY format"
+        f" AND error_code NOT IN {QUOTA_WAITS_SQL} AND {not_reserved_sql()}{left_out}"
+        " GROUP BY format",
+        params=params,
     )
     return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
 

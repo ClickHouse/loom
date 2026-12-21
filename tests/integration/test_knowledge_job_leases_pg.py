@@ -3,10 +3,10 @@ the test's own (LOOM_PG_DSN): a take claims a job only once its `lease_until` ha
 renewal and a release name the take's token, a lapsed lease goes to the next taker with the
 next token, the queue reads one org a statement, the orgs in turn, offering no leased job,
 each lane (ingest, transcribe) its own jobs and namespaces in the order of its own service,
-the transcribe lane's open jobs counted and its oldest found on its own index, mirrors left
-out of the oldest, and the open jobs with a cancel are read a page at a time
-(`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`, `running_in_lane`, `open_in_lane`,
-`oldest_open` and `cancelled_open`)."""
+the transcribe lane's open jobs counted and its oldest found on its own index, mirrors,
+quota and spend waits and refused orgs left out of the oldest, and the open jobs with a
+cancel are read a page at a time (`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`,
+`running_in_lane`, `open_in_lane`, `oldest_open` and `cancelled_open`)."""
 
 from __future__ import annotations
 
@@ -410,8 +410,9 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
 ) -> None:
     """An erasure's count of a scope's transcriptions takes its open audio and video jobs,
     the mirror's too, and no job whose transcript is stored, ended or expired; the queue's
-    age leaves an older mirror job out. Both read `knowledge_jobs_transcribe_open` among
-    many open documents' jobs."""
+    age leaves out an older mirror job, older jobs waiting out their namespace's quota or
+    spend share, and a refused org's older job. Both read `knowledge_jobs_transcribe_open`
+    among many open documents' jobs."""
     from server.core.naming import new_mirror_name
     from server.knowledge.store import pg_jobs
     from server.knowledge.store.ingestions import Lane
@@ -436,6 +437,18 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
         updated_at=now - timedelta(days=31),
     )
     await _job("acme", source_uri="up://other", format="audio", namespace="wiki")
+    for code in ("over_quota", "over_budget"):
+        await _job(
+            "acme",
+            source_uri=f"up://{code}",
+            format="audio",
+            namespace="wiki",
+            error_code=code,
+            created_at=now - timedelta(hours=5),
+        )
+    held = await _job(
+        "suspended", source_uri="up://held", format="audio", created_at=now - timedelta(hours=3)
+    )
     await pg.execute(
         "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
         " next_attempt_at, created_at, updated_at, user_id, version, row)"
@@ -446,7 +459,9 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
 
     assert await pg_jobs.open_in_lane("acme", ["docs", mirror], lane=Lane.TRANSCRIBE) == 3
     assert await pg_jobs.open_in_lane("acme", ["docs"], lane=Lane.TRANSCRIBE) == 1
-    assert await pg_jobs.oldest_open(Lane.TRANSCRIBE) == {"audio": public["created_at"]}
+    oldest = pg_jobs.oldest_open
+    assert await oldest(Lane.TRANSCRIBE, refused=["suspended"]) == {"audio": public["created_at"]}
+    assert await oldest(Lane.TRANSCRIBE, refused=[]) == {"audio": held["created_at"]}
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
     fetch, fetchval = pg.fetch, pg.fetchval
@@ -463,7 +478,7 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
         m.setattr(pg, "fetch", recorded)
         m.setattr(pg, "fetchval", recorded_val)
         await pg_jobs.open_in_lane("acme", ["docs", mirror], lane=Lane.TRANSCRIBE)
-        await pg_jobs.oldest_open(Lane.TRANSCRIBE)
+        await pg_jobs.oldest_open(Lane.TRANSCRIBE, refused=["suspended"])
     for sql, args in sent:
         plan = json.dumps(await pg.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args))
         assert '"Index Name": "knowledge_jobs_transcribe_open"' in plan, plan

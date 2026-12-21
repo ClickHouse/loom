@@ -326,8 +326,9 @@ idle), behind the rollout gate too, and also when no audio or video route is set
 queued before their route was removed page. A reading is reported until two of the pass's
 longest gaps between readings have passed, ten minutes at least, so the series stays up
 between readings. Jobs in a mirror are left out. A job that waits is
-never dropped: it runs once a transcriber answers. A namespace past its daily audio quota
-or its spend share waits on purpose, with the route up, and pages no one.
+never dropped: it runs once a transcriber answers. A job of a namespace past its daily
+audio quota or its spend share waits on purpose, and a job of a suspended org waits for
+the org: neither is in the age, so a short route restart beside them pages no one.
 
 First steps:
 

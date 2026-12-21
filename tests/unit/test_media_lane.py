@@ -7,12 +7,14 @@ the Postgres ones are checked against the partial index they must match."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.datetimes import naive_utc_now
 from server.core.schema import pg_online_index
 from server.knowledge.app import ingest_jobs
 from server.knowledge.domain import media
@@ -114,11 +116,13 @@ def test_each_lane_turns_through_the_orgs_from_where_it_last_read(
 def _job(
     n: int,
     *,
+    org: str = "o",
     ns: str = "ns",
     uri: str = "",
     fmt: str = "",
     transcript: str = "",
     state: str = "pending",
+    code: str = "",
     created: str = "now64(3) - 60",
     updated: str = "now64(3) - 10",
     due: str = "now64(3) - 1",
@@ -126,10 +130,11 @@ def _job(
 ) -> str:
     return (
         "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
-        " upload_id, sha256, state, format, transcript_sha256, created_at, updated_at,"
-        f" next_attempt_at, version) VALUES ('o', '{ns}', '00000000-0000-0000-0000-{n:012d}',"
-        f" '{uri or f'files/{n}'}', '00000000-0000-0000-0001-{upload or n:012d}', '{SHA}',"
-        f" '{state}', '{fmt}', '{transcript}', {created}, {updated}, {due}, 2)"
+        " upload_id, sha256, state, error_code, format, transcript_sha256, created_at,"
+        f" updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
+        f" '00000000-0000-0000-0000-{n:012d}', '{uri or f'files/{n}'}',"
+        f" '00000000-0000-0000-0001-{upload or n:012d}', '{SHA}', '{state}', '{code}', '{fmt}',"
+        f" '{transcript}', {created}, {updated}, {due}, 2)"
     )
 
 
@@ -225,6 +230,39 @@ def test_a_lanes_running_jobs_are_its_live_runs_of_the_namespace() -> None:
 
     assert running(Lane.TRANSCRIBE) == 1
     assert running(Lane.INGEST) == 1
+
+
+class _Dated(LocalCH):
+    """clickhouse-local's rows with `oldest` read as the driver reads a DateTime64."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        rows = await super().query_all(sql, params)
+        return [{**r, "oldest": datetime.fromisoformat(r["oldest"])} for r in rows]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_queue_age_counts_only_the_jobs_a_run_could_take() -> None:
+    """Fails when a job waiting out its namespace's quota or spend share, or a job of a
+    refused org, sets the age: a route restarting beside a day-long quota wait would then
+    page `LoomTranscriberQueueOld` at once."""
+    ch = _Dated(
+        ddl("knowledge_ingestions"),
+        _job(1, fmt="audio", code="over_quota", created="now64(3) - 18000"),
+        _job(2, fmt="audio", code="over_budget", created="now64(3) - 14400"),
+        _job(3, org="suspended", fmt="audio", created="now64(3) - 10800"),
+        _job(4, fmt="audio", code="extractor_unavailable", created="now64(3) - 600"),
+        _job(5, fmt="video", code="over_quota", created="now64(3) - 7200"),
+    )
+
+    def ages(refused: list[str]) -> dict[str, float]:
+        oldest = asyncio.run(ingestions.oldest_open(Lane.TRANSCRIBE, refused=refused, ch=ch))
+        return {f: (naive_utc_now() - at).total_seconds() for f, at in oldest.items()}
+
+    # The audio job waiting for its route counts; video's one job waits its quota.
+    by = ages(["suspended"])
+    assert by.keys() == {"audio"} and 600 <= by["audio"] < 900
+    by = ages([])
+    assert by.keys() == {"audio"} and 10_800 <= by["audio"] < 11_100
 
 
 def _upload(n: int, fmt: str, sha: str) -> str:

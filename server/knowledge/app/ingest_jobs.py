@@ -142,10 +142,11 @@ async def open_transcriptions(org: str, namespaces: Sequence[str]) -> int:
     return await ingestions.open_in_lane(org, namespaces, lane=Lane.TRANSCRIBE)
 
 
-async def oldest_open(lane: Lane) -> dict[str, datetime]:
-    """When the oldest open job of `lane` of each format was queued, across every org with
-    mirrors left out (naive UTC; a format with none absent), from the store that holds the
-    jobs."""
+async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[str, datetime]:
+    """When the oldest open job of `lane` of each format that a run could take was queued,
+    across every org (naive UTC; a format with none absent), from the store that holds the
+    jobs: mirrors, a job waiting out its namespace's quota or spend share, and the `refused`
+    orgs' jobs (`org_registry.work_refused`) are left out."""
     if pg.enabled():
-        return await pg_jobs.oldest_open(lane)
-    return await ingestions.oldest_open(lane)
+        return await pg_jobs.oldest_open(lane, refused=refused)
+    return await ingestions.oldest_open(lane, refused=refused)
