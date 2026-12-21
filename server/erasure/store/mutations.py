@@ -184,6 +184,16 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.discussion_turns": "doc",
     # An agent's proposed edit of a document: a held document keeps its drafts too.
     "loom.document_drafts": "doc",
+    # A link, end or alias row belongs to the item that asserts it: a held owner keeps its
+    # rows, and links other items hold to it stay theirs.
+    "loom.item_links": "owner_doc",
+    "loom.item_link_ends": "owner_doc",
+    "loom.address_aliases": "owner_doc",
+    "loom.address_alias_owners": "owner_doc",
+    # An item's facet values and the record of what was derived from it.
+    "loom.document_facets": "doc",
+    "loom.document_facet_items": "doc",
+    "loom.item_derivations": "doc",
     "loom.chunk_terms": "version",
     "loom.document_blobs": "blob",
     "loom.blob_uploads": "blob",
@@ -480,6 +490,14 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Copies of a code namespace's declaration heads and member lines: every version
         # goes at once, and the table has no projection.
         "loom.ontology_code_refs",
+        # Links, aliases and facet values: unpartitioned and large, so a namespace's rows
+        # sit in every part, and a mutation would rewrite them all. No projection, for good.
+        "loom.item_links",
+        "loom.item_link_ends",
+        "loom.address_aliases",
+        "loom.address_alias_owners",
+        "loom.document_facets",
+        "loom.document_facet_items",
     }
 )
 
@@ -509,6 +527,17 @@ async def run_lightweight_delete(
         ch=ch or _default_client(),
         wait_s=wait_s,
     )
+
+
+async def delete_counted(ch: _CHClient, table: str, where: str, params: dict[str, Any]) -> int:
+    """Count the rows of `table` matching `where`, then delete them with a lightweight
+    delete when there are any: a step that deletes by whole key, whose keys it read first.
+    The rows counted."""
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params)
+    n = int((row or {}).get("n") or 0)
+    if n:
+        await run_lightweight_delete(table, where=where, params=params, ch=ch)
+    return n
 
 
 async def run_keeper_delete(

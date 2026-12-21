@@ -378,6 +378,7 @@ def test_the_journal_files() -> None:
         "314_person_aliases.sql",
         "315_ontology_vocabulary.sql",
         "316_ontology_code_refs.sql",
+        "317_item_links.sql",
     ]
 
 

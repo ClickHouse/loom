@@ -3,8 +3,9 @@ why not: a census `Substrate` whose table has a `source_uri` column is in
 `DOC_FILTER_KINDS` or `DOC_FILTER_EXEMPT` (never both), each exemption is such a table,
 each filtered table is deleted by a step of `DOCUMENT_STEPS` (the steps `beside_holds`
 wraps), and `steps_held.ADDRESS_TABLES`, where a user's held addresses are read, lists
-every `doc` table but `loom.chunk_vectors`, plus `loom.chunk_terms`. A later census table
-with `source_uri` joins a dict in the same change."""
+every `doc` table but `loom.chunk_vectors`, plus `loom.chunk_terms` and every `owner_doc`
+table (rows held by the item that owns them). A later census table with `source_uri`
+joins a dict in the same change."""
 
 from __future__ import annotations
 
@@ -52,7 +53,7 @@ def _problems(
         for step in (s.ns_step, s.user_step):
             if step and step not in steps:
                 out.append(f"{s.table}: step {step} is not a document step")
-    want = {t for t, k in kinds.items() if k == "doc"} - {"loom.chunk_vectors"}
+    want = {t for t, k in kinds.items() if k in ("doc", "owner_doc")} - {"loom.chunk_vectors"}
     want |= {"loom.chunk_terms"}
     if set(addresses) != want:
         out.append(f"ADDRESS_TABLES differs: {sorted(set(addresses) ^ want)}")
@@ -100,6 +101,15 @@ def test_a_doc_table_missing_from_the_address_tables_fails() -> None:
         subs, _with_uri(subs), kinds, DOC_FILTER_EXEMPT, DOCUMENT_STEPS, ADDRESS_TABLES
     )
     assert problems == ["ADDRESS_TABLES differs: ['loom.meeting_notes']"]
+
+
+def test_an_owner_doc_table_missing_from_the_address_tables_fails() -> None:
+    subs = _substrates()
+    kinds = {**DOC_FILTER_KINDS, "loom.item_notes": "owner_doc"}
+    problems = _problems(
+        subs, _with_uri(subs), kinds, DOC_FILTER_EXEMPT, DOCUMENT_STEPS, ADDRESS_TABLES
+    )
+    assert problems == ["ADDRESS_TABLES differs: ['loom.item_notes']"]
 
 
 def test_a_table_in_both_dicts_and_a_stale_exemption_fail() -> None:
