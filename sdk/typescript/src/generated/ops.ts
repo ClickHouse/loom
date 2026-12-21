@@ -17839,6 +17839,7 @@ export interface NamespaceListOntologyInput {
   kind?: "entity_type" | "relation_verb" | "attribute" | null;
   status?: "accepted" | "pending" | "tombstoned" | null;
   origin?: "seed" | "namespace" | null;
+  names?: string[];
 }
 
 export interface OntologyEntry {
@@ -17857,6 +17858,12 @@ export interface OntologyEntry {
   attributes?: RelationAttribute[];
   aliases?: string[];
   origin?: "seed" | "namespace";
+  usage_notes?: string;
+  code_refs?: string[];
+  code_refs_declared?: string[];
+  code_refs_hidden?: number;
+  transitive?: boolean;
+  rejected?: boolean;
 }
 
 export interface RelationAttribute {
@@ -18007,6 +18014,9 @@ export interface NamespaceRegisterOntologyInput {
   kind: "entity_type" | "relation_verb" | "attribute";
   name: string;
   description?: string;
+  usage_notes?: string | null;
+  code_refs?: string[] | null;
+  transitive?: boolean | null;
   status?: "accepted" | "pending" | "tombstoned";
   cardinality?: "" | "one" | "many";
   inverse?: string | null;
@@ -24057,11 +24067,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list", group: "namespace", method: "list", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false, replays: false },
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
-  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
+  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": ""} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "transitive": "", "usage_notes": ""} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },

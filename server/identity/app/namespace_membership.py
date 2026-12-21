@@ -1061,7 +1061,12 @@ async def _completes_registration(
     """The namespaces of `owned` (the caller's auto-registered rows, read with its grants)
     whose registration it may complete without admin, by `namespace.register`'s own rule
     (`namespace.owners_complete`), whether or not it holds a role there. A failed read
-    answers none, noted: the list answers without."""
+    answers none, noted: the list answers without. With sign-in off, none, as
+    `namespace.get` answers: a single-user server's first write grants its user admin."""
+    from server.auth.context import current_auth
+
+    if current_auth() is None:
+        return []
     rows = {str(r["namespace"]): r for r in owned}
     try:
         completes = await _registry.owners_complete(org, rows, caller)

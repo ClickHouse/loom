@@ -7,8 +7,10 @@ cell and column name are masked; the title and description are masked; the held 
 row that did not land, or whose insert a cancel stopped, are taken back; a publish whose
 older versions' retirement failed still retires the held rows its text dropped; a
 transcript's turn map written after its publish keeps its turns over the screened text; a
-recut keeps the hold; and a recheck keeps the screen's spans as the write stored them and
-screens its extraction as the write did before it compares it with the stored text.
+recut keeps the hold; a recheck keeps the screen's spans as the write stored them and
+screens its extraction as the write did before it compares it with the stored text; and a
+stored artifact with the screen's marks reads back where `namespace.tune` and
+`knowledge.dataset_approve` read it.
 
 A defect these fail on: a held block packed into a chunk that is embedded or served, a
 held row whose place or chunk is not its placeholder's, an inline comment served to
@@ -16,8 +18,8 @@ agents, a heading's value in a chunk's context, metadata or embedding or in the 
 artifact, a typed dataset cell or column that keeps the value, held rows left at a newer
 version than the live revision's, held rows of a dropped value left held, a screened
 transcript mapped only by its sections, a recut that embeds a placeholder, a recheck that
-hides a comment the write left as code, and one that reads a text the screen changed as a
-changed text.
+hides a comment the write left as code, one that reads a text the screen changed as a
+changed text, and a reader of the stored artifact that refuses the screen's reasons.
 
 The credential-shaped values are joined from parts while a test runs.
 """
@@ -32,8 +34,9 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import ingest_run, screening
+from server.knowledge.app import datasets, ingest_run, screening, tune
 from server.knowledge.domain import hidden_text, screen
+from server.knowledge.domain.extract import InvalidArtifact, parse_artifact
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.store import held_items
 from server.knowledge.store.documents import DocumentRow
@@ -174,6 +177,41 @@ def test_a_tables_cell_and_column_name_are_masked_and_its_row_block_held(
     upload = _upload(world, header, "named.csv", content_type="text/csv", format="csv")
     assert _run(world, _ingest(world, upload, source_uri="repo://named.csv")) == "ready"
     assert CLOUD not in json.dumps([world.catalog, world.documents], default=str)
+
+
+@pytest.mark.parametrize(
+    ("data", "name", "fmt", "reasons"),
+    [
+        (GUIDE, "guide.md", "markdown", {"secret_held", "markup_comment"}),
+        (f"name,key\nprod,{CLOUD}\n".encode(), "keys.csv", "csv", {"secret_held"}),
+    ],
+)
+def test_a_stored_artifact_with_the_screens_marks_reads_back(
+    world: World,  # noqa: F811
+    held: list[dict[str, Any]],
+    data: bytes,
+    name: str,
+    fmt: str,
+    reasons: set[str],
+) -> None:
+    """Fails when a reader of the stored artifact refuses the screen's reasons, which an
+    extractor's response may not carry: `namespace.tune` would count the document unread,
+    and a retyping `knowledge.dataset_approve` would fail."""
+    kind = {"markdown": "text/markdown", "csv": "text/csv"}[fmt]
+    upload = _upload(world, data, name, content_type=kind, format=fmt)
+    assert _run(world, _ingest(world, upload, source_uri=f"repo://{name}")) == "ready"
+    (doc,) = world.documents
+    stored = world.originals[doc["artifact_sha256"]]
+    with pytest.raises(InvalidArtifact, match="hidden_text.reason"):
+        parse_artifact(stored, fmt=fmt, max_bytes=len(stored))
+    artifact = parse_artifact(stored, fmt=fmt, max_bytes=len(stored), reasons=hidden_text.DETECTED)
+    marks = {b.attrs["hidden_text"]["reason"] for b in artifact.blocks if "hidden_text" in b.attrs}
+    assert marks == reasons
+    sampled, unread = asyncio.run(tune._load("o", "ns", [{**doc, "doc_format": fmt}]))
+    assert (len(sampled), unread) == (1, 0)
+    for row in world.catalog:
+        assert asyncio.run(datasets._table(row, fmt)).id == row["table_id"]
+    assert bool(world.catalog) == (fmt == "csv")
 
 
 def test_an_uploads_title_and_description_are_masked_where_they_are_stored(

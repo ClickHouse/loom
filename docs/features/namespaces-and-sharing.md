@@ -29,9 +29,12 @@ owner, or nobody:
 | [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint`                                         | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
 | Any other service account's: `loom mint-token` without `--user-token`, a bot's, or one whose subject starts with `sa:` in any case                                   | nobody                                                                                                  |
 | Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
+| None, on a single-user server (sign-in off, as Loom Lite runs by default)                                                                                            | the single user (`you`), or nobody when machines other than this one reach the server                   |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
-in use. The row's description names the token that wrote first. The owner may complete the registration, and change
+in use. A write without a token on a single-user server also grants the single user admin, as `namespace.register`
+grants it, and registers a namespace of kind `memory` whatever its prefix, so the namespace gc never erases it; with
+sign-in off and another identity provider, a write without a token registers nothing. The row's description names the token that wrote first. The owner may complete the registration, and change
 it again, while nobody else holds a live grant on the name, with a token they use themselves: a token with a role map,
 a delegated token, a token acting for another subject and a third-party client's session reach no further than their
 claim, and a write claim (`ns_write`) that leaves the name out refuses. A restricted namespace is never completed this
@@ -39,7 +42,7 @@ way: only its admin, who meets its [two-factor gate](../architecture/security.md
 owner no role: members, join requests, an admin grant and the [attribution opt-out](#attribution-opt-out) list are the
 business of an admin of the namespace or an org admin. An admin of the name completes a row with no owner.
 
-The owner holds no grant on the name, so `namespace.list_mine` lists the names the caller may complete as their owner
+A token's owner holds no grant on the name, so `namespace.list_mine` lists the names the caller may complete as their owner
 apart from its rows (`completes_registration`), and the dashboard lists them under **Namespaces you manage** with
 **Settings**. The owner reads such a name with `namespace.get`, whose `completes_registration` says the same, while
 nobody else holds a grant on it. A namespace's settings name its owner, or say it has none. A `memory.set` whose first
@@ -2068,7 +2071,10 @@ The entity types and relation verbs extraction is offered are the namespace's ac
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
 (default 5; at most 8 entity types). A drafted name is one no entry of the namespace
-holds at any status, so a name an admin rejected is not drafted again. Each draft names
+holds at any status, so a name an admin rejected is not drafted again, and one that does
+not fold as an accepted entry's name or alias, of any kind (`customers` beside an accepted
+`customer`), which `namespace.register_ontology` would refuse to accept
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)). Each draft names
 as affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired,

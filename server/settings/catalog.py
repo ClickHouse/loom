@@ -5646,7 +5646,8 @@ class NamespaceSettings(BaseModel):
     # A principal's first write into a namespace with no loom.namespaces row
     # inserts one: owner = the person whose own token wrote (none on a name
     # already in use, for a service account's or delegated token, or from a token
-    # of another org), `kind = 'bench'` under a bench prefix,
+    # of another org; on a single-user server, a write without a token names the
+    # single user), `kind = 'bench'` under a bench prefix,
     # `retention_days = 0` (never a TTL). No ALTER. A first write into a new name
     # of another alphabet than lowercase letters, digits and hyphens, with no rows
     # stored under it, answers 422; with this off, a write registers nothing, so
@@ -9260,7 +9261,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.mark_seen": 50,
     "namespace.register": 30,
     "namespace.register_category": 400,
-    "namespace.register_ontology": 80,
+    # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
+    # paths and one file's rows; a ref equal to a stored one reads nothing.
+    "namespace.register_ontology": 250,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,

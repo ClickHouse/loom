@@ -6,7 +6,7 @@
   loom import ./memory                               # each folder into its namespace
 
 Both talk to a running Loom over HTTP with the caller's JWT, or with none on a
-server without sign-in (Loom Lite's default), so they work against any deployment
+single-user server (Loom Lite's default), so they work against any deployment
 and go through the same authz, conflict detection and audit as every other write.
 The mapping lives in `server/memory/domain/okf_bundle.py` (pure, unit-tested); this
 module is the transport and the file system.
@@ -833,9 +833,9 @@ async def _export_namespace(
 
 
 async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
-    """The memory namespaces the caller reads (without a token, a single-user server's
-    registered ones), in name order: the org's every one for an org admin
-    (namespace.list), else the caller's own (namespace.list_mine)."""
+    """The memory namespaces the caller reads (without a token, a single-user server's),
+    in name order: the org's every one for an org admin (namespace.list), else the
+    caller's own (namespace.list_mine)."""
     names: set[str] = set()
     async with _Client(args, token) as client:
         try:
@@ -949,17 +949,20 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         except RuntimeError as e:
             print(f"  ✗ {namespace}: {e}", file=sys.stderr)
             done = 1
-        rc, exported = max(rc, done), exported + (done == 0)
+        rc = max(rc, done)
+        exported += done == 0
     if not names or not token:
-        # A single-user server registers no namespace a write without a token made.
+        # Rows from before a write registered their namespace, or under another identity
+        # provider, which registers none written without a token, are listed nowhere.
+        alone = printed_command(["--namespace", "NS", "--out", str(out_dir / "NS")])
         print(
             (
                 "no memory namespace is listed for this caller: nothing exported; "
                 if not names
                 else ""
             )
-            + "a namespace it reads that is not listed (under a `*` claim, or written without "
-            f"a token) exports with --namespace NS --out {out_dir / 'NS'}"
+            + "a namespace it reads that is not listed (under a `*` claim, or one no write has "
+            f"registered) exports with {alone}"
         )
     if exported and not args.dry_run:
         print("check with:", printed_command(["loom", "lint", str(out_dir)]))
@@ -1864,14 +1867,14 @@ def _common(p: argparse.ArgumentParser) -> None:
         "--org",
         default=None,
         help="Org (default: the token's `org` claim; without a token, a single-user "
-        "server's, and elsewhere pass --org)",
+        "server's own; needed without a token on another server without sign-in)",
     )
     p.add_argument(
         "--namespace",
         default=None,
         help="Namespace to export, or to import into. Without it, export writes every "
         "memory namespace the token holds a role on (an org admin: the org's; without a "
-        "token, a single-user server's registered ones) into a folder of its name, and "
+        "token, a single-user server's) into a folder of its name, and "
         "import reads each such folder into the namespace it names",
     )
 
@@ -2001,9 +2004,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         action="store_true",
         help="Delete the rows an earlier import wrote (this --agent, an okf: source_trace, "
         "and the token this run sends, or none when it sends none) whose key is no longer "
-        "in the bundle. Refuses an empty "
-        "bundle (but not a namespace's folder imported through the folder that holds it) or "
-        "one that does not match its loom.corpus_digest; a bundle its export did not mark "
+        "in the bundle. Refuses an empty bundle (but not a namespace's folder imported "
+        "through the folder that holds it) or one that does not match its "
+        "loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. With --dry-run, lists the rows it would "
         "delete.",
     )

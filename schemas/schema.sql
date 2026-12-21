@@ -5525,7 +5525,11 @@ CREATE TABLE IF NOT EXISTS loom.namespace_ontology
     `from_types` Array(String) DEFAULT [],
     `to_types` Array(String) DEFAULT [],
     `attributes` String DEFAULT '[]',
-    `aliases` Array(String) DEFAULT []
+    `aliases` Array(String) DEFAULT [],
+    `usage_notes` String DEFAULT '',
+    `code_refs` Array(String) DEFAULT [],
+    `transitive` UInt8 DEFAULT 0,
+    `ever_accepted` UInt8 DEFAULT 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org

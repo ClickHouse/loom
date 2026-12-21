@@ -82,6 +82,9 @@ class RelationDef:
     status: str = "accepted"
     origin: Origin = "namespace"
     description: str = ""
+    # A memory verb's field like `cardinality`, outside the relation fields: A r B and B r
+    # C imply A r C when a closure walk follows the relation.
+    transitive: bool = False
 
     def has_relation_fields(self) -> bool:
         """Any of the seven relation fields away from its default."""
@@ -310,6 +313,7 @@ def from_row(row: Mapping[str, Any]) -> RelationDef | None:
         cardinality=str(row.get("cardinality") or ""),
         status=str(row.get("status") or "accepted"),
         description=str(row.get("description") or ""),
+        transitive=bool(row.get("transitive")),
     )
 
 
@@ -341,7 +345,7 @@ def attributes_json(attributes: Iterable[AttributeDef]) -> str:
 def inherited(entry: RelationDef) -> RelationDef:
     """A namespace entry as the index serves it: one of a seed name with every relation
     field at its default takes the seed's relation fields, keeping its own status,
-    description and cardinality."""
+    description, cardinality and transitive flag."""
     if entry.has_relation_fields():
         return entry
     base = seed_entry(entry.name)
@@ -352,6 +356,7 @@ def inherited(entry: RelationDef) -> RelationDef:
         status=entry.status,
         description=entry.description,
         cardinality=entry.cardinality,
+        transitive=entry.transitive,
         origin="namespace",
     )
 

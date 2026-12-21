@@ -75,7 +75,12 @@ class ValidationError(LoomServerError):
     `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
-    `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
+    `relation_unreadable`, with the `field` at fault for a relation field;
+    `transitive_on_kind`, `aliases_on_attribute`, `description_too_long`, `code_refs_max`,
+    `alias_taken` or `name_taken` (with the `other` entry they name); or, for a code ref,
+    `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
+    `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
+    or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
     written. The assistant answers it with `reason` `question_too_long` for a question
     over 20,000 characters.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)

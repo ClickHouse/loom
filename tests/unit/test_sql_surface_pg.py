@@ -108,6 +108,8 @@ _ORPHAN_STEP = (
 # What the setup's and the doctor's transactions send first under Postgres's default
 # deadlock_timeout of 1 s.
 _LOCK_WAIT = "SET LOCAL lock_timeout = '100ms'"
+# The relations the setup's revokes run on when the role holds the setup's grants alone.
+TARGETS = [f"TABLE loom.{view}" for view in surface_pg.PG_VIEWS]
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
 ON_CLICKHOUSE = {
@@ -208,6 +210,7 @@ class _Conn:
         refuses: str = "",
         deadlock_ms: int = 1000,
         waits: Any = (),
+        targets: Any = None,
     ) -> None:
         self.deployment = deployment
         # Loom's own role, and the relations of schema loom its revokes cannot run on.
@@ -223,6 +226,8 @@ class _Conn:
         self.deadlock_ms = deadlock_ms
         # The errors that end the waits of the setup's revoke, one per transaction, in turn.
         self.waits = list(waits)
+        # revoke_targets' answers, one per read, the last one for every read after it.
+        self.targets = list(targets) if targets is not None else [TARGETS]
         self.sent: list[str] = []
         self.undone: list[str] = []
         self.pending: list[str] = []
@@ -236,6 +241,7 @@ class _Conn:
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
         if sql == store._LOOM_ROLE:
+            assert args == (ROLE, list(surface_pg.PG_VIEWS))
             return {
                 "name": "loom",
                 "rolsuper": self.superuser,
@@ -247,6 +253,10 @@ class _Conn:
         return None if self.role is None or self.role.get(MISSING) else self.role
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == store._TARGETS:
+            assert args == (ROLE, list(surface_pg.PG_VIEWS))
+            found = self.targets.pop(0) if len(self.targets) > 1 else self.targets[0]
+            return [{"target": t} for t in found]
         assert sql == store._ENTRIES and args == (ROLE, list(surface_pg.RELATIONS)), sql
         return list(self.role["entries"]) if self.role else []
 
@@ -254,7 +264,7 @@ class _Conn:
         (self.pending if self.open else self.sent).append(sql)
         if self.refuses and sql.startswith(self.refuses):
             raise asyncpg.InsufficientPrivilegeError("permission denied for table sql_access")
-        if self.waits and sql.startswith("REVOKE ALL ON ALL TABLES"):
+        if self.waits and sql.startswith("REVOKE ALL ON TABLE"):
             raise self.waits.pop(0)
         return "OK"
 
@@ -487,7 +497,7 @@ async def test_provisioning_makes_the_role_then_the_collection_tables_and_views(
     assert sent[0] == _LOCK_WAIT
     assert sent[1].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD ")
     assert "'SCRAM-SHA-256$4096:" in sent[1]
-    assert sent[2:] == surface_pg.role_spec_sql(ROLE, 32, 170000)
+    assert sent[2:] == surface_pg.role_spec_sql(ROLE, 32, 170000, TARGETS)
     assert not [s for s in sent if PASSWORD in s]
     executed = ch.executed()
     assert executed[0].startswith(f"CREATE NAMED COLLECTION IF NOT EXISTS `{NAME}` AS ")
@@ -528,11 +538,11 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
     postgres["conn"] = _Conn(createrole=False)
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
-    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=False)
+    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, TARGETS, exists=False)
     assert admin[0] == (
         f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD '<password>'"
     )
-    assert admin[1:] == surface_pg.role_access_sql(ROLE, 170000)
+    assert admin[1:] == surface_pg.role_access_sql(ROLE, 170000, TARGETS)
     assert "; ".join(admin) in reason
     assert f"ALTER ROLE {ROLE} SET statement_timeout = '30s'" in reason
     assert "LOOM_SQL_SURFACE_PG_PASSWORD" in reason
@@ -573,10 +583,10 @@ async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps
         f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the setup refuses the role and "
         f"closes the surface: {lead}an admin runs ALTER ROLE "
     )
-    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True)
+    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, TARGETS, exists=True)
     assert admin == [
         f"ALTER ROLE {ROLE} PASSWORD '<password>'",
-        *surface_pg.role_spec_sql(ROLE, 32, 170000),
+        *surface_pg.role_spec_sql(ROLE, 32, 170000, TARGETS),
     ]
     assert "; ".join(admin) in reason and "CREATE ROLE" not in reason
     assert postgres["conn"].sent == []
@@ -585,7 +595,7 @@ async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps
 def _tried(first: str) -> list[str]:
     """What the setup sends in its transaction: the bound on its lock waits, the password
     statement `first`, then the role's limit, bounds and grants."""
-    return [_LOCK_WAIT, first, *surface_pg.role_spec_sql(ROLE, 32, 170000)]
+    return [_LOCK_WAIT, first, *surface_pg.role_spec_sql(ROLE, 32, 170000, TARGETS)]
 
 
 _ALTERED = f"ALTER ROLE {ROLE} PASSWORD 'SCRAM-SHA-256$4096:"
@@ -688,7 +698,7 @@ async def test_a_role_loom_may_not_alter_is_refused_before_any_statement(
     role = {**GOOD_ROLE, "admin_option": False, "entries": _with(MEMBER)}
     postgres["conn"] = _Conn(roles=[role])
     reason = (await app.point(_fresh(), rotate=True)).closed
-    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, TARGETS, exists=True))
     assert reason == (
         f"the Postgres role {ROLE}: {_BEYOND}{MEMBER_LINE}; LOOM_SQL_SURFACE_PG_PASSWORD is "
         f"unset and {_NO_ADMIN}, so the setup refuses the role and closes the surface: "
@@ -720,7 +730,7 @@ async def test_a_role_the_setup_leaves_nothing_beyond_in_is_committed(
 async def test_a_statement_postgres_refuses_rolls_back_and_closes_the_surface(
     postgres: dict[str, Any],
 ) -> None:
-    postgres["conn"] = _Conn(roles=[GOOD_ROLE], refuses="REVOKE ALL ON ALL TABLES")
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE], refuses="REVOKE ALL ON TABLE")
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
     assert reason == "permission denied for table sql_access"
@@ -746,22 +756,76 @@ def naps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
         asyncpg.exceptions.LockNotAvailableError("canceling statement due to lock timeout"),
         asyncpg.exceptions.InternalServerError("tuple concurrently updated"),
         asyncpg.exceptions.InternalServerError("tuple concurrently deleted"),
+        asyncpg.exceptions.UndefinedTableError('relation "loom.dropped" does not exist'),
     ],
 )
 async def test_the_setup_tries_its_transaction_again_after_a_lock_wait_or_a_ddl_commit(
-    postgres: dict[str, Any], naps: list[float], wait: Exception
+    postgres: dict[str, Any],
+    naps: list[float],
+    caplog: pytest.LogCaptureFixture,
+    wait: Exception,
 ) -> None:
-    """DDL in schema loom holds a catalog row the setup's revokes change: the setup's
-    transaction gives up its wait, or its wait ends in an internal error as the DDL commits
-    a change to the row or its removal, and it rolls back and runs again with the same
-    password, which commits."""
+    """DDL in schema loom holds a relation or catalog row the setup's revokes change: the
+    setup's transaction gives up its wait, or its wait ends in an internal error as the DDL
+    commits a change to the row or its removal, or in a missing relation once the DDL drops
+    it, and it rolls back and runs again with the same password, which commits. The log
+    names the error each try ended in."""
     postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=[wait])
-    assert await app.point(_fresh(), rotate=True) == OPEN
+    with caplog.at_level("WARNING", logger=pg.__name__):
+        assert await app.point(_fresh(), rotate=True) == OPEN
     conn = postgres["conn"]
     tried = _tried(conn.sent[1])
-    # Rolled back at the revoke on every table of schema loom.
+    # Rolled back at its first revoke.
     assert conn.undone == tried[:6] and conn.sent == tried
     assert naps == [1]
+    assert [r.getMessage() for r in caplog.records if r.name == pg.__name__] == [
+        f"the setup of the Postgres role {ROLE}: {wait}; trying again"
+    ]
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    [
+        asyncpg.exceptions.InternalServerError("tuple concurrently deleted"),
+        asyncpg.exceptions.UndefinedTableError('relation "loom.dropped" does not exist'),
+    ],
+)
+async def test_each_try_revokes_on_the_relations_its_transaction_reads(
+    postgres: dict[str, Any], naps: list[float], dropped: Exception
+) -> None:
+    """A relation the role held a grant on, which DDL dropped while the setup waited for it:
+    the next try reads the relations again and sends no revoke on it."""
+    gone = ["TABLE loom.dropped", *TARGETS]
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=[dropped], targets=[gone, TARGETS])
+    assert await app.point(_fresh(), rotate=True) == OPEN
+    conn = postgres["conn"]
+    first = conn.sent[1]
+    assert conn.undone == [_LOCK_WAIT, first, *surface_pg.role_spec_sql(ROLE, 32, 170000, gone)][:6]
+    assert conn.sent == _tried(first)
+    assert naps == [1]
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        asyncpg.exceptions.DataCorruptedError("invalid page in block 7 of relation base/5/1259"),
+        asyncpg.exceptions.IndexCorruptedError(
+            'index "pg_class_oid_index" contains corrupted page'
+        ),
+    ],
+)
+async def test_a_corruption_error_closes_the_surface_without_a_second_try(
+    postgres: dict[str, Any], naps: list[float], corrupt: Exception
+) -> None:
+    """A corrupted page or index is an internal error too, and fails every try alike: the
+    setup raises it at once."""
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=[corrupt])
+    ch = _fresh()
+    assert (await app.point(ch, rotate=True)).closed == str(corrupt)
+    conn = postgres["conn"]
+    assert conn.sent == [] and conn.undone == _tried(conn.undone[1])[:6]
+    assert naps == []
+    assert ch.executed() == surface_pg.closed_sql("loom")
 
 
 async def test_the_setup_closes_the_surface_after_five_tries(
@@ -1125,10 +1189,10 @@ def test_the_verifier_answers_the_rfc_7677_exchange() -> None:
 
 def test_the_role_is_bounded_by_the_transaction_setting_its_postgres_has() -> None:
     assert f"ALTER ROLE {ROLE} SET transaction_timeout = '60s'" in surface_pg.role_spec_sql(
-        ROLE, 8, 170004
+        ROLE, 8, 170004, TARGETS
     )
     assert f"ALTER ROLE {ROLE} SET idle_in_transaction_session_timeout = '60s'" in (
-        surface_pg.role_spec_sql(ROLE, 8, 160009)
+        surface_pg.role_spec_sql(ROLE, 8, 160009, TARGETS)
     )
 
 
@@ -1136,12 +1200,24 @@ def test_the_setup_revokes_all_on_schema_loom_before_its_usage() -> None:
     """CREATE and a grant option the owner gave go with the USAGE, which is granted
     again in the same transaction. Each revoke cascades: a grant the role made through an
     option the owner gave it would otherwise make Postgres refuse the revoke."""
-    access = surface_pg.role_access_sql(ROLE, 170000)
+    access = surface_pg.role_access_sql(ROLE, 170000, TARGETS)
     revoke = access.index(f"REVOKE ALL ON SCHEMA loom FROM {ROLE} CASCADE")
     assert revoke < access.index(f"GRANT USAGE ON SCHEMA loom TO {ROLE}")
     revokes = [sql for sql in access if sql.startswith("REVOKE")]
-    assert len(revokes) == 3
+    assert len(revokes) == len(TARGETS) + 1
     assert all(sql.endswith(" CASCADE") for sql in revokes)
+
+
+def test_the_setup_revokes_on_each_target_and_no_other_relation() -> None:
+    """One revoke per relation the role's ACL entries name, a sequence's as a sequence's,
+    before the grants; none names every relation of schema loom."""
+    targets = ["SEQUENCE loom.lease_tokens", "TABLE loom.sql_access", *TARGETS]
+    access = surface_pg.role_access_sql(ROLE, 170000, targets)
+    assert [sql for sql in access if sql.startswith("REVOKE")] == [
+        *(f"REVOKE ALL ON {t} FROM {ROLE} CASCADE" for t in targets),
+        f"REVOKE ALL ON SCHEMA loom FROM {ROLE} CASCADE",
+    ]
+    assert not [sql for sql in access if " ALL TABLES " in sql or " ALL SEQUENCES " in sql]
 
 
 def _state(*extra: dict[str, Any], **changes: Any) -> surface_pg.RoleState:
@@ -1608,7 +1684,7 @@ def doctor(postgres: dict[str, Any]) -> dict[str, Any]:
 
 # The statements the doctor runs in a transaction it rolls back: the setup's, without the
 # password, with the setup's bound on their lock waits.
-_SPEC = surface_pg.role_spec_sql(ROLE, 32, 170000)
+_SPEC = surface_pg.role_spec_sql(ROLE, 32, 170000, TARGETS)
 _TRIED = [_LOCK_WAIT, *_SPEC]
 
 
@@ -1708,7 +1784,7 @@ async def test_the_doctor_names_a_grant_to_public_while_the_role_is_missing(
 async def test_the_doctor_names_a_statement_postgres_refuses(doctor: dict[str, Any]) -> None:
     """The next `loom migrate` would fail on it and close the surface."""
     role = {**GOOD_ROLE, "entries": _with(ACCESS_SELECT)}
-    doctor["conn"] = _Conn(roles=[role], refuses="REVOKE ALL ON ALL TABLES")
+    doctor["conn"] = _Conn(roles=[role], refuses="REVOKE ALL ON TABLE")
     name, grade, text = (await app.doctor_checks(_doctored()))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
@@ -1787,7 +1863,7 @@ async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_ste
     role = {**GOOD_ROLE, "admin_option": False, **change}
     doctor["conn"] = _Conn(createrole=createrole, roles=[role])
     name, grade, text = (await app.doctor_checks(_doctored()))[0]
-    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, TARGETS, exists=True))
     removes = _REMOVES if "entries" in change else ""
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
@@ -1807,7 +1883,7 @@ async def test_a_relation_loom_cannot_revoke_on_refuses_the_setup_and_fails_the_
     postgres["conn"] = _Conn(unreachable=("loom.t",), roles=[GOOD_ROLE])
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
-    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, TARGETS, exists=True))
     assert reason == (
         f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and Loom's Postgres role may not revoke on "
         "loom.t, which it neither owns nor holds a privilege on, so the setup refuses the role "
