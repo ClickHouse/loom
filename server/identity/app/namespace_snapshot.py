@@ -14,6 +14,7 @@ from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_regis
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
     NamespaceRestoreInput,
@@ -371,8 +372,10 @@ async def handle_namespace_restore(
     await _restore_types(ch, input, now)
 
     # Grants. granted_by = caller so the restore is traceable; the
-    # original granted_by stays in the snapshot payload.
-    if payload.grants:
+    # original granted_by stays in the snapshot payload. None is restored under the
+    # reserved subject `public` (a snapshot an older build took may hold one).
+    grants = [g for g in payload.grants if not is_public(g.subject)]
+    if grants:
         await grants_repo.insert_rows(
             [
                 {
@@ -385,10 +388,18 @@ async def handle_namespace_restore(
                     "revoked_at": None,
                     "version": version_base + i,
                 }
-                for i, g in enumerate(payload.grants)
+                for i, g in enumerate(grants)
             ],
             ch=ch,
         )
+    counts = {
+        "memories": payload.memory_count,
+        "types": payload.type_count,
+        "grants": payload.grant_count,
+        "erased_skipped": erased,
+    }
+    if reserved := len(payload.grants) - len(grants):
+        counts["grants_public_reserved"] = reserved
 
     # The replay check reads this row: written strictly, so a restore that fails here is
     # retried, not taken for done.
@@ -402,12 +413,7 @@ async def handle_namespace_restore(
             "source_org": payload.org,
             "source_namespace": payload.source_namespace,
             "snapshot_created_at": payload.created_at.isoformat(),
-            "counts": {
-                "memories": payload.memory_count,
-                "types": payload.type_count,
-                "grants": payload.grant_count,
-                "erased_skipped": erased,
-            },
+            "counts": counts,
         },
         request_id=payload.snapshot_id,
     )
@@ -417,10 +423,5 @@ async def handle_namespace_restore(
         publication_pending=pending,
         target_namespace=input.target_namespace,
         snapshot_id=payload.snapshot_id,
-        counts={
-            "memories": payload.memory_count,
-            "types": payload.type_count,
-            "grants": payload.grant_count,
-            "erased_skipped": erased,
-        },
+        counts=counts,
     )

@@ -40,6 +40,17 @@ for it. `impersonated_by` is `""` when the header is ignored, as it is from a be
 `LOOM_TRUSTED_CALLERS`, and an end-user token reports the service that signed it, with or
 without the header. A server that predates them returns neither.
 
+`GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
+(`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
+the same name. A bot's token (an `sa:` subject) gets `flags` too, the flags the token
+carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
+`grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
+`require_audience` and `unknown`. A bot token with a flag this server does not enforce, or
+a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
+`reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
+always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose
+`detail` names the flags, with the same `Retry-After`.
+
 ### Health and keys
 
 | Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -133,7 +144,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused and the tokens it holds revoked. |
-| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, and limits. |
+| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs. |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |

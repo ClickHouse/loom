@@ -325,7 +325,33 @@ most 128 MiB), a row still being read included. A call that finds it full before
 row reads `skipped: budget`, and one that finds it full later reads `cut_off: bytes` with
 the rows it kept.
 
+## From the command line
+
+`loom live query` sends one call, named by its address, with its parameters as `name=text`,
+or `name:=json` for a value of another JSON type:
+
+```bash
+loom live query analytics/events/errors_by_service start=now-1h service=checkout
+loom live query analytics/events/errors_by_service start=now-1d limit:=100 --estimate-only
+```
+
+It prints the call's estimate when the source gave one, then its rows under their column
+names, one row a line. `--estimate-only` asks for the estimate alone and reads no rows,
+`--max-rows` sends the call's `max_rows`, and `--max-age-s` sends `max_age_s`. A call that
+answers no rows prints its `status`, its `reason` and the `rewrite` (its `text`, else the
+whole rewrite as JSON) on standard error, and the command exits 1. The command sends no
+`reply_chars`, so each call answers whole and stores no handle. A call whose reading
+stopped short, at `max_rows` or `live_result_max_bytes`, prints its rows, then on standard
+error how many it read, the least there are in all and why.
+
+`--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
+any call field such as `max_rows` or `format` included, in one request, and prints each
+call's answer under its `id`: a `table` call's rows with its `constants` put back, a `csv`
+call's text as it came. A call sets its own `estimate_only` and `max_rows`, so
+`--estimate-only` and `--max-rows` do not go with `--calls-json` and exit 2. It exits 1
+when any call answers no rows. `--json` prints the answer.
+
 ## Where to use it
 
 - `live.query` ([reference](../reference/operations/live.md#livequery)): call approved
-  live operations with `loom call live.query`, or over MCP through `loom_op`.
+  live operations with `loom live query`, or over MCP through `loom_op`.

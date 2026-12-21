@@ -1026,7 +1026,9 @@ class NamespaceRestoreOutput(BaseModel):
     snapshot_id: str
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
-    # ClickHouse); on a replay, the counts its first restore recorded.
+    # ClickHouse), and `grants_public_reserved`, its grants to the reserved subject
+    # `public` left out, when there were any; on a replay, the counts its first restore
+    # recorded.
     counts: dict[str, int]
 
 

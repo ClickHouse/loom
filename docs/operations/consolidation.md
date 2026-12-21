@@ -114,7 +114,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    a live server and no live process of a build without the recheck columns beating into
    the Postgres: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way; run it again once the
-   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 598).
+   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 599).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the
@@ -440,7 +440,10 @@ and a map naming more than 10,000 orgs, counting those prefixes.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there
-  under any spelling the directory ties to the subject or on the row it would write. A
+  under any spelling the directory ties to the subject or on the row it would write. No
+  grant lands under the reserved subject `public`: a source grant to it, or to an email
+  the target ties to an account whose login handle is `public`, is counted as
+  `grants_public_reserved` on its namespace. A
   person is matched as the gate matches them, with the ASCII letters of a stored
   subject folded to lower case and other letters left as they are. As with
   `grants.create`, a request to raise a grant the person holds there past the new role

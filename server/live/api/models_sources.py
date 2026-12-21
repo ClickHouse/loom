@@ -40,7 +40,9 @@ SPEC_MAX_BYTES: Final = 256 * 1024
 APPROVE_PLACE: Final = (
     "over HTTP or an SDK, where a namespace admin approves a live source's spec by its digest"
 )
-APPROVE_COMMAND: Final = "the CLI's `loom call` with this operation"
+APPROVE_COMMAND: Final = (
+    "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`"
+)
 
 
 def _spelled_host(host: str) -> str:

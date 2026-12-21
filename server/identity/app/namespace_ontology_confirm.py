@@ -44,10 +44,11 @@ from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow, ref_row
 
-# not settings: a follow slice holds a repository at most REPO_SLICE_S (20 s) and then
-# leaves it free for a few seconds, and a waiting writer polls at most every 2 s, so a
-# confirm rarely waits; one retry after a busy answer covers a whole slice
+# not a setting: sized to the follow's slice. A slice holds a repository for
+# REPO_SLICE_S (20 s) and its owed tail and then leaves it free for a few seconds, and a
+# waiting writer polls at most every 2 s, so a confirm rarely waits
 LEASE_WAIT_S: Final = 10.0
+# not a setting: with the wait above, one retry after a busy answer covers a whole slice
 BUSY_RETRY_S: Final = 10
 
 _TEXT: Final = {
