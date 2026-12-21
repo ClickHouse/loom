@@ -218,8 +218,19 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
 
 
 _PASS_TESTS = """
+import pytest
+
 from server.core import org_registry
 from server.workers import pass_context
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_pass_bound_for_the_module():
+    # Bound before the guard's own setup for each test: only the guard's unbinding keeps it
+    # from the tests, since its reset after a test puts this pass back.
+    pass_context.begin("m")
+    yield
+    pass_context.clear()
 
 
 def test_a_pass_left_bound():
@@ -228,6 +239,10 @@ def test_a_pass_left_bound():
 
 def test_a_registry_pass_left_bound():
     org_registry.begin_pass("r")
+
+
+def test_the_next_test_starts_with_no_pass_bound():
+    assert pass_context.current() is None and org_registry._pass.get() is None
 """
 
 
@@ -242,7 +257,7 @@ def test_a_pass_left_bound_fails_the_test(
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )
-    result.assert_outcomes(passed=2, errors=2)
+    result.assert_outcomes(passed=3, errors=2)
     result.stdout.fnmatch_lines(
         [
             "*test left a pass of 'w' in pass_context and a pass of 'w' in org_registry bound*",

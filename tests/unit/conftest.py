@@ -2279,7 +2279,8 @@ def _election_term_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _pass_context_left_as_found() -> Iterator[None]:
-    """Fail a test that leaves a worker pass bound, and put back what was there.
+    """Start every test with no worker pass bound in pass_context or the org registry, put
+    back what was there, and fail a test that leaves one bound.
 
     `pass_context.begin` binds a pass, and the org registry's pass with it, to the current
     context. A sync test or sync fixture that calls it binds the main thread's context,
