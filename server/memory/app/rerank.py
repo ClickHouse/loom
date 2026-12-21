@@ -441,17 +441,11 @@ async def _rerank_with_builtin_local(
     caller's own deadline (knowledge.search's). A cut at `left_s` is the caller's: its
     timer, started first, cancels this call.
 
-    What the request's own deadline cut is that budget at work, not a fallback. When
-    `budget_cut` is given and `left_s` set the inference's end, sooner than the timeout
-    and the caller's fixed cut less CUT_RESERVE_S, `budget_cut` hears a head shorter than
-    the candidates it read, or that the time left fit none. No `degraded` entry names it,
-    and the answer is kept out of caches (`degradations.unkeepable`), as a later call may
-    score more. Every other short head is named `partly_reranked` in `degraded`, including
-    one a fixed cut shortened: a code.search fan-out's own timeout, a re-read's wall
-    budget, an assistant answer's end, or a context.pack section's share of its
-    `deadline_ms`, whose memory search has no `partial` to name it in. A search that
-    starts none for want of the time the checks took names what they spent: the timeout,
-    or the caller's cut.
+    A head shorter than the candidates it read, or none started for want of time, goes to
+    `budget_cut` when that is given and `left_s` set the inference's end
+    (`_budget_cut_and_spent`); otherwise it is noted in `degraded`, as `partly_reranked`
+    or as what the checks spent. Either way the answer is kept out of caches, as a later
+    call may score more.
 
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
