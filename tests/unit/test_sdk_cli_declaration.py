@@ -339,6 +339,7 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_ontology._using": "chooses the stream of a line that is not an answer",
     "cli_pr_decisions._run": (
         "words each degraded part in its refusal line and prints the fields not applied "
         "with cli_output.ignored_line"

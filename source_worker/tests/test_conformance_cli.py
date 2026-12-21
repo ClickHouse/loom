@@ -125,6 +125,12 @@ def test_a_spec_that_cannot_be_qualified_exits_2(
     err = capsys.readouterr().err
     assert f"error: {inline}: $.token: " in err and f"error: {inline}: $.reader: " in err
     assert _CANARY not in err
+    twice = tmp_path / "twice.json"
+    pages = '"max_pages"'
+    twice.write_text(json.dumps(document).replace(pages, f'{pages}: "{_CANARY}", {pages}'))
+    assert _qualify(monkeypatch, "--offline", "--profile", str(twice)) == 2
+    finding = "$.max_pages: a key written twice (invalid)"
+    assert capsys.readouterr().err == f"loom-source-sync qualify: error: {twice}: {finding}\n"
 
 
 def test_the_fixtures_digest_is_the_one_a_spec_pins(
@@ -184,7 +190,7 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
 
     path.write_text(json.dumps(raw)[:-1] + f', "version": "{_CANARY}"}}')
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    assert capsys.readouterr().err == f"{refused}$: a key written twice at version (invalid)\n"
+    assert capsys.readouterr().err == f"{refused}$.version: a key written twice (invalid)\n"
     path.write_text(json.dumps({**raw, "list": {**raw["list"], "lag_s": _CANARY}}))
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
     err = capsys.readouterr().err

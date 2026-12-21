@@ -822,11 +822,50 @@ export async function bulkDeleteKnowledge(
   });
 }
 
+/** Where a span lies in a document's text: characters from 0 with `char_end` excluded,
+ *  lines from 1 with both ends included (null for a span that holds no character). */
+export interface TextRange {
+  char_start: number;
+  char_end: number;
+  line_start?: number | null;
+  line_end?: number | null;
+}
+
+/** The one call that reads on from a cut answer, sent as given. */
+export interface NextCall {
+  op: string;
+  arguments: Record<string, unknown>;
+}
+
+/** Where an answer was cut, and `next`, the call that reads the rest. */
+export interface ReplyCut {
+  reason: string;
+  remaining?: number | null;
+  next?: NextCall | null;
+}
+
 export interface KnowledgeDocument {
   found: boolean;
   source_uri: string;
+  /** The namespace the document is read in (for a mirrored copy, the reader's); absent
+   *  from an older server. */
+  namespace?: string | null;
   title?: string | null;
+  /** The whole text, or the span or page `range` names. */
   content?: string | null;
+  /** Characters and lines of the whole text the read serves from. */
+  body_total?: number | null;
+  line_count?: number | null;
+  /** Where `content` lies in that text. */
+  range?: TextRange | null;
+  /** True when the pages read cover the whole text of one version. */
+  complete?: boolean | null;
+  evidence?: "complete" | "partial" | null;
+  /** True when the answer holds part of the span: `cut.next` reads on. */
+  truncated?: boolean;
+  cut?: ReplyCut | null;
+  /** True when a later page read another text than the first (the document changed). */
+  set_changed?: boolean | null;
   tags?: string[] | null;
   ingested_at?: string | null;
   superseded?: boolean | null;
@@ -834,6 +873,8 @@ export interface KnowledgeDocument {
   /** The document's revision: 0 for one that has no revision number. */
   revision?: number | null;
   /** For a file Loom extracted: how much of it the text holds. */
+  extraction?: KnowledgeCoverage | null;
+  /** Deprecated: the same report as `extraction`; an older server sends only this. */
   coverage?: KnowledgeCoverage | null;
   /** The hash the server stores for the title and the text; a review sends it back. Absent
    *  from a server that serves none, and null for a document stored without one. */

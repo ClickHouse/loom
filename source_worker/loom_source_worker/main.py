@@ -34,8 +34,8 @@ from cryptography.hazmat.primitives.serialization import (
 from pydantic import Field, SecretStr
 from starlette.applications import Starlette
 
-from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
-from ._syntax import https_origin, visible_ascii
+from ._startup import StartupError, Strict, read_file, read_token, tls_roots
+from ._syntax import https_origin, loads_once, visible_ascii
 from .authorization import AuthorizationService
 from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, Authorization, DirectBackend
@@ -101,7 +101,7 @@ def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:
             raise ValueError("configuration size")
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+        document = loads_once(raw.decode("utf-8"))
         if not isinstance(document, dict):
             raise ValueError("configuration object")
         profiles = document.get("profiles")

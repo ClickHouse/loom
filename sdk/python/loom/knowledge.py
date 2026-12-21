@@ -1,5 +1,5 @@
-"""Knowledge client. Surface: add / search / upsert / get / list / grep / delete +
-bulk_add / bulk_delete (batch ops) + dedup_list / dedup_resolve (admin) +
+"""Knowledge client. Surface: add / search / upsert / get / get_pages / list / grep /
+delete + bulk_add / bulk_delete (batch ops) + dedup_list / dedup_resolve (admin) +
 upload / ingest / ingest_status / ingest_cancel / wait_for_ingest / ingest_file
 (a file's bytes, extracted by the server's extractor service)."""
 
@@ -9,6 +9,7 @@ import asyncio
 import builtins
 import hashlib
 import time
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -207,6 +208,33 @@ def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) ->
     in `ignored_args`."""
     given = {"change_note": change_note, "expected_draft_sha256": expected_draft_sha256}
     return {name: value for name, value in given.items() if value is not None}
+
+
+# What the server answers `chars` sent with `lines`; the client refuses the pair first.
+CHARS_WITH_LINES = "send chars or lines, not both"
+# A span of characters: (start, end) or {"start": ..., "end": ...}, end exclusive, None to
+# the end of the text. A mapping is sent as given, so the server refuses a key it does not
+# know by name rather than read to the end.
+CharSpan = tuple[int, int | None] | Mapping[str, int | None]
+
+
+def _span(
+    chars: CharSpan | None, lines: tuple[int, int] | None, reply_chars: int | None
+) -> dict[str, Any]:
+    """The `chars`, `lines` and `reply_chars` fields of a `knowledge.get` body, each sent
+    only when set. Raises ValueError for `chars` with `lines`."""
+    body: dict[str, Any] = {}
+    if chars is not None and lines is not None:
+        raise ValueError(CHARS_WITH_LINES)
+    if chars is not None:
+        body["chars"] = (
+            dict(chars) if isinstance(chars, Mapping) else {"start": chars[0], "end": chars[1]}
+        )
+    if lines is not None:
+        body["lines"] = {"start": lines[0], "end": lines[1]}
+    if reply_chars is not None:
+        body["reply_chars"] = reply_chars
+    return body
 
 
 def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
@@ -469,6 +497,8 @@ class KnowledgeClient:
         *,
         include_superseded: bool = False,
         lines: tuple[int, int] | None = None,
+        chars: CharSpan | None = None,
+        reply_chars: int | None = None,
         known_as_of: datetime | str | None = None,
         revision: int | None = None,
         include_hidden: bool = False,
@@ -483,9 +513,17 @@ class KnowledgeClient:
         `replaced_by` naming that document as you may know of it, or `your_draft`.
 
         `lines=(start, end)` returns only those lines of the text (from 1, both
-        included, at most 2,000) in `content`, and how many lines the text holds in
-        `line_count`; `revision` and `content_sha256` stay the whole document's. Raises
-        `NotAppliedError` when the server that answered does not know `lines`.
+        included) in `content`; `chars=(start, end)` (or `{"start", "end"}`) only those
+        characters (from 0, `end` exclusive, `None` to the end), and not with `lines`
+        (ValueError). Every found answer says how many characters and lines the text
+        holds (`body_total`, `line_count`), the span `content` holds (`range`) and
+        whether the read covers the whole text (`complete`); `revision` and
+        `content_sha256` stay the whole document's. Raises `NotAppliedError` when the
+        server that answered does not know `lines` or `chars`.
+
+        `reply_chars` bounds the answer in characters: a text past it is served one
+        page at a time, the answer's `cut.next` naming the call that reads on, which
+        `get_pages` follows. Without it an answer over HTTP holds the whole span.
 
         `known_as_of` (a datetime with a zone, or ISO 8601 text with an offset) reads
         the document as it was recorded at that instant, and `revision` at that
@@ -516,8 +554,7 @@ class KnowledgeClient:
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
-        if lines is not None:
-            payload["lines"] = {"start": lines[0], "end": lines[1]}
+        payload.update(_span(chars, lines, reply_chars))
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -541,6 +578,52 @@ class KnowledgeClient:
         if not result.get("found") and not answers:
             return None
         return result
+
+    async def get_pages(
+        self,
+        source_uri: str,
+        *,
+        chars: CharSpan | None = None,
+        lines: tuple[int, int] | None = None,
+        reply_chars: int | None = None,
+        include_hidden: bool = False,
+        include_superseded: bool = False,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Every page of a read of the document, in order: the first answer as `get`
+        answers it with these fields (one with `found: False` too), then the answer of
+        each page's `cut.next`, posted as given, until a page names none. The pages'
+        `content` joins, with nothing between, to the `content` of one read with no
+        budget, and the last page says whether the read covered the whole text
+        (`complete`).
+
+        `reply_chars` is the size of each page; without it the server serves the span in
+        one answer. A page with `truncated: True`, no `cut.next` and no `range` ends the
+        read short (a server a release behind cuts its answer so, and so does the
+        transport's guard when it cuts the text of an answer that still does not fit; a
+        guard's cut of one of the answer's lists keeps the text, its `range` and its
+        `cut.next`), and a page with `set_changed: True` read another version of the text
+        than the pages before it: neither joins to the whole span. Raises
+        `NotAppliedError` when the server that answered does not know a field a page
+        sent, as a server a release behind answers a continuation, so a read never serves
+        its first page again."""
+        payload = self._scope()
+        payload["source_uri"] = source_uri
+        payload["include_superseded"] = include_superseded
+        payload.update(_span(chars, lines, reply_chars))
+        if include_hidden:
+            payload["include_hidden"] = True
+        answer = await self._agent.transport.post("/v1/knowledge.get", payload)
+        yield answer
+        async for page in self._follow(answer):
+            yield page
+
+    async def _follow(self, answer: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
+        """The answers that read on from `answer`: each page's `cut.next` posted to its op
+        with the call's org, its arguments unchanged, until a page names none."""
+        while (call := (answer.get("cut") or {}).get("next")) is not None:
+            body = {**self._scope(), **call["arguments"]}
+            answer = await self._agent.transport.post(f"/v1/{call['op']}", body)
+            yield answer
 
     async def synthesize(
         self,

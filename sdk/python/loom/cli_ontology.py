@@ -69,6 +69,10 @@ _WIRE_STATUS = {"accepted": "accepted", "pending": "pending", "retired": "tombst
 # The characters of a description the extraction prompt shows.
 _DESCRIPTION_SHOWN = 160
 _HEADER = ("KIND", "NAME", "STATUS", "REFS")
+_REFS_UNREAD = (
+    "the server could not read every code ref the term stores; --add-code-ref and "
+    "--remove-code-ref send the stored ones back, so try again when it can"
+)
 _OLDER_SERVER_ALIASES = (
     "this server cannot store an entity type's aliases yet; try again after the upgrade"
 )
@@ -267,13 +271,13 @@ def _words(name: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", name.lower()))
 
 
-async def _terms(agent: Any, name: str, kind: str | None) -> list[Mapping[str, Any]]:
-    """Every term, of any status, that `name` names, of `kind` when given."""
+async def _listing(agent: Any, name: str, kind: str | None) -> dict[str, Any]:
+    """The listing of every term, of any status, that `name` names, of `kind` when given."""
     body: dict[str, Any] = {"names": [name], "status": None}
     if kind:
         body["kind"] = kind
-    answer = await agent.call(LIST_OP, body)
-    return [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
+    answer: dict[str, Any] = await agent.call(LIST_OP, body)
+    return answer
 
 
 def _kind_of(name: str, given: str | None, terms: Sequence[Mapping[str, Any]]) -> str | None:
@@ -306,17 +310,19 @@ def _chosen(name: str, terms: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] 
 
 async def _resolved(
     agent: Any, name: str, kind: str | None
-) -> tuple[str | None, Mapping[str, Any] | None]:
-    """(kind, term) that `name` reaches: the term None when none has the name."""
-    terms = await _terms(agent, name, kind)
+) -> tuple[str | None, Mapping[str, Any] | None, Mapping[str, Any]]:
+    """(kind, term) that `name` reaches, the term None when none has the name, and the
+    listing's answer."""
+    answer = await _listing(agent, name, kind)
+    terms = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     kind = _kind_of(name, kind, terms)
-    return kind, _chosen(name, [t for t in terms if t.get("kind") == kind])
+    return kind, _chosen(name, [t for t in terms if t.get("kind") == kind]), answer
 
 
 async def _existing(agent: Any, args: argparse.Namespace) -> tuple[str, Mapping[str, Any]]:
     """The kind and term `args.name` reaches, said first when the name differs; a stop
     when no term has it."""
-    kind, term = await _resolved(agent, args.name, args.kind)
+    kind, term, _answer = await _resolved(agent, args.name, args.kind)
     if kind is None or term is None:
         raise _Stop(1, f"no term {_line(args.name)} in {_line(agent.namespace)}")
     _using(args, term)
@@ -348,10 +354,11 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
     prefix, slash, rest = name.partition("/")
     if not kind and slash and prefix in KINDS:
         name, kind = rest, prefix
-    _kind, term = await _resolved(agent, name, kind)
+    _kind, term, answer = await _resolved(agent, name, kind)
     if term is None:
         raise _Stop(1, f"no term {_line(name)} in {_line(agent.namespace)}")
     print(_dump(term) if args.json else render_show(term))
+    cli_output.print_notes(answer)
     return 0
 
 
@@ -474,26 +481,38 @@ async def _new_term_lines(args: argparse.Namespace, agent: Any, kind: str) -> li
 
 async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
     """The register's answer. An older server refuses an entity type's aliases as it does
-    a relation's fields on another kind: said as what it is."""
+    a relation's fields on another kind: said as what it is. A refused code ref is named
+    as sent: its position counts the stored refs too, and a long ref is not quoted."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
     except ValidationError as e:
-        older = (e.detail or {}).get("reason") == "relation_fields_on_kind"
-        if older and body.get("kind") == "entity_type" and "aliases" in body:
-            raise _Stop(1, _OLDER_SERVER_ALIASES) from e
+        detail = e.detail or {}
+        reason, index = str(detail.get("reason") or ""), detail.get("index")
+        refs = body.get("code_refs") or []
+        if reason == "relation_fields_on_kind":
+            if body.get("kind") == "entity_type" and "aliases" in body:
+                raise _Stop(1, _OLDER_SERVER_ALIASES) from e
+        elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
+            e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
         raise
     return answer
 
 
 async def _set(args: argparse.Namespace, agent: Any) -> int:
-    kind, term = await _resolved(agent, args.name, args.kind)
+    kind, term, listing = await _resolved(agent, args.name, args.kind)
     kind = kind or "entity_type"
     if term is not None:
         _using(args, term)
+    edits_refs = args.add_code_ref or args.remove_code_ref
+    if term is not None and listing.get("degraded") and edits_refs:
+        # The edited list goes back whole: a ref the listing could not read would be dropped.
+        cli_output.print_notes(listing)
+        raise _Stop(1, _REFS_UNREAD)
     body = _set_body(args, kind, term)
     if args.dry_run:
         if args.json:
             print(_dump({"register_ontology": body, "preview": None, "new": term is None}))
+            cli_output.print_notes(listing)
             return 0
         lines = await _new_term_lines(args, agent, kind) if term is None else []
         lines += _changes(term, body) or ["no change"]
@@ -505,6 +524,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
                 "put operational detail in --usage-notes"
             )
         print("\n".join([*lines, APPLY_HINT]))
+        cli_output.print_notes(listing)
         return 0
     answer = await _registered(agent, body)
     if args.json:
@@ -516,7 +536,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         if refs := entry.get("code_refs"):
             line += f" Code: {', '.join(map(_line, refs))}"
         print(line)
-    cli_output.print_notes(answer)
+    cli_output.print_notes(listing, answer)
     return 0
 
 

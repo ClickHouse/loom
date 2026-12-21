@@ -5,13 +5,17 @@ checkout names, and the person at a terminal a write may need."""
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from loom import cli_docs
 
+from server.code.app.repos import repo_slug
 from tests.unit.docs_cli import (
     NoRepository,
     ScriptedServer,
@@ -22,6 +26,7 @@ from tests.unit.docs_cli import (
     terminal,
     wiring,
 )
+from tests.unit.test_checkout import parts_one_release_behind
 
 ORIGIN = "git@github.com:acme/widgets.git"
 
@@ -91,8 +96,9 @@ def test_with_repo_the_target_is_a_path_of_its_trunk(
 
 
 TYPED = "https://ci:made-up@git.example/acme/api.git"
-# What the lookup asks `code.repos` for, and how a line names the repository.
-ASKED, NAMED = "acme/api", "git.example/acme/api"
+# What the lookup asks `code.repos` for, and how a line names the repository: its host
+# and path.
+ASKED = NAMED = "git.example/acme/api"
 
 
 @pytest.mark.parametrize(
@@ -108,9 +114,9 @@ def test_a_typed_repo_with_a_login_names_the_repository_of_its_host_owner_and_na
     wired: Wire, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
     """Fails when `code.repos` is asked for more of a `--repo` that holds a login than
-    its `owner/name`, or when such a value, one whose user name holds an `@` and one the
-    reader keeps as written among them, does not name the repository the server lists
-    for its `host/owner/name`."""
+    its host and path, or when such a value, one whose user name holds an `@` and one
+    the reader keeps as written among them, does not name the repository the server
+    lists for its `host/owner/name`."""
     server = wired(
         ScriptedServer(
             code_repos=[{"repos": [_trunk(repo_key=NAMED)]}],
@@ -146,7 +152,7 @@ def test_an_unknown_typed_repo_is_asked_for_and_named_by_its_name_alone(
     typed: str,
 ) -> None:
     """Fails when a command asks `code.repos` for more of a `--repo` that holds a login
-    than its `owner/name`, or when the line it prints for a repository the server does
+    than its host and path, or when the line it prints for a repository the server does
     not know names it otherwise than by its `host/owner/name`."""
     terminal(monkeypatch)
     server = wired(NoRepository())
@@ -275,8 +281,8 @@ def test_a_file_of_the_checkout_asks_for_its_repository_without_the_origins_user
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Every command that takes a file of the checkout as its document resolves it as
-    `cat` does. Fails when `code.repos` is asked for more of the origin than its
-    `owner/name`, or when the file is no longer its repository's document."""
+    `cat` does. Fails when `code.repos` is asked for more of the origin than its host
+    and path, or when the file is no longer its repository's document."""
     root = tmp_path / "widgets"
     checkout(root, TYPED, {"docs/auth.md": "# Auth\n"})
     monkeypatch.chdir(root / "docs")
@@ -474,6 +480,189 @@ def test_a_reference_that_states_its_host_names_the_repository_on_that_host(
     server = wired(ScriptedServer(code_repos=[{"repos": keyed}], knowledge_get=[_found()]))
     docs(capsys, "confirm", args[0], "--repo", ghe, *args[3:])
     assert server.sent("knowledge.get")[0]["namespace"] == "widgets-ghe"
+
+
+class Keyed(ScriptedServer):
+    """A server whose `code.repos` lists, of `rows`, those it keys as it keys the `repo`
+    asked for (`key` of the row's `repo` and of the value, `repo_slug` unless given),
+    every row for no `repo`. Any other op answers as scripted."""
+
+    def __init__(
+        self, rows: list[dict[str, Any]], *, key: Callable[[str], str] = repo_slug, **replies: Any
+    ) -> None:
+        super().__init__(**replies)
+        self.rows = rows
+        self.key = key
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/code.repos":
+            return super().__call__(request)
+        body = json.loads(request.content)
+        self.bodies.setdefault("code.repos", []).append(body)
+        asked = self.key(body.get("repo") or "")
+        rows = [r for r in self.rows if not asked or self.key(r["repo"]) == asked]
+        return httpx.Response(200, json={"repos": rows})
+
+
+def key_one_release_behind(value: str) -> str:
+    """The key a server replica one release behind matches a `code.repos` row and the
+    `repo` asked for by: the last two of the parts it reads in each
+    (`parts_one_release_behind`)."""
+    parts = parts_one_release_behind(value)
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
+
+
+# A repository whose owner holds a `:`, and the trunk rows of its entry and of the entry
+# that holds the key its `owner/name` reads as when it is written alone.
+COLON_OWNER = "git.example/acme:team/api"
+COLON_OWNER_ID = hashlib.sha256(COLON_OWNER.encode()).hexdigest()[:10]
+OWN = {**_trunk("code-acme-team-api", repo_key=COLON_OWNER, repo_id=COLON_OWNER_ID)}
+OWN["repo"] = COLON_OWNER
+NAMESAKE = {**_trunk("code-team-api", repo_key="git.example/team/api", repo_id="0123456789")}
+NAMESAKE["repo"] = "git.example/team/api"
+
+
+@pytest.mark.parametrize("rows", [[OWN], [OWN, NAMESAKE]], ids=["alone", "beside-a-namesake"])
+@pytest.mark.parametrize(
+    "typed",
+    [COLON_OWNER, "https://git.example/acme:team/api.git", "git@git.example:acme:team/api.git"],
+)
+def test_a_repo_that_states_its_host_names_a_repository_whose_owner_holds_a_colon(
+    wired: Wire, capsys: pytest.CaptureFixture[str], rows: list[dict[str, Any]], typed: str
+) -> None:
+    """Fails when a `--repo` of the `host/owner/name` or the remote of a repository
+    whose owner holds a `:` does not name it: the server keys the text it is asked for,
+    and that `owner/name` written alone reads as a host and a path, the key of another
+    entry (`team/api`). Asked for by its host and path, the server lists the entry, and
+    the host match keeps it alone."""
+    assert repo_slug("acme:team/api") == repo_slug(NAMESAKE["repo"]) != repo_slug(OWN["repo"])
+    confirmed = {"outcome": "updated", "confirm_results": []}
+    server = wired(Keyed(rows, knowledge_get=[_found()], knowledge_update_metadata=[confirmed]))
+    args = ["docs/auth.md", "--repo", typed, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    docs(capsys, "confirm", *args)
+    assert [b["repo"] for b in server.sent("code.repos")] == [COLON_OWNER]
+    (body,) = server.sent("knowledge.update_metadata")
+    document = f"repo-doc:{COLON_OWNER_ID}:docs/auth.md"
+    assert (body["namespace"], body["source_uri"]) == ("code-acme-team-api", document)
+
+
+def test_a_file_of_a_checkout_whose_owner_holds_a_colon_is_its_repositorys_document(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a file of a checkout whose origin's owner holds a `:` is not read as
+    the document of the entry the server lists for that origin, beside the entry that
+    holds the key its `owner/name` reads as."""
+    root = tmp_path / "api"
+    checkout(root, "git@git.example:acme:team/api.git", {"docs/auth.md": "# Auth\n"})
+    monkeypatch.chdir(root / "docs")
+    server = wired(Keyed([OWN, NAMESAKE], knowledge_get=[_found()]))
+    document = f"repo-doc:{COLON_OWNER_ID}:docs/auth.md"
+    assert _read_as(capsys, server, "auth.md") == ("code-acme-team-api", document)
+    assert [b["repo"] for b in server.sent("code.repos")] == [COLON_OWNER]
+
+
+# A remote of that repository with a login. A command that sends one text for the server
+# to resolve sends such a remote nowhere: its host and path holds a `:` after its host,
+# and as read it holds an `@`.
+COLON_OWNER_REMOTE = "git@git.example:acme:team/api.git"
+SEEN = ("--document", "--seen", "a1b2c3d", "--note", "x")
+BY_COLON_OWNER_REMOTE = [
+    ("check", "--local", "docs"),  # the origin of the checkout
+    ("check", "--repo", COLON_OWNER_REMOTE),
+    ("enable", "--repo", COLON_OWNER_REMOTE),
+    ("confirm", "docs/auth.md", "--repo", COLON_OWNER_REMOTE, *SEEN),
+]
+
+
+@pytest.mark.parametrize(
+    "command", BY_COLON_OWNER_REMOTE, ids=["origin", "check", "enable", "document"]
+)
+@pytest.mark.parametrize(
+    ("rows", "said"),
+    [
+        ([], "{ref}: unknown to this server, or you cannot read it"),
+        (
+            [OWN, {**OWN, "namespace": "code-team", "primary_namespace": "code-team"}],
+            "{ref} names more than one repository (code-acme-team-api, code-team); "
+            "name one by its code namespace",
+        ),
+    ],
+    ids=["unknown", "several"],
+)
+def test_a_lookup_that_finds_no_single_repository_names_the_host_and_path_it_asked_by(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    rows: list[dict[str, Any]],
+    said: str,
+) -> None:
+    """Fails when a command that asked `code.repos` for a remote whose host and path
+    holds a `:` after its host, given as `--repo` or read from the checkout's origin,
+    says the reference names no repository where the server lists none or several for
+    it, or names the repository otherwise than by the host and path it asked by."""
+    root = tmp_path / "api"
+    checkout(root, COLON_OWNER_REMOTE, {"docs/auth.md": "# Auth\n"})
+    monkeypatch.chdir(root)
+    terminal(monkeypatch)
+    server = wired(Keyed(rows))
+    code, out, err = docs(capsys, *command)
+    assert [b["repo"] for b in server.sent("code.repos")] == [COLON_OWNER]
+    line = f"loom docs {command[0]}: {said.format(ref=COLON_OWNER)}\n"
+    assert (code, out, err) == (2, "", line)
+
+
+# An `owner/name` whose name holds a `:`, the trunk row of its entry, and the trunk row
+# of the entry a server replica one release behind keys that text as.
+COLON_NAME = "acme/api:team"
+COLON_NAME_ID = hashlib.sha256(f"git.example/{COLON_NAME}".encode()).hexdigest()[:10]
+COLON_NAME_OWN = {
+    **_trunk("code-acme-api-team", repo_key=f"git.example/{COLON_NAME}", repo_id=COLON_NAME_ID)
+}
+COLON_NAME_OWN["repo"] = f"git.example/{COLON_NAME}"
+FOLDED = {**_trunk("code-api-team", repo_key="git.example/api/team", repo_id="0123456789")}
+FOLDED["repo"] = "git.example/api/team"
+
+
+@pytest.mark.parametrize(
+    "key", [repo_slug, key_one_release_behind], ids=["this-build", "one-release-behind"]
+)
+@pytest.mark.parametrize(
+    ("rows", "found"),
+    [([FOLDED], False), ([COLON_NAME_OWN], True), ([COLON_NAME_OWN, FOLDED], True)],
+    ids=["beside-no-entry-of-its-own", "alone", "beside-the-other-entry"],
+)
+def test_an_owner_name_whose_name_holds_a_colon_names_the_entry_whose_repo_reads_as_it(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    key: Callable[[str], str],
+    rows: list[dict[str, Any]],
+    found: bool,
+) -> None:
+    """Fails when a `--repo` of an `owner/name` whose name holds a `:` names an entry
+    whose `repo` does not read as that `owner/name`: a server replica one release
+    behind keys the text by the parts around its `:` and lists the entries of that key,
+    so the command keeps the rows whose `repo` reads as the `owner/name` it asked by,
+    and with none it names no repository and writes nothing."""
+    assert key_one_release_behind(COLON_NAME) == key_one_release_behind(FOLDED["repo"])
+    assert repo_slug(COLON_NAME) == repo_slug(COLON_NAME_OWN["repo"]) != repo_slug(FOLDED["repo"])
+    confirmed = {"outcome": "updated", "confirm_results": []}
+    replies = {"knowledge_get": [_found()], "knowledge_update_metadata": [confirmed]}
+    server = wired(Keyed(rows, key=key, **replies))
+    code, out, err = docs(capsys, "confirm", "docs/auth.md", "--repo", COLON_NAME, *SEEN)
+    assert [b["repo"] for b in server.sent("code.repos")] == [COLON_NAME]
+    if not found:
+        line = f"loom docs confirm: {COLON_NAME}: unknown to this server, or you cannot read it\n"
+        assert (code, out, err) == (2, "", line)
+        assert server.sent("knowledge.get") == server.sent("knowledge.update_metadata") == []
+        return
+    (body,) = server.sent("knowledge.update_metadata")
+    document = f"repo-doc:{COLON_NAME_ID}:docs/auth.md"
+    assert (body["namespace"], body["source_uri"]) == ("code-acme-api-team", document)
 
 
 def test_owner_name_states_no_host_and_names_every_repository_of_that_name(

@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_output
 from loom.cli_apply import APPLY_HINT
 
 from server.identity.domain.vocabulary_fold import key_text
@@ -63,6 +63,7 @@ class Server:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.refusal: tuple[int, dict[str, Any]] | None = None
         self.ignored: list[str] = []
+        self.degraded: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -85,6 +86,7 @@ class Server:
             and (not wanted or wanted & {key_text(n) for n in (t["name"], *t["aliases"])})
         ]
         answer = {"entries": entries, "org": "acme", "namespace": "billing"}
+        answer |= {"degraded": self.degraded} if self.degraded else {}
         return answer | ({"ignored_args": self.ignored} if self.ignored else {})
 
     def _register(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -203,6 +205,11 @@ def test_show_takes_the_term_a_name_reaches_and_names_the_others(
     assert err == "also matches: customers (retired)\n"
     code, out, err = _run(capsys, "show", "invoice")
     assert (code, out, err) == (1, "", "loom ontology show: no term invoice in billing\n")
+    # What the listing ignored of a field it was not sent follows the term, on stderr.
+    server.ignored = ["kind"]
+    code, out, err = _run(capsys, "show", "customers")
+    ignored = cli_output.ignored_line({"ignored_args": ["kind"]})
+    assert (code, err) == (0, f"also matches: Customers (pending)\n{ignored}\n")
 
 
 def test_a_name_of_two_kinds_needs_kind(
@@ -448,6 +455,58 @@ def test_an_older_server_is_said_as_such(
         "loom ontology: not applied by this server: usage_notes; the server stored the call "
         "without it\n"
     )
+
+
+def test_a_refused_code_ref_is_named_as_sent(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The position counts the two stored refs sent first, and a ref too long to quote is
+    not in the message: the line under it names the ref the user typed."""
+    server = wired(CUSTOMER)
+    long = "acme/billing:" + "\u00e9" * 900 + ".py"
+    server.refusal = (
+        422,
+        {
+            "detail": {
+                "code": "VALIDATION_FAILED",
+                "message": "Not registered: code ref 3 (name not shown): not in 'acme/billing'.",
+                "reason": "ref_path_missing",
+                "index": 3,
+                "text": long,
+            }
+        },
+    )
+    code, out, err = _run(capsys, "set", "customer", "--add-code-ref", long, "--apply")
+    assert _sent(server.bodies(REGISTER)[0])["code_refs"][2] == long
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology: [VALIDATION_FAILED] Not registered: code ref 3 (name not shown): "
+        "not in 'acme/billing'.\n"
+        "  reason: ref_path_missing\n"
+        f'  code ref 3 is "{long}"\n'
+    )
+
+
+def test_a_degraded_listing_refuses_a_code_ref_edit_and_says_why(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A listing that could not read the repository registry shows no stored ref: an added
+    ref sent with that list would drop every stored one."""
+    server = wired(CUSTOMER | {"code_refs": [], "code_refs_declared": [], "code_refs_hidden": 3})
+    server.degraded = ["identity: repo_registry_unread"]
+    for flags in (["--add-code-ref", "acme/billing:x.py"], ["--remove-code-ref", "x"]):
+        code, out, err = _run(capsys, "set", "customer", *flags, "--apply")
+        assert (code, out) == (1, "")
+        assert err.startswith("degraded: identity: repo_registry_unread\n")
+        assert err.endswith(
+            "could not read every code ref the term stores; --add-code-ref and "
+            "--remove-code-ref send the stored ones back, so try again when it can\n"
+        )
+    assert server.bodies(REGISTER) == []
+    # Another field is sent without the refs, so the stored ones stay; the note follows.
+    code, out, err = _run(capsys, "set", "customer", "--usage-notes", "x", "--apply")
+    assert code == 0 and "code_refs" not in _sent(server.bodies(REGISTER)[0])
+    assert err == "degraded: identity: repo_registry_unread\n"
 
 
 def test_help_and_output_say_term_never_entry(capsys: pytest.CaptureFixture[str]) -> None:

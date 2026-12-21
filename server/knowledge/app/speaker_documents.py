@@ -87,6 +87,9 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
+# not a setting: the mirrors one preview counts worker sources' copies in, each in one
+# ClickHouse statement for every 500 of its sources and, under Postgres, one more before
+MAX_MIRRORS_COUNTED = 200
 _COUNTS_AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _EMAIL_SCOPE = "users:read.email"
 
@@ -319,7 +322,13 @@ class SpeakerSources:
     participants_unavailable: frozenset[tuple[str, str]]
     # ns -> its live mirror -> the active sources whose per-item copies it holds
     mirrors: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    # (ns, source name) of the sources on a mirror line no longer at `mirrored` access,
+    # whose copies there the switch is retiring.
+    retiring: frozenset[tuple[str, str]] = frozenset()
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
+    # Namespaces whose mirror copies were not counted (MAX_MIRRORS_COUNTED): none of their
+    # sources is answered, and they are not searched.
+    uncounted: frozenset[str] = frozenset()
 
 
 async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
@@ -327,24 +336,36 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     a mirror, the live mirrors of their namespaces in one more (`mirrors.live_mirrors`, the
     rule the sync reads), and when a recording source is, their sync states in one more.
     A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`), so
-    it is on that mirror's line. A source assigned to a worker and switched to namespace
-    access is on the line while copies the switch left there wait to be retired, counted as
-    the retirement counts them (`source_retirements.copies_left_at`, `_COUNTS_AT_ONCE`
-    sources at once). One in a namespace with no live mirror holds no copy in one, so it is
-    on no line."""
+    it is on that mirror's line. A source assigned to a worker at namespace access is on
+    the line while copies a switch off `mirrored` left there wait to be retired, as the
+    retirement counts them (`source_retirements.holding_at`): one read of each mirror for
+    all its such sources, `_COUNTS_AT_ONCE` mirrors at once, for the first
+    MAX_MIRRORS_COUNTED by namespace. A namespace whose mirror is past them is `uncounted`,
+    so one previewed alone is counted whatever number of sources it holds.
+    One in a namespace with no live mirror holds no copy in one, so it is on no line."""
     from server.knowledge.app import source_retirements  # its sync reaches this module
 
     found = await sources_store.active_sources_in(org, list(namespaces))
-    per_item = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
-    homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in per_item}))
-    wide = [s for s in per_item if s.access != MIRRORED_ACCESS and s.namespace in homes]
-    left = await bounded_gather(
-        _COUNTS_AT_ONCE, [source_retirements.copies_left_at(s, homes[s.namespace]) for s in wide]
+    may_hold = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
+    homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in may_hold}))
+    # ns -> the ids of its worker sources at namespace access, by namespace as `found` is
+    at_namespace: dict[str, list[str]] = {}
+    for s in may_hold:
+        if s.access != MIRRORED_ACCESS and s.namespace in homes:
+            at_namespace.setdefault(s.namespace, []).append(s.source_id)
+    counted = list(at_namespace)[:MAX_MIRRORS_COUNTED]
+    uncounted = frozenset(at_namespace).difference(counted)
+    found = [s for s in found if s.namespace not in uncounted]
+    held = await bounded_gather(
+        _COUNTS_AT_ONCE,
+        [source_retirements.holding_at(org, homes[ns], at_namespace[ns]) for ns in counted],
     )
-    none_left = {s.source_id for s, n in zip(wide, left, strict=True) if not n}
+    left = {source_id for ids in held for source_id in ids}
     by_ns: dict[str, dict[str, list[str]]] = {}
-    for s in per_item:
-        if (code := homes.get(s.namespace)) and s.source_id not in none_left:
+    for s in found:
+        if (code := homes.get(s.namespace)) and (
+            s.access == MIRRORED_ACCESS or s.source_id in left
+        ):
             by_ns.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
@@ -359,7 +380,9 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
             ns: {code: tuple(sorted(names)) for code, names in sorted(by.items())}
             for ns, by in by_ns.items()
         },
+        retiring=frozenset((s.namespace, s.name) for s in found if s.source_id in left),
         served=served_,
+        uncounted=uncounted,
     )
 
 

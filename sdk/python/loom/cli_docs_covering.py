@@ -220,7 +220,7 @@ def _more_command(args: argparse.Namespace, query: Mapping[str, str]) -> str:
     server just listed, as one shell line; a `--repo` as it was sent."""
     argv = ["loom", "docs", "covering"]
     argv += ["--symbol", query["symbol"]] if "symbol" in query else [query["path"]]
-    repo = _checkout.repo_reference(args.repo or "")
+    repo = _checkout.repo_sent(args.repo or "")
     for flag, value in (("--repo", repo), ("--namespace", args.namespace)):
         if value:
             argv += [flag, value]

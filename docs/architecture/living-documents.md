@@ -2678,8 +2678,8 @@ not be read.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
-  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`,
-  `LineIndex`.
+  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `line_span`,
+  `LineIndex`; `server/knowledge/domain/fetch_page.py`: `plan_page`, one page of a read.
 - `server/knowledge/app/grep.py`: `handle_knowledge_grep`, the page and its bounds;
   `server/knowledge/domain/grep_match.py`: `build`, `candidate_lines`, `scan_rows`;
   `server/knowledge/store/document_grep.py`: `grep_keys`, `grep_rows`, `grep_texts`.

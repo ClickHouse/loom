@@ -49,7 +49,7 @@ holds a grant. An ask is admitted where its answer can read, and refused before 
 model spend elsewhere. A request that presents a token keeps the delegated path. In
 open mode MCP serves a request whose bearer fails verification as one with no token,
 but it refuses an answer token or one delegated from one: served with no token, a tool
-call would reach what the single user reaches.
+call would read any namespace it names.
 
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
