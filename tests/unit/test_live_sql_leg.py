@@ -148,6 +148,31 @@ async def test_a_statement_runs_as_a_generated_leg(
     assert (leg.kind, leg.statement, leg.operation, leg.named) == ("sql", COUNT, None, True)
 
 
+async def test_a_statement_s_result_is_receipted_and_stored_without_its_text(
+    caller: ScriptedReach,
+    rows: dict[Any, SourceRow],
+    engine: SqlEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[Any] = []
+
+    def spy(*args: Any) -> Any:
+        read.append(done := real(*args))
+        return done
+
+    real = query._read
+    monkeypatch.setattr(query, "_read", spy)
+    call = await _ask(source="team/events", sql=COUNT, max_rows=5, format="table")
+    assert call.receipt is not None
+    assert (call.receipt.op, call.receipt.params, call.receipt.rows) == ("team/events", {}, 1)
+    assert call.rows == [[3]]
+    [leg] = engine.legs
+    assert leg.max_rows == 5
+    [done] = read
+    assert done.origin is not None
+    assert (done.origin.call, done.origin.digest) == (None, "")
+
+
 @pytest.mark.parametrize("source", ["hidden/events", "team/nothing", "team", "team/composite"])
 async def test_a_source_the_caller_cannot_read_answers_as_a_missing_operation(
     caller: ScriptedReach, rows: dict[Any, SourceRow], engine: SqlEngine, source: str
@@ -188,8 +213,11 @@ async def test_a_source_whose_ad_hoc_sql_is_off_names_operations_and_its_schema(
     assert engine.legs == []
 
 
-@pytest.mark.parametrize(("field", "value"), [("params", {"day": "x"}), ("fields", ["n"])])
-async def test_params_or_fields_with_a_statement_are_refused(
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("params", {"day": "x"}), ("fields", ["n"]), ("reduce", {"group_by": ["n"]})],
+)
+async def test_params_fields_or_reduce_with_a_statement_are_refused(
     caller: ScriptedReach, rows: dict[Any, SourceRow], field: str, value: Any
 ) -> None:
     call = await _ask(source="team/events", sql=COUNT, **{field: value})

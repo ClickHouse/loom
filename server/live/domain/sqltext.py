@@ -315,10 +315,10 @@ def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
                 return GuardRefusal("syntax", "an unterminated comment", pos=at)
             at = end
         elif c == "$":
-            end = _dollar(text, at, out, strict)
-            if isinstance(end, GuardRefusal):
-                return end
-            at = end
+            read = _dollar(text, at, out, strict)
+            if isinstance(read, GuardRefusal):
+                return read
+            at = read
         elif c == ";":
             out.append(Token("semicolon", c, c, at))
             at += 1
