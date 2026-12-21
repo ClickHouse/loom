@@ -27,6 +27,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
+from server.knowledge.domain import card_tags
 from server.knowledge.domain.catalog_card import CHANNEL_ITEM
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 from server.knowledge.domain.source_fields import (
@@ -411,7 +412,10 @@ TABLE_STATS = "loom.knowledge_source_stats"
 STATS_MIGRATION = 301  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
 STATS_SOURCES_READ_MAX = 100_000  # not a setting: an org's sources one per-source read returns
-StatKind = Literal["item", "count", "clocks", "probe", "fields"]
+# A namespace's document sets are rows of no source (`source_id` ''): `sets` names the
+# generation of its `pushed` and `repo_set` rows that stands (`catalog_sets`).
+StatKind = Literal["item", "count", "clocks", "probe", "fields", "sets", "pushed", "repo_set"]
+SETS_SOURCE = ""  # the source id of a namespace's document set rows
 # Every column a stats row is written with but STAT_IDENTITY and the version (the column's
 # DEFAULT), with the value of a row that does not set it.
 STAT_DEFAULTS: dict[str, Any] = {
@@ -487,6 +491,7 @@ class ShownStat(TypedDict):
     item_private: bool
     follow_state: str
     confirmation: str
+    pending_since: datetime | None
     listing_state: str
     content_state: str
     content_at: datetime | None
@@ -663,31 +668,135 @@ def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], Cl
     }
 
 
+# A read pinned to the rows a first page read: those written at or before its time.
+_AT_OR_BEFORE = " AND computed_at <= {at:DateTime64(3, 'UTC')}"
+
+
+def _pinned(where: str, params: dict[str, Any], at_or_before: datetime | None) -> str:
+    if at_or_before is None:
+        return where
+    params["at"] = at_or_before
+    return where + _AT_OR_BEFORE
+
+
 async def newest_clocks_of(
     org: str,
     namespaces: Sequence[str],
     source_ids: Sequence[str],
     *,
+    at_or_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], Clocked]:
     """{(namespace, source id): newest clocks row} of `source_ids` in `namespaces`, which
-    says when each source was last refreshed and which item and count generations stand.
-    No FINAL: a generation has one clocks row (`_newest_sql`)."""
+    says when each source was last refreshed and which item and count generations stand;
+    the newest written `at_or_before` when given, so later pages of one catalogue read the
+    generations its first page read. No FINAL: a generation has one clocks row
+    (`_newest_sql`)."""
     if not namespaces or not source_ids:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        _newest_sql(
-            "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
-            " AND source_id IN {ids:Array(String)}"
-        ),
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "ids": sorted(set(source_ids)),
+        "limit": len(set(namespaces)) * len(set(source_ids)),
+    }
+    where = _pinned(
+        "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id IN {ids:Array(String)}",
+        params,
+        at_or_before,
+    )
+    rows = await (ch or _default_client()).query_all(_newest_sql(where), params=params)
+    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def newest_sets(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    at_or_before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, Clocked]:
+    """{namespace: newest `sets` row} of `namespaces`, which says when its document sets
+    were last read and which generation of their rows stands; the newest written
+    `at_or_before` when given. No FINAL, as `newest_clocks_of`."""
+    if not namespaces:
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "none": SETS_SOURCE,
+        "limit": len(set(namespaces)),
+    }
+    where = _pinned(
+        "kind = 'sets' AND org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id = {none:String}",
+        params,
+        at_or_before,
+    )
+    rows = await (ch or _default_client()).query_all(_newest_sql(where), params=params)
+    return {key[1]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def pushed_sets(
+    org: str,
+    namespace: str,
+    *,
+    reserved: str,
+    actors: Sequence[str],
+    top: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The `top` tags with the most live documents of `namespace` that every reader of it
+    may read (no access list, no user) and none of `actors` wrote, each with its count and
+    newest date: the sets pushed to the namespace. A tag `reserved` matches (a prefix Loom
+    writes) is none. FINAL: the tags of the newest versions."""
+    return await (ch or _default_client()).query_all(
+        "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(x -> NOT match(x, {reserved:String}), tags) AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
+        " AND actor NOT IN {actors:Array(String)} AND access_json = '' AND user_id = '-'"
+        " GROUP BY t ORDER BY documents DESC, newest_at DESC, t LIMIT {top:UInt32}",
         params={
             "org": org,
-            "nss": sorted(set(namespaces)),
-            "ids": sorted(set(source_ids)),
-            "limit": len(set(namespaces)) * len(set(source_ids)),
+            "ns": namespace,
+            "reserved": reserved,
+            "actors": sorted(set(actors)),
+            "top": int(top),
         },
     )
-    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def repo_sets(
+    org: str,
+    namespace: str,
+    *,
+    root: str,
+    actor: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """At most `limit` repository document sets of `namespace`, by their `repo:<id>` tag:
+    the live documents at addresses under `root` that `actor` wrote and every reader of
+    the namespace may read, counted with their newest date. FINAL, as `pushed_sets`."""
+    return await (ch or _default_client()).query_all(
+        "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(x -> startsWith(x, {tag:String}), tags) AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND startsWith(source_uri, {root:String}) AND superseded_at IS NULL"
+        " AND actor = {actor:String} AND access_json = '' AND user_id = '-'"
+        " GROUP BY t ORDER BY documents DESC, t LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "tag": card_tags.REPO_PREFIX,
+            "root": root,
+            "actor": actor,
+            "limit": int(limit),
+        },
+    )
 
 
 async def newest_clocks(

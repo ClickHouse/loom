@@ -32,7 +32,7 @@ from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from server.core import (
@@ -44,6 +44,7 @@ from server.core import (
     write_deadline,
 )
 from server.core.background import retrieve_task
+from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -442,6 +443,13 @@ class Args:
     def __call__(self, value: Any) -> str:
         self.values.append(value)
         return f"${len(self.values)}"
+
+
+class Scope(Protocol):
+    """A caller's org scope over `namespace` (`server.auth.context.OrgScopeFilter`) as
+    Postgres terms, each value bound through `bind` (an `Args`)."""
+
+    def pg_terms(self, bind: Callable[[Any], str]) -> list[str]: ...
 
 
 # A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
@@ -1952,16 +1960,20 @@ async def retry_lock_waits[T](
 ) -> T:
     """Await `attempt`, trying again after a lock wait past `lock_timeout`, or one of
     `busy`, the error the attempt answers such a wait with, five tries in all; the last
-    one's error is raised."""
+    one's error is raised. A corrupted page or index fails every try alike, so its error
+    is raised at once, even when `busy` names InternalServerError, its parent."""
     import asyncpg
 
     waits = (asyncpg.exceptions.LockNotAvailableError, *busy)
+    corrupt = (asyncpg.exceptions.DataCorruptedError, asyncpg.exceptions.IndexCorruptedError)
     attempts = 5
     for n in range(1, attempts):
         try:
             return await attempt()
-        except waits:
-            log.warning("%s waited too long for a lock; retrying", what)
+        except corrupt:
+            raise
+        except waits as e:
+            log.warning("%s: %s; trying again", what, error_line(e))
             await sleep(n)
     return await attempt()
 

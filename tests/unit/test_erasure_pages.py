@@ -72,7 +72,18 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
     monkeypatch.setattr(refusals, "_PAGE", 2)
     events: list[tuple[str, str]] = []
     first_reads: list[str] = []
-    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "content_key": None}
+    # The page's journal rows, their typed columns beside the rest of each row.
+    identity = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_id": UUID(int=1),
+        "version": 1,
+        "content_sha256": "x",
+        "content_key": None,
+    }
     sources = [
         {**identity, "memory_key": f"notes/decision/{n:06d}", "row": {"value": f'"fact {n}"'}}
         for n in range(1000)
@@ -85,7 +96,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
             events.append(("pg", "COMMIT"))
 
         async def cursor(self, sql: str, *args: Any) -> AsyncIterator[dict[str, Any]]:
-            if "loom.memory_revisions" in sql:
+            if "FROM loom.memory_journal" in sql:
                 for source in sources:
                     yield source
 
@@ -102,7 +113,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
 
         async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
             events.append(("pg", sql))
-            return {"n": 0, "live": 0, "old_revisions": 0, "left_s": []}
+            return {"n": 0, "live": 0, "left_s": []}
 
     class ClickHouse:
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
@@ -189,7 +200,7 @@ async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_jour
             return 0
 
         async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
-            return {"n": 1, "live": 1, "old_revisions": 0, "left_s": []}
+            return {"n": 1, "live": 1, "left_s": []}
 
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []

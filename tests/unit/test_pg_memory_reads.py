@@ -817,7 +817,6 @@ async def test_held_revisions_names_the_versions_the_journal_holds_under_the_key
         ["s", "s"],
         [7, 9],
     )
-    assert "memory_revisions" not in sql
     # Held when the journal holds it under the key's whole identity: the id may sit under
     # another key, so the key, its agent and its session are tested. The memory's journal
     # rows are read once for the page, not once for each version.

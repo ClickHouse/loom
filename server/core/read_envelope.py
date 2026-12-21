@@ -67,6 +67,8 @@ SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
 # A leg partly searched for one of these reasons names, in `namespaces`, the readable
 # namespaces a limit left unread.
 UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
+# A coverage leg's name, at most.
+LEG_CHARS: Final = 80
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
 WithheldReason = Literal[
     "unverified_copy",
@@ -135,6 +137,8 @@ REASON_WORDS: Final = {
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
     "cards_unread": "source cards could not be read",
+    "sets_pending": "document sets not counted yet",
+    "sets_unread": "document sets could not be read",
     "lexical_capped": "very common words ranked over a sample",
     "budget": "too many live calls at once",
     "registration_refused": "its checks failed",
@@ -271,7 +275,7 @@ class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
     # memory, knowledge, profile, conversations, tracker, catalog, live, or live:<name>.
-    leg: str = Field(min_length=1, max_length=80)
+    leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.
     reason: str | None = None
@@ -876,6 +880,12 @@ class ReplyBudget:
     # The call's `reply_chars` when a lower bound won; the reply names the clamp.
     clamped_from: int | None = None
 
+    @property
+    def cut_reason(self) -> CutReason:
+        """The reason a reply cut to this budget names: the transport's ceiling, or a
+        bound the call or its connection set."""
+        return "transport_ceiling" if self.bound_by == "transport_ceiling" else "reply_budget"
+
 
 NO_BUDGET: Final = ReplyBudget()
 _BUDGET: ContextVar[ReplyBudget] = ContextVar("loom_reply_budget", default=NO_BUDGET)
@@ -907,3 +917,21 @@ def budget_share(chars: int | None) -> Iterator[None]:
         return
     with bind_budget(dataclasses.replace(held, chars=max(chars, 0))):
         yield
+
+
+def with_clamp(payload: dict[str, Any], budget: ReplyBudget) -> dict[str, Any]:
+    """`payload` with the call's clamped `reply_chars` named in `applied`, with the
+    setting that clamped it when the transport ceiling did: what the transport adds to a
+    reply whose budget a lower bound set, and what a handler that fits itself measures."""
+    if budget.bound_by == "transport_ceiling":
+        applied = Applied(
+            field="reply_chars",
+            requested=budget.clamped_from,
+            served=budget.chars,
+            setting="mcp_reply_max_chars",
+        )
+    else:
+        applied = Applied(field="reply_chars", requested=budget.clamped_from, served=budget.chars)
+    held = payload.get("applied")
+    entries = held if isinstance(held, list) else []
+    return {**payload, "applied": [*entries, applied.model_dump(exclude_none=True)]}

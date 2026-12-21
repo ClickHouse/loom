@@ -241,6 +241,10 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
         if _checkout.unnamed(args.repo):
             _fail(REPO_NOT_NAMED)
             return ""
+        # The reduction for every value: the command compares it with the URL of the
+        # pull request, hands its owner and name to gh, and sends it to
+        # `decision.pr_block`, a read that derives the repository's id from it and
+        # stores nothing.
         repo = _checkout.canonical_remote(args.repo)
         named = args.repo
     else:

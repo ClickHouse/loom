@@ -84,6 +84,7 @@ class Delegated:
         reads_as_creator: bool = False,
         session_protection: bool = False,
         answer_mirrors: bool = False,
+        traffic_class: str | None = None,
     ) -> str:
         return jwt_mod.mint_token(
             subject=subject,
@@ -107,6 +108,7 @@ class Delegated:
             session_protection=session_protection,
             answer_mirrors=answer_mirrors,
             saves_to=self.saves_to or None,
+            traffic_class=traffic_class,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:

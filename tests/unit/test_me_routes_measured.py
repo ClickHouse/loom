@@ -39,6 +39,7 @@ from tests.unit.principals import principal
 _REFUSE = "X-Test-Refuse"
 
 ME_OPERATIONS = {
+    "me.aliases",
     "me.default-namespace",
     "me.personal_tokens.create",
     "me.service_accounts",

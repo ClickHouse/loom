@@ -21,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, revocation, scim, scim_people
+from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
@@ -42,15 +43,19 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
     held_items,
+    ingestions,
     source_controls,
     source_governance,
     source_retirements,
+    transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
+from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
@@ -356,6 +361,7 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
+_HANDLE = "lh_t5m2k0_" + "0" * 32
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
     memory_id="22222222-2222-2222-2222-222222222222",
@@ -389,6 +395,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # The spellings naming a person, verified aliases too, whether one admits them, and the
+    # check an alias write runs.
+    "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
+    "alias claim check": lambda c: alias_rows.check(
+        "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
+    ),
+    # The addresses a user erasure takes as the user's, which find the aliases it deletes.
+    "erased user's alias addresses": lambda c: alias_rows.addresses_of(
+        "acme", ["ada", "ada@example.com"], c
+    ),
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
@@ -436,6 +453,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "transcription quota read": lambda c: transcribed_audio.seconds_today(
+        "acme",
+        "docs",
+        operation="worker.knowledge_transcribe",
+        private=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "control state read": lambda c: control_state.KeeperControlState(c).read("f:k"),
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
@@ -493,6 +517,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which stored pages of a cut live result a caller is served, and whether the org may
+    # store another.
+    "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
+    "live handle rows": lambda c: live_handles.page_rows("acme", _HANDLE, "p" * 64, [0], ch=c),  # type: ignore[arg-type]
+    "live handle head": lambda c: live_handles.head("acme", _HANDLE, 900, ch=c),  # type: ignore[arg-type]
+    "live handle org bytes": lambda c: live_handles.org_bytes("acme", ch=c),  # type: ignore[arg-type]
     # A document write lets a value back into its text by a person's decision, and keeps
     # the held rows whose placeholders its text still holds.
     "held value decisions": lambda c: held_items.decisions_for(
@@ -543,6 +573,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
     ),
+    # A namespace erasure's receipt counts the transcriptions it cuts by this read.
+    "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
+        "acme",
+        ["team", "acl-" + "0" * 24],
+        lane=Lane.TRANSCRIBE,
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 
@@ -552,7 +589,12 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _SettingsRecorder()
-    for module in ("server.core.ch", "server.core.idempotency", "server.auth.scim"):
+    for module in (
+        "server.core.ch",
+        "server.core.idempotency",
+        "server.auth.scim",
+        "server.auth.alias_rows",
+    ):
         monkeypatch.setattr(f"{module}.get_client", lambda: client)
     await FUNNELS[funnel](client)
     assert client.sent, "the funnel sent no statement"

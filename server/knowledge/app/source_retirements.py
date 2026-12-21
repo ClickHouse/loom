@@ -21,7 +21,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -907,8 +907,8 @@ async def retire_listed(
 
 
 def _assigned_entry(src: KnowledgeSource) -> queue.Retirement:
-    """The queue entry of the removed assigned source `src`, whose copies live in its
-    namespace."""
+    """A queue entry naming the assigned source `src`, with its namespace as home;
+    `copies_left_at` sets another home."""
     return queue.Retirement(
         src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace
     )
@@ -974,7 +974,7 @@ async def remove_removed(src: KnowledgeSource, change: Change, *, assigned: bool
     )
     if uploaded:
         homes = await mirrors.assigned_homes(src)
-        left = sum([await copies_left(dataclasses.replace(item, home=at)) for at in homes])
+        left = sum([await copies_left_at(src, at) for at in homes])
     else:
         with sequential_reads():
             left = await store.count_documents(src.org, *home(src))
@@ -997,6 +997,29 @@ async def copies_left(item: queue.Retirement) -> int:
             )
         live = await store.count_assigned_copies(item.org, item.home, item.source_id)
     return live + len(owed)
+
+
+async def copies_left_at(src: KnowledgeSource, home: str) -> int:
+    """How many live copies the assigned source `src` holds at `home`, one of the places
+    they can live (`mirrors.assigned_homes`), as `copies_left` counts them."""
+    return await copies_left(dataclasses.replace(_assigned_entry(src), home=home))
+
+
+async def holding_at(org: str, home: str, source_ids: Sequence[str]) -> set[str]:
+    """Which of the assigned sources `source_ids` hold a live copy at `home`, as
+    `copies_left` counts them, for all of them at once: one Postgres read of those with a
+    copy owed, then one ClickHouse count of the others' copies
+    (`store.count_copies_by_source`). A copy owed is held whether ClickHouse holds it yet
+    or not, so a source with one needs no count."""
+    ranges = {assigned_prefix(source_id): source_id for source_id in source_ids}
+    with sequential_reads():
+        # Postgres first, as `copies_left` reads it.
+        owed = await documents.prefixes_owed(org, home, sorted(ranges), SYNC_WORKER_ACTOR)
+        held = {ranges[prefix] for prefix in owed}
+        counted = await store.count_copies_by_source(
+            org, home, [source_id for source_id in ranges.values() if source_id not in held]
+        )
+    return held | counted.keys()
 
 
 async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:

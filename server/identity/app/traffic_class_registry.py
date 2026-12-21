@@ -9,7 +9,8 @@ two views of the cache:
   transport's rate-limit check runs BEFORE authorization (an anonymous
   request must 401 without touching a tenant's bucket), so it may not read
   the registry; it takes what the cache holds, and the request's hint
-  otherwise. From the second request on the class is the row's.
+  otherwise. A call without a principal never reads it: its class is its hint, whatever
+  the cache holds.
 * `registry_class(org, namespace)` — the point read, after authorization,
   filling the cache. Best-effort: a registry failure yields '' (no row) and
   is retried on the next request. Never raises.
@@ -115,7 +116,7 @@ def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
 
 def namespace_prefix_hint(namespace: str | None) -> str:
     """`bench` when the namespace is under one of the registry's bench
-    prefixes — the kind the first-write hook would register it as — so the
+    prefixes — the kind a token's first write registers it as — so the
     very first request into a fresh bench namespace is classed before its
     row exists. '' otherwise."""
     if not namespace:
@@ -134,13 +135,14 @@ def classify_cached(
     """The request's class from what is known WITHOUT a read: the token claim,
     the cached registry class, the request's hint (its field / tag /
     consumer, or a bench-prefixed namespace). For the rate-limit check that
-    runs before authorization."""
+    runs before authorization. Without a principal the cache is not read: what it
+    holds may be another caller's."""
     from server.observability.traffic_class import request_hint, resolve_traffic_class
 
     claim = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
     return resolve_traffic_class(
         claim=claim,
-        registry_class=cached_class(org, namespace),
+        registry_class=cached_class(org, namespace) if auth is not None else None,
         hint=request_hint(raw_args) or namespace_prefix_hint(namespace),
     )
 
@@ -149,7 +151,8 @@ async def classify(
     auth: Any, org: str | None, namespace: str | None, raw_args: dict[str, Any] | None
 ) -> tuple[str, str]:
     """The request's class, reading the registry row when the claim does not
-    settle it and the cache holds nothing. For after authorization."""
+    settle it and the cache holds nothing. For after authorization. Without a
+    principal no row is read: the hint decides (`classify_cached`)."""
     from server.observability.traffic_class import (
         SOURCE_CLAIM,
         request_hint,
@@ -157,7 +160,7 @@ async def classify(
     )
 
     cls, source = classify_cached(auth, org, namespace, raw_args)
-    if source == SOURCE_CLAIM or cached_class(org, namespace) is not None:
+    if auth is None or source == SOURCE_CLAIM or cached_class(org, namespace) is not None:
         return cls, source
     reg = await registry_class(org, namespace)
     return resolve_traffic_class(

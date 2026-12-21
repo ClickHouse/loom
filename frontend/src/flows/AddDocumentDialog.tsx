@@ -36,6 +36,7 @@ import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
 import { holdErrorCopy, openHoldAction } from "../lib/legalHolds";
+import { NotAppliedError, notAppliedLine, requireApplied } from "../lib/notApplied";
 import {
   CREATE_ONLY,
   type WriteConflict,
@@ -60,10 +61,18 @@ import {
   type IngestPhase,
   ingestFile,
   ingestStep,
+  isMediaJob,
   stopFoundPublished,
   tagsFrom,
   titleFromName,
+  transcribedLine,
 } from "../lib/fileIngest";
+import {
+  TRANSCRIPTION_DEFAULTS,
+  type TranscriptionForm,
+  transcriptionBody,
+  transcriptionRefusals,
+} from "../lib/transcription";
 import {
   FolderTooLarge,
   pickedFolder,
@@ -72,6 +81,7 @@ import {
   skipsLine,
   captureFileDrop,
 } from "../lib/folderUpload";
+import { TranscriptionOptions } from "./addDocument/TranscriptionOptions";
 import { BatchUpload } from "./BatchUpload";
 import { AllowPartial, IngestProgress, PickedFile, readableFormats, useKnowledgeFormatsRead } from "./FileIngest";
 
@@ -145,6 +155,9 @@ export const SOURCE_DATE_FIRST = "1970-01-01T00:00:00.000Z";
 export const SOURCE_DATE_END = "2100-01-01T00:00:00.000Z";
 /** The request field that carries the date, as a write's answer names it when ignored. */
 const DATE_FIELD = "source_modified_at";
+/** The request field that carries the transcription options, and its words on screen. */
+const TRANSCRIPTION_FIELD = "transcription";
+const TRANSCRIPTION_LABELS = { [TRANSCRIPTION_FIELD]: "transcription options" };
 
 /** What a job the dialog stops following does: it goes on, and a reload shows it (a
  *  replaced document shows its new revision). */
@@ -238,6 +251,12 @@ export function AddDocumentDialog({
   // did not read: a server a release behind stores the document without it.
   const dateIgnored = useRef(false);
   const [allowPartial, setAllowPartial] = useState(false);
+  // An audio or video file's transcription options, and whether a press has checked them:
+  // from then on a value the server would refuse is said under its field as it is edited.
+  const [transcriptionForm, setTranscriptionForm] = useState<TranscriptionForm>(TRANSCRIPTION_DEFAULTS);
+  const [optionsChecked, setOptionsChecked] = useState(false);
+  // What a server a release behind did with an upload whose options it did not read.
+  const [unapplied, setUnapplied] = useState("");
   // "upload" can be cancelled (nothing is queued yet); "queue" and "save" hold the dialog
   // open (the call may have taken effect); "follow" closes, the job going on on the server.
   const [busy, setBusy] = useState<IngestPhase | "save" | null>(null);
@@ -276,6 +295,11 @@ export function AddDocumentDialog({
   const [stopping, setStopping] = useState(false);
   const { formats, settled: formatsRead } = useKnowledgeFormatsRead(identity, open);
   const verdict = file ? fileVerdict(file, formats) : null;
+  // The options go with a file the server transcribes and nothing else: on any other it
+  // names them as ignored, which would read as a server that does not take them.
+  const optionsShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
+  const optionsErrors = optionsShown && optionsChecked ? transcriptionRefusals(transcriptionForm) : {};
+  const optionsRefused = () => optionsShown && Object.keys(transcriptionRefusals(transcriptionForm)).length > 0;
   // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
   // once per opening, unless it came with a file or replaces a document.
   const readsNoFiles = fileKinds(formats) === "";
@@ -365,6 +389,9 @@ export function AddDocumentDialog({
     setDateError(null);
     dateIgnored.current = false;
     setAllowPartial(false);
+    setTranscriptionForm(TRANSCRIPTION_DEFAULTS);
+    setOptionsChecked(false);
+    setUnapplied("");
     setError(null);
     setHold(null);
     setConflict(null);
@@ -444,6 +471,7 @@ export function AddDocumentDialog({
     if (!f) return;
     const seq = ++readSeq.current;
     setError(null);
+    setUnapplied("");
     setStep("");
     setFile(f);
     if (!sourceUri) setSourceUri(f.name);
@@ -560,9 +588,38 @@ export function AddDocumentDialog({
     setBusy(null);
   };
 
+  // A job a server a release behind queued without the transcription options is cancelled
+  // rather than transcribed without them; the form keeps them for after the upgrade.
+  const cancelUnapplied = async (queued: string, uri: string) => {
+    setStep("");
+    try {
+      const r = await cancelIngestion(identity, queued);
+      // Published in the moment before the cancel: the document stands, without them.
+      const added = stopFoundPublished(r);
+      if (added) onAdded();
+      setUnapplied(
+        notAppliedLine([TRANSCRIPTION_FIELD], {
+          labels: TRANSCRIPTION_LABELS,
+          then: added ? `${uri} was already added without them.` : "The upload was cancelled; nothing was stored.",
+        }),
+      );
+    } catch (e) {
+      const line = notAppliedLine([TRANSCRIPTION_FIELD], {
+        labels: TRANSCRIPTION_LABELS,
+        then: "Cancelling the upload failed, so it may be added without them:",
+      });
+      setError(`${line} ${humanizeError(e)}`);
+    }
+    setJobId(null);
+    setBusy(null);
+  };
+
   const submitFile = async (uri: string, guard: RevisionGuard) => {
     if (!file) return;
     const adds = guard.expected_revision === 0;
+    const transcription = optionsShown ? transcriptionBody(transcriptionForm) : undefined;
+    // The job the ingest queued, for the cancel of one queued without its options.
+    let queued = "";
     const ctrl = new AbortController();
     following.current = ctrl;
     setBusy("upload");
@@ -580,6 +637,7 @@ export function AddDocumentDialog({
           description: description.trim(),
           tags: tags(),
           allow_partial: allowPartial,
+          transcription,
           ...sourceFields(),
           ...guard,
         },
@@ -590,14 +648,18 @@ export function AddDocumentDialog({
         {
           signal: ctrl.signal,
           onQueued: (id, ignored) => {
+            queued = id;
             setJobId(id);
             dateIgnored.current = ignored.includes(DATE_FIELD);
+            // Throws before the first poll when the server did not read the options.
+            if (transcription) requireApplied("knowledge.ingest", { ignored_args: ignored }, [TRANSCRIPTION_FIELD]);
           },
         },
       );
       if (status.state === "ready" || status.state === "partial") {
         const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
-        if (status.state === "ready") finish(what);
+        if (isMediaJob(status)) finish(`${what}, ${transcribedLine(status)}.`);
+        else if (status.state === "ready") finish(what);
         else {
           const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
           finish(`${what}, partial: part of the file could not be read${lost}`, "info");
@@ -612,6 +674,9 @@ export function AddDocumentDialog({
       setStep("");
       setError(status.found ? `${file.name}: ${ingestStep(status)}` : "The ingest job was not found.");
     } catch (e) {
+      // Queued without its options: cancelled even when the page has gone meanwhile, or the
+      // recording would be transcribed without them and nobody told.
+      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri);
       if (ctrl.signal.aborted) return; // closed while following: the job goes on
       if (e instanceof FollowLost) {
         // Queued, but no longer heard of: say it goes on rather than offer to send it again.
@@ -663,14 +728,16 @@ export function AddDocumentDialog({
     }
   };
 
-  // Every write passes the date check here: the ways past a conflict send without `onSubmit`,
-  // and the field is open again by then. Each write starts without the last one's hold and
-  // conflict, so a second refusal is a new alert.
+  // Every write passes the date and transcription checks here: the ways past a conflict send
+  // without `onSubmit`, and the fields are open again by then. Each write starts without the
+  // last one's hold and conflict, so a second refusal is a new alert.
   const send = (uri: string, guard: RevisionGuard) => {
     if (dateRefused()) return setDateError(DOCUMENT_DATE_RANGE);
+    if (optionsRefused()) return setOptionsChecked(true);
     setHold(null);
     setConflict(null);
     setError(null);
+    setUnapplied("");
     dateIgnored.current = false;
     return mode === "file" ? submitFile(uri, guard) : submitText(uri, guard);
   };
@@ -680,15 +747,17 @@ export function AddDocumentDialog({
     // sent: one press says each that is wrong.
     const linkRefused = !!sourceLink.trim() && !displayLink(sourceLink.trim());
     const dayRefused = dateRefused();
+    const transcriptionRefused = optionsRefused();
     setDateError(dayRefused ? DOCUMENT_DATE_RANGE : null);
+    if (optionsShown) setOptionsChecked(true);
     if (linkRefused) {
       setHold(null);
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
-    } else if (dayRefused) {
+    } else if (dayRefused || transcriptionRefused) {
       // The line an earlier press left is not this one's: a link it refused passes now.
       setError(null);
     }
-    if (linkRefused || dayRefused) return;
+    if (linkRefused || dayRefused || transcriptionRefused) return;
     typedUri.current = uri;
     // A Replace writes over the revision opened; an Add only where no document is live.
     await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
@@ -910,6 +979,14 @@ export function AddDocumentDialog({
                 <p aria-live="polite" className="text-sm text-text-muted empty:mb-0">
                   {reading === null ? "" : `Reading the folder… ${reading} file${reading === 1 ? "" : "s"}`}
                 </p>
+                {optionsShown && (
+                  <TranscriptionOptions
+                    value={transcriptionForm}
+                    onChange={setTranscriptionForm}
+                    errors={optionsErrors}
+                    disabled={busy !== null}
+                  />
+                )}
                 <AllowPartial checked={allowPartial} onChange={setAllowPartial} disabled={busy !== null} />
               </Tabs.Content>
               <Tabs.Content value="paste" className="pt-4">
@@ -1015,6 +1092,7 @@ export function AddDocumentDialog({
               )}
             </div>
             <IngestProgress step={step} />
+            {unapplied && <Alert role="status" state="warning" text={unapplied} />}
             {errorLine && (
               <Alert
                 role="alert"

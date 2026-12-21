@@ -35,6 +35,7 @@ _NONE = "none"  # it sends nothing that draws
 _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.connected_oauth": (_NONE, "imports a constant; sends to token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
@@ -44,6 +45,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.person_directory": (
+        _OPENS,
+        "member_names: live_scope on the workspace's drawer",
+    ),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),

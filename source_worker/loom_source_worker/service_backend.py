@@ -14,7 +14,6 @@ import asyncio
 import dataclasses
 import hashlib
 import ipaddress
-import json
 import os
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -25,12 +24,11 @@ from typing import Any, Protocol
 import httpx
 from pydantic import ValidationError
 
-from ._startup import read_file, read_token, unique_pairs
-from ._syntax import https_origin, loopback_http_origin
+from ._startup import read_file, read_token
+from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
-from .mapping import canonical
 from .readers.sitemap import Resolver, SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
@@ -43,8 +41,8 @@ MAX_READERS = 16
 PROFILE_BYTES = 1024 * 1024
 # A reader's name, as an assignment may spell it.
 _READER = re.compile(r"[a-z][a-z0-9_]{0,31}")
-# The profile keys that are not the reader's own configuration.
-_NOT_CONFIG = frozenset({"reader", "origin", "credential_file", "conformance"})
+# The profile's own keys: every other key is its reader's configuration.
+PROFILE_OWN_KEYS = frozenset({"reader", "origin", "credential_file", "conformance"})
 # The address a recorded origin's name resolves to. A reader asks only a public address,
 # and no request reaches this one: the recorded epoch's transport answers each itself.
 _RECORDED_ADDRESS = ipaddress.IPv6Address("2600::10")
@@ -66,9 +64,10 @@ class Upstream:
     ) -> None:
         self.origin = origin
         self._credential_file = credential_file
-        self._client = httpx.AsyncClient(
-            base_url=origin, transport=transport, follow_redirects=False, trust_env=False
-        )
+        self._transport = transport
+        # Built on the first request, so a profile that `--check` or `spec-check` only
+        # parses builds no client and leaves nothing to close.
+        self._client: httpx.AsyncClient | None = None
 
     @property
     def sends_credential(self) -> bool:
@@ -81,7 +80,18 @@ class Upstream:
         return Upstream(self.origin, self._credential_file, transport=transport)
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._client is not None:
+            await self._client.aclose()
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self.origin,
+                transport=self._transport,
+                follow_redirects=False,
+                trust_env=False,
+            )
+        return self._client
 
     async def get(self, path: str, *, deadline: float) -> httpx.Response:
         """The answer to a GET of `path`, which starts with one `/`. `deadline` is on
@@ -99,7 +109,8 @@ class Upstream:
         if left <= 0:
             raise ReaderError("timeout")
         try:
-            request = self._client.build_request("GET", path, headers=headers, timeout=left)
+            client = self._http()
+            request = client.build_request("GET", path, headers=headers, timeout=left)
         except (httpx.InvalidURL, UnicodeError):
             # `InvalidURL`: a control character, or a path over the client's bound.
             # `UnicodeError`: a lone surrogate, which has no UTF-8 form.
@@ -110,7 +121,7 @@ class Upstream:
             # The request's timeout bounds each read; the deadline bounds the call, so an
             # upstream that sends its answer a few bytes at a time does not hold the turn.
             async with asyncio.timeout_at(deadline):
-                return await self._client.send(request)
+                return await client.send(request)
         except (TimeoutError, httpx.TimeoutException):
             raise ReaderError("timeout") from None
         except httpx.HTTPError:
@@ -161,37 +172,54 @@ class ReaderClass(Protocol):
 READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
 
 
+class ProfileRefused(ValueError):
+    """A profile `parse_profile` refuses: `where` is the JSON path of the key at fault,
+    `$` for the whole file. The message names no value."""
+
+    def __init__(self, message: str, where: str) -> None:
+        super().__init__(message)
+        self.where = where
+
+
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
-    """The profile `raw` holds; `ValueError` for bytes that are no profile."""
-    document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+    """The profile `raw` holds. Bytes `loads_once` refuses raise as it raises them, a key
+    written twice as `WrittenTwice` at its key path, and JSON that is no profile raises
+    `ProfileRefused`, naming the key."""
+    document = loads_once(raw.decode("utf-8"))
     if not isinstance(document, dict):
-        raise ValueError("a profile is a JSON object")
+        raise ProfileRefused("a profile is a JSON object", "$")
     reader, origin = document.get("reader"), document.get("origin")
     credential = document.get("credential_file")
     if not isinstance(reader, str) or not _READER.fullmatch(reader):
-        raise ValueError("a profile names its reader")
+        raise ProfileRefused("a profile names its reader", "$.reader")
     encrypted = isinstance(origin, str) and https_origin(origin)
     if origin is not None and not (
         encrypted or (isinstance(origin, str) and loopback_http_origin(origin))
     ):
-        raise ValueError("a profile's origin is https, or http at a loopback address")
+        raise ProfileRefused(
+            "a profile's origin is https, or http at a loopback address", "$.origin"
+        )
     # A credential file is sent as a bearer token, so never over plain text.
     if credential is not None and not (
         isinstance(credential, str) and Path(credential).is_absolute() and encrypted
     ):
-        raise ValueError("a credential file is an absolute path beside an https origin")
+        raise ProfileRefused(
+            "a credential file is an absolute path beside an https origin", "$.credential_file"
+        )
     conformance = None
     if "conformance" in document:
         try:
             conformance = Conformance.model_validate_json(canonical(document["conformance"]))
         except (ValidationError, ValueError, TypeError):
-            raise ValueError("a profile's conformance block is malformed") from None
+            raise ProfileRefused(
+                "a profile's conformance block is malformed", "$.conformance"
+            ) from None
     upstream = None
     if origin is not None:
         upstream = Upstream(
             origin, Path(credential) if credential is not None else None, transport=transport
         )
-    config = {key: value for key, value in document.items() if key not in _NOT_CONFIG}
+    config = {key: value for key, value in document.items() if key not in PROFILE_OWN_KEYS}
     digest = hashlib.sha256(canonical(document)).hexdigest()
     return Profile(reader, digest, config, upstream, conformance)
 

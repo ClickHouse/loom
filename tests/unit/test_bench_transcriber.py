@@ -354,3 +354,19 @@ def test_the_harness_refuses_a_manifest_line_it_cannot_score(
     (tmp_path / "manifest.jsonl").write_text(json.dumps(doc) + "\n")
     with pytest.raises(SystemExit, match=f"manifest line 1: {message}"):
         harness.read_held_out(tmp_path)
+
+
+def test_a_remote_run_writes_its_record_apart_and_needs_the_endpoint_s_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    remote = ["--held-out", str(tmp_path), "--backend", "openai_compatible"]
+    with pytest.raises(SystemExit):
+        harness.main(remote)
+    assert "needs --out: the image holds no endpoint's record" in capsys.readouterr().err
+    for name in ("URL", "MODEL", "TOKEN_FILE", "CA_FILE", "LANGUAGES"):
+        monkeypatch.delenv(f"LOOM_EXTRACTOR_STT_REMOTE_{name}", raising=False)
+    with pytest.raises(SystemExit, match="LOOM_EXTRACTOR_STT_REMOTE_URL must be an https URL"):
+        harness.main([*remote, "--out", str(tmp_path / "remote.json")])
+    monkeypatch.setenv("LOOM_EXTRACTOR_STT_REMOTE_URL", "https://stt.example.com/v1")
+    with pytest.raises(SystemExit, match="REMOTE_URL is set but LOOM_EXTRACTOR_STT_BACKEND is"):
+        harness.main(["--held-out", str(tmp_path)])

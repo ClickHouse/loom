@@ -1778,10 +1778,13 @@ and shared duplicate selection by phrase completion.
    the process's read batch, sent every half second (`server/memory/app/read_batch.py`);
    one a breadth rule counts is a waited insert before the answer.
 
-Search pages use a versioned payload. A build accepts only its own page version, so a
-build that cannot enforce governed-hit freshness cannot read a page that carries one.
-Page handles may therefore answer `page_expired` across an upgrade or rollback; the
-caller repeats the original search. The payload version changes for all pages together.
+Search pages use a versioned payload: version 2 holds a memory search's ranked tail,
+version 3 the hits a reply budget cut from a `search.query` or `knowledge.search` reply
+(`loom_search/parked.py`), a memory hit as version 2 holds it and any other by its
+address. A reader accepts only the versions it serves, so a build that cannot enforce
+governed-hit freshness cannot read a page that carries one. Page handles may therefore
+answer `page_expired` across an upgrade or rollback; the caller repeats the original
+search.
 
 With `LOOM_ADAPTIVE_THRESHOLDS` on, the similarity gates come from the embedder's own
 cosine distribution (`memory/app/embedder_calibration.py`); the scalar settings are the
@@ -2759,10 +2762,10 @@ the subquery first and mutates by what it returned, bound as an array a slice at
 stored free text (a triple, an edge, a community's entity or label, a document's
 `source_uri`) is bound as its `cityHash64`, computed by ClickHouse on both sides: nothing
 bounds a stored name, and one name can be longer than the form field a bound value travels
-in. A slice's mutation tag hashes the step that submits it and its bound values but not
-the stamp, so each slice waits for its own mutation, two steps that submit one statement
-wait for their own, and a step re-run after a crash re-reads its slices and waits for any
-of its own still pending.
+in. A slice's mutation tag carries the saga ID and a SHA-256 digest of the step, table,
+statement and bound values. The digest excludes the timestamp the step writes. Two steps
+that submit the same statement wait for their own mutations, and a step that resumes
+after a crash can find its pending mutations even when it binds a later timestamp.
 
 The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
 stamps those rows in `memory.tombstone`, which hides them from every read, and deletes

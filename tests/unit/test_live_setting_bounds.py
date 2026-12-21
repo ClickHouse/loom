@@ -54,3 +54,33 @@ def test_the_shipped_defaults_are_within_their_maxima() -> None:
     assert defaults.knowledge_live_search_timeout_s <= defaults.knowledge_live_search_timeout_max_s
     for name in ("knowledge_live_search_timeout_s", "knowledge_live_search_timeout_max_s"):
         assert getattr(defaults, name) <= _le(Settings.model_fields, name)
+
+
+def test_the_live_query_wire_bounds_are_their_settings_bounds() -> None:
+    from server.live.api.models import LiveQueryInput
+
+    wire = LiveQueryInput.model_fields
+    assert (
+        _le(wire, "deadline_ms") == _le(Settings.model_fields, "live_query_deadline_max_s") * 1000
+    )
+    calls = next(m.max_length for m in wire["calls"].metadata if hasattr(m, "max_length"))
+    assert calls == _le(Settings.model_fields, "live_query_max_calls")
+    assert _le(wire, "handle_ttl_s") == _le(Settings.model_fields, "live_handle_ttl_s")
+    ge = next(m.ge for m in wire["handle_ttl_s"].metadata if hasattr(m, "ge"))
+    assert ge == next(
+        m.ge for m in Settings.model_fields["live_handle_ttl_s"].metadata if hasattr(m, "ge")
+    )
+
+
+def test_a_live_query_default_past_its_ceiling_is_refused_naming_both() -> None:
+    with pytest.raises(ValidationError) as caught:
+        Settings(  # type: ignore[call-arg]
+            _env_file=None, live_query_deadline_s=200, live_query_deadline_max_s=120
+        )
+    text = str(caught.value)
+    assert "LOOM_LIVE_QUERY_DEADLINE_S" in text
+    assert "LOOM_LIVE_QUERY_DEADLINE_MAX_S" in text
+    with pytest.raises(LoomValidationError):
+        settings_overrides.check("live_query_deadline_s", settings.live_query_deadline_max_s + 1)
+    defaults = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert defaults.live_query_deadline_s <= defaults.live_query_deadline_max_s

@@ -19,6 +19,35 @@
   },
   {
     "cli": "sdk",
+    "words": ["erasure", "speaker", "preview"],
+    "ops": ["erasure.speaker_preview"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "erasure",
+      "speaker",
+      "preview",
+      "--namespace",
+      "eng",
+      "--email",
+      "ana@acme.com",
+      "--upstream-id",
+      "github:octo",
+      "--json"
+    ],
+    "answers": {
+      "erasure.speaker_preview": {
+        "namespaces": [],
+        "preview_id": "sp_1",
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "leads_with_unchecked": false,
+        "as_of": "2026-11-02T10:00:00Z",
+        "search_forms": ["ana@acme.com", "octo"]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": ["/v1/whoami", "knowledge.get", "knowledge.search"],
     "json": true,

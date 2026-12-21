@@ -340,9 +340,10 @@ def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(
     control_plane_url: str, tmp_path: Path
 ) -> None:
-    """With no token, as on Loom Lite: `loom export` and `loom import` run in the org the
-    server acts in, and `--prune` removes the copy whose source was deleted, which the
-    server stamped with no actor."""
+    """With no token, as on Loom Lite: a first write registers its namespace, which the
+    caller's listing then names; `loom export` and `loom import` run in the org the server
+    acts in, and `--prune` removes the copy whose source was deleted, which the server
+    stamped with no actor."""
     url = control_plane_url
     probe = httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""})
     if probe.status_code == 401:
@@ -353,6 +354,9 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     for key in ("keep", "gone"):
         body = {"namespace": src, "agent": "claude", "memory_key": key, "value": f"Row {key}."}
         _op(url, "", "", "memory.set", {**body, "memory_type": "semantic"})
+    # The listing an export of every namespace reads without a token.
+    listed = _op(url, "", "", "namespace.list_mine", {})["rows"]
+    assert src in {row["namespace"] for row in listed}
 
     def export_and_import(out: Path, *flags: str) -> str:
         _loom(url, "", "export", "--namespace", src, "--out", str(out), home=home)
@@ -362,5 +366,26 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     assert "2 written" in export_and_import(tmp_path / "b1")
     _op(url, "", "", "memory.delete", {"namespace": src, "agent": "claude", "memory_key": "gone"})
     assert "1 pruned" in export_and_import(tmp_path / "b2", "--prune")
-    listed = _op(url, "", "", "memory.list", {"namespace": dst})["entries"]
-    assert sorted(e["memory_key"] for e in listed) == ["keep"]
+    kept = _op(url, "", "", "memory.list", {"namespace": dst})["entries"]
+    assert sorted(e["memory_key"] for e in kept) == ["keep"]
+
+
+def test_without_a_token_the_single_user_manages_the_namespace_a_first_write_registered(
+    control_plane_url: str,
+) -> None:
+    """A restore into a namespace that exists needs its admin: the first write without a
+    token makes the single user that admin, as `namespace.register` would have."""
+    url = control_plane_url
+    if httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""}).status_code == 401:
+        pytest.skip("the server requires sign-in")
+    ns = f"okf-tladmin-{uuid.uuid4().hex[:6]}"
+    body = {"namespace": ns, "agent": "claude", "memory_key": "k", "value": "Row k."}
+    _op(url, "", "", "memory.set", body)
+    snapshot = _op(url, "", "", "namespace.snapshot", {"namespace": ns})
+    _op(
+        url,
+        "",
+        "",
+        "namespace.restore",
+        {"target_namespace": ns, "payload": snapshot, "overwrite": True},
+    )

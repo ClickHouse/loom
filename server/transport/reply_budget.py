@@ -11,13 +11,23 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   (`PARKERS`), else the shape's resume hook. A field rendered from a list the cut
   shortened or clipped in (`ReplyShape.derived`) is left out.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
-- `ranges` cuts its text field, and `self` (an op that fits itself) is cut the same way
-  only when its answer still does not fit.
+- `ranges` cuts its text field, and leaves out the fields that describe the span it held
+  (`ReplyShape.derived`).
+- `self` (an op that fits itself) is cut only when its answer still does not fit, as a
+  read op that declares no shape is. A shape that names the field holding the span its op
+  paged (`ReplyShape.span`) offers its fields to narrow by only to an answer that holds
+  one.
 - `whole` is never cut: an answer that does not fit is refused.
 
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`). A cut an
-answer already carries (`cut`) is merged with the fit's, never replaced.
+answer already carries (`cut`) is merged with the fit's, never replaced. Its continuation
+is kept only while the fit leaves whole the text the answer's op paged; a cut of that
+text also leaves out the count still to read, and the page then says it no longer covers
+the whole text (`evidence.as_partial`). A reply within its budget is sent as it is, unless
+its parker names a rest the answer does not hold (a parked page that read part of its
+list): it is cut then, as one over its budget would be, keeping what fits beside the
+continuation.
 
 A cut keeps at least one item, clipped or whole, or one character of a range: a reply that
 cannot is refused with `ReplyBudgetTooSmallError`, which names the least budget that serves
@@ -31,19 +41,18 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
-from json.encoder import encode_basestring, encode_basestring_ascii
 from typing import Any, Final
 
 from pydantic import BaseModel
 
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
-    Applied,
     BoundBy,
     Cut,
     CutReason,
@@ -51,7 +60,9 @@ from server.core.read_envelope import (
     NextCall,
     ReplyBudget,
     current_budget,
+    with_clamp,
 )
+from server.memory.app.loom_search import parked
 from server.observability import metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import NARROW_HINTS, REPLY_CHARS_WIRE_MAX, ReplyShape
@@ -65,8 +76,6 @@ CLIP_MARKER: Final = "…[clipped: read the item by its address]"
 # A continuation argument as long as the handles a parker writes, so a reply measured with
 # it seldom overflows once the real continuation is filled in.
 _PLACEHOLDER_ARG: Final = "0" * 64
-# Characters of a text escaped at a time when fitting a slice of it.
-_BLOCK: Final = 4096
 # The tries a range cut makes while a filled continuation outgrows the placeholder, each
 # shorter by what the last went over.
 _RANGE_TRIES: Final = 4
@@ -74,7 +83,9 @@ _RANGE_TRIES: Final = 4
 # The connection's `?reply_chars=`, bound per MCP request; None when it sends none.
 _CONNECTION: ContextVar[int | None] = ContextVar("loom_connection_reply_chars", default=None)
 
-# (dropped items as sent, in serve order; items kept) -> the call that reads the dropped ones
+# (dropped items as sent, in serve order; items kept) -> the call that reads the dropped
+# ones, and with none dropped the call that reads what the answer itself left out (None
+# for an answer that holds all it has)
 ParkFn = Callable[[list[Any], int], Awaitable[NextCall | None]]
 # A call's arguments as validated, or the function that dumps them when a cut needs them.
 Arguments = Mapping[str, Any] | Callable[[], Mapping[str, Any]]
@@ -83,7 +94,19 @@ Arguments = Mapping[str, Any] | Callable[[], Mapping[str, Any]]
 # validated input the handler ran on. The parker it returns reads the answer's items by
 # position, never the dropped wire items, which lost the private attributes a serve-time
 # check reads.
-PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {}
+PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
+    # The relevance searches park the hits a cut left out as references (`parked.park`).
+    op: parked.parker(op)
+    for op in ("search.query", "knowledge.search")
+}
+
+
+def parked_refs(op_name: str, budget: ReplyBudget) -> AbstractContextManager[object]:
+    """The ref book a parker of `op_name` reads (`parked.ref_book`), bound around the
+    handler and the fit; nothing for an op no parker serves, or a call with no budget,
+    which is never cut."""
+    parks = op_name in PARKERS and budget.chars is not None
+    return parked.ref_book() if parks else nullcontext()
 
 
 class InvalidConnectionParam(ValueError):
@@ -187,31 +210,12 @@ class Measure:
 
     def text(self, value: str) -> int:
         """The escaped length of `value` without its quotes."""
-        return len(self._escape(value)) - 2
+        return escaped_text.escaped_len(value, ascii=self.ascii)
 
     def prefix(self, text: str, room: int) -> int:
         """The longest prefix of `text` whose escaped form takes at most `room`
-        characters: whole blocks by their escaped length, then a search inside the block
-        that passes the room."""
-        used = 0
-        for start in range(0, len(text), _BLOCK):
-            block = text[start : start + _BLOCK]
-            size = self.text(block)
-            if used + size <= room:
-                used += size
-                continue
-            lo, hi = 0, len(block)
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                if used + self.text(block[:mid]) <= room:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            return start + lo
-        return len(text)
-
-    def _escape(self, value: str) -> str:
-        return str(encode_basestring_ascii(value) if self.ascii else encode_basestring(value))
+        characters."""
+        return escaped_text.fitting_end(text, 0, len(text), room, ascii=self.ascii)
 
 
 def _compact(value: Any) -> str:
@@ -248,6 +252,25 @@ class _Fit:
     result: Any
     park: ParkFn | None
     render: Callable[[NextCall], dict[str, Any] | None]
+    # The text field the answer's op paged (`_paged_text`), where the answer's own
+    # `cut.next` reads on from; None for an answer no op paged.
+    paged: str | None = None
+
+    @cached_property
+    def keeps_page(self) -> bool:
+        """Whether the fit leaves whole the text the answer's op paged, so the answer's own
+        continuation, the count still to read and its claim to the whole text still hold."""
+        return self.paged is not None and self.paged not in self.shape.paths
+
+    @cached_property
+    def stale(self) -> tuple[str, ...]:
+        """The parts of the cut the answer carried that the fit makes untrue: none while it
+        keeps the page; once it cuts the paged text, the continuation and the count still to
+        read, which start where the uncut text ended; of an answer no op paged, the
+        continuation, which reads on past what the fit leaves out."""
+        if self.paged is None:
+            return ("next",)
+        return () if self.keeps_page else ("next", "remaining")
 
     @cached_property
     def args(self) -> Mapping[str, Any]:
@@ -266,15 +289,17 @@ class _Fit:
     def with_cut(
         self, payload: dict[str, Any], cut: Cut, next_call: NextCall | None
     ) -> dict[str, Any]:
-        """`payload` marked cut, merged with the cut the answer carried (`_merged_cut`),
-        its continuation rendered for the connection, and the answer's own continuation
-        field (`ReplyShape.resume_field`) set to the continuation's argument, or to null
-        when it has none: the field pointed past what the cut left out."""
-        merged = _merged_cut(self.payload.get("cut"), cut)
+        """`payload` marked cut, merged with what still holds of the cut the answer carried
+        (`_merged_cut`), its continuation rendered for the connection, and the answer's own
+        continuation field (`ReplyShape.resume_field`) set to the continuation's argument,
+        or to null when it has none: the field pointed past what the cut left out."""
+        merged = _merged_cut(self.payload.get("cut"), cut, stale=self.stale)
         rendered = self.render(next_call) if next_call is not None else None
         if rendered is not None:
             merged["next"] = rendered
         out = {**payload, "truncated": True, "cut": merged}
+        if self.paged is not None and not self.keeps_page:
+            out = evidence.as_partial(out)
         if self.shape.resume_field is not None:
             field, argument = self.shape.resume_field
             out[field] = next_call.arguments.get(argument) if next_call is not None else None
@@ -314,26 +339,36 @@ async def fit_reply(
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
     validated, or the function that dumps them, called only when a cut needs them; `result`
-    the handler's answer (a resume hook reads it), `park` the parker of the dropped items
-    and `render` the continuation as the connection calls it (HTTP's `{op, arguments}` when
-    None). Raises `ReplyBudgetTooSmallError` when no cut keeps an item, clipped or whole, or
-    a character of a range, or a `whole` reply does not fit."""
+    the handler's answer (a resume hook reads it), `park` the parker of the dropped items,
+    or of the rest of an answer that holds part of a list, and `render` the continuation as
+    the connection calls it (HTTP's `{op, arguments}` when None). Raises
+    `ReplyBudgetTooSmallError` when no cut keeps an item, clipped or whole, or a character
+    of a range, or a `whole` reply does not fit."""
     if budget.chars is None:
         return Fitted(payload)
     if budget.clamped_from is not None:
-        payload = _with_clamp(payload, budget)
+        payload = with_clamp(payload, budget)
     size = measure.whole(payload)
-    if size <= budget.chars:
+    # Given nothing dropped, a parker names the rest of an answer that holds part of a list.
+    if size <= budget.chars and (park is None or await park([], 0) is None):
         return Fitted(payload)
-    if shape.kind == "items" and not shape.paths:
-        shape = _measured_shape(payload, measure)
+    paged = _paged_text(payload, shape)
+    if shape.kind == "self" or (shape.kind == "items" and not shape.paths):
+        # An answer its op did not fit is cut where it is largest. The fields to narrow by
+        # of a shape that names a span narrow that span, which an answer its op did not
+        # page (a read at a past time) holds none of and may refuse.
+        shape = dataclasses.replace(
+            _measured_shape(payload, measure),
+            narrow=shape.narrow if shape.span is None or paged is not None else (),
+            derived=shape.derived,
+        )
     bound_by = budget.bound_by
     assert bound_by is not None  # a budget that holds chars names what set it
     fit = _Fit(
         payload=payload,
         bound_by=bound_by,
         chars=budget.chars,
-        reason="transport_ceiling" if bound_by == "transport_ceiling" else "reply_budget",
+        reason=budget.cut_reason,
         op=op,
         arguments=args,
         shape=shape,
@@ -341,6 +376,7 @@ async def fit_reply(
         result=result,
         park=park,
         render=render or (lambda call: {"op": call.op, "arguments": call.arguments}),
+        paged=paged,
     )
     if shape.kind == "whole":
         raise fit.refuse(size)
@@ -349,35 +385,26 @@ async def fit_reply(
     return await _fit_range(fit)
 
 
-def _merged_cut(own: Any, cut: Cut) -> dict[str, Any]:
+def _paged_text(payload: Mapping[str, Any], shape: ReplyShape) -> str | None:
+    """The text field `payload`'s op paged, when the answer holds the span it names
+    (`ReplyShape.span`); None for an answer its op did not page."""
+    if shape.span is None or payload.get(shape.span) is None:
+        return None
+    return shape.paths[0]
+
+
+def _merged_cut(own: Any, cut: Cut, *, stale: tuple[str, ...]) -> dict[str, Any]:
     """`cut` as the reply carries it, merged with `own`, the cut the answer already
-    carried (a dumped `Cut`, or None): `own`'s reason, the items each left out or clipped
-    summed, and no continuation of `own`'s, which resumes past what `cut` left out."""
+    carried (a dumped `Cut`, or None), without its `stale` parts (`_Fit.stale`): `own`'s
+    reason and the items each left out or clipped summed, a null count counting none."""
     out = cut.model_dump(exclude_none=True)
     if not isinstance(own, dict):
         return out
-    merged = {k: v for k, v in own.items() if k != "next"}
+    merged = {k: v for k, v in own.items() if k not in stale}
     for count in ("dropped", "clipped", "remaining"):
-        if count in own or count in out:
-            merged[count] = (own.get(count) or 0) + (out.get(count) or 0)
+        if merged.get(count) is not None or count in out:
+            merged[count] = (merged.get(count) or 0) + (out.get(count) or 0)
     return merged
-
-
-def _with_clamp(payload: dict[str, Any], budget: ReplyBudget) -> dict[str, Any]:
-    """`payload` with the call's clamped `reply_chars` named in `applied`, with the
-    setting that clamped it when the transport ceiling did."""
-    if budget.bound_by == "transport_ceiling":
-        applied = Applied(
-            field="reply_chars",
-            requested=budget.clamped_from,
-            served=budget.chars,
-            setting="mcp_reply_max_chars",
-        )
-    else:
-        applied = Applied(field="reply_chars", requested=budget.clamped_from, served=budget.chars)
-    held = payload.get("applied")
-    entries = held if isinstance(held, list) else []
-    return {**payload, "applied": [*entries, applied.model_dump(exclude_none=True)]}
 
 
 # ------------------------------------------------------------------------- items and rows
@@ -577,16 +604,17 @@ def _text_field(payload: dict[str, Any], shape: ReplyShape) -> str | None:
 
 
 async def _fit_range(fit: _Fit) -> Fitted:
-    """The text field cut to what the rest of the reply leaves, with the hook's
-    continuation (none for an op that fits itself)."""
+    """The text field cut to what the rest of the reply leaves, without the fields that
+    describe the span it held, with the hook's continuation when the shape has one."""
     key = _text_field(fit.payload, fit.shape)
     if key is None:
         raise fit.refuse(fit.measure.whole(fit.payload))
     text: str = fit.payload[key]
-    resume = fit.shape.resume if fit.shape.kind == "ranges" else None
+    resume = fit.shape.resume
     cut = Cut(reason=fit.reason, clipped=1)
+    rest = without(fit.payload, derived_of(fit.shape, (key,)))
     placeholder = fit.placeholder() if resume is not None else None
-    base = fit.measure.whole(fit.with_cut({**fit.payload, key: ""}, cut, placeholder))
+    base = fit.measure.whole(fit.with_cut({**rest, key: ""}, cut, placeholder))
     # A cut that keeps no character is no answer, and its continuation would read the same
     # range again: it is refused for the least that keeps one.
     least = base + fit.measure.text(text[:1])
@@ -595,7 +623,7 @@ async def _fit_range(fit: _Fit) -> Fitted:
     kept = fit.measure.prefix(text, fit.chars - base)
     for _ in range(_RANGE_TRIES):
         next_call = resume(fit.args, fit.result, kept) if resume is not None else None
-        payload = fit.with_cut({**fit.payload, key: text[:kept]}, cut, next_call)
+        payload = fit.with_cut({**rest, key: text[:kept]}, cut, next_call)
         over = fit.measure.whole(payload) - fit.chars
         if over <= 0:
             return Fitted(payload, [], cut)
@@ -624,8 +652,10 @@ async def fit_answer(
 ) -> Fitted:
     """`payload`, the reply a transport sends for `result`, fitted to the request's budget
     by `op`'s shape, with the parker `PARKERS` names for it. The ledger row records the
-    budget and the cut (`request_work.note_reply`), and a cut is counted. A reply that is no
-    object, or of an op with no shape, is sent as it is."""
+    budget and the cut, the fit's or else the one an op that fits itself made
+    (`request_work.note_reply`). A cut the op made, or one that left out or clipped an item,
+    is counted: a page within its budget that names the rest of its list is no cut to the
+    budget. A reply that is no object, or of an op with no shape, is sent as it is."""
     budget, shape = current_budget(), shape_of(op)
     if budget.chars is None or shape is None or not isinstance(payload, dict):
         return Fitted(payload)
@@ -642,9 +672,20 @@ async def fit_answer(
         result=result,
         render=render,
     )
-    if fitted.cut is not None:
-        request_work.note_reply(budget.chars, ledger_cut(fitted.cut))
-        metrics.record_reply_cut(
-            shape.kind if op.reply_shape is not None else "default", fitted.cut.reason
-        )
+    cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
+    if cut is not None:
+        request_work.note_reply(budget.chars, ledger_cut(cut))
+        if fitted.cut is None or fitted.cut.dropped or fitted.cut.clipped:
+            metrics.record_reply_cut(
+                shape.kind if op.reply_shape is not None else "default", cut.reason
+            )
     return fitted
+
+
+def _own_cut(payload: dict[str, Any]) -> Cut | None:
+    """The cut an answer carries, without its continuations, which the transport has
+    rendered for the connection in a form `NextCall` does not read."""
+    own = payload.get("cut")
+    if not isinstance(own, dict):
+        return None
+    return Cut.model_validate({k: v for k, v in own.items() if k not in ("next", "next_live")})

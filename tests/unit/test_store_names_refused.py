@@ -682,7 +682,9 @@ _MIRROR_ONLY = {
     "server/erasure/app/saga_steps.py",
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
+    "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
     "server/knowledge/app/legal_holds.py",
+    "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers

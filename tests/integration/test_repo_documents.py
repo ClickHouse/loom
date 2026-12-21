@@ -35,6 +35,12 @@ MOVED = "https://git.example/acme-renamed/handbook.git"
 _FIRST_DAY = 1_709_294_400  # 2024-03-01T12:00:00Z, the first commit's time
 RUNBOOK = "# Runbook\n\nRestart the ingest worker, then read its pass log for the cut point.\n"
 README = "# Handbook\n\nHow the team reviews a change before it merges.\n"
+# Two sections, carriage returns and text outside ASCII: chunks whose places differ.
+GUIDE = (
+    "# Guide\n\nHow the team ships a change.\n\n## Review\r\n\r\n"
+    + "Each change waits for one review before it merges to the trunk. " * 30
+    + "\r\n\r\n## Release\n\nThe release café checklist names who signs off on a tag.\n"
+)
 
 
 class _Repository:
@@ -189,6 +195,30 @@ class _Env:
             set_current_auth(None)
         return list(out.results)
 
+    async def read(self, uri: str, **fields: Any) -> Any:
+        """`knowledge.get` of the trunk's document at `uri`, by a reader of the namespace."""
+        from server.auth.context import set_current_auth
+        from server.auth.jwt import AuthInfo
+        from server.knowledge.api.models_knowledge import KnowledgeGetInput
+        from server.knowledge.app.document_reads import handle_knowledge_get
+        from server.operations.base import Role
+
+        set_current_auth(
+            AuthInfo(
+                subject="reader@example.com",
+                org=ORG,
+                namespaces=(self.trunk,),
+                roles=(Role.VIEWER,),
+                is_service_account=False,
+            )
+        )
+        try:
+            return await handle_knowledge_get(
+                KnowledgeGetInput(org=ORG, namespace=self.trunk, source_uri=uri, **fields)
+            )
+        finally:
+            set_current_auth(None)
+
 
 @pytest.fixture
 async def env(ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
@@ -312,6 +342,27 @@ async def test_a_search_scoped_to_the_repository_returns_the_file_with_its_link(
     await env.run_leg(gone)
     assert await env.document(docs.address(rid, "README.md")) is None
     assert await address_copies.page(ORG, env.trunk, docs.address_prefix(rid), "", 10) == []
+
+
+async def test_a_repository_files_hits_read_back_by_their_text_ranges(env: Any) -> None:
+    """Fails when a hit of a repository file has no `text_range`, or when `knowledge.get`
+    with `chars` at that range answers other text than the hit's: a file's sections, its
+    carriage returns and its text outside ASCII included."""
+    from server.code.domain.index import repo_documents as docs
+    from server.knowledge.api.models_knowledge import CharRange
+
+    uri = docs.address(docs.repo_id(REMOTE, "acme/handbook"), "docs/guide.md")
+    head = env.repository.commit({"docs/guide.md": GUIDE})
+    await env.set_documents(enabled=True, link_template=TEMPLATE)
+    await env.run_leg(head)
+    queries = ("each change waits for one review", "release café checklist signs off")
+    hits = [h for q in queries for h in await env.search(q, env.trunk, []) if h.source_uri == uri]
+    assert len({h.text_range.char_start for h in hits if h.text_range}) >= 2, hits
+    for hit in hits:
+        span = hit.text_range
+        assert span is not None, hit
+        got = await env.read(uri, chars=CharRange(start=span.char_start, end=span.char_end))
+        assert (got.content, got.range.char_start) == (hit.content, span.char_start), hit
 
 
 async def test_a_changed_remote_leaves_one_document_a_file(env: Any) -> None:

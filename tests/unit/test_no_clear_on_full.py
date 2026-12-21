@@ -9,11 +9,15 @@ site not listed fails, and so does a listed one that no longer matches.
    miss read at once.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
    into, directly or by passing it to a parameter some function writes into directly, and
-   that the module never measures with `len()`. Callees are matched by name: a parameter
-   that any function so named writes counts as written, and as measured when every function
-   of the module so named that writes it also measures it. A map passed on through a local
-   name, or by a function that only hands it to another, is not followed. Each listed one
-   carries a reason that starts with a tag saying why it stays small.
+   that the module never measures with `len()`. A local name a function binds to the map
+   with a plain assignment (`learned = _TRAITS`, `a = b = _TRAITS`) stands for it in that
+   function's own writes and `len()` calls, and in its calls to a function the module also
+   hands one of its maps by name; one bound with an annotation is not followed. Callees
+   are matched by name: a parameter that any function so named writes counts as written,
+   and as measured when every function of the module so named that writes it also
+   measures it. A map handed on by a function that only hands it to another is not
+   followed. Each listed one carries a reason that starts with a tag saying why it stays
+   small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -189,10 +193,12 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/grep.py::_ORG_SLOTS": _IN_FLIGHT,
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
+    "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/revalidation.py::_REGISTRY": "code-keyed: at most one revalidator per source kind of KINDS, registered at import",
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
+    "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
     "server/llm/traits.py::_TRAITS": _CODE_KEYED,
@@ -235,6 +241,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
+    "server/observability/metrics_gauges.py::_stt_queue_age": "code-keyed: one per transcribed format (audio, video)",
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
@@ -278,6 +285,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         " least recently seen leaves, and its next draw starts a new share"
     ),
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
+    "server/identity/app/ontology_refs_pass.py::released": (
+        "the repositories one ontology refs pass released with work left, each popped when"
+        " its next turn runs, and gone when the pass ends"
+    ),
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
     ),
@@ -292,6 +303,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/knowledge/app/turn_backfill.py::state.failures": (
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
         " a dropped one starts its tries again"
+    ),
+    "server/live/app/engines/clickhouse.py::self._held": (
+        "the live ClickHouse runner's clients, at most CLIENTS_MAX: an evicted one is retired"
+        " and closes once no read still holds it"
     ),
 }
 
@@ -455,16 +470,19 @@ def _root_writes(name: str) -> frozenset[_Param]:
 
 
 def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
-    maps = set()
+    # Each name of a chained binding (`_X = _Y = {}`) to the first: they name one map.
+    first: dict[str, str] = {}
     for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target, value = node.targets[0], node.value
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
         elif isinstance(node, ast.AnnAssign):
-            target, value = node.target, node.value
+            targets, value = [node.target], node.value
         else:
             continue
-        if isinstance(target, ast.Name) and _empty_map(value):
-            maps.add(target.id)
+        names = [target.id for target in targets if isinstance(target, ast.Name)]
+        if names and _empty_map(value):
+            first |= dict.fromkeys(names, names[0])
+    maps = set(first)
     if not maps:
         return set()
     # Only a callee handed a map can write or measure it, so only functions so named are
@@ -480,8 +498,17 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     # Only writes inside a function count: one at import fills the map once.
     written: set[str] = set()
     for fn, _ in functions:
-        written |= _uses(ast.walk(fn), writers)[0]
-    return {f"{rel}::{name}" for name in (maps & written) - measured}
+        alias = {
+            target.id: n.value.id
+            for n in ast.walk(fn)
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in maps
+            for target in n.targets
+            if isinstance(target, ast.Name)
+        }
+        written |= {alias.get(name, name) for name in _uses(ast.walk(fn), writers)[0]}
+        measured |= {alias[name] for name in _uses(ast.walk(fn), own)[1] if name in alias}
+    grown = {first[name] for name in maps & written} - {first[name] for name in maps & measured}
+    return {f"{rel}::{name}" for name in grown}
 
 
 def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool, bool]]:
@@ -524,9 +551,9 @@ def _picked_evictions(rel: str, fn: ast.AST) -> set[str]:
     """Each map in `fn` that a pop or `del` drops the key `_picked_from` names from."""
     picked: dict[str, str] = {}
     for node in ast.walk(fn):
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+        if isinstance(node, ast.Assign):
             if (held := _picked_from(node.value, {})) is not None:
-                picked[node.targets[0].id] = held
+                picked |= {t.id: held for t in node.targets if isinstance(t, ast.Name)}
         if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Name):
             it = node.iter.value if isinstance(node.iter, ast.Subscript) else node.iter
             if isinstance(it, ast.Call) and getattr(it.func, "id", "") == "sorted" and it.args:
@@ -655,6 +682,12 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "_X = {}\ndef _remember(m, k):\n    return m.get(k)\n"
         "def f(k):\n    _X[k] = 1\n    return _remember(_X, k)\n",
         "_X = {}\ndef f(k, other):\n    _X[k] = 1\n    other.mark(_X, k)\n",
+        "_X = {}\ndef f(k, m=None):\n    if m is None:\n        m = _X\n    m[k] = 1\n",
+        "_X = {}\ndef f(k):\n    m = n = _X\n    n[k] = 1\n",
+        "_X = _Y = {}\ndef f(k):\n    _X[k] = 1\n",
+        # h hands _X to _planted_put's k, which it never writes, so only f's alias writes _X.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef h(k):\n    _planted_put(k, _X)\n"
+        "def f(k):\n    m = _X\n    _planted_put(m, k)\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
@@ -667,16 +700,36 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
     [
         "_X = {}\ndef f(org, other):\n    return org_shared_slot(other, org, 2, _X, 'x')\n",
         "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(m):\n    _planted_put(m, _X)\n",
+        "_X = {}\ndef f(k):\n    m = _X\n    if len(m) < 8:\n        m[k] = 1\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
-        # A helper that only hands the map on is not followed, and this case keeps it so:
-        # callees match by name, so following such helpers would keep growing through every
-        # name two functions share.
-        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
-        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
+        # f's alias is written and measured through the callee h hands _X to.
+        "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
+        "def h(k):\n    _planted_put(k, _X)\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
+        "_X = _Y = {}\ndef f(k):\n    _X[k] = 1\ndef g():\n    return len(_Y)\n",
     ],
 )
-def test_a_handed_map_the_helper_leaves_unwritten_or_measures_is_not_found(source: str) -> None:
+def test_a_map_left_unwritten_or_measured_is_not_found(source: str) -> None:
+    assert _walk(source, unbounded_maps) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A helper that only hands the map on: callees match by name, so following such
+        # helpers would keep growing through every name two functions share.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
+        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
+        # An alias bound with an annotation.
+        "_X = {}\ndef f(k):\n    m: dict = _X\n    m[k] = 1\n",
+        # An alias handed to a function the module never hands the map by name.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
+    ],
+)
+def test_a_write_the_census_does_not_follow_is_not_found(source: str) -> None:
+    """Each case writes the map and never measures it, through a path census 2 of the
+    module docstring says it does not follow: it fails when that path is followed, and
+    the docstring then needs to say so."""
     assert _walk(source, unbounded_maps) == set()
 
 
@@ -699,6 +752,7 @@ def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> N
         "def f():\n    X.pop(next(iter(X)))\n",
         "def f():\n    X.pop(min(X, key=lambda k: X[k][0]), None)\n",
         "def f():\n    old = min(X, key=X.get)\n    del X[old]\n",
+        "def f():\n    old = k = min(X, key=X.get)\n    del X[k]\n",
         "def f():\n    for k in sorted(X, key=X.get)[:8]:\n        X.pop(k, None)\n",
     ],
 )

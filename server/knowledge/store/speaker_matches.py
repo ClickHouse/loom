@@ -19,7 +19,7 @@ from typing import Any
 
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL
+from server.knowledge.domain.discussion import DISCUSSION_DOC_SQL, SLACK_ITEM_TYPES, speaker_key
 
 _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
@@ -142,12 +142,14 @@ ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
 # participant's name is a `name:` key too, so the sample is a document where the label
 # speaks when one does: `spoken` holds the bound labels a map's turns speak under, its
 # distinct turn labels lower-cased and trimmed, which matches the Python normalization
-# for most names; a miss only costs the sample. Only bound labels are kept, so memory
-# grows with the candidates, not with every label of the maps read. At most one row a
-# label and source.
+# for most names; a miss only costs the sample. Of several such documents it is the last
+# by address, and rows that tie on count and label come in source order, so the same rows
+# give the same sample whatever order they are read in. Only bound labels are kept, so
+# memory grows with the candidates, not with every label of the maps read. At most one
+# row a label and source.
 LABEL_COUNTS = """SELECT arrayFirst(x -> startsWith(x, 'source:'), d.tags) AS source_tag, label,
        uniqExact(t.source_uri) AS items,
-       argMax(t.source_uri, has(t.spoken, label)) AS sample_uri
+       argMax(t.source_uri, (has(t.spoken, label), t.source_uri)) AS sample_uri
 FROM (
     SELECT source_uri,
            groupUniqArrayArray(arrayFilter(k -> has({labels:Array(String)}, k), speaker_keys))
@@ -166,7 +168,7 @@ INNER JOIN (
     WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL
 ) AS d ON d.source_uri = t.source_uri
 GROUP BY source_tag, label
-ORDER BY items DESC, label LIMIT {per_source:UInt32} BY source_tag"""
+ORDER BY items DESC, label, source_tag LIMIT {per_source:UInt32} BY source_tag"""
 
 # S5 / S5m: live discussion heads whose title or meeting topic holds a needle's words as
 # consecutive words (`title_pattern`), so the LIMIT counts titles that name the person
@@ -215,6 +217,34 @@ WHERE org = {org:String} AND namespace = {ns:String}
 GROUP BY source_uri, revision
 ORDER BY source_uri LIMIT {limit:UInt32}"""
 
+# S8: the member ids the chat maps store beside one of the person's emails on one
+# participant: what a preview's resolution takes as found by email. Per chat map it reads
+# the latest revision naming one of the emails (`speaker_keys` and its bloom index pick
+# them, the participants column unread), then that revision's participants by the primary
+# key, and expands only the participants holding one of the emails: a channel day the sync
+# rewrote many times is parsed once. DISTINCT folds unmerged versions, so no FINAL. Each
+# namespace answers at most `limit_by` rows, so a busy namespace never takes another's
+# share.
+STORED_IDS = """SELECT DISTINCT namespace, id, email FROM (
+    SELECT namespace,
+           JSONExtractString(p, 'store_id') AS id,
+           lower(JSONExtractString(p, 'email')) AS email
+    FROM loom.discussion_turns
+    ARRAY JOIN arrayFilter(
+        x -> has({emails:Array(String)}, lower(JSONExtractString(x, 'email'))),
+        JSONExtractArrayRaw(participants)) AS p
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+      AND item_type IN {chat_items:Array(String)}
+      AND (namespace, source_uri, revision) IN (
+          SELECT namespace, source_uri, max(revision) FROM loom.discussion_turns
+          WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+            AND item_type IN {chat_items:Array(String)}
+            AND hasAny(speaker_keys, {keys:Array(String)})
+          GROUP BY namespace, source_uri)
+)
+WHERE id != ''
+ORDER BY namespace, id, email LIMIT {limit_by:UInt32} BY namespace"""
+
 # Not a word character, as `person_hash.text_names_person` splits words (`\w`: letters,
 # digits and `_`), in re2's syntax.
 _NOT_WORD = r"[^\pL\pN_]"
@@ -233,6 +263,15 @@ class LabelCount:
     label: str  # a `name:` key
     items: int
     sample_uri: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredId:
+    """A chat member id a chat map stores beside one of the person's emails."""
+
+    namespace: str
+    id: str
+    email: str  # lower-cased
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,6 +459,31 @@ async def titles_naming_org(
     return out
 
 
+async def stored_ids(
+    org: str,
+    namespaces: Sequence[str],
+    emails: Sequence[str],
+    *,
+    limit_by: int,
+    ch: _CHClient | None = None,
+) -> list[StoredId]:
+    """S8: the member ids the chat maps of `namespaces` store beside one of `emails`
+    (lower-cased) on one participant, each map at its latest revision naming one, at most
+    `limit_by` a namespace."""
+    if not namespaces or not emails:
+        return []
+    params = {
+        "org": org,
+        "nss": list(namespaces),
+        "chat_items": sorted(SLACK_ITEM_TYPES),
+        "keys": [speaker_key("email", e) for e in emails],
+        "emails": list(emails),
+        "limit_by": limit_by,
+    }
+    rows = await _client(ch).query_all(STORED_IDS, params)
+    return [StoredId(str(r["namespace"]), str(r["id"]), str(r["email"])) for r in rows]
+
+
 # S6: heads, live or deleted, whose map at the head's revision names one of a person's
 # hashed keys (`person_hash`): what a speaker saga finds beyond the preview's selection.
 # The kind is inside the hashed string, so a name key never matches an email hash. Under
@@ -581,6 +645,7 @@ __all__ = [
     "NAMESPACES_MATCHING",
     "OWED_MAP_KEYS",
     "PENDING_URIS",
+    "STORED_IDS",
     "TITLES_NAMING",
     "TITLES_NAMING_ORG",
     "TOP_LABELS",
@@ -588,6 +653,7 @@ __all__ = [
     "VERSIONS_NAMING",
     "LabelCount",
     "Pending",
+    "StoredId",
     "TitleHit",
     "candidate_count",
     "candidate_uris",
@@ -599,6 +665,7 @@ __all__ = [
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",
+    "stored_ids",
     "title_pattern",
     "titles_naming",
     "titles_naming_org",

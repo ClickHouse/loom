@@ -56,6 +56,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -85,6 +86,7 @@ from server.core.upstream_budget import Declared
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes
+from server.live.domain import spec as spec_domain
 from server.live.domain.model import (
     CANCEL_WAIT_S,
     SYSTEM_ACTOR,
@@ -168,6 +170,93 @@ def memory_share() -> float:
     processes, or half of it on chDB, whose engine shares the process. Infinite when the
     limit cannot be read."""
     return web_workers.process_share(chdb=settings.storage == "chdb", workers=settings.web_workers)
+
+
+# The live rows one process holds at once, as a share of its memory and within a floor
+# and a ceiling of row JSON: about 8 Python bytes stand for each.
+# not a setting: a share of the process's memory, sized on every deployment alike
+_RESULT_SHARE: Final = 32
+_RESULT_FLOOR: Final = 8 * admission.MIB
+_RESULT_CEILING: Final = 128 * admission.MIB
+
+
+@functools.cache
+def result_bytes_per_process() -> int:
+    """The bytes of live rows this process holds at once across its requests: a 32nd of
+    its memory share (32 MiB of row JSON for 1 GiB, about 256 MiB of Python rows), at
+    least 8 MiB and at most 128 MiB."""
+    # True division: a share that cannot be read is infinite, and inf // 32 is NaN.
+    return int(min(max(memory_share() / _RESULT_SHARE, _RESULT_FLOOR), _RESULT_CEILING))
+
+
+@dataclass(slots=True, eq=False)
+class _Lease:
+    """The result bytes reserved under one lease, given back when it closes."""
+
+    held: int = 0
+    closed: bool = False
+
+
+class _ResultBytes:
+    """The result bytes this process's open leases hold. One event loop: no lock."""
+
+    def __init__(self) -> None:
+        self.reserved = 0
+
+    def take(self, lease: _Lease, n: int, *, past_bound: bool) -> bool:
+        if lease.closed or (not past_bound and self.reserved + n > result_bytes_per_process()):
+            return False
+        self.reserved += n
+        lease.held += n
+        return True
+
+    def give_back(self, lease: _Lease) -> None:
+        lease.closed = True
+        self.reserved -= lease.held
+        lease.held = 0
+
+
+_RESULTS = _ResultBytes()
+_LEASE: ContextVar[_Lease | None] = ContextVar("live_result_lease", default=None)
+
+
+@contextmanager
+def result_lease(*, own: bool = False) -> Iterator[None]:
+    """Hold the result bytes the legs run inside reserve, and give every one back on
+    exit. Joins the lease already open in this context, unless `own`: a shared call,
+    which runs in a copy of its first caller's context, opens its own, so its rows are
+    given back when it ends and not when that caller does."""
+    if not own and _LEASE.get() is not None:
+        yield
+        return
+    lease = _Lease()
+    token = _LEASE.set(lease)
+    try:
+        yield
+    finally:
+        _LEASE.reset(token)
+        _RESULTS.give_back(lease)
+
+
+def _open_lease() -> _Lease:
+    lease = _LEASE.get()
+    if lease is None:
+        # A reservation outside a lease would never be given back.
+        raise RuntimeError("live result bytes reserved outside a result lease")
+    return lease
+
+
+def reserve_result_bytes(n: int) -> bool:
+    """Reserve `n` more bytes of rows under the open lease; False when the process holds
+    `result_bytes_per_process()` already, or the lease has closed. Raises RuntimeError
+    outside a lease."""
+    return _RESULTS.take(_open_lease(), n, past_bound=False)
+
+
+def hold_result_bytes(n: int) -> None:
+    """Count `n` bytes of rows already read, a shared call's, under the open lease, past
+    the bound: the rows exist, and the lease gives them back with the rest."""
+    _RESULTS.take(_open_lease(), n, past_bound=True)
 
 
 @dataclass(slots=True, eq=False)
@@ -379,15 +468,73 @@ async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[Le
     """Run `legs` for the caller `reach` names, until the monotonic instant `deadline`.
     The results follow the order of `legs`, and the request's record of live legs
     (`request_legs`) gains them. Raises nothing but the caller's own cancellation, which
-    cancels every leg first."""
-    return await _run(legs, deadline, reach, event="live.leg")
+    cancels every leg first. Their rows are held under the caller's result lease, or one
+    of their own given back on return."""
+    with result_lease():
+        return await _run(legs, deadline, reach, event="live.leg")
 
 
 async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResult]:
     """`run` for Loom's own legs, under no caller's reach: audited as `live.service_run`,
     and kept out of the request's record, since their results never reach a caller
     unfiltered."""
-    return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
+    with result_lease():
+        return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
+
+
+async def run_service(
+    org: str,
+    namespace: str,
+    source_name: str,
+    operation: str,
+    params: Mapping[str, Any],
+    deadline: float,
+) -> LegResult:
+    """One call of an approved operation for Loom's own work (a probe, a link pass), by
+    name: under no caller's reach, through `run_service_legs`, and always from the
+    upstream. Parameters its declaration refuses read `refused` with the refusal's
+    reason, and an engine this build runs no operation of reads `unavailable:
+    registration_refused`; neither sends anything. Raises LookupError for a registration
+    or an approved operation that is not there."""
+    # Imported here: the engines' runners hold their rows under this module's leases.
+    from server.live.app import engines
+
+    reg = await registrations.head(org, namespace, source_name)
+    spec = await registrations.active_spec(reg) if reg is not None else None
+    op = spec.operations.get(operation) if spec is not None else None
+    if reg is None or op is None:
+        raise LookupError("no such approved live operation")
+    adapter = engines.adapter(reg.engine)
+    if adapter is None or adapter.runner is None:
+        # No leg: there is nothing to run it with.
+        return LegResult(
+            id=f"svc:{operation}",
+            namespace=reg.namespace,
+            registration_id=reg.source_id,
+            source_name=reg.source_name,
+            engine=reg.engine,
+            operation_id=op.id,
+            credential_mode=reg.credential_mode,
+            state="unavailable",
+            reason="registration_refused",
+            rows=0,
+            bytes=0,
+            locators=(),
+            stats=LegStats(elapsed_ms=0, upstream_calls=0),
+        )
+    bound = spec_domain.bind(op, params, utc_now(), limits=reg.limits)
+    leg = Leg(
+        id=f"svc:{operation}",
+        registration=reg,
+        kind="op",
+        runner=adapter.runner,
+        operation=op,
+        params=bound.values if isinstance(bound, spec_domain.Bound) else {},
+    )
+    if not isinstance(bound, spec_domain.Bound):
+        return not_run(leg, "refused", bound.reason)
+    [result] = await run_service_legs([leg], deadline)
+    return result
 
 
 def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
@@ -512,10 +659,16 @@ async def _one(
 
 def _cache_key(leg: Leg, op: Operation, reach: LiveReach) -> tuple[Any, ...] | None:
     """The key of the leg's cached result, or None for a leg the cache never answers: a
-    search or re-read leg, an operation with no cache time, and Loom's own legs. It holds
-    the registration's generation and spec, so a rotation or a new spec misses, and the
-    call's columns and row bound, so a narrower result never answers a wider call."""
-    if not op.cache_ttl_s or leg.kind not in _CACHED_KINDS or reach is _SERVICE_REACH:
+    search or re-read leg, an operation with no cache time, a call for its estimate alone,
+    which reads no rows, and Loom's own legs. It holds the registration's generation and
+    spec, so a rotation or a new spec misses, and the call's columns and row bound, so a
+    narrower result never answers a wider call."""
+    if (
+        not op.cache_ttl_s
+        or leg.kind not in _CACHED_KINDS
+        or leg.estimate_only
+        or reach is _SERVICE_REACH
+    ):
         return None
     reg = leg.registration
     return (
@@ -561,7 +714,9 @@ async def _shared(
         with request_work.provider_wait():
             if shared is None:
                 metrics.record_live_cache(outcome="miss")
-                return (await asyncio.shield(_FLIGHTS.start(key, flight, max_age_s=bound))).result
+                led = await asyncio.shield(_FLIGHTS.start(key, flight, max_age_s=bound))
+                hold_result_bytes(led.result.bytes)
+                return led.result
             try:
                 async with asyncio.timeout_at(cut):
                     call = await asyncio.shield(shared)
@@ -571,6 +726,7 @@ async def _shared(
         if again or not _runs_on(call, cut):
             break
     metrics.record_live_cache(outcome="shared")
+    hold_result_bytes(call.result.bytes)
     return _reused(call.result, leg, started, from_cache=False)
 
 
@@ -599,7 +755,10 @@ async def _flight(
     left, is light enough that `_ENTRIES_MIN` of it fit the cache's bound and no call asked
     after it stored a result first."""
     asked_at = _cache_clock()
-    call = await _upstream(index, leg, deadline, reach, started)
+    # Its rows are its own while it runs: each leg that takes its result holds them
+    # after it (`hold_result_bytes`).
+    with result_lease(own=True):
+        call = await _upstream(index, leg, deadline, reach, started)
     left = fresh - (_cache_clock() - asked_at)
     if (
         call.result.state == "searched"
@@ -739,7 +898,7 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
                     and _transient(e)
                     and ctx.remaining_s() >= settings.live_leg_min_ms / 1000
                 ):
-                    retried = 1
+                    retried = _sent(e)
                     log.debug("live leg %s retried after %s", reg.source_id, type(e).__name__)
                     continue
                 out = _failed(leg, e, retried, budget)
@@ -765,16 +924,27 @@ def _transient(e: Exception) -> bool:
 
 
 def _answered(answer: EngineAnswer, retried: int) -> _Outcome:
-    """The outcome of a runner that answered, after `retried` calls of a failed attempt."""
+    """The outcome of a runner that answered, after `retried` calls of a failed attempt.
+    An answer that sent nothing upstream says nothing of its health: the breaker's probe
+    is freed."""
     detail = dict(answer.detail)
+    sent = answer.stats.upstream_calls if answer.stats is not None else 1
+    verdict = outcomes.breaker_verdict(answer.state, answer.reason, detail.get("class", ""))
     return _Outcome(
         answer.state,
         answer.reason,
-        outcomes.breaker_verdict(answer.state, answer.reason, detail.get("class", "")),
-        retried + (answer.stats.upstream_calls if answer.stats is not None else 1),
+        verdict if sent else "none",
+        retried + sent,
         answer=answer,
         detail=detail,
     )
+
+
+def _sent(e: Exception) -> int:
+    """The upstream calls of an attempt that raised `e`: its failed call unless its budget
+    refused it, and the estimate statement that answered before it."""
+    estimated = isinstance(e, LegFailure) and e.estimate is not None
+    return int(upstream_draw.denial(e) is None) + int(estimated)
 
 
 def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScope) -> _Outcome:
@@ -784,9 +954,7 @@ def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScop
     recorded ends and says nothing of the upstream's health."""
     if upstream_draw.raised_from(e, upstream_budget.Unavailable) is not None:
         return _Outcome("unavailable", None, "none", retried)
-    calls = retried
-    if upstream_draw.denial(e) is None:
-        calls += 1
+    calls = retried + _sent(e)
     if isinstance(e, LegFailure):
         detail = dict(e.detail)
         retry_after_s = e.retry_after_s
@@ -798,6 +966,8 @@ def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScop
             e.reason,
             "none" if e.breaker is False else verdict,
             calls,
+            # The estimate taken before the failure stays on the leg.
+            answer=EngineAnswer(estimate=e.estimate) if e.estimate is not None else None,
             retry_after_s=retry_after_s,
             detail=detail,
         )
@@ -877,6 +1047,9 @@ def _ended(
         withheld={"unplaceable": unplaceable} if unplaceable > 0 else {},
         stats=stats,
         detail=detail or {},
+        as_of=answer.as_of if answer is not None else None,
+        estimate=answer.estimate if answer is not None else None,
+        rewrite=answer.rewrite if answer is not None else None,
     )
 
 
@@ -915,6 +1088,7 @@ def _subject(r: LegResult, *, private: bool) -> dict[str, Any]:
     if private:
         return {**named, "private": True}
     stats = r.stats
+    estimate = r.estimate
     return {
         **named,
         "params_digest": r.params_digest,
@@ -927,6 +1101,12 @@ def _subject(r: LegResult, *, private: bool) -> dict[str, Any]:
         "remote_query_id": stats.remote_query_id if stats else "",
         "elapsed_ms": stats.elapsed_ms if stats else 0,
         "from_cache": r.from_cache,
+        # Null unless the counts were shown to the caller: every estimated table attested.
+        "estimate": (
+            {"rows": estimate.rows, "marks": estimate.marks, "parts": estimate.parts}
+            if estimate is not None
+            else None
+        ),
     }
 
 

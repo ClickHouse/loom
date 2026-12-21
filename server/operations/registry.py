@@ -22,11 +22,13 @@ from server.core.admission import Criticality
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
+from server.identity.api import ops_aliases as person_aliases
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
+from server.identity.api import ops_ontology as ontology
 from server.identity.api import ops_org as org_admin
 from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
@@ -62,6 +64,7 @@ from server.knowledge.api import ops_legal_holds as knowledge_legal_holds
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_reports as knowledge_reports
 from server.knowledge.api import ops_schema_checks as schema_checks
+from server.knowledge.api import ops_source_health as knowledge_source_health
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_source_worker as knowledge_source_worker
@@ -69,6 +72,7 @@ from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
+from server.live.api import ops as live
 from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -111,6 +115,7 @@ _OPERATION_MODULES = (
     knowledge,
     knowledge_source_worker,
     knowledge_sources,
+    knowledge_source_health,
     knowledge_catalog,
     knowledge_access_explain,
     knowledge_archive_import,
@@ -127,6 +132,7 @@ _OPERATION_MODULES = (
     query_history,
     schema_checks,
     live_sources,
+    live,
     help_docs,
     conversations,
     context,
@@ -148,6 +154,7 @@ _OPERATION_MODULES = (
     demonstrate,
     audit,
     namespace,
+    ontology,
     mentor,
     ops,
     grants,
@@ -163,6 +170,7 @@ _OPERATION_MODULES = (
     org_sso,
     org_issuers,
     org_domains,
+    person_aliases,
     facts,
     profile,
     working_memory,

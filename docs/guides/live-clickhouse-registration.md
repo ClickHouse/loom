@@ -75,6 +75,10 @@ CREATE ROW POLICY loom_live_own ON system.processes
   of `system.processes` a permissive policy too, or they read no rows.
 - A `readonly = 1` user cannot read a view whose definer reads a remote table: grant the
   underlying table, or use `readonly = 2`.
+- A statement still running at its call's deadline is killed by its query id
+  ([deadlines](../features/live-queries.md#deadlines-and-cancel)). From 26.10 a user may
+  kill its own statements with no grant; on an earlier server the kill needs the `SELECT`
+  on `system.processes` above, and without it each cancel reads unconfirmed.
 - Statement parameters are visible in the target's `system.query_log` and
   `system.processes` to anyone who can read them there.
 
@@ -119,7 +123,9 @@ run on the registration's host, never on Loom's own ClickHouse.
 A failing check answers 422 with `reason` `checklist` and `checks`, one entry for each
 item that ran, and stores nothing. The whole run is bounded at 40 seconds (`reason`
 `check_timeout`). A passing run stores each object's columns, keys and comments; a row
-count only for an object in `attested_objects`, since a row policy may hide rows.
+count only for an object in `attested_objects`, since a row policy may hide rows. The
+same list decides whether a call's [estimate](../features/live-queries.md#estimates-and-ceilings)
+shows its counts: for a view operation, list the view and each table it reads.
 
 A passing source reads `check_state: pending` until a namespace admin approves its spec.
 
@@ -238,9 +244,16 @@ Each operation has:
   seconds, `max_length` and `pattern` a string, and `values` lists an enum's values. A
   time range is two `datetime` parameters that name each other in `pair`; `max_range_s`
   on the first bounds the span, and the source's `limits.max_range_s` bounds it too.
+  A call must send the first of the pair, the range's start, so `required: false` on it
+  has no effect. A call that leaves out the end reads up to now
+  ([time ranges](../features/live-queries.md#time-ranges)).
 - `columns`: each column the statement returns, in order, with its type exactly as the
   target reports it.
-- `golden_params`: the values item 12 binds when the spec is approved.
+- `golden_params`: the values item 12 binds when the spec is approved, under a call's
+  rules. They give a range's start, or the spec is refused with "the golden parameter
+  `<start>` does not bind". Give the start as a relative time, such as `now-1h`, or give
+  both ends: an absolute start with no end spans to now, so it passes approval today and
+  fails a later one once that span passes the limit.
 - Optionally `audience` (empty: every reader of the namespace; `role:writer`,
   `role:admin` or `subject:<subject>`), `cache_ttl_s`, `ingestion_lag_s`,
   `estimate_max_rows`, which must stay within the source's, and `cluster_reads`, only on a
@@ -343,7 +356,9 @@ parameters and columns. The answer to an add, rotate, check or approval lists ev
   remove a source with `loom call live.source.remove`. Not served over MCP: a person
   removes a live source.
 - `live.source.list` ([reference](../reference/operations/live.md#livesourcelist)): list
-  the namespace's sources with `loom call live.source.list`, or over MCP through `loom_op`.
+  the namespace's sources with `loom call live.source.list`, or over MCP through `loom_op`;
+  in the dashboard, Health → Sources reads it for each namespace a namespace admin
+  administers.
   A namespace admin also sees each source's connection details and checks.
 - `live.source.check` ([reference](../reference/operations/live.md#livesourcecheck)): run a
   source's checklist again now with `loom call live.source.check`, or over MCP through

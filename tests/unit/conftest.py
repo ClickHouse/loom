@@ -119,14 +119,16 @@ def _no_search_scope_state() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
-    legs in flight, a result cache, whose weight bound follows the process's memory
-    share, and the upstream calls identical legs share per process, and writes audit
-    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    legs in flight, a result cache and a bound on the result bytes it holds, both of
+    which follow the process's memory share, and the upstream calls identical legs share
+    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
+    test starts with none, and the rows go nowhere unless the test captures
     `broker._emit` itself. A shared call runs on after the legs that waited for it end,
     and the tests share one event loop: one left running is cancelled, so a later test
     neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
+    from server.live.app.engines import clickhouse
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -137,6 +139,9 @@ def _no_live_broker_state() -> Iterator[None]:
         broker._CACHE.clear()
         broker._CACHE.maxweight = 0
         broker.memory_share.cache_clear()
+        broker.result_bytes_per_process.cache_clear()
+        broker._RESULTS = broker._ResultBytes()
+        clickhouse._CLIENTS = clickhouse._Clients()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
@@ -2275,6 +2280,40 @@ def _election_term_left_as_found() -> Iterator[None]:
     token = _term.set(NO_TERM)
     yield
     _term.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _pass_context_left_as_found() -> Iterator[None]:
+    """Start every test with no worker pass bound in pass_context or the org registry, put
+    back what was there, and fail a test that leaves one bound.
+
+    `pass_context.begin` binds a pass, and the org registry's pass with it, to the current
+    context. A sync test or sync fixture that calls it binds the main thread's context,
+    which every later test inherits: `ensure_pass` then hands a later test the leaked pass
+    with the failures noted on it, and the registry charges that test's warnings to the
+    leaked worker. pytest-asyncio runs an async test in a copy of the context and puts
+    back what an async fixture bound, so this sees only what sync code left; that is the
+    leak it is for. `_election_term_left_as_found` puts back the election term `begin`
+    also binds.
+    """
+    from server.core.org_registry import _pass
+    from server.workers.pass_context import _current
+
+    pass_token, registry_token = _current.set(None), _pass.set(None)
+    yield
+    bound, registry_bound = _current.get(), _pass.get()
+    _pass.reset(registry_token)
+    _current.reset(pass_token)
+    leaked: list[str] = []
+    if bound is not None:
+        leaked.append(f"a pass of {bound.worker!r} in pass_context")
+    if registry_bound is not None:
+        leaked.append(f"a pass of {registry_bound[0]!r} in org_registry")
+    if leaked:
+        pytest.fail(
+            f"test left {' and '.join(leaked)} bound: clear it with pass_context.clear() "
+            "in a finally or a fixture's teardown"
+        )
 
 
 @pytest.fixture(autouse=True)

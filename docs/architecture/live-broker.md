@@ -49,6 +49,9 @@ monotonic deadline and the caller's reach:
 `broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
 namespace is admitted, the context's principal is `service`, the rows are
 `live.service_run`, and the results stay out of the request's record.
+`broker.run_service(org, namespace, source, operation, params, deadline)` runs one approved
+operation by name through it, always from the source; parameters its declaration refuses
+read `refused` and send nothing.
 
 ## Deadlines
 
@@ -68,6 +71,19 @@ At the cut a leg still running gets 100 ms to end by its own deadline, which rec
 failure in the breaker; one that does not is cancelled without a wait. A caller's own
 cancellation cancels every leg, writes each leg's row, and is re-raised, but a call later
 legs share runs on to its own deadline ([shared calls](#shared-calls)).
+
+A ClickHouse statement still running at its `deadline` is killed
+(`KILL QUERY WHERE query_id = … SYNC`) while its response is still open, and the response
+is closed only after: closed first, a statement that stopped on the close would leave
+nothing to kill, and the kill's answer would prove nothing. The kill goes to the leg's
+pinned host, then, unless that answer lists the statement, to every replica host at once,
+since the connection may have reached any of them; each is bounded by `request_deadline`.
+A kill draws nothing from the budget. `cancel_confirmed` in the leg's stats is true when a
+kill's answer listed the statement or the target ended it at its own time limit. A runner
+the broker cuts at `request_deadline` closes its response at once and leaves the kill
+running, whose answer then reaches only `loom.live.cancel_total`. A leg whose estimate or
+budget draw reaches its `deadline` reads `cut_off: deadline` without sending its
+statement, so nothing is killed.
 
 ## In-flight shares
 
@@ -111,6 +127,10 @@ leg draws on its registration's id as the credential and its engine as the upstr
   nobody accounts for fails closed.
 - The breaker records neither: they say nothing of the upstream's health.
 
+A ClickHouse leg of a `query` or `search` operation draws twice, once for its estimate
+and once for its statement; a refused second draw answers `rate_limited` with the
+estimate already taken, and counts one upstream call.
+
 ## Cache
 
 Each process keeps the results of operation legs (`op`, `sql`, `promql`) whose operation
@@ -119,8 +139,8 @@ under the call and its reader: the org, the registration's id, credential genera
 active spec, the operation, the digest of its parameters, the columns and row bound asked
 for, and the caller's principal set. A rotation or a new spec misses, a narrower result
 never answers a wider call, and a result read for one principal set never answers
-another. Search legs, which their hits' renewal keeps current, and Loom's own legs are not
-cached.
+another. Search legs, which their hits' renewal keeps current, Loom's own legs and a call
+for its estimate alone (`estimate_only`), which reads no rows, are not cached.
 
 A kept result answers a leg while its age, counted from before the call it came from, is
 under the leg's serve bound, the lowest of:
@@ -147,6 +167,71 @@ A cached answer, and one [shared](#shared-calls) with an identical leg, leaves t
 `live_op` and `live_item` [read receipts](read-receipts.md#live-legs) as the leg whose call
 read the upstream, though what they stand for may be up to the leg's serve bound old: the
 receipts name the call an answer served, not when the upstream answered it.
+
+## Result bytes
+
+Each process holds at most a 32nd of its memory share of live rows across its requests
+(`result_bytes_per_process`), at least 8 MiB and at most 128 MiB of row JSON (about eight
+times that in Python objects); with no limit to read, 128 MiB. A run holds its rows' bytes
+under a lease, reserved 1 MiB at a time as an engine reads them, and gives them all back
+when it returns: `run`, `run_service_legs` and `run_service` open one when none is open,
+and a `live.query` request opens one around all its calls, so its rows count until its
+handler returns; the reply the transport then serializes from them is not counted. A
+[shared call](#shared-calls) reserves under a lease of its own, given back when
+it ends, and each leg that answers with its rows then counts their bytes under its own
+lease, past the bound, since the rows exist. A call that finds the bound held reads
+`skipped: budget` when it kept no row, and `cut_off: bytes` with the rows it kept
+otherwise. A page read of a [handle](#reply-shares-and-handles) lists the window's
+pages without their rows, reserves each page's bytes under its request's lease, and then
+reads the rows of only the pages granted: a window the bound cuts short answers the rows
+granted with `cut.reason: cap` and the next offset, and one it grants no page of answers
+`skipped: budget`.
+
+## Reply shares and handles
+
+`live.query` fits its calls to the reply budget once every call has answered
+(`server/live/app/query.py`). The builder measures each row as it decodes it, so a
+call's need is a prefix sum over its rows in its format. The reply with no rows is
+measured once, with each call that can store its rows answered as a cut whose handle and
+`next` are at least as long as any it is given, so the cuts never take the budget past
+its end; a call that answers whole leaves that room unused. `fairshare.allocate` shares
+what the measure leaves by water-filling: from the smallest need up, each call takes the
+lower of its need and an equal part of what is left. A call over its share keeps the
+whole rows its share covers, found by bisection on the prefix sums. The filled reply is
+then measured with `units.reply_chars`, which equals MCP's measure and bounds HTTP's,
+with the clamp entry and `degraded` notes the transport adds; what it is over is taken
+from the largest previews, a whole row at a time, at most three times before every
+preview is emptied. A routed call arrives fitted to its own share and is never cut.
+
+A cut call's rows go to `loom.live_handles` (`server/live/app/handles.py`), all of them,
+the preview's too, so a handle pages the whole result in order. The rows are split into
+pages of at most 1 MiB, one ClickHouse row per page, numbered across the handle, with
+the call that made it on page 0 only. Every row carries the identity tuple, the writer's
+`actor`, `source_class` and the caller's principal; a read answers only for the same
+principal, and re-checks on every read that the caller still reads the namespace and,
+for an operation with an audience, still holds it, so a caller who lost a grant stops
+paging before the handle expires. An unknown id and another caller's answer alike. A
+reach check that cannot be made answers `OVERLOADED` with a 5 s wait.
+
+The id is `lh_<expiry in base 36>_<32 random hex>`, so an expired id is recognised
+without a read and answers alike whether or not its rows exist; only the caller that made
+it, still admitted, gets the call that makes the result again, from page 0, read up to
+900 s past the expiry, the margin the table's TTL keeps. Every page read filters
+`expires_at > now64(3)`, lists page 0 for its header beside the window's pages, and reads
+rows only of the window's pages, with sequential consistency: a `next` often reaches
+another replica than the one that took the insert of its pages. TTL drops a part whole
+once every row in it is 900 s past its expiry; a partition holds one hour of expiries and
+takes such a drop at most every 900 s (the table's `merge_with_ttl_timeout`, 4 hours by
+default), so a row is gone within 75 minutes of that.
+
+A read the byte bound stopped stores a handle with `rows_total_at_least`, and the last
+page of it answers `truncated` with no `cut`. The rows of each organization's unexpired
+handles are bounded by `live_handle_max_bytes_per_org`. The cut calls of a request are
+stored in one insert, after one read of the org's bytes that then counts each call stored
+before the next, and a call that a later trim cuts is stored in one more; a call past
+the bound, and every call before every replica runs the table's migration, is not
+stored and answers no `next`. A failed store drops the `next` and records a
+degradation, never the reply.
 
 ## Shared calls
 
@@ -190,11 +275,11 @@ Each process keeps a breaker per registration (`SourceCircuit`, in the bounded c
 
 What counts:
 
-| Outcome                                                                                                                                                                                     | Breaker                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `hits`, `series`)                                                                                                      | success                     |
-| `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                        | failure                     |
-| an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
+| Outcome                                                                                                                                                                                                                                                | Breaker                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
+| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `hits`, `series`)                                                                                                                                                                 | success                     |
+| `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                                                                                   | failure                     |
+| an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation, an answer that sent nothing upstream (`upstream_calls` 0) | no verdict: frees the probe |
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -213,7 +298,9 @@ without a token; a breaker's `live.breaker` rows are always `system:live`. Its s
 holds ids, counts and digests, never a value, a parameter or a query: `source_id`,
 `source_name`, `engine`, `credential_mode`, `operation_id`, `digest` (of the operation
 and its parameters, or of the statement), `params_digest`, `state`, `reason`, `rows`,
-`bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms` and `from_cache`. The
+`bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms`, `from_cache` and
+`estimate`: the `rows`, `marks` and `parts` of the leg's estimate, null where the caller
+was shown none, or null for a leg with no estimate. The
 rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
 them, and awaited through a shield so a late cancel never drops one.
 
@@ -582,7 +669,9 @@ no passing check. Native sources have no checklist and are not aged.
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
-([alerts](../operations/alerts.md#loomlivelegfailing)). `kind` is the registration's
+([alerts](../operations/alerts.md#loomlivelegfailing)). `loom.live.cancel_total`
+{`confirmed`} counts the ClickHouse statements stopped at their deadline, by whether the
+target proved each stopped. `kind` is the registration's
 engine, but a `verify` leg's is its source's kind, in the leg metrics and its breaker's
 transitions alike. `loom.live.verifies` {`kind`, `outcome`} counts
 [fresh reads](#fresh-reads): `outcome` is the item's state or the reason none was read.
@@ -593,6 +682,8 @@ and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder,
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
 lease sets it to 0, since a gauge keeps exporting its last value.
+`loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the cut calls whose
+rows were not stored as a handle.
 
 ## Rolling upgrades
 
@@ -618,3 +709,21 @@ inbox event is written only once every live replica can erase task events, and a
 reader shows it by its type. A fresh read adds no table or column: a kind a build registers
 no reader for reads `no_binding` there, its audit row's `locators` is one more subject
 field, and its sync request is the one a delivery writes, less the delivery time.
+A call that sends `estimate_only` is refused with 422 by an earlier build, whose calls take
+no unknown key, so an estimate alone is never answered as a full read. An earlier build
+runs a ClickHouse statement with no estimate, no kill at its deadline and no refusal of a
+range that leaves out its start, and answers a too-wide range's `rewrite` with `param`,
+`schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
+more audit subject field.
+
+`loom.live_handles` is written only once every replica runs its migration
+(`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`
+with no `next`, and an earlier build's namespace or user erasure, which does not know
+the table, meets no row during a roll forward. A build before the request fields serves a
+request's `handle_ttl_s` as an unknown field, named in `ignored_args`, and refuses a page
+read for the `calls` it does not send; a call's `max_rows` or `format` it refuses as an
+unknown key. After a rollback the pages this build stored stay until their TTL drops
+them, within 75 minutes of `live_handle_ttl_s` and the 900 s margin passing, and an
+erasure the earlier build completes meanwhile leaves them: request it again once this
+build serves alone ([rolling upgrades](rolling-upgrades.md#the-rules), rule 591, and the
+[rollback note](../operations/upgrades.md#rollback)).

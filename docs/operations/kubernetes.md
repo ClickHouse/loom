@@ -21,7 +21,7 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Deployment `<release>`                | The web pods. Rolls `maxSurge` pods at a time, one by default, and takes none down before its replacement is ready.                                                                                                                |
 | Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                                                              |
-| Secret                                | The keys the Loom pods share (the extractor's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                                      |
+| Secret                                | The keys the Loom pods share (the extractor's and the transcriber's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                |
 | ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                                                           |
 | PodDisruptionBudget                   | One pod at a time on node drains and upgrades.                                                                                                                                                                                     |
 | Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                                                           |
@@ -29,6 +29,7 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                                                             |
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
+| Optional `<release>-transcriber`      | The transcriber's Deployment, Service and NetworkPolicy (`transcriber.enabled`, [below](#transcriber)); `<release>-transcriber-remote` with `backend: openai_compatible`.                                                          |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
 | Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
 | Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
@@ -401,7 +402,8 @@ A web pod keeps its mirrors in its cache at `/app/var`, with the Go module cache
 them with the pod. The default `emptyDir` (`cache.sizeLimit`, 20 GiB) counts against the
 node's storage, and the kubelet evicts a pod that outgrows it. `cache.volume: ephemeral`
 gives each web pod its own volume from a StorageClass instead (`cache.ephemeral`). Size it
-for full clones of every indexed repository plus the module cache. A web pod runs no
+for full clones of every indexed repository, one per org for a repository added with
+`code.repo.add`, plus the module cache. A web pod runs no
 compiler tier unless you turn one on there; one that turns the JVM tier on also keeps that
 tier's dependency caches here, 0.5 to 5 GB per JVM entry. The pod that runs an
 [instance transfer](./consolidation.md) holds its bundle twice under
@@ -482,7 +484,8 @@ mirrors again before the compiler tiers run, two at a time at the clone rate abo
 starts from a snapshot: one would carry instance transfer bundles and the mirrors of retired
 repositories where no erasure reaches them.
 
-Size a claim for full bare clones of every indexed repository plus a checkout per compiler
+Size a claim for full bare clones of every indexed repository, one per org for a
+repository added with `code.repo.add`, plus a checkout per compiler
 tier: about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its build tree, or
 about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
 repository, not measured). A checkout shares the mirror's packs by hard link, which needs
@@ -652,7 +655,11 @@ the nodes are prepared:
 
 `procMount: Unmasked` needs a user namespace (`sandbox.hostUsers: false`, Kubernetes 1.33
 or later, where `ProcMountType` and `UserNamespacesSupport` are on), and the namespace's
-Pod Security level must allow it (`baseline` and `restricted` do not). Run
+Pod Security level must allow it (`baseline` and `restricted` do not). With
+`sandbox.hostUsers: false` the chart also sets `shareProcessNamespace: true`: the pause
+container is then PID 1 and reaps the process each job leaves, which would otherwise keep a
+user namespace until the node's `user.max_user_namespaces` is used up. A container added to
+the pod, such as a mesh sidecar, can see Loom's processes. Run
 `dev/sandbox_probe.sh` in a pod to check the result before setting `sandbox.required: true`.
 
 ## Instance metadata service
@@ -713,8 +720,8 @@ networkPolicy:
 ```
 
 - A component with either list set gets a policy of its own, `<release>-egress-<name>`,
-  and loses the any-address rule. DNS, the release's web pods, the extractor, the dev
-  ClickHouse, the Pod Identity agent and `extraEgress` stay open to it.
+  and loses the any-address rule. DNS, the release's web pods, the extractor, the
+  transcriber, the dev ClickHouse, the Pod Identity agent and `extraEgress` stay open to it.
 - Every other release pod keeps the any-address rule through `<release>-egress-any`: an
   unlisted component, the hook Jobs, the analytics export and `helm test`. With every
   list empty, neither policy renders and the release's policy keeps the rule.
@@ -816,6 +823,107 @@ side holds one token, so changing `secrets.extractorToken` restarts the web Depl
 workers StatefulSet when enabled, and the extractor's Deployment, and while they roll, a
 Loom pod and an extractor pod may hold different tokens: extraction answers unavailable
 until every roll finishes.
+
+## Transcriber
+
+`transcriber.enabled: true` runs the transcriber, the extractor image's `stt` target
+([the transcriber](../architecture/document-extraction.md#the-transcriber)), as a
+Deployment, a Service and a NetworkPolicy of its own, named `<release>-transcriber`, or
+`<release>-transcriber-remote` with `backend: openai_compatible`:
+`transcriber.replicaCount` pods (two by default, at most 64), each running one job at a
+time. The Loom pods get `LOOM_DOCUMENT_EXTRACTORS_JSON`, which routes `audio` and `video`
+to that Service on 8790, and `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` set to the replica count,
+so the calls in flight match the pods. The Service picks a pod for each call on its own,
+so a call that lands on a busy pod waits `extractor_busy` and tries again. `env`,
+`extraEnv`, `secrets.extra` or the settings file setting either name leaves the chart's
+value out; the chart never merges JSON, so routes of your own list `audio` and `video`
+themselves. The chart cannot read `secrets.existingSecret` or an `envFrom` source, and
+its value overrides a name kept there, so set your routes or the job count through `env`,
+`extraEnv` or the settings file.
+
+Changing `backend` replaces the transcriber's objects with the other backend's, so a Loom
+pod never calls one backend's pods with the other's capabilities: the old pods stop, a job
+one of them was running is tried again, and the Loom pods roll to the new Service, where
+audio and video jobs wait `extractor_unavailable` until its pods pass the startup check.
+
+```yaml
+transcriber:
+  enabled: true
+secrets:
+  extractorToken: <openssl rand -hex 24>
+```
+
+The transcriber shares the extractor's token: the release Secret's
+`LOOM_DOCUMENT_EXTRACTOR_TOKEN` key, from `secrets.extractorToken` or
+`secrets.existingSecret`, and a new token restarts its pods with the web and workers pods,
+as [above](#document-extractor). Its pods read that one key, mount no service-account token,
+run as uid 10001 on a read-only root filesystem with every capability dropped, and carry
+labels no other policy or Service selects. The NetworkPolicy, rendered whatever
+`networkPolicy.enabled` says, admits the release's web and workers pods on 8790, and
+either form of the Loom pods' policy allows egress to it.
+
+**Local** (`backend: local`, the default): recognition runs in the pod on the image's
+models, and the NetworkPolicy allows no egress, DNS included. `models.volume` mounts a
+volume of your own at `/models`, read-only, in place of the image's; the service refuses
+to start on a file that differs from its pin.
+
+**Remote** (`backend: openai_compatible`): the pod still finds the speech regions and the
+speakers, and posts each speech region of at most 30 s to `remote.url` +
+`/audio/transcriptions`.
+
+```yaml
+transcriber:
+  enabled: true
+  backend: openai_compatible
+  remote:
+    url: https://stt.example.com/v1
+    model: speech-large
+    tokenSecret: { name: stt-endpoint, key: token }
+    to:
+      - ipBlock: { cidr: 192.0.2.10/32 }
+  qualification:
+    configMap: { name: stt-qualification, key: record.json }
+settingsFile:
+  knowledge_stt_price_per_minute_usd: 0.006
+```
+
+- `knowledge_stt_price_per_minute_usd` is the price of an audio minute at the endpoint,
+  which Loom books against each namespace's daily spend cap. Set it in `settingsFile` or
+  `env` (`LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`), or at runtime
+  ([runtime settings](./runtime-settings.md)). Loom calls no remote route without it:
+  every audio and video job fails `stt_unpriced`, and its file has to be uploaded again
+  once the price is set. The endpoint receives the speech regions this deployment sends
+  it, never the media file or its name.
+- `remote.to` lists the endpoint's NetworkPolicy peers on `remote.port` (443): its
+  addresses, or a selector for a gateway in the cluster, never a host name. A `/0`, an
+  empty selector and a peer with none of `ipBlock`, `podSelector` and `namespaceSelector`
+  fail the render. An endpoint whose addresses change needs a published range, or a
+  gateway in the cluster that allows names.
+- `remote.allowDns` (on) lets the pods reach the cluster DNS and the NodeLocal DNSCache
+  address to resolve the endpoint's name; with an address in `remote.url`, set it to
+  `false` and the pods reach the endpoint alone.
+- `remote.tokenSecret` and `remote.caSecret` name a key of a Secret of your own, the
+  endpoint's bearer token and a CA bundle that replaces the default roots; the pod reads the
+  token at each job, so a rotated Secret needs no restart. `remote.languages` (`*`) is
+  what the transcriber declares; the endpoint gets a call's language as its primary
+  subtag (`pt` for `pt-BR`).
+- The image's qualification record measures its own models, so the remote backend
+  declares no format until `qualification.configMap` names a record of the endpoint's
+  model, written by `bench/transcriber.py --backend openai_compatible`
+  ([transcriber qualification](../architecture/document-extraction.md#transcriber-qualification)).
+  An endpoint that fails the startup check stops the pod's start, and a failed call
+  answers `503 remote_unavailable`; neither falls back to the local models.
+
+Size a pod at 2 cores (`resources.requests.cpu`, `threads: 2`). Its memory follows
+`modelMemoryMb` (6144 for media up to 7,200 s, 8192 up to 10,800 s,
+`maxMediaSeconds`): the pod requests that much and is limited to it plus 2 GiB for the
+decode child and the service; `resources` refuses a memory of its own. Each job spools its
+media and decoded audio in the `work` emptyDir (`work.sizeLimit`, 4 GiB); size it with
+`maxBytes`. `transcriber.env` takes other `LOOM_EXTRACTOR_*` limits
+([extractor](../../extractor/README.md#the-transcriber)), and refuses the token, the
+address, the job count and every `LOOM_EXTRACTOR_STT_*` name, which the chart sets from
+the values above. The startup check transcribes a bundled clip before the pod is ready,
+which takes a minute or more; the startup probe waits up to 10 minutes.
 
 ## Vertex AI on GKE
 

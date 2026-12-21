@@ -761,7 +761,7 @@ def test_the_flow_runs_through_loom_call(
     pair.write("share/b", "the staging database is refreshed weekly")
     assert cli.main(["copy-rule", "run", "shared", "--apply", "--revision", "1", *scope]) == 0
     printed = capsys.readouterr().out
-    assert "applied 1" in printed and "  applied: share/b" in printed
+    assert "applied 1" in printed and "  share/b: proposed" in printed
     assert sorted(pair.copies()) == ["share/a", "share/b"]
 
 

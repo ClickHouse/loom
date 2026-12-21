@@ -29,7 +29,7 @@ from server.code.app.index import erasing
 from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects
+from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
 from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.background import TaskSet
 from server.core.datetimes import to_naive_utc
@@ -107,10 +107,12 @@ async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> 
 
 
 async def _settle_links(org: str, ns: str, by: float) -> None:
-    """Follow the namespace's memory links and document anchors to the head the pass
-    indexed, together, until loop time `by`, so their state is current when the refresh
-    answers, not a worker interval later. Never raises."""
-    await asyncio.gather(_settle_memory(org, ns, by), _settle_documents(org, ns, by))
+    """Follow the namespace's memory links, document anchors and vocabulary refs to the
+    head the pass indexed, together, until loop time `by`, so their state is current when
+    the refresh answers, not a worker interval later. Never raises."""
+    await asyncio.gather(
+        _settle_memory(org, ns, by), _settle_documents(org, ns, by), _settle_vocabulary(org, ns, by)
+    )
 
 
 async def _settle_memory(org: str, ns: str, by: float) -> None:
@@ -129,6 +131,16 @@ async def _settle_documents(org: str, ns: str, by: float) -> None:
     from server.knowledge.app import anchor_pass
 
     await _settled("document anchors", org, ns, by, lambda: anchor_pass.follow_repository(org, ns))
+
+
+async def _settle_vocabulary(org: str, ns: str, by: float) -> None:
+    """One slice of the vocabulary refs follow until `by`, left to its worker as the other
+    legs leave theirs."""
+    from server.identity.app import ontology_refs_pass
+
+    await _settled(
+        "vocabulary refs", org, ns, by, lambda: ontology_refs_pass.follow_repository(org, ns)
+    )
 
 
 async def _settled(
@@ -443,23 +455,23 @@ async def _ingest_job(
         raise _over_cap(cap)  # before the job exists: no batch could take this part
     parts_at = None
     if settings.document_object_store == "s3":  # refused here when its keys would not fit
-        parts_at = scip_objects.new_placement(org, ns)
+        parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     started = time.monotonic()
     job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
     if job is None:
         raise _batch_gone(input.batch_id)
-    ends_at = pg_lease.lease_deadline(pg_scip_jobs.UPLOAD_LEASE_S, started)
+    ends_at = pg_lease.lease_deadline(upload_jobs.UPLOAD_LEASE_S, started)
     put_id: uuid.UUID | None = None
     with rmt_carry.under_lease(ends_at):
         await erasing.refuse_erased(org, ns, what)
         if time.monotonic() >= ends_at:
-            raise _lease_ended()
+            raise lease_ended()
         if job["parts_in"] == "bucket":
             put_id = await scip_objects.put(
                 job["parts_at"], input.seq, input.payload, payload_hash, ends_at=ends_at
             )
             if put_id is None:
-                raise _lease_ended()
+                raise lease_ended()
         else:
             await repo.insert_scip_part(
                 org, ns, input.batch_id, input.seq, input.payload, payload_hash
@@ -481,7 +493,7 @@ async def _ingest_job(
     )
 
 
-def _lease_ended() -> OverloadedError:
+def lease_ended() -> OverloadedError:
     """The part was not sent before its upload lease ended, or landed too late after it
     and was deleted again."""
     return OverloadedError(
@@ -516,21 +528,21 @@ async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusO
         parts_received=received,
         total_parts=int(batch["total_parts"]),
         # A stored error can carry the driver's text (a statement, an address): the kind.
-        error=_shown_batch_error(str(batch.get("error") or "")),
+        error=shown_batch_error(str(batch.get("error") or "")),
         commit_sha=sha_text(batch.get("commit_sha")),
         applied_at=str(batch.get("applied_at") or ""),
     )
 
 
 # A job's state as `code.scip_status` names a batch's.
-_JOB_STATUS = {"ready": "pending", "running": "pending", "done": "applied", "failed": "failed"}
+JOB_STATUS = {"ready": "pending", "running": "pending", "done": "applied", "failed": "failed"}
 
 
 async def _status_job(org: str, ns: str, batch_id: str) -> CodeScipStatusOutput:
     found = await pg_scip_jobs.status(org, ns, batch_id)
     if found is None:
         raise NotFoundError(f"scip batch not found: {batch_id}")
-    status = _JOB_STATUS[found.state]
+    status = JOB_STATUS[found.state]
     received = int(found.payload["received"])
     set_code_span_attributes(route=status, results=received)
     applied_at = ""
@@ -541,15 +553,15 @@ async def _status_job(org: str, ns: str, batch_id: str) -> CodeScipStatusOutput:
         status=status,
         parts_received=received,
         total_parts=int(found.payload["total_parts"]),
-        error=_shown_batch_error(found.error if status == "failed" else ""),
+        error=shown_batch_error(found.error if status == "failed" else ""),
         commit_sha=sha_text(found.payload.get("commit_sha")),
         applied_at=applied_at,
     )
 
 
-def _shown_batch_error(stored: str) -> str:
-    """A failed batch's `error` as `code.scip_status` returns it: `caller_text`'s shape,
-    or a fixed sentence for text in no such shape."""
+def shown_batch_error(stored: str) -> str:
+    """A failed batch's `error` as `code.scip_status` and `code.paths_status` return it:
+    `caller_text`'s shape, or a fixed sentence for text in no such shape."""
     return stored_caller_text(stored) or (
         "the apply failed; the error is in the server log" if stored else ""
     )

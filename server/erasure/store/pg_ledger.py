@@ -93,6 +93,30 @@ async def mark_step(conn: Any, org: str, erasure_id: str, step: str) -> None:
     )
 
 
+async def mark_keys_deleted(conn: Any, org: str, erasure_id: str) -> None:
+    """Record on `conn`, in the transaction that deleted them, that saga `erasure_id`
+    deleted content keys: its `content_keys.rewrite` then rewrites their partition."""
+    await conn.execute(
+        "UPDATE loom.erasure_ledger SET keys_deleted = true "
+        "WHERE org = $1 AND id = $2 AND NOT keys_deleted",
+        org,
+        UUID(erasure_id),
+    )
+
+
+async def keys_deleted(org: str, erasure_id: str) -> bool:
+    """Whether saga `erasure_id` deleted a content key (`mark_keys_deleted`). A saga with
+    no ledger row may have: it counts as one that did, so its rewrite runs."""
+    return bool(
+        await pg.fetchval(
+            "SELECT coalesce((SELECT keys_deleted FROM loom.erasure_ledger "
+            "WHERE org = $1 AND id = $2), true)",
+            org,
+            UUID(erasure_id),
+        )
+    )
+
+
 async def unmark_steps(org: str, erasure_id: str, steps: Sequence[str]) -> None:
     """Drop `steps` from the row's `pg_steps`: a census reopened them, so until they
     commit again a replay after a restore runs them."""
@@ -324,7 +348,7 @@ _UNFINISHED = (
 # the user scopes of $5 (of every user for NULL), and every other scope; an abandoned one
 # left out when $3.
 _REACHING = (
-    f"SELECT scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value "
+    f"SELECT id::text AS erasure_id, scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value "
     f"FROM loom.erasure_ledger WHERE {_UNFINISHED} "
     "AND NOT ($3 AND abandoned_at IS NOT NULL) "
     "AND ((scope_type = 'namespace' AND scope_value = $4) "
@@ -370,8 +394,8 @@ async def unfinished_reaching(
     """The erasures `unfinished_since` reads that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user for None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out an abandoned one.
-    Each row has `scope_type` and `scope_value`. A caller inside a transaction passes its
-    connection (`conn`), so it waits for no second one."""
+    Each row has `erasure_id`, `scope_type` and `scope_value`. A caller inside a transaction
+    passes its connection (`conn`), so it waits for no second one."""
     fetch = conn.fetch if conn is not None else pg.fetch
     rows = await fetch(
         _REACHING,

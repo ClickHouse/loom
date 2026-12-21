@@ -48,6 +48,28 @@ def test_visible_item_follows_the_rule(
     assert visible_item(item_private, mirrored, admitted, viewer) == seen
 
 
+# A channel waiting for its notice has no copies, so no access list admits anyone: a
+# public one shows to every reader, a private one to an admin alone, whether its source is
+# mirrored or the reader admitted.
+PENDING = {False: ("full", "full", "full", "full"), True: ("hidden", "full", "full", "full")}
+
+
+@pytest.mark.parametrize(
+    ("item_private", "mirrored", "admitted", "viewer", "seen"),
+    [
+        (private, mirrored, admitted, v, seen)
+        for private, row in PENDING.items()
+        for mirrored in (False, True)
+        for admitted in (False, True)
+        for v, seen in zip(VIEWERS, row, strict=True)
+    ],
+)
+def test_a_waiting_channel_shows_by_its_privacy_alone(
+    item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, seen: str
+) -> None:
+    assert visible_item(item_private, mirrored, admitted, viewer, pending=True) == seen
+
+
 def test_the_access_digest_keys_only_a_mirrored_list() -> None:
     assert access_digest('{"users":["m@example.com"]}', mirrored=False) == ""
     one = access_digest('{"users":["m@example.com"]}', mirrored=True)

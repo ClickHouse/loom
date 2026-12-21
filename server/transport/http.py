@@ -112,7 +112,7 @@ from server.transport.arg_check import ignored_block, named_argument_error, unse
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
-from server.transport.reply_budget import HTTP_MEASURE, fit_answer, reply_budget
+from server.transport.reply_budget import HTTP_MEASURE, fit_answer, parked_refs, reply_budget
 
 SENTINEL = "-"
 
@@ -922,7 +922,7 @@ async def _finish_success(
         detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
         raise HTTPException(refused.status_code, detail=detail) from refused
     response_body = fitted.payload
-    await read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+    read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
 
     _emit_event(
         op,
@@ -1009,7 +1009,7 @@ async def _handled_within_budget(
     """The handler and its answer under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. Returns the response body."""
     budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
-    with read_envelope.bind_budget(budget), read_receipts.deferring():
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
         return await _finish_success(
