@@ -40,6 +40,18 @@ def _chunk_table(embedding_model: str) -> str:
     return code_vector_table(embedding_model)
 
 
+def _own_chunk_rows(org: str, ns: str, embedding_model: str) -> tuple[str, str]:
+    """The table that holds the chunk rows `ns` owns under `embedding_model`, and the model
+    they carry: the chunk table's for a branch with rows of its own; for a shared branch its
+    member rows, read as they stand, not through the store's content, which the freeing deletes
+    while the member row (a retirement, a repair's evidence) stays."""
+    from server.code.store.index import content_store
+
+    if content_store.chunk_source(org, ns).shared:
+        return "loom.code_chunk_members", content_store.member_model(embedding_model)
+    return _chunk_table(embedding_model), embedding_model
+
+
 class FilesMixin(CodeRepoBase):
     """Files and chunks: live rows, path sets, spans, texts."""
 
@@ -126,7 +138,7 @@ class FilesMixin(CodeRepoBase):
                 org,
                 ns,
                 """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, version, path
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, version, path
                 FROM loom.code_chunks FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}
@@ -678,7 +690,7 @@ class FilesMixin(CodeRepoBase):
         fence. The branch diff also re-reads its definition rows and tests them against
         the pinned Git tree. The symbol scan covers the namespace's tree-sitter key range.
         """
-        table = _chunk_table(embedding_model)
+        table, model = _own_chunk_rows(org, ns, embedding_model)
         mark = await self._ch.query_one(
             """
             SELECT max(version) AS v FROM loom.code_index_state
@@ -725,7 +737,7 @@ class FilesMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "prefix": prefix,
-                "model": embedding_model,
+                "model": model,
                 "head": head,
                 "v": int((mark or {}).get("v") or 0),
             },
@@ -741,7 +753,7 @@ class FilesMixin(CodeRepoBase):
         chunks too: a settled file can have chunks without a definition tag. Requiring a
         tombstone distinguishes a retired cohort from a model this path never populated.
         """
-        table = _chunk_table(embedding_model)
+        table, model = _own_chunk_rows(org, ns, embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
             row = await self.chunk_query_one(
                 org,
@@ -762,7 +774,7 @@ class FilesMixin(CodeRepoBase):
                 HAVING countIf(tombstoned_at IS NULL) = 0
                 LIMIT 1
                 """,
-                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
+                {"org": org, "ns": ns, "model": model, "paths": batch},
             )
             if row:
                 return True

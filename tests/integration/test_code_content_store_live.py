@@ -423,3 +423,230 @@ async def test_two_branches_that_share_a_chunk_read_their_own_symbol_ids(
     changed = await _ids_of(repo, "ids-a")
     assert all(changed[i] != a[i] for i in shared), "the member rows follow the signature"
     assert await _ids_of(repo, "ids-b") == b
+
+
+async def test_a_stub_never_replaces_a_vector_of_the_same_chunk_whatever_the_order(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two branches buffer the same chunk in rounds of their own, one with a vector and one with
+    a newer retryable stub; the rows go in in either order: the store keeps the vector."""
+    from server.code.app.index.round_reads import RoundReads
+    from server.code.store.index.rows import version_now
+
+    store = "crs-" + "d" * 24
+    for ns in ("rank-a", "rank-b"):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+
+    async def dim() -> int:
+        row = await repo._ch.query_one(
+            "SELECT embedding_dim AS d FROM loom.code_chunks FINAL WHERE org = {o:String}"
+            " AND namespace = {s:String} AND chunk_id = {c:UUID}",
+            {"o": ORG, "s": store, "c": IDS[0]},
+        )
+        return int(row["d"])
+
+    for first, second in (("rank-a", "rank-b"), ("rank-b", "rank-a")):
+        await repo._ch.execute(
+            "DELETE FROM loom.code_chunks WHERE org = {o:String} AND namespace = {s:String}",
+            {"o": ORG, "s": store},
+        )
+        vector = _row("rank-a", 0, "a.py", 1, "zero")
+        stub = {
+            **_row("rank-b", 0, "a.py", 1, "zero"),
+            "embedding": [],
+            "embedding_dim": 0,
+            "embed_last_error": "timeout",
+            "version": version_now() + 10**9,
+        }
+        rounds = {
+            "rank-a": RoundReads(repo, ORG, "rank-a"),
+            "rank-b": RoundReads(repo, ORG, "rank-b"),
+        }
+        await write_chunk_rows(rounds["rank-a"], ORG, "rank-a", new=[vector])
+        await write_chunk_rows(rounds["rank-b"], ORG, "rank-b", new=[stub])
+        await rounds[first].flush()
+        await rounds[second].flush()
+        assert await dim() == 3072, f"flushed {first} then {second}"
+
+
+async def test_a_retired_chunk_stays_a_repair_evidence_after_its_store_row_is_freed(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single shared branch publishes head A and retires its only chunk; the repair is cut
+    short and the store is freed: the member row's tombstone still says the head has rows it does
+    not name, and the file still records chunks that are all retired."""
+    from server.code.app.index import store_sweep
+    from server.code.store.index.repair_evidence import capture_repair
+    from server.code.store.index.rows import build_row
+
+    store, head, ns = "crs-" + "7" * 24, "a" * 40, "freed-a"
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+    await repo.insert_rows(
+        "code_files",
+        [
+            build_row(
+                "code_files",
+                org=ORG,
+                namespace=ns,
+                path="a.py",
+                chunk_count=1,
+                indexed_commit=head,
+            )
+        ],
+    )
+    await repo.set_state(ORG, ns, "git_head", head)
+    assert not await repo.rows_after_head(ORG, ns, head, "", MODEL)
+    with capture_repair(ORG, ns):  # interrupted before set_repair_done
+        live = await repo.live_chunks_for_path(ORG, ns, "a.py", MODEL, with_embedding=True)
+        await write_chunk_rows(
+            repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunks", r) for r in live]
+        )
+    assert await repo.rows_after_head(ORG, ns, head, "", MODEL)
+    assert await repo.has_retired_file_chunks(ORG, ns, ("a.py",), MODEL)
+
+    async def no_branches(self: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", no_branches)
+    await store_sweep.free_store(ORG, store)
+
+    assert await repo.rows_after_head(ORG, ns, head, "", MODEL)
+    assert await repo.has_retired_file_chunks(ORG, ns, ("a.py",), MODEL)
+
+
+async def test_the_round_prefetch_and_the_direct_read_move_the_same_chunks_of_a_shared_branch(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unchanged one-function file: the direct read of its chunk index and the round's
+    batch read carry the same columns, so neither rewrites a member row that has not moved."""
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.round_reads import RoundReads
+
+    store, ns = "crs-" + "8" * 24, "prefetch-a"
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    source = b"def only(value):\n    return value + 1\n"
+
+    async def ingest(reads: Any) -> int:
+        stats = await ingest_file(
+            reads,
+            ORG,
+            ns,
+            path="a.py",
+            source=source,
+            commit_sha="1" * 40,
+            embedding_model=MODEL,
+            max_chunk_chars=600,
+        )
+        return stats.chunks_moved
+
+    assert await ingest(repo) == 0
+    direct = await ingest(repo)
+    async with RoundReads(repo, ORG, ns) as reads:
+        await reads.prefetch({"a.py": source}, embedding_model=MODEL)
+        batched = await ingest(reads)
+    assert (direct, batched) == (0, 0)
+
+
+class _Counting:
+    """An embedder that counts the texts it is sent."""
+
+    model_name = MODEL
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+        self.sent: list[str] = []
+        self.during: Any = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.sent += texts
+        if self.during is not None:
+            await self.during()
+        return await self.inner.embed_many(texts)
+
+
+async def _recover(repo: Any, store: str, embedder: Any) -> Any:
+    from server.code.workers import embed_recovery as er
+
+    rows = await repo._ch.query_all(
+        "SELECT * FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}"
+        " AND embedding_dim = 0 AND tombstoned_at IS NULL",
+        {"o": ORG, "s": store},
+    )
+    result = er.CodeEmbedRecoveryResult()
+    call = await er._embed_rows(
+        repo,
+        "code_chunks",
+        rows,
+        embedder,
+        text_of=lambda r: str(r["content"]),
+        max_attempts=3,
+        result=result,
+        calls=er.OrgCalls(),
+        refused=[],
+    )
+    return call, result
+
+
+async def test_a_store_row_no_branch_names_is_not_sent_to_the_provider(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.embedding.embedder import get_embedder
+
+    store, ns = "crs-" + "1" * 24, "recover-a"
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    # a chunk id no other test names: the check for a live member row is the org's
+    stub = {
+        **_row(ns, 0, "a.py", 1, "deleted text"),
+        "chunk_id": "00000000-0000-4000-8000-0000000000a1",
+        "embedding": [],
+        "embedding_dim": 0,
+    }
+    await write_chunk_rows(repo, ORG, ns, new=[stub])
+    live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+    await write_chunk_rows(
+        repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
+    )
+    embedder = _Counting(get_embedder())
+
+    for _scan in range(2):
+        call, result = await _recover(repo, store, embedder)
+        assert embedder.sent == [], "text nobody names is never sent"
+        assert call.embedded == 0 and result.rows_written == 0
+
+
+async def test_only_a_vector_that_lands_is_counted(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.embedding.embedder import get_embedder
+
+    store, ns = "crs-" + "2" * 24, "recover-b"
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    stub = {
+        **_row(ns, 0, "a.py", 1, "kept text"),
+        "chunk_id": "00000000-0000-4000-8000-0000000000a2",
+        "embedding": [],
+        "embedding_dim": 0,
+    }
+    await write_chunk_rows(repo, ORG, ns, new=[stub])
+    embedder = _Counting(get_embedder())
+
+    async def deleted_meanwhile() -> None:  # the branch drops the chunk while the call is out
+        live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+        await write_chunk_rows(
+            repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
+        )
+
+    embedder.during = deleted_meanwhile
+    call, result = await _recover(repo, store, embedder)
+    assert embedder.sent == ["kept text"]
+    assert call.embedded == 0 and result.rows_written == 0, "no vector landed, none is counted"
+    row = await repo._ch.query_one(
+        "SELECT max(embedding_dim) AS d FROM loom.code_chunks WHERE org = {o:String}"
+        " AND namespace = {s:String}",
+        {"o": ORG, "s": store},
+    )
+    assert int(row["d"]) == 0

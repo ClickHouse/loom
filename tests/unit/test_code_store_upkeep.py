@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import ingest_pass, store_sweep
+from server.code.app.index import entry_lock, ingest_pass, store_sweep
 from server.code.app.index.entry_lock import EntryLockHeld
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
@@ -107,12 +107,16 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
 
     leased: list[str] = []
 
+    async def take_claim(org: str, namespace: str, name: str) -> Any:
+        leased.append(name)
+        return object()
+
     @asynccontextmanager
-    async def lease(kind: str, org: str, namespace: str) -> Any:
-        leased.append(f"{kind}:{namespace}")
+    async def holding(lease: Any) -> Any:
         yield
 
-    monkeypatch.setattr("server.code.app.index.entry_lock.pass_lease", lease)
+    monkeypatch.setattr("server.code.app.index.entry_lock.take_claim", take_claim)
+    monkeypatch.setattr("server.code.app.index.entry_lock.holding", holding)
     named = {"embedding_model": "m", "chunk_id": "1"}
 
     async def named_rows(repo: Any, org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -129,10 +133,13 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
     kept = {"org": "o", "namespace": STORE, **named}
     erased = {"org": "o", "namespace": STORE, "embedding_model": "m", "chunk_id": "2"}
 
-    await embed_recovery._insert_replacements(_Repo(), "code_chunks", [own, kept, erased])
+    _written, _waiting, unnamed = await embed_recovery._insert_replacements(
+        _Repo(), "code_chunks", [own, kept, erased]
+    )
 
     assert written == [[own], [kept]]
-    assert leased == [f"code_store:{STORE}"]
+    assert unnamed == [erased], "a row no branch names is not written, and is not counted"
+    assert leased == [entry_lock.pass_lease_name("code_store", "o", STORE)]
 
 
 def _registry(monkeypatch: pytest.MonkeyPatch, order: list[str], *, readable: bool = True) -> None:
