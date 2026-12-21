@@ -1577,7 +1577,7 @@
  ],
  "loom live source set-spec": [
   "usage: loom live source set-spec [-h] --name NAME [--namespace NAMESPACE] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] --spec-file PATH",
-  "Store a live source's spec, its named operations, for approval (live.source.set_spec). It prints the spec's digest, what approving it adds, changes and removes, the hosts approving it lets the live broker reach, and the command that approves it. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.",
+  "Store a live source's spec, its named operations, for approval (live.source.set_spec). It prints the spec's digest, what approving it changes operation by operation (who may run it and what it runs first, each before and after), the hosts approving it lets this live source reach, and the command that approves it. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.",
   "loom live source set-spec --namespace analytics --name events --spec-file spec.json",
   "Exit 0 when the server answered; 1 when it refused, did not answer, or did not apply a field the command sent; 2, before any request, for flags that do not go together or a field token the command cannot send. A --spec-file that is not a JSON object also exits 2.",
   "options: -h, --help show this help message and exit --name NAME the live source's name --namespace NAMESPACE its namespace (default: the token's) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --spec-file PATH the spec as JSON; - reads standard input"
@@ -1596,7 +1596,7 @@
  ],
  "loom live source list": [
   "usage: loom live source list [-h] [--namespace NAMESPACE] [--json] [--org ORG] [--server SERVER] [--profile PROFILE]",
-  "List the namespace's live sources (live.source.list): each with its engine, whether it serves and when it was last checked, its host and login to a namespace admin, and each operation you may call with its probe state.",
+  "List the namespace's live sources (live.source.list): each with its engine, whether it serves and when its checks last passed, its host and login to a namespace admin, and each operation you may call with its probe state. A namespace admin also reads the spec a source waits to approve: who set it, what approving it changes and the command that approves it.",
   "Exit 0 when the server answered; 1 when it refused, did not answer, or did not apply a field the command sent; 2, before any request, for flags that do not go together or a field token the command cannot send.",
   "options: -h, --help show this help message and exit --namespace NAMESPACE its namespace (default: the token's) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],

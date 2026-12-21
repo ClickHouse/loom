@@ -73732,6 +73732,82 @@ pub enum LiveSourceRowAdHocSqlOff {
     Role,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOpChangeChange {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveOpChange {
+    pub id: String,
+    pub change: LiveOpChangeChange,
+    #[serde(default = "default_live_op_change_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_live_op_change_before")]
+    pub before: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_op_change_after")]
+    pub after: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_op_change_widens_audience")]
+    pub widens_audience: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveHeaderChange {
+    #[serde(default = "default_live_header_change_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_live_header_change_before")]
+    pub before: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_live_header_change_after")]
+    pub after: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSpecDiff {
+    #[serde(default = "default_live_spec_diff_added")]
+    pub added: Vec<String>,
+    #[serde(default = "default_live_spec_diff_changed")]
+    pub changed: Vec<String>,
+    #[serde(default = "default_live_spec_diff_removed")]
+    pub removed: Vec<String>,
+    #[serde(default = "default_live_spec_diff_changes")]
+    pub changes: Vec<LiveOpChange>,
+    #[serde(default = "default_live_spec_diff_header")]
+    pub header: Option<LiveHeaderChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LivePendingSpec {
+    pub digest: String,
+    pub diff: LiveSpecDiff,
+    #[serde(default = "default_live_pending_spec_hosts_added")]
+    pub hosts_added: Vec<String>,
+    #[serde(default = "default_live_pending_spec_set_by")]
+    pub set_by: String,
+    #[serde(default = "default_live_pending_spec_set_at")]
+    pub set_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceRowBreaker {
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "half_open")]
+    HalfOpen,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSourceRow {
@@ -73909,6 +73985,42 @@ pub struct LiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub ad_hoc_sql_off: Option<Option<LiveSourceRowAdHocSqlOff>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pending: Option<Option<LivePendingSpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub breaker: Option<Option<LiveSourceRowBreaker>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub opened_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub outcomes_24h: Option<Option<std::collections::HashMap<String, Integer>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub org_cap: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rate: Option<Option<KnowledgeSourceRate>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74490,6 +74602,17 @@ pub enum LiveSourceListOutputLiveSourceRowAdHocSqlOff {
     Role,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceListOutputLiveSourceRowBreaker {
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "half_open")]
+    HalfOpen,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSourceListOutputLiveSourceRow {
@@ -74667,6 +74790,42 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub ad_hoc_sql_off: Option<Option<LiveSourceListOutputLiveSourceRowAdHocSqlOff>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub pending: Option<Option<LivePendingSpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub breaker: Option<Option<LiveSourceListOutputLiveSourceRowBreaker>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub opened_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub outcomes_24h: Option<Option<std::collections::HashMap<String, Integer>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub org_cap: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rate: Option<Option<KnowledgeSourceRate>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74982,43 +75141,6 @@ pub enum LiveSourceSetSpecOutputState {
     Pending,
     #[serde(rename = "unchanged")]
     Unchanged,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum LiveOpChangeChange {
-    #[serde(rename = "added")]
-    Added,
-    #[serde(rename = "changed")]
-    Changed,
-    #[serde(rename = "removed")]
-    Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct LiveOpChange {
-    pub id: String,
-    pub change: LiveOpChangeChange,
-    #[serde(default = "default_live_op_change_fields")]
-    pub fields: Vec<String>,
-    #[serde(default = "default_live_op_change_before")]
-    pub before: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_live_op_change_after")]
-    pub after: Option<std::collections::HashMap<String, Value>>,
-    #[serde(default = "default_live_op_change_widens_audience")]
-    pub widens_audience: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct LiveHeaderChange {
-    #[serde(default = "default_live_header_change_fields")]
-    pub fields: Vec<String>,
-    #[serde(default = "default_live_header_change_before")]
-    pub before: std::collections::HashMap<String, Value>,
-    #[serde(default = "default_live_header_change_after")]
-    pub after: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143949,6 +144071,51 @@ fn default_live_limits_max_in_flight() -> Integer {
 fn default_live_limits_permission_lag_s() -> f64 {
     serde_json::from_str("60.0").expect("schema default")
 }
+fn default_live_spec_diff_added() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_spec_diff_changed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_spec_diff_removed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_op_change_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_op_change_before() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_op_change_after() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_op_change_widens_audience() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_spec_diff_changes() -> Vec<LiveOpChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_header_change_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_header_change_before() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_live_header_change_after() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_live_spec_diff_header() -> Option<LiveHeaderChange> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_pending_spec_hosts_added() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_pending_spec_set_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_pending_spec_set_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_live_source_list_output_sources() -> Vec<LiveSourceListOutputLiveSourceRow> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -143970,29 +144137,8 @@ fn default_live_source_set_spec_output_changed() -> Vec<String> {
 fn default_live_source_set_spec_output_removed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_live_op_change_fields() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_live_op_change_before() -> Option<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_live_op_change_after() -> Option<std::collections::HashMap<String, Value>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_live_op_change_widens_audience() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
 fn default_live_source_set_spec_output_changes() -> Vec<LiveOpChange> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_live_header_change_fields() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_live_header_change_before() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_live_header_change_after() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
 }
 fn default_live_source_set_spec_output_header() -> Option<LiveHeaderChange> {
     serde_json::from_str("null").expect("schema default")

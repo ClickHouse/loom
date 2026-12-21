@@ -257,6 +257,31 @@ async def read(org: str, namespace: str, name: str, digest: str) -> Spec | None:
     return spec_of(await rows(org, namespace, name, digest), namespace=namespace, name=name)
 
 
+@dataclass(frozen=True, slots=True)
+class SetSpec:
+    """A stored spec, who set it and when its header row was written."""
+
+    spec: Spec
+    set_by: str
+    set_at: datetime | None
+
+
+async def read_set(org: str, namespace: str, name: str, digest: str) -> SetSpec | None:
+    """The registration's spec of `digest` (`read`) with its header row's writer and
+    time, from the same read; None as `read` answers it."""
+    stored = await rows(org, namespace, name, digest)
+    spec = spec_of(stored, namespace=namespace, name=name)
+    if spec is None:
+        return None
+    header = next(r for r in stored if r["operation"] == "")
+    at = header.get("updated_at")
+    return SetSpec(
+        spec,
+        str(header.get("set_by") or ""),
+        instant(at) if isinstance(at, datetime) else None,
+    )
+
+
 def _keyed(keys: Sequence[tuple[str, str, str]]) -> dict[str, Any]:
     """The parameters of a read of the (namespace, name, digest) keys with a digest."""
     wanted = [k for k in dict.fromkeys(keys) if k[2]]

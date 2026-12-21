@@ -1224,6 +1224,8 @@ class LiveLegState:
     """A registration's live legs across the deployment, from their audit rows."""
 
     namespace: str
+    # The registration's id: a source removed and added again under its name has another.
+    source_id: str
     source_name: str
     engine: Engine
     # Open when any live process's last transition opened it, half open when any is
@@ -1268,6 +1270,7 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
     return [
         LiveLegState(
             namespace=namespace,
+            source_id=source_id,
             source_name=e["name"],
             engine=e["engine"],
             breaker=_replica_breaker([state for state, _ in e["heads"]]),
@@ -1276,7 +1279,9 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
             in_flight=None,
             org_cap=cap,
         )
-        for (namespace, _), e in sorted(found.items(), key=lambda kv: (kv[0][0], kv[1]["name"]))
+        for (namespace, source_id), e in sorted(
+            found.items(), key=lambda kv: (kv[0][0], kv[1]["name"])
+        )
     ]
 
 

@@ -228,6 +228,7 @@ CACHE_NAMES = frozenset(
         "live.breakers",
         "live.card_operations",
         "live.fresh_sync_asked",
+        "live.leg_states",
         "live.registration_heads",
         "live.registration_pins",
         "live.registration_rows",

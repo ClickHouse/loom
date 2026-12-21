@@ -5,13 +5,11 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
   listKnowledgeSources,
-  listLiveSources,
   listOrgSources,
-  LIVE_SOURCES_MAX,
   syncKnowledgeSourceNow,
-  type LiveSourceEntry,
   type OrgSourcePage,
 } from "../../api/knowledgeSources";
+import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceRow } from "../../api/live";
 import { ColumnValue } from "../../components/ColumnValue";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
@@ -37,6 +35,7 @@ import {
   breakerCell,
   DETAIL_CUT,
   LIVE_COLUMNS,
+  orgCapLine,
   outcomeSummary,
   stateWords,
   SYNCED_COLUMNS,
@@ -214,9 +213,7 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
         <Pager page={synced} label="synced sources" />
       </TableSection>
       <TableSection title="Live sources" caption={LIVE_WINDOW}>
-        {liveRows.length > 0 && (
-          <p className="m-0 mb-2 text-sm">{`This org may run ${liveRows[0].org_cap} live legs at once across the deployment.`}</p>
-        )}
+        {liveRows.length > 0 && <p className="m-0 mb-2 text-sm">{orgCapLine(liveRows[0].org_cap)}</p>}
         <StaleLine page={live} what="the live sources" />
         <LiveTable
           rows={live.answer ? liveRows.map(fromOrgLive) : null}
@@ -426,11 +423,12 @@ async function readNamespace(
 }
 
 /** A namespace's lists as the tables draw them. `knowledge.source.list` judges no state and
- *  holds no bound, and `live.source.list` no breaker or outcomes: those cells read a dash. */
+ *  holds no bound, and `live.source.list` answers a breaker and outcomes to a namespace admin
+ *  alone: a cell with none reads a dash. */
 function fromNamespace(
   namespace: string,
   sources: { name: string; kind: string; sync: KnowledgeSourceSync; rate?: KnowledgeSourceRate | null }[],
-  live: LiveSourceEntry[] | null,
+  live: LiveSourceRow[] | null,
 ): Omit<NamespaceRead, "readAt"> {
   return {
     sources: sources.map((s) => ({
@@ -446,7 +444,16 @@ function fromNamespace(
       // This path lists only the namespaces the caller administers.
       canRetry: true,
     })),
-    live: live?.map((r) => ({ namespace, name: r.name, engine: r.engine, breaker: null, outcomes: null })) ?? null,
+    live:
+      live?.map((r) => ({
+        namespace,
+        name: r.name,
+        engine: r.engine,
+        breaker: r.breaker
+          ? breakerCell({ breaker: r.breaker, opened_at: r.opened_at ?? null, outcomes_24h: r.outcomes_24h ?? {} })
+          : null,
+        outcomes: r.outcomes_24h ? outcomeSummary(r.outcomes_24h) : null,
+      })) ?? null,
     liveCut: (live?.length ?? 0) >= LIVE_SOURCES_MAX,
   };
 }

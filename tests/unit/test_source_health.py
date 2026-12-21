@@ -162,6 +162,7 @@ async def _list(**body: Any) -> SourceListOrgOutput:
 def _leg(namespace: str, name: str, **over: Any) -> LiveLegState:
     fields: dict[str, Any] = {
         "namespace": namespace,
+        "source_id": f"src_{namespace}_{name}",
         "source_name": name,
         "engine": "clickhouse",
         "breaker": "closed",

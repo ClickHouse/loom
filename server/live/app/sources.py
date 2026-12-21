@@ -47,9 +47,11 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.ttl_cache import TtlCache
 from server.live.api.models_sources import (
     RESERVED_NAMES,
     LiveOperationCard,
+    LivePendingSpec,
     LiveSourceAddInput,
     LiveSourceApproveInput,
     LiveSourceCheckInput,
@@ -61,6 +63,7 @@ from server.live.api.models_sources import (
     LiveSourceRow,
     LiveSourceSetSpecInput,
     LiveSourceSetSpecOutput,
+    LiveSpecDiff,
 )
 from server.live.app import (
     broker,
@@ -84,7 +87,7 @@ from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
 from server.settings import settings
@@ -860,16 +863,108 @@ async def _answer(row: SourceRow, ops: Iterable[ActiveOp] | None = None) -> Live
     return view(row, admin=True, operations=[_operation_card(ns, name, a) for a in ops])
 
 
+# The health columns of a namespace admin's list row.
+_HEALTH_FIELDS: Final = frozenset({"breaker", "opened_at", "outcomes_24h", "org_cap", "rate"})
+# One namespace's leg states, kept for half the dashboard's 30 s poll of the list: an open
+# breaker shows within one refresh, and open tabs share one read of a day of audit rows.
+# not a setting: tied to the dashboard's poll interval
+_LEG_STATES_TTL_S: Final = 15.0
+_LEG_STATES: TtlCache[tuple[str, str], dict[str, broker.LiveLegState]] = TtlCache(
+    _LEG_STATES_TTL_S, name="live.leg_states", maxsize=4096
+)
+
+
+async def _leg_states(org: str, ns: str) -> dict[str, broker.LiveLegState] | None:
+    """{source id: its live legs across the deployment} of one namespace; None when the
+    audit read failed, noted `leg_states_unread`, which is not kept."""
+    if (hit := _LEG_STATES.get((org, ns))) is not None:
+        return hit
+    started = time.monotonic()
+    try:
+        states = {s.source_id: s for s in await broker.leg_states(org, [ns])}
+    except Exception as e:  # noqa: BLE001 — health columns must not fail the list; they read null
+        log.info("live.source.list: leg states unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "leg_states_unread", type(e).__name__)
+        return None
+    _LEG_STATES.put((org, ns), states, started=started)
+    return states
+
+
+async def _health(org: str, ns: str, rows: Sequence[SourceRow]) -> list[dict[str, Any]]:
+    """Each row's breaker, outcomes and upstream budget, from the namespace's leg states
+    and the budgets the rows' legs draw on (`broker.budget_prefix`). A read that failed
+    leaves its columns null; a row with no leg in the last day reads closed."""
+    # Imported here: the live plane loads no knowledge module at import time.
+    from server.knowledge.app import sync_health
+
+    prefixes = {r.source_id: broker.budget_prefix(r.registration()) for r in rows}
+    states, rates = await asyncio.gather(
+        _leg_states(org, ns),
+        sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
+    )
+    out = []
+    for r in rows:
+        s = states.get(r.source_id) if states is not None else None
+        read = states is not None
+        out.append(
+            {
+                "breaker": s.breaker if s else ("closed" if read else None),
+                "opened_at": s.opened_at if s else None,
+                "outcomes_24h": dict(s.outcomes_24h) if s else ({} if read else None),
+                "org_cap": settings.live_legs_in_flight_per_org,
+                "rate": rates.get(r.source_id) if rates is not None else None,
+            }
+        )
+    return out
+
+
+async def _pending(row: SourceRow) -> LivePendingSpec | None:
+    """The spec `row` waits to approve and what approving it changes, its hosts the
+    outbound allowlist does not list read now; None with none. A read that failed is
+    null, noted `pending_unread`."""
+    if not row.pending_spec:
+        return None
+    org, ns, name = row.org, row.namespace, row.source_name
+    # A move to another target leaves the approved spec waiting again: no change.
+    moved = row.pending_spec == row.active_spec
+    try:
+        if row.active_spec and not moved:
+            new, active = await asyncio.gather(
+                spec_store.read_set(org, ns, name, row.pending_spec),
+                spec_store.read(org, ns, name, row.active_spec),
+            )
+        else:
+            new = await spec_store.read_set(org, ns, name, row.pending_spec)
+            active = new.spec if new is not None and moved else None
+    except Exception as e:  # noqa: BLE001 — a pending spec must not fail the list; it reads null
+        log.info("live.source.list: pending spec unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "pending_unread", type(e).__name__)
+        return None
+    if new is None:
+        return None
+    diff = spec.spec_diff(active, new.spec)
+    return LivePendingSpec(
+        digest=row.pending_spec,
+        diff=LiveSpecDiff.model_validate(asdict(diff)),
+        hosts_added=egress_hosts.pending_hosts(row),
+        set_by=new.set_by,
+        set_at=new.set_at,
+    )
+
+
 async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
     # An unverifiable verdict hides what only an admin is shown, and marks the request
     # the server's.
-    admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN)
-    found = await sources.list_namespace(input.org, input.namespace, input.limit)
+    org, ns = input.org, input.namespace
+    admin = await authz.row_in_scope(org, ns, Role.ADMIN)
+    found = await sources.list_namespace(org, ns, input.limit)
     rows = [SourceRow.of({**r, "credential_enc": ""}) for r in found]
-    # A projection that leaves the operations out reads none.
+    # A projection that leaves out the operations, the health columns or the pending
+    # spec reads none of them.
+    asked = set(input.fields or LiveSourceRow.model_fields)
     keys = [(r.namespace, r.source_name, r.active_spec) for r in rows]
-    shows_ops = not input.fields or "operations" in input.fields
-    active = await spec_store.active_operations(input.org, keys) if shows_ops else {}
+    shows_ops = "operations" in asked
+    active = await spec_store.active_operations(org, keys) if shows_ops else {}
     reach = broker.request_reach(current_auth())
     shown = [
         view(
@@ -881,6 +976,15 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
         )
         for r in rows
     ]
+    if admin and rows and asked & _HEALTH_FIELDS:
+        health = await _health(org, ns, rows)
+        shown = [v.model_copy(update=h) for v, h in zip(shown, health, strict=True)]
+    if admin and "pending" in asked:
+        pending = await asyncio.gather(*(_pending(r) for r in rows))
+        shown = [
+            v.model_copy(update={"pending": p}) if p is not None else v
+            for v, p in zip(shown, pending, strict=True)
+        ]
     return LiveSourceListOutput(
         sources=project_rows(
             shown,

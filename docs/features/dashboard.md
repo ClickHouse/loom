@@ -2103,7 +2103,20 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   `knowledge.source.add`; past 20 pages of cards it says more exist and names
   `loom sources catalog`; a failed read shows the error with its request id, and a
   server without the catalogue has no Catalogue tab.
-- **Live** says what it will show once the server serves it, and reads nothing.
+- **Live**: the namespace's [live sources](../guides/live-clickhouse-registration.md#from-the-dashboard),
+  read when the tab opens and every 30 seconds while it is shown, each row with its name,
+  engine, state (ready, pending, refused, or stale with when its check expired) and when
+  its checks last passed. For a namespace admin each row also shows its breaker, its
+  outcomes over 24 hours and its rate, and the tab says how many live calls the org may
+  run at once. A name opens the source's details under its row: its connection, its
+  checklist with each failing item's sentence and the statement that fixes it, its active
+  and pending spec, and the operations the reader's audience admits with their probe
+  state. A namespace admin adds a source, edits it (a save sends only the fields changed),
+  rotates its credential, runs its checklist with **Check**, sets a spec, approves a
+  pending one by the digest the dialog shows after reading what approving it changes and
+  the hosts it lets the source reach, and removes a source after reading the server's
+  summary and typing its name. A server that does not serve live sources reads so, and
+  the tab reads nothing more.
 
 All documents, **My files** and a repository's trunk have no document sources of their
 own: opened there, the panel says so.
