@@ -79,7 +79,7 @@ in every answer.
 | `status`       | `reason`                  | `rewrite`                                                                                                | What to do                                                                                                                                                                                                                                                   |
 | -------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `not_found`    | `unknown_operation`       | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address.                                                                                                                                                                                                                |
-| `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer.                                                                                                                                                       |
+| `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer. `param` is `reduce.<field>` for a plan the result's columns refuse ([reduce](#reduce-a-result)).                                                      |
 | `refused`      | `required_filter_missing` | `text`, `params`: the two ends of the time range                                                         | Send both ends, no further apart than the operation's widest range ([time ranges](#time-ranges)).                                                                                                                                                            |
 | `refused`      | `estimate_over_budget`    | `text`, `params`: the parameters that narrow the call                                                    | Narrow `params` and call again: the estimate is over the operation's ceiling, and the statement did not run ([estimates](#estimates-and-ceilings)).                                                                                                          |
 | `unavailable`  | `upstream_error`          | `class`, `identifier`                                                                                    | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares. |
@@ -88,8 +88,9 @@ in every answer.
 | `unavailable`  | `reach_unverified`        |                                                                                                          | Retry: Loom could not check your access.                                                                                                                                                                                                                     |
 | `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                         |
 | `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                 |
-| `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read.                                                                                                                                                |
+| `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. A reduction cut off answers no groups, with the handle it read.                                                                                |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
+| `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                            |
 | `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                    |
 | `not_found`    | `handle_not_found`        |                                                                                                          | Run the call that made the handle again: the handle is unknown, or another caller's.                                                                                                                                                                         |
 
@@ -184,6 +185,64 @@ and `expired_at`; for the caller that made it, `next` is the call that makes the
 again. An organization holds at most `live_handle_max_bytes_per_org` bytes of unexpired
 handles: past it, and while the fleet is still upgrading, a cut call answers its preview
 and `cut` with no `next`.
+
+## Reduce a result
+
+A call that sends `reduce` answers its result grouped and aggregated, computed in Loom's
+store over every row the call read:
+
+```json
+{
+  "op": "team/events/daily",
+  "params": {},
+  "reduce": {
+    "group_by": ["status"],
+    "aggregates": [{ "fn": "count" }, { "fn": "sum", "column": "amount" }],
+    "order": [{ "column": "count", "desc": true }],
+    "limit": 100
+  }
+}
+```
+
+- `group_by`: up to 16 columns of the result; none reduces the whole result to one row.
+- `aggregates`: up to 16 of `count`, `sum`, `min`, `max`, `avg` and `uniq` (distinct
+  values), each named in the answer `count` for a `count` with no column and
+  `<fn>_<column>` otherwise. `count` with a column counts its non-null values. `sum` and
+  `avg` read integer, float and `Decimal` columns; `min` and `max` also read text, dates
+  and times; `count` and `uniq` read any column. A sum of integers adds in 128 bits, and
+  every aggregate leaves `null` values out.
+- `order`: up to 4 output columns, ascending unless `desc`. Groups come in that order,
+  then by their group values, numbers as numbers.
+- `limit`: the groups answered, 1000 by default, at most 10,000.
+
+Loom reads the source once, stores every row as a handle and reduces the handle, so the
+answer has `rows` of groups with `columns` named as above, `rows_total` (or
+`rows_total_at_least`) counting the rows read, and `handle`, which pages them and reduces
+again. A call with `reduce` sends no `max_rows`, `fields` or `estimate_only`. A plan whose
+names are not columns of the operation, or that asks a function its column's type does
+not serve, answers `param_invalid` before anything is sent, with `param` the field at
+fault (such as `reduce.group_by` or `reduce.aggregates[0].fn`) and `schema.columns` the
+columns to use.
+
+A reduction of a stored handle sends `handle` and `reduce`, and may send `format`. It
+reads Loom's copy, never the source, and answers one call with `id: reduce`, its
+operation's address and the handle it read. A handle answers to its caller alone, as a
+page read does: an unknown or another caller's handle answers `handle_not_found`, and an
+expired one 422 `handle_expired`.
+
+The answer's `receipt` has `op: handle:<id>`, the plan with its defaults as `params`, and
+`rows`, the groups; its `digest` is computed over the groups as any receipt is. More
+groups than `limit` answer `truncated` with `cut.reason: limit`, and while `limit` is
+below 10,000 a `cut.next` that asks for them all. Groups larger than the reply answer a
+preview, and `cut.next` pages a handle of the groups. A call that read no row answers
+the reduction of nothing, with no handle: no rows when it groups, or one row whose counts
+are 0 and whose other aggregates are `null`. A reduction that runs past the request's
+deadline or past `live_result_max_bytes` of groups answers `cut_off` with `reason`
+`deadline` or `bytes`. When Loom cannot store the call's rows, while the fleet is still
+upgrading or past the organization's handle bytes, the call answers `unavailable` with
+`reason: budget` and `retry_after_s`, and is not reduced. Each reduction writes a
+`live.reduce` audit row per namespace: the handle, the operation, the plan's digest, the
+receipt's digest and the rows read and answered, never a value.
 
 ## Formats
 

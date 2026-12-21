@@ -22,6 +22,7 @@ from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Cut, Envelope
 from server.live.domain.formats import Format
+from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -47,13 +48,62 @@ OFFSET_WIRE_MAX: Final = 2**53 - 1
 # A handle id: `lh_`, its expiry in base 36 and 32 random hex.
 HANDLE_ID_PATTERN: Final = r"^lh_([0-9a-z]{1,10})_[0-9a-f]{32}$"
 _HandleId = Annotated[str, StringConstraints(pattern=HANDLE_ID_PATTERN)]
-# The fields only a page read takes, and those only a run of calls takes.
-_PAGE_FIELDS: Final = ("offset", "limit", "format")
+# The fields only a read of a handle takes, those only a run of calls takes, and those a
+# reduction of a handle leaves out: it reads every row.
+_PAGE_FIELDS: Final = ("offset", "limit", "format", "reduce")
 _CALL_FIELDS: Final = ("handle_ttl_s", "deadline_ms", "max_age_s")
+_WINDOW_FIELDS: Final = ("offset", "limit")
+# not a setting: the groups a reduction answers when its plan sends no limit
+REDUCE_LIMIT_DEFAULT: Final = 1_000
+# not a setting: the group columns and the aggregates one plan names at most, and its
+# order items
+_REDUCE_COLUMNS_MAX: Final = 16
+_REDUCE_ORDER_MAX: Final = 4
+_ColumnName = Annotated[str, Field(min_length=1, max_length=256)]
 
 CallStatus = Literal[
     "ok", "partial", "cut_off", "rate_limited", "refused", "unavailable", "not_found", "skipped"
 ]
+
+
+class ReduceAggregate(ClosedModel):
+    """One aggregate of a reduction, named in its result `count` for count() and
+    `<fn>_<column>` otherwise."""
+
+    # count, sum, min, max, avg or uniq (distinct values). sum and avg read numbers; min
+    # and max numbers or text; count and uniq any column.
+    fn: Literal["count", "sum", "min", "max", "avg", "uniq"]
+    # The column it reads; count without one counts rows, with one its non-null values.
+    column: _ColumnName | None = None
+
+
+class ReduceOrder(ClosedModel):
+    """One sort key of a reduction's groups."""
+
+    # A group_by column or an aggregate's output name.
+    column: _ColumnName
+    # Largest first.
+    desc: bool = False
+
+
+class ReducePlan(ClosedModel):
+    """Group and aggregate every row of a result in Loom's store, without reading its
+    rows into the reply or the upstream again."""
+
+    # The columns whose values make a group; none: one row over every row.
+    group_by: list[_ColumnName] = Field(
+        default_factory=list, max_length=_REDUCE_COLUMNS_MAX, fail_fast=True
+    )
+    # What each group answers.
+    aggregates: list[ReduceAggregate] = Field(
+        default_factory=list, max_length=_REDUCE_COLUMNS_MAX, fail_fast=True
+    )
+    # How the groups are sorted, before every group column ascending.
+    order: list[ReduceOrder] = Field(
+        default_factory=list, max_length=_REDUCE_ORDER_MAX, fail_fast=True
+    )
+    # The most groups answered; more answer truncated, with a cut whose next asks for more.
+    limit: int = Field(default=REDUCE_LIMIT_DEFAULT, ge=1, le=REDUCE_GROUPS_MAX)
 
 
 class LiveCallIn(ClosedModel):
@@ -81,6 +131,9 @@ class LiveCallIn(ClosedModel):
     # How the rows are written: objects (the default, one object per row), table (one
     # array per row, the columns every row shares in constants) or csv (one text).
     format: Format = "objects"
+    # Answer groups over the whole result instead of its rows: the result is stored as the
+    # call's handle and reduced in Loom's store. Not with max_rows, fields or estimate_only.
+    reduce: ReducePlan | None = None
 
 
 class LiveQueryInput(ReplyChars):
@@ -98,6 +151,9 @@ class LiveQueryInput(ReplyChars):
     limit: int = Field(default=PAGE_LIMIT_DEFAULT, ge=1, le=PAGE_LIMIT_MAX)
     # How the page's rows are written, as a call's format; with handle only.
     format: Format = "objects"
+    # Answer groups over every row of handle, reduced in Loom's store, instead of a page;
+    # with handle only, and not with offset or limit.
+    reduce: ReducePlan | None = None
     # Seconds a result this request stores stays readable, with calls only;
     # live_handle_ttl_s when unset, and never longer.
     handle_ttl_s: int | None = Field(
@@ -121,6 +177,8 @@ class LiveQueryInput(ReplyChars):
         if extra := [f for f in wrong if f in sent]:
             kind = "calls" if self.handle is not None else "handle"
             raise ValueError(f"{', '.join(extra)} goes only with {kind}")
+        if self.reduce is not None and (extra := [f for f in _WINDOW_FIELDS if f in sent]):
+            raise ValueError(f"reduce reads every row of the handle: drop {', '.join(extra)}")
         return self
 
 

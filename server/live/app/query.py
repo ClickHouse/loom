@@ -13,6 +13,11 @@ whole, and a larger one answers the whole rows that fit, with the rest stored as
 handle its `cut.next` pages (`handles`). A `handle` request reads such a page from Loom's
 store, never upstream, under the same rules. Each call carries a receipt over every row
 it read, whatever its format and however many rows the reply carries.
+
+A call that sends `reduce` stores every row it read as its handle and answers the groups
+the plan asks for, reduced in Loom's store; a `handle` request with `reduce` reduces a
+stored handle the same way. Neither reads the upstream again, and the groups share the
+reply budget as rows do.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol, cast
 
@@ -59,12 +64,23 @@ from server.live.api.models import (
     LiveQueryInput,
     LiveQueryOutput,
     LiveReceipt,
+    ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
 from server.live.app import broker, engines, handles, registrations
-from server.live.app.handles import HandleOrigin, HandleOwner, HandleRef, HandleRows
+from server.live.app.handles import (
+    HandleExpired,
+    HandleMeta,
+    HandleMissing,
+    HandleOrigin,
+    HandleOwner,
+    HandleRef,
+    HandleRows,
+    ReduceAnswer,
+    ReduceStopped,
+)
 from server.live.app.reach import LiveReach
-from server.live.domain import fairshare, formats, outcomes, receipts
+from server.live.domain import digests, fairshare, formats, jsonrows, outcomes, receipts, reduce
 from server.live.domain.formats import Format
 from server.live.domain.model import (
     NAME_PATTERN,
@@ -122,6 +138,11 @@ _TRIMS: Final = 3
 # reply before its handles are stored (`_plan`).
 _PLACEHOLDER_ID: Final = "lh_" + "z" * 10 + "_" + "0" * 32
 _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC)
+# not a setting: the wait a reduce call whose result could not be stored asks for, the
+# fleet cache's refresh
+_UNSTORED_RETRY_S: Final = 30
+# The call options a reduction leaves out, since it reads the whole result.
+_WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
 
 
 class CompositeRouter(Protocol):
@@ -164,13 +185,15 @@ class _Routed:
 @dataclass(frozen=True, slots=True)
 class _Planned:
     """A call that runs: its leg, the source the caller reads, the address it sent, its
-    parameters as bound, and the call itself."""
+    parameters as bound, the call itself, and its reduction, checked against the
+    operation's columns."""
 
     leg: Leg
     source: LiveCallSource
     op: str
     bound: Bound
     call: LiveCallIn
+    reduction: reduce.Plan | None = None
 
 
 _Plan = _Planned | _Routed | LiveCallResult
@@ -287,6 +310,20 @@ async def resolve(
     op = spec.operations.get(operation) if spec is not None else None
     if op is None or await reach.audience_admits(namespace, op.audience) is not True:
         return not_found(call_id, call.op)
+    reduction = None
+    if call.reduce is not None:
+        if extra := next((f for f in _WHOLE_ONLY if getattr(call, f) not in (None, False)), None):
+            rewrite = {
+                "param": extra,
+                "schema": None,
+                "value": getattr(call, extra),
+                "text": outcomes.reduce_whole_text(extra),
+            }
+            return _refused(call_id, call.op, source, "param_invalid", rewrite)
+        reduction = reduction_of(call.reduce)
+        checked = reduce.resolve(reduction, op.columns)
+        if isinstance(checked, reduce.ReduceRefusal):
+            return _refused(call_id, call.op, source, "param_invalid", _reduce_rewrite(checked))
     fields = tuple(dict.fromkeys(call.fields)) if call.fields else None
     columns = [c for c, _ in op.columns]
     if fields is not None and (unknown := next((f for f in fields if f not in columns), None)):
@@ -313,7 +350,28 @@ async def resolve(
         max_age_s=max_age_s,
         estimate_only=call.estimate_only,
     )
-    return _Planned(leg, source, call.op, bound, call)
+    return _Planned(leg, source, call.op, bound, call, reduction)
+
+
+def reduction_of(plan: ReducePlan) -> reduce.Plan:
+    """A wire plan as the reduction reads it."""
+    return reduce.Plan(
+        group_by=tuple(plan.group_by),
+        aggregates=tuple(reduce.Aggregate(a.fn, a.column) for a in plan.aggregates),
+        order=tuple(reduce.Order(o.column, o.desc) for o in plan.order),
+        limit=plan.limit,
+    )
+
+
+def _reduce_rewrite(r: reduce.ReduceRefusal) -> dict[str, Any]:
+    """A refused reduction as `param_invalid` names it: where in the plan (`reduce.<path>`),
+    the value sent, the result's columns and the sentence."""
+    return {
+        "param": "reduce" if r.field == "reduce" else f"reduce.{r.field}",
+        "schema": {"columns": list(r.available)},
+        "value": r.value,
+        "text": r.sentence,
+    }
 
 
 async def _route(
@@ -382,6 +440,8 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
     if input.handle is not None:
         # The page's rows are held under this request's lease until the handler returns.
         with broker.result_lease():
+            if input.reduce is not None:
+                return await _handle_reduce(input, input.handle, input.reduce, request_id)
             return await _handle_page(input, input.handle, request_id)
     requested = input.calls or []
     cap = settings.live_query_max_calls
@@ -427,9 +487,10 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
             zip((i for i, _ in routed), cast(list[LiveCallResult], got[1:]), strict=True)
         )
         calls, done = _assemble(plans, ids, iter(leg_results), routed_results)
+        owner = handles.owner_of(reach)
+        done = await _reductions(input.org, plans, calls, done, reach, owner, ttl_s, deadline)
         calls = await _render_not_found(input.org, calls, reach)
         out = LiveQueryOutput(request_id=request_id, calls=calls, applied=applied)
-        owner = handles.owner_of(reach)
         return await _plan(
             out, done, budget, store=lambda cut: _store_handles(input.org, cut, owner, ttl_s)
         )
@@ -464,8 +525,15 @@ class _Done:
     more: bool = False
     more_reason: CutReason = "limit"
     page_limit: int = PAGE_LIMIT_DEFAULT
-    # The call's max_rows stopped the read: a cut with no next.
+    # The call's max_rows stopped the read, or a reduction's limit its groups: a cut
+    # whose next is `widen`.
     capped: bool = False
+    widen: NextCall | None = None
+    # A reduction's: the rows of its input and whether that count is exact, which its
+    # answer gives in place of the groups', and its input's handle, which the answer names
+    # whatever its cut.
+    totals: tuple[int, bool] | None = None
+    reduced: LiveHandleRef | None = None
     constants: dict[str, JsonValue] = field(default_factory=dict)
     # prefix[k]: the characters the first k rows add to the reply.
     prefix: list[int] = field(default_factory=lambda: [0])
@@ -598,24 +666,25 @@ def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveC
     )
 
 
+def _rows_of(d: _Done) -> HandleRows:
+    """Every row a call read, as its handle stores them."""
+    assert d.origin is not None
+    return HandleRows(
+        rows_by_namespace={d.namespace: d.table.rows},
+        columns=d.table.columns,
+        origin=d.origin,
+        rows_total=d.table.total,
+        total_exact=d.table.total_exact,
+        sizes=d.table.sizes,
+    )
+
+
 async def _store_handles(
     org: str, cut: Sequence[_Done], owner: HandleOwner, ttl_s: float
 ) -> Sequence[HandleRef | None]:
     """Store every row each cut call read, its preview's too, so its handle pages the
     whole result in order. A store that fails drops the calls' `next`, never the reply."""
-    results = []
-    for d in cut:
-        assert d.origin is not None
-        results.append(
-            HandleRows(
-                rows_by_namespace={d.namespace: d.table.rows},
-                columns=d.table.columns,
-                origin=d.origin,
-                rows_total=d.table.total,
-                total_exact=d.table.total_exact,
-                sizes=d.table.sizes,
-            )
-        )
+    results = [_rows_of(d) for d in cut]
     try:
         return await handles.store(org, results, owner=owner, ttl_s=ttl_s)
     except Exception as e:  # noqa: BLE001 — an unstored handle drops the continuation, never the reply
@@ -806,19 +875,19 @@ def _entry(d: _Done, reason: CutReason, *, placeholder: bool = False) -> LiveCal
             reason=reason if n < len(table.rows) else d.more_reason, remaining=remaining, next=nxt
         )
     elif d.capped:
-        cut = Cut(reason="limit")
-    exact = table.total_exact
+        cut = Cut(reason="limit", next=d.widen)
+    total, exact = d.totals or (table.total, table.total_exact)
     return d.base.model_copy(
         update={
             "columns": list(table.columns),
             "rows": rendered.rows,
             "constants": rendered.constants,
             "row_count": n,
-            "rows_total": table.total if exact else None,
-            "rows_total_at_least": None if exact else table.total,
+            "rows_total": total if exact else None,
+            "rows_total_at_least": None if exact else total,
             "truncated": cut is not None or not exact,
             "cut": cut,
-            "handle": handle if cut is not None else None,
+            "handle": d.reduced or (handle if cut is not None else None),
             "receipt": d.receipt,
         }
     )
@@ -841,26 +910,10 @@ async def _handle_page(input: LiveQueryInput, handle_id: str, request_id: str) -
         limit=input.limit,
         reserve=broker.reserve_result_bytes,
     )
-    if isinstance(got, handles.HandleMissing):
-        missing = LiveCallResult(
-            id="handle",
-            op="",
-            status="not_found",
-            reason="handle_not_found",
-            rewrite={"text": outcomes.HANDLE_NOT_FOUND},
-        )
-        return LiveQueryOutput(
-            request_id=request_id, calls=[missing], coverage=_coverage([missing])
-        )
-    if isinstance(got, handles.HandleExpired):
-        at = got.expired_at.isoformat()
-        again = {} if got.call is None else {"next": _again(got.call)}
-        raise ValidationError(
-            outcomes.HANDLE_EXPIRED.format(expired_at=at),
-            reason="handle_expired",
-            expired_at=at,
-            **again,
-        )
+    if isinstance(got, HandleMissing):
+        return _handle_missing(request_id, "handle")
+    if isinstance(got, HandleExpired):
+        raise _handle_expired(got)
     if got.held_back and not got.rows:
         skipped = LiveCallResult(id="handle", op=got.op_address, status="skipped", reason="budget")
         return LiveQueryOutput(
@@ -886,6 +939,32 @@ async def _handle_page(input: LiveQueryInput, handle_id: str, request_id: str) -
     )
     out = LiveQueryOutput(request_id=request_id, calls=[page.base])
     return await _plan(out, [page], read_envelope.current_budget(), store=None)
+
+
+def _handle_missing(request_id: str, call_id: str) -> LiveQueryOutput:
+    """The one answer for a handle the caller may not read: unknown, another caller's, or
+    out of its reach."""
+    missing = LiveCallResult(
+        id=call_id,
+        op="",
+        status="not_found",
+        reason="handle_not_found",
+        rewrite={"text": outcomes.HANDLE_NOT_FOUND},
+    )
+    return LiveQueryOutput(request_id=request_id, calls=[missing], coverage=_coverage([missing]))
+
+
+def _handle_expired(got: HandleExpired) -> ValidationError:
+    """The tool error of an expired handle: its expiry, and for the caller that made it,
+    the call that makes it again."""
+    at = got.expired_at.isoformat()
+    again = {} if got.call is None else {"next": _again(got.call)}
+    return ValidationError(
+        outcomes.HANDLE_EXPIRED.format(expired_at=at),
+        reason="handle_expired",
+        expired_at=at,
+        **again,
+    )
 
 
 def _again(call: Mapping[str, Any]) -> dict[str, Any]:
@@ -935,6 +1014,217 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
         )
     return read_envelope.present_coverage(
         legs, empty=not any(c.row_count for c in calls), view="summary"
+    )
+
+
+# ---- reductions
+
+
+async def _reductions(
+    org: str,
+    plans: Sequence[_Plan],
+    calls: list[LiveCallResult],
+    done: Sequence[_Done],
+    reach: LiveReach,
+    owner: HandleOwner,
+    ttl_s: float,
+    deadline: float,
+) -> list[_Done]:
+    """`done` with each reduce call's rows replaced by its groups. Every row such a call
+    read is stored as its handle, all in one insert, then reduced there, the reductions
+    at once; a call that answers no groups has its answer put in `calls` and leaves
+    `done`. The first error cancels the other reductions."""
+    asked = [d for d in done if _reduction(plans[d.at]) is not None]
+    if not asked:
+        return list(done)
+    stored = [d for d in asked if d.table.rows]
+    refs: dict[int, HandleRef | None] = {}
+    if stored:
+        held = await _store_handles(org, stored, owner, ttl_s)
+        refs = dict(zip((d.at for d in stored), held, strict=True))
+    answers = await gather_or_cancel(
+        *(_reduced(org, d, plans[d.at], refs.get(d.at), reach, deadline) for d in asked)
+    )
+    kept = {d.at: d for d in done}
+    for d, answer in zip(asked, answers, strict=True):
+        if isinstance(answer, LiveCallResult):
+            calls[d.at] = answer
+            del kept[d.at]
+        else:
+            kept[d.at] = answer
+    return list(kept.values())
+
+
+def _reduction(plan: _Plan) -> reduce.Plan | None:
+    return plan.reduction if isinstance(plan, _Planned) else None
+
+
+async def _reduced(
+    org: str,
+    d: _Done,
+    planned: _Plan,
+    ref: HandleRef | None,
+    reach: LiveReach,
+    deadline: float,
+) -> _Done | LiveCallResult:
+    """A reduce call's groups over the handle its rows were stored as. A call that read no
+    row answers the reduction of none, with no handle; one whose rows could not be stored
+    answers `unavailable: budget` and drops them, never reducing them here instead."""
+    plan = _reduction(planned)
+    assert plan is not None
+    if not d.table.rows:
+        return _reduced_nothing(d, plan)
+    if ref is None:
+        return d.base.model_copy(
+            update={
+                "status": "unavailable",
+                "reason": "budget",
+                "retry_after_s": _UNSTORED_RETRY_S,
+                "rewrite": {
+                    "text": outcomes.REDUCE_UNSTORED.format(retry_after_s=_UNSTORED_RETRY_S)
+                },
+            }
+        )
+    m = HandleMeta.of(ref, _rows_of(d))
+    got = await handles.reduce(org, m, reach.principal, plan, deadline=deadline)
+    return _reduce_answer(d.at, d.base, got, m, plan, d.fmt)
+
+
+def _reduced_nothing(d: _Done, plan: reduce.Plan) -> _Done:
+    """The reduction of a call that read no row: nothing is stored, so its receipt names
+    the call's address with the plan's digest."""
+    resolved = reduce.resolve(plan, d.table.columns)
+    assert not isinstance(resolved, reduce.ReduceRefusal)  # checked before the call ran
+    rows = reduce.of_nothing(resolved)
+    table = ResultTable(
+        columns=resolved.columns,
+        rows=rows,
+        total=len(rows),
+        total_exact=True,
+        sizes=tuple(len(jsonrows.row_text(r)) for r in rows),
+        rows_sha256=jsonrows.rows_sha256(rows),
+    )
+    plan_json = reduce.as_json(plan)
+    plan_digest = digests.params_digest(plan_json)
+    receipt = LiveReceipt(
+        digest=receipts.result_digest_of(d.base.op, plan_digest, table.columns, table.rows_sha256),
+        op=d.base.op,
+        params=plan_json,
+        params_digest=plan_digest,
+        rows=len(rows),
+    )
+    return _Done(
+        at=d.at,
+        base=d.base,
+        table=table,
+        fmt=d.fmt,
+        receipt=receipt,
+        held=len(rows),
+        totals=(d.table.total, d.table.total_exact),
+    )
+
+
+def _reduce_answer(
+    at: int,
+    base: LiveCallResult,
+    got: ReduceAnswer | reduce.ReduceRefusal | ReduceStopped,
+    m: HandleMeta,
+    plan: reduce.Plan,
+    fmt: Format,
+) -> _Done | LiveCallResult:
+    """A reduction's answer: its groups as the call's rows, under the input's totals and
+    handle, partial when the input is; groups past the plan's limit cut with a `next` that
+    asks for more, while more may be asked for. A stopped statement answers `cut_off` with
+    the input's handle, and a refused plan `param_invalid`."""
+    input_ref = _handle_ref(
+        HandleRef(m.handle_id, m.expires_at, m.rows_total, m.total_exact, m.bytes)
+    )
+    if isinstance(got, reduce.ReduceRefusal):
+        return base.model_copy(
+            update={"status": "refused", "reason": "param_invalid", "rewrite": _reduce_rewrite(got)}
+        )
+    if isinstance(got, ReduceStopped):
+        return base.model_copy(
+            update={
+                "status": "cut_off",
+                "reason": got.reason,
+                "rows_total": input_ref.rows_total,
+                "rows_total_at_least": input_ref.rows_total_at_least,
+                "truncated": True,
+                "handle": input_ref,
+            }
+        )
+    table = got.table
+    # The groups' rows are held under the request's lease, as rows read are.
+    broker.hold_result_bytes(sum(table.sizes))
+    plan_json = reduce.as_json(plan)
+    widen = None
+    if got.truncated and plan.limit < reduce.REDUCE_GROUPS_MAX:
+        wider = {**plan_json, "limit": reduce.REDUCE_GROUPS_MAX}
+        widen = NextCall(op="live.query", arguments={"handle": m.handle_id, "reduce": wider})
+    if not m.total_exact:
+        base = base.model_copy(update={"status": "partial"})
+    scoped = len(m.scopes) == 1
+    return _Done(
+        at=at,
+        base=base,
+        table=table,
+        fmt=fmt,
+        receipt=LiveReceipt(
+            digest=got.receipt_digest,
+            op=handles.receipt_op(m.handle_id),
+            params=plan_json,
+            params_digest=got.plan_digest,
+            rows=len(table.rows),
+        ),
+        namespace=m.scopes[0][0] if scoped else "",
+        origin=_groups_origin(m, plan_json, got.plan_digest) if scoped else None,
+        held=len(table.rows),
+        capped=got.truncated,
+        widen=widen,
+        totals=(m.rows_total, m.total_exact),
+        reduced=input_ref,
+    )
+
+
+def _groups_origin(m: HandleMeta, plan_json: dict[str, Any], plan_digest: str) -> HandleOrigin:
+    """What the handle of a group table cut to the reply budget stores beside its rows: the
+    input's source and the operation audience of its one namespace, rechecked on every page,
+    and the call that makes the input and its groups again."""
+    call = None if m.origin.call is None else {**m.origin.call, "reduce": plan_json}
+    return replace(m.origin, params_digest=plan_digest, audience=m.scopes[0][1], call=call)
+
+
+async def _handle_reduce(
+    input: LiveQueryInput, handle_id: str, wire: ReducePlan, request_id: str
+) -> LiveQueryOutput:
+    """A reduction of a stored handle, from Loom's store alone, answered as one call
+    `reduce` under the handle's operation address. An unknown handle, another caller's or
+    one now out of the caller's reach answers as for a page read; an expired one is the
+    same tool error. The statement has `live_query_deadline_s`; a group table cut to the
+    reply budget is stored as a handle of its own, which its `cut.next` pages."""
+    reach = broker.request_reach(current_auth())
+    m = await handles.meta(input.org, handle_id, reach)
+    if isinstance(m, HandleMissing):
+        return _handle_missing(request_id, "reduce")
+    if isinstance(m, HandleExpired):
+        raise _handle_expired(m)
+    deadline = time.monotonic() + settings.live_query_deadline_s - PUBLICATION_RESERVE_S
+    plan = reduction_of(wire)
+    got = await handles.reduce(input.org, m, reach.principal, plan, deadline=deadline)
+    base = LiveCallResult(
+        id="reduce", op=m.origin.op_address, status="ok", operation_digest=m.origin.digest or None
+    )
+    answer = _reduce_answer(0, base, got, m, plan, input.format)
+    if isinstance(answer, LiveCallResult):
+        return LiveQueryOutput(request_id=request_id, calls=[answer], coverage=_coverage([answer]))
+    owner = handles.owner_of(reach)
+    out = LiveQueryOutput(request_id=request_id, calls=[answer.base])
+    return await _plan(
+        out,
+        [answer],
+        read_envelope.current_budget(),
+        store=lambda cut: _store_handles(input.org, cut, owner, settings.live_handle_ttl_s),
     )
 
 

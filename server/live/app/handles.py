@@ -16,25 +16,36 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import math
 import re
 import secrets
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from server.auth import machines
-from server.core.datetimes import utc_now
+from server.core.ch_errors import error_code
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.diagnostics import codes_only
 from server.core.errors import OverloadedError
+from server.core.logging_config import request_id_var
 from server.live.api.models import HANDLE_ID_PATTERN
+from server.live.app import registrations
 from server.live.app.reach import LiveReach
-from server.live.domain.jsonrows import normalise, row_text
-from server.live.domain.model import JsonValue
+from server.live.domain import digests, outcomes, receipts
+from server.live.domain.jsonrows import normalise, row_text, rows_sha256
+from server.live.domain.model import SYSTEM_ACTOR, JsonValue, ResultTable
+from server.live.domain.reduce import Plan, ReduceRefusal, as_json, resolve, row_of
 from server.live.store import handles as handles_store
-from server.memory.app.provenance import label_actor
+from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
-from server.observability import metrics
+from server.observability import audit, metrics
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # schemas/migrations/318_live_handles.sql
 HANDLES_MIGRATION: Final = 318
@@ -243,12 +254,17 @@ async def _prepared(
 ) -> tuple[list[tuple[str, str]], list[tuple[str, Sequence[JsonValue]]], list[int]]:
     """A result's (name, type) columns, its rows as JSON values in column order beside
     their namespace, and each row's JSON length."""
-    typed = [(c, "String") if isinstance(c, str) else (str(c[0]), str(c[1])) for c in r.columns]
+    typed = _typed(r.columns)
     given = [(ns, row) for ns, rows in r.rows_by_namespace.items() for row in rows]
     if r.sizes is not None:
         return typed, cast(list[tuple[str, Sequence[JsonValue]]], given), list(r.sizes)
     held, sizes = await asyncio.to_thread(_measured, given, [n for n, _ in typed])
     return typed, held, sizes
+
+
+def _typed(columns: Sequence[str | tuple[str, str]]) -> list[tuple[str, str]]:
+    """Each column as (name, type), a bare name a String column."""
+    return [(c, "String") if isinstance(c, str) else (str(c[0]), str(c[1])) for c in columns]
 
 
 def _measured(
@@ -312,15 +328,8 @@ async def read(
     exactly as an unknown id; a reach that cannot be verified raises `OverloadedError`.
     `reserve(n)` asks the process for the `n` bytes of a stored page before its rows are
     read (`broker.reserve_result_bytes`); the first page it refuses ends the window."""
-    m = _ID.fullmatch(handle_id)
-    if m is None:
-        return HandleMissing()
-    try:
-        expired_at = datetime.fromtimestamp(int(m[1], 36), UTC)
-    except (OverflowError, ValueError, OSError):
-        return HandleMissing()  # past any time Loom names: no id it made
-    if expired_at <= utc_now():
-        return await _expired(org, handle_id, reach, expired_at)
+    if (gone := await _unservable(org, handle_id, reach)) is not None:
+        return gone
     # One row past the window says whether more are stored.
     stored = await handles_store.pages(org, handle_id, reach.principal, offset, offset + limit + 1)
     if not stored or stored[0]["page"] != 0:
@@ -328,16 +337,8 @@ async def read(
     # A second guard: the statement already reads only the caller's rows.
     if any(p["principal"] != reach.principal for p in stored):
         return HandleMissing()
-    for namespace, audience in sorted({(p["namespace"], p["audience"]) for p in stored}):
-        admitted = await _admitted(reach, namespace, audience)
-        if admitted is None:
-            raise OverloadedError(
-                "live reach could not be verified; retry",
-                retry_after_s=_REACH_RETRY_S,
-                reason="reach_unverified",
-            )
-        if not admitted:
-            return HandleMissing()
+    if not await _admits_all(reach, {(p["namespace"], p["audience"]) for p in stored}):
+        return HandleMissing()
     window = [p for p in stored if p["in_window"]]
     granted = 0
     while granted < len(window) and reserve(int(window[granted]["bytes"])):
@@ -350,20 +351,29 @@ async def read(
         )
     if len(texts) != len(held):
         # Expired or erased since its pages were listed.
-        if expired_at <= utc_now():
-            return await _expired(org, handle_id, reach, expired_at)
-        return HandleMissing()
+        return await _unservable(org, handle_id, reach) or HandleMissing()
     held_rows = [(int(p["first_row"]), text) for p, text in zip(held, texts, strict=True)]
     return await asyncio.to_thread(
         _window, stored[0], held_rows, offset, limit, granted < len(window)
     )
 
 
-async def _expired(
-    org: str, handle_id: str, reach: LiveReach, expired_at: datetime
-) -> HandleExpired:
-    """An expired handle, with the call that made it only for the caller that stored it,
-    still admitted, while page 0 is kept."""
+async def _unservable(
+    org: str, handle_id: str, reach: LiveReach
+) -> HandleMissing | HandleExpired | None:
+    """What every read of a handle checks before its pages: an id Loom never made answers
+    `HandleMissing`, and one past the expiry it names `HandleExpired`, with the call that
+    made it only for the caller that stored it, still admitted, while its rows are kept.
+    None: the id is unexpired."""
+    m = _ID.fullmatch(handle_id)
+    if m is None:
+        return HandleMissing()
+    try:
+        expired_at = datetime.fromtimestamp(int(m[1], 36), UTC)
+    except (OverflowError, ValueError, OSError):
+        return HandleMissing()  # past any time Loom names: no id it made
+    if expired_at > utc_now():
+        return None
     head = await handles_store.head(org, handle_id, EXPIRY_GRACE_S)
     call = None
     if (
@@ -374,6 +384,22 @@ async def _expired(
     ):
         call = json.loads(head["call"])
     return HandleExpired(expired_at, call)
+
+
+async def _admits_all(reach: LiveReach, scopes: Iterable[tuple[str, str]]) -> bool:
+    """Whether the caller reads every (namespace, stored audience) of the pages it is
+    served; a reach that cannot be verified raises `OverloadedError`."""
+    for namespace, audience in sorted(scopes):
+        admitted = await _admitted(reach, namespace, audience)
+        if admitted is None:
+            raise OverloadedError(
+                "live reach could not be verified; retry",
+                retry_after_s=_REACH_RETRY_S,
+                reason="reach_unverified",
+            )
+        if not admitted:
+            return False
+    return True
 
 
 async def _admitted(reach: LiveReach, namespace: str, audience: str) -> bool | None:
@@ -413,4 +439,209 @@ def _window(
         total_exact=bool(head["total_exact"]),
         op_address=str(head["op_address"]),
         expires_at=head["expires_at"],
+    )
+
+
+# ---- reductions
+
+
+@dataclass(frozen=True, slots=True)
+class HandleMeta:
+    """A handle as a reduction reads it: page 0's header and every namespace and
+    operation audience its pages are filed under, with no row."""
+
+    handle_id: str
+    columns: tuple[tuple[str, str], ...]
+    # Every row of the result, or the proven lower bound when not `total_exact`.
+    rows_total: int
+    total_exact: bool
+    # Bytes of row JSON stored.
+    bytes: int
+    expires_at: datetime
+    # Each namespace the pages are filed under, with the operation audience stored on them.
+    scopes: tuple[tuple[str, tuple[str, ...]], ...]
+    # What made the rows, the call that makes them again included; its audience is the
+    # pages' one when they share it.
+    origin: HandleOrigin
+
+    @property
+    def namespaces(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(ns for ns, _ in self.scopes))
+
+    @classmethod
+    def of(cls, ref: HandleRef, result: HandleRows) -> HandleMeta:
+        """The handle `store` just wrote for `result`, read from what it was given."""
+        audience = result.origin.audience
+        return cls(
+            handle_id=ref.handle_id,
+            columns=tuple(_typed(result.columns)),
+            rows_total=ref.rows_total,
+            total_exact=ref.total_exact,
+            bytes=ref.bytes,
+            expires_at=ref.expires_at,
+            scopes=tuple((ns, audience) for ns, rows in result.rows_by_namespace.items() if rows),
+            origin=result.origin,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReduceAnswer:
+    """A reduction's groups, over every stored row of its handle."""
+
+    # The groups in the plan's order, at most its limit: each row its group keys, then
+    # its aggregates.
+    table: ResultTable
+    # More groups exist than the plan's limit.
+    truncated: bool
+    # The digest of the plan as the wire writes it, defaults filled in.
+    plan_digest: str
+    # The receipt digest of the groups, under the address `handle:<id>`.
+    receipt_digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReduceStopped:
+    """A reduction its statement's bound stopped: the request's time, or the bytes of its
+    result."""
+
+    reason: Literal["deadline", "bytes"]
+
+
+def receipt_op(handle_id: str) -> str:
+    """The address a reduction's receipt names: the handle it reduced."""
+    return f"handle:{handle_id}"
+
+
+async def meta(
+    org: str, handle_id: str, reach: LiveReach
+) -> HandleMeta | HandleMissing | HandleExpired:
+    """A handle's header and scopes, from Loom's store alone, under the checks of a page
+    read: an expired id answers `HandleExpired`; another principal set, a page whose
+    namespace or operation audience the caller is now outside, or pages that disagree on
+    their columns answer `HandleMissing`, exactly as an unknown id; a reach that cannot be
+    verified raises `OverloadedError`. Every page is checked, not only a window."""
+    if (gone := await _unservable(org, handle_id, reach)) is not None:
+        return gone
+    lines = await handles_store.meta_rows(org, handle_id, reach.principal)
+    head = next((line for line in lines if line["first_page"] == 0), None)
+    if head is None or any(line["shapes"] != 1 for line in lines):
+        return HandleMissing()
+    if len({line["line_columns"] for line in lines}) != 1:
+        return HandleMissing()
+    if not await _admits_all(reach, {(line["namespace"], line["audience"]) for line in lines}):
+        return HandleMissing()
+    return HandleMeta(
+        handle_id=handle_id,
+        columns=tuple((str(n), str(t)) for n, t in json.loads(head["line_columns"])),
+        rows_total=int(head["head_total"]),
+        total_exact=bool(head["head_exact"]),
+        bytes=sum(int(line["held_bytes"]) for line in lines),
+        expires_at=as_aware_utc(head["head_expires_at"]),
+        scopes=tuple((str(line["namespace"]), _audience(line["audience"])) for line in lines),
+        origin=HandleOrigin(
+            source_id=str(head["head_source_id"]),
+            source_name=str(head["head_source_name"]),
+            op_address=str(head["head_op"]),
+            digest=str(head["head_digest"]),
+            audience=_audience(head["audience"]),
+            call=json.loads(head["head_call"]) if head["head_call"] else None,
+        ),
+    )
+
+
+def _audience(stored: str) -> tuple[str, ...]:
+    return tuple(json.loads(stored)) if stored else ()
+
+
+async def reduce(
+    org: str, m: HandleMeta, principal: str, plan: Plan, *, deadline: float
+) -> ReduceAnswer | ReduceRefusal | ReduceStopped:
+    """`plan` over every stored row of the handle `m`, as one grouped statement in Loom's
+    store: nothing reaches the upstream. The statement stops at the request's `deadline`
+    (a `time.monotonic()` instant) or the live source's `max_execution_s`, whichever comes
+    first, at least a second, and at `live_result_max_bytes` of result. One `live.reduce`
+    audit row per namespace of the pages names the handle, the digests and the counts,
+    never a value."""
+    resolved = resolve(plan, m.columns)
+    if isinstance(resolved, ReduceRefusal):
+        return resolved
+    started = time.monotonic()
+    limits = await registrations.limits_for(org, m.namespaces[0], m.origin.source_name)
+    seconds = min(deadline - started, limits.max_execution_s)
+    try:
+        raw = await handles_store.reduce_rows(
+            resolved,
+            org=org,
+            namespaces=m.namespaces,
+            handle_id=m.handle_id,
+            principal=principal,
+            max_execution_s=max(1, math.ceil(seconds)),
+            max_bytes=settings.live_result_max_bytes,
+        )
+    except Exception as e:
+        code = error_code(e)
+        if code == outcomes.TIMEOUT_EXCEEDED:
+            return ReduceStopped("deadline")
+        if code == outcomes.TOO_MANY_ROWS_OR_BYTES:
+            return ReduceStopped("bytes")
+        raise
+    rows = tuple(row_of(resolved, r) for r in raw[: plan.limit])
+    table = ResultTable(
+        columns=resolved.columns,
+        rows=rows,
+        total=len(rows),
+        total_exact=True,
+        sizes=tuple(len(row_text(r)) for r in rows),
+        rows_sha256=rows_sha256(rows),
+    )
+    plan_digest = digests.params_digest(as_json(plan))
+    receipt = receipts.result_digest_of(
+        receipt_op(m.handle_id), plan_digest, table.columns, table.rows_sha256
+    )
+    answer = ReduceAnswer(table, len(raw) > plan.limit, plan_digest, receipt)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    log.debug(
+        "live reduce %s plan %s: %d groups in %d ms",
+        m.handle_id,
+        plan_digest[:12],
+        len(rows),
+        elapsed_ms,
+    )
+    await _audited(org, m, answer)
+    return answer
+
+
+async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer) -> None:
+    """The reduction's `live.reduce` row in each namespace its pages are filed under: ids,
+    digests and counts. Under private work only the fields that name what was reduced:
+    the counts say what a person's own account answered."""
+    subject: dict[str, Any] = {
+        "handle_id": m.handle_id,
+        "op_address": m.origin.op_address,
+        "plan_digest": answer.plan_digest,
+    }
+    if codes_only():
+        subject["private"] = True
+    else:
+        subject.update(
+            receipt_digest=answer.receipt_digest,
+            rows_in=m.rows_total,
+            groups=len(answer.table.rows),
+            truncated=answer.truncated,
+        )
+    actor = writer_actor(SYSTEM_ACTOR)
+    request_id = request_id_var.get() or ""
+    await asyncio.gather(
+        *(
+            audit.emit_many(
+                "live.reduce",
+                org=org,
+                namespace=ns,
+                actor=actor,
+                subjects=[dict(subject)],
+                request_id=request_id,
+                wait=False,
+            )
+            for ns in m.namespaces
+        )
     )
