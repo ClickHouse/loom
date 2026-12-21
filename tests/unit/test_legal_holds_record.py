@@ -249,9 +249,24 @@ def test_each_bound_version_is_one_probe_of_the_records_primary_key(fake_pg: Fak
     assert probe.group(1).endswith(" LIMIT 1")  # what keeps the read one probe a key
     assert tuple(re.findall(r"r\.(\w+) = k\.\1", probe.group(1))) == pg_legal_holds.KEY
     assert sql.count("loom.legal_holds") == 1  # no other read of the record
-    assert sql.endswith("WHERE h.version IS NULL OR h.version < k.version")
+    assert " WHERE (h.version IS NULL OR h.version < k.version) AND NOT EXISTS (" in sql
     assert args == ([ORG, ORG], [NS, NS], [1, 2], [10, 20])
     assert asyncio.run(pg_legal_holds.behind([])) == set() and len(fake_pg.calls) == 1
+
+
+def test_no_hold_is_behind_for_an_org_the_upsert_records_nothing_for(fake_pg: FakePG) -> None:
+    """Fails when the read of the holds the record is behind on can answer a key the
+    upsert would not write: both leave out an org whose deletion has left its stop wait,
+    under one condition, so the levelling and a reconcile count the holds they record.
+    The statements run against Postgres in tests/integration/test_restore_reconcile.py."""
+    asyncio.run(pg_legal_holds.behind([(ORG, NS, 1, 10)]))
+    asyncio.run(pg_legal_holds.record([_hold(1, version=10)]))
+    (behind, _), (record, _) = fake_pg.calls
+    condition = "d.org = k.org AND d.step NOT IN ('wait', 'cancelled')"
+    assert behind.endswith(
+        f" AND NOT EXISTS (SELECT 1 FROM loom.org_deletions d WHERE {condition})"
+    )
+    assert f"WHERE NOT EXISTS (SELECT 1 FROM deleting d WHERE {condition}) ON CONFLICT" in record
 
 
 # ---- the write-back after a ClickHouse restore ----

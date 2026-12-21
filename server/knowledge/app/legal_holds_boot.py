@@ -145,8 +145,9 @@ async def write_back(ch: Any, *, apply: bool) -> Brought:
 async def record_behind(ch: Any, past_batches: PastBatches, *, apply: bool) -> Brought:
     """Each hold's newest ClickHouse row the record lacks or holds at an older version,
     recorded with `apply`, leaving out the orgs `past_batches` names: the legal holds step
-    of a reconcile after a Postgres restore, and the release leg's levelling. ClickHouse
-    is not written."""
+    of a reconcile after a Postgres restore, and the release leg's levelling. A hold of an
+    org whose deletion has left its stop wait is compared and never behind, since the
+    upsert records nothing for it. ClickHouse is not written."""
     deleting = await past_batches()
     compared, behind, after = 0, [], None
     while True:

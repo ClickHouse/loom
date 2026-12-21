@@ -778,8 +778,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   version, so a hold placed after the point is active with its targets, one released
   after it is released and one changed after it has its newer targets. After a Postgres
   restore it records each hold's newest ClickHouse row the record lacks or holds at an
-  older version. It writes the restored store alone and moves no hold back to an older
-  version. It prints the number of holds it wrote, split after a ClickHouse restore into
+  older version, and neither counts nor lists as one to record a hold of an org whose
+  deletion has left its stop wait, for which the record takes no row. It writes the
+  restored store alone and moves no hold back to an older version. It prints the number of holds it wrote, split after a ClickHouse restore into
   those ClickHouse lacked, those released since and those changed since, and one line
   for each with its org, namespace, hold id and state; the dry run prints the same for
   what it would write. If it fails, the reconcile prints that the legal holds were not

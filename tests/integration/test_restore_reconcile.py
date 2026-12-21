@@ -2468,6 +2468,54 @@ async def test_the_record_takes_no_hold_of_an_org_whose_deletion_left_its_stop_w
         await pg.execute("DELETE FROM loom.legal_holds WHERE org = ANY($1::text[])", [org, free])
 
 
+@pytest.mark.parametrize("step", ["pg", "stuck"])
+async def test_the_levelling_counts_no_hold_of_an_org_whose_deletion_left_its_stop_wait(
+    stores: Any, ch_client: Any, step: str
+) -> None:
+    """A hold ClickHouse holds for an org whose deletion is at its Postgres batches, or
+    stuck, is not behind: the upsert records nothing for that org, so the levelling, the
+    legal holds step of a reconcile after a Postgres restore and its dry run neither
+    count nor name the hold. While the deletion waits the same hold is behind, the dry
+    run names it and the levelling records it."""
+    from server.core import pg
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import legal_holds_boot
+    from tests.integration.test_erasure_legal_holds import hold_rows, recorded_holds
+
+    assert step in (org_deletions.PG_BATCHES, org_deletions.STUCK)
+    org, ns = unique_org("holdlate"), f"hl-{uuid.uuid4().hex[:6]}"
+
+    async def behind(*, apply: bool) -> list[int]:
+        found = await legal_holds_boot.record_behind(
+            stores, org_deletions.past_batches, apply=apply
+        )
+        return [b.hold_no for b in found.behind if b.org == org]
+
+    await stores.insert("loom.legal_holds", [_made_up_hold(org, ns, 1)])
+    await pg.execute(
+        "INSERT INTO loom.org_deletions (org, stop_from, d_s, step) VALUES ($1, now(), 1, $2)",
+        org,
+        step,
+    )
+    try:
+        assert await behind(apply=False) == []
+        assert await behind(apply=True) == []
+        assert await recorded_holds(org) == {}
+        await pg.execute(
+            "UPDATE loom.org_deletions SET step = $2 WHERE org = $1", org, org_deletions.WAIT
+        )
+        assert await behind(apply=False) == [1]
+        assert await behind(apply=True) == [1]
+        assert await recorded_holds(org) == hold_rows(ch_client, org)
+        assert await behind(apply=True) == []
+    finally:
+        ch_client.command(
+            "DELETE FROM loom.legal_holds WHERE org = {o:String}", parameters={"o": org}
+        )
+        await pg.execute("DELETE FROM loom.org_deletions WHERE org = $1", org)
+        await pg.execute("DELETE FROM loom.legal_holds WHERE org = $1", org)
+
+
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
     """The org's refusal rows in ClickHouse's twin, each by its Postgres key."""
     rows = ch_sync.query(

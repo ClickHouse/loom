@@ -9,13 +9,14 @@ No request reads it: every hold read stays on ClickHouse.
 An upsert replaces a row only with a newer version, compared by Postgres, so a write that
 repeats or arrives late changes nothing. It records nothing for an org whose deletion has
 left its stop wait (`loom.org_deletions`): that deletion's Postgres batches delete the
-org's rows, and a row recorded after them would outlive it. The upsert locks the deletion
-rows of its orgs in share mode, so the step that ends an org's wait waits for the
-statement, and a row recorded while the org still waited is there for the batches to
-delete. `reason`, `placed_by`, `updated_by`, `released_by` and `targets` hold JSON text
-(json.dumps), so any string ClickHouse stores round-trips byte for byte and no hold write
-is refused for its text; a target is stored as `[kind, value, source_id]` whichever shape
-the row carries it in.
+org's rows, and a row recorded after them would outlive it. The read of the holds the
+record is behind on leaves out the same orgs, so no hold counts as behind that the upsert
+would not write. The upsert locks the deletion rows of its orgs in share mode, so the step
+that ends an org's wait waits for the statement, and a row recorded while the org still
+waited is there for the batches to delete. `reason`, `placed_by`, `updated_by`,
+`released_by` and `targets` hold JSON text (json.dumps), so any string ClickHouse stores
+round-trips byte for byte and no hold write is refused for its text; a target is stored as
+`[kind, value, source_id]` whichever shape the row carries it in.
 """
 
 from __future__ import annotations
@@ -54,16 +55,17 @@ COLUMNS = (
 )
 _TYPES = {"hold_no": "integer", "version": "bigint"} | dict.fromkeys(_TIMES, "timestamptz")
 _UNNEST = ", ".join(f"${i}::{_TYPES.get(c, 'text')}[]" for i, c in enumerate(COLUMNS, 1))
-# `$1` is the rows' orgs. A deletion still in its stop wait, or cancelled, deletes no row
-# yet or none at all (`server.erasure.store.org_deletions`: WAIT, CANCELLED); at every other
-# step the org gets no row.
+# A deletion still in its stop wait, or cancelled, deletes no row yet or none at all
+# (`server.erasure.store.org_deletions`: WAIT, CANCELLED); at every other step the org gets
+# no row. `d` is a deletion row and `k` a bound key.
+_LEFT_ITS_WAIT = "d.org = k.org AND d.step NOT IN ('wait', 'cancelled')"
+# `$1` is the rows' orgs.
 _RECORD = (
     "WITH deleting AS MATERIALIZED (SELECT org, step FROM loom.org_deletions "
     "WHERE org = ANY($1::text[]) FOR SHARE) "
     f"INSERT INTO loom.legal_holds AS h ({', '.join(COLUMNS)}) "
     f"SELECT k.* FROM unnest({_UNNEST}) AS k({', '.join(COLUMNS)}) "
-    "WHERE NOT EXISTS (SELECT 1 FROM deleting d WHERE d.org = k.org "
-    "AND d.step NOT IN ('wait', 'cancelled')) "
+    f"WHERE NOT EXISTS (SELECT 1 FROM deleting d WHERE {_LEFT_ITS_WAIT}) "
     "ON CONFLICT (org, namespace, hold_no) DO UPDATE SET "
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS if c not in KEY)
     + " WHERE EXCLUDED.version > h.version RETURNING 1"
@@ -73,13 +75,15 @@ _PAGE = (
     "WHERE (org, namespace, hold_no) > ($1, $2, $3) ORDER BY org, namespace, hold_no LIMIT $4"
 )
 # One probe of the primary key per bound key: the LIMIT keeps Postgres from flattening the
-# read into a join, which it may run by reading the whole record for each page.
+# read into a join, which it may run by reading the whole record for each page. A key of an
+# org the upsert records nothing for is not behind, so a caller counts what it can record.
 _BEHIND = (
     "SELECT k.org, k.namespace, k.hold_no FROM unnest($1::text[], $2::text[], $3::integer[], "
     "$4::bigint[]) AS k(org, namespace, hold_no, version) "
     "LEFT JOIN LATERAL (SELECT r.version FROM loom.legal_holds r WHERE r.org = k.org "
     "AND r.namespace = k.namespace AND r.hold_no = k.hold_no LIMIT 1) h ON true "
-    "WHERE h.version IS NULL OR h.version < k.version"
+    "WHERE (h.version IS NULL OR h.version < k.version) "
+    f"AND NOT EXISTS (SELECT 1 FROM loom.org_deletions d WHERE {_LEFT_ITS_WAIT})"
 )
 # Before every key: an org is never empty and a hold number is never below 1.
 FIRST: tuple[str, str, int] = ("", "", 0)
@@ -143,7 +147,8 @@ async def behind(
     versions: Sequence[tuple[str, str, int, int]],
 ) -> set[tuple[str, str, int]]:
     """Of the ClickHouse rows `versions`, each (org, namespace, hold number, version), the
-    keys the record lacks or holds at an older version."""
+    keys the record lacks or holds at an older version, but for those of an org `record`
+    writes nothing for."""
     if not versions:
         return set()
     columns = [list(c) for c in zip(*versions, strict=True)]

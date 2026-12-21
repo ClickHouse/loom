@@ -376,7 +376,10 @@ before it runs any erasure again, in one direction:
   from one store to the other and writes no governance record: a hold write journals its
   change when it is made ([governance journal](governance-journal.md#the-guard)).
 - After a Postgres restore it records each hold's newest ClickHouse row the record lacks
-  or holds at an older version.
+  or holds at an older version. A hold of an org whose deletion has left its stop wait is
+  not among them: the upsert writes nothing for that org, so the step and its dry run
+  neither count nor list the hold as one to record, and the release leg's levelling
+  leaves it out the same way.
 
 The store that was not restored is not written, and no hold moves back to an older
 version. The dry run lists each hold it would write, and a failure of the step stops the
