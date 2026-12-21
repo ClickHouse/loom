@@ -124,8 +124,8 @@ _NS_REDO = "namespace.register"
 _SA_REDO = "/v1/me/service_accounts.create"
 _BOT_REDO = "/v1/admin/bots.create"
 # The ClickHouse migration that adds a bot's flag columns, the one constant naming it
-# (schemas/migrations/318_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
-BOT_FLAG_COLUMNS_MIGRATION: Final = 318
+# (schemas/migrations/321_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
+BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}

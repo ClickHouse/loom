@@ -13052,8 +13052,8 @@ in ClickHouse as before.
      `tests/unit/test_live_query_reduce.py` checks N's answer while the fleet is behind;
      the mixed-version gate does not check this rule.
 
-590. **A bot's flags are stored, copied into its tokens and refused where they are not
-     enforced** (`318_bot_flags.sql` and `pg_migrations/139_bot_flags.sql`): the
+598. **A bot's flags are stored, copied into its tokens and refused where they are not
+     enforced** (`321_bot_flags.sql` and `pg_migrations/142_bot_flags.sql`): the
      migrations add the flag columns of `loom.machine_identities` in ClickHouse and
      Postgres, each defaulting to "no flag", so a row N-1 writes reads as an unflagged
      bot, its state before flags existed. N carries the columns on every write of a bot

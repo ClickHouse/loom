@@ -1,5 +1,5 @@
 -- The flags and attributes of a bot under the Postgres authority (server/auth/bot_flags.py,
--- server/auth/pg_machines.py), as schemas/migrations/318_bot_flags.sql adds them in
+-- server/auth/pg_machines.py), as schemas/migrations/321_bot_flags.sql adds them in
 -- ClickHouse. Every default reads as "no flag", so a row a build that does not know the
 -- columns writes leaves the bot unflagged, which is its state before flags existed. The
 -- narrowing flags are copied into the bot's tokens when they are minted; the other columns
