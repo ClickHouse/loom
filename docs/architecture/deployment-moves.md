@@ -481,8 +481,8 @@ instead of replacing:
   of another version is refused for it before a table it may lack is read. No replica
   serves or runs an absorb until every replica runs the migration that adds the two
   columns (`ABSORB_MIGRATION`): an older worker would read one as an upload. The CLI's
-  last pass refuses until the same fleet runs it, since it lands the orgs' bots with their
-  flags, which a build before the flags leaves out of a bot's tokens
+  last pass refuses until every replica runs that migration, since it lands the orgs' bots
+  with their flags, which a build before the flags leaves out of a bot's tokens
   (`instance_absorb._refuse_before_rollout`); a pass with `--live` or `--dry-run` lands no
   bot and reads no fleet.
 - **Originals and offloads in a bucket.** An original the source keeps as an object is
