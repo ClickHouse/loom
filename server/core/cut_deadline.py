@@ -11,8 +11,9 @@ what is left reads `left_s`, which counts every cut, and ends first, so the task
 with what it has: the knowledge section's wait for its sources' states
 (`coverage_sources.beside`) reads it once, and the local reranker's wait for its
 inference slot again as it waits, since a moving cut can move out meanwhile. Work that
-cannot be cut short once started, such as a local inference, is judged by the soonest
-fixed cut alone (`fixed_at`): a moving one may yet leave it the time. The tasks started
+cannot be cut short once started, the inference a search waiting for the local
+reranker's slot would run, is judged by the soonest fixed cut alone (`fixed_at`): a
+moving one may yet leave it the time. The tasks started
 inside a cut carry it in their context; outside, `left_s()` is `math.inf`, though another
 bound (a code.search stage deadline, a caller's timeout) may still cancel the task.
 """

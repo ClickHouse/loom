@@ -1,6 +1,6 @@
 """The callers that cut a search declare the cut (`cut_deadline`), so the local reranker's
 wait for its slot inside ends before it, and every caller but search.query's sections
-declares a fixed one, by which the inference it would wait for is judged too
+declares a fixed one, by which the inference it would run after the wait is judged too
 (tests/unit/test_rerank_builtin_local.py)."""
 
 from __future__ import annotations

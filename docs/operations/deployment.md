@@ -1034,26 +1034,31 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     running inference's start plus its text at its alias's last rate; while that alias
     has no rate there is none, and the rate check below counts from now. A search whose
     deadline, or fixed cut less 500 ms (below), comes before then keeps its order at
-    once, even when its own alias has no rate yet: with both aliases served, the first search of one can answer `busy`
-    while the other's inference runs. A search of another org than the running
-    inference's also keeps its order at once when its caller's cut (below), less 500 ms,
-    comes before then; only a `search.query` section's own waits on providers or live
-    sources move that cut. Waiting on that chance, it would keep the wait from the next
-    search of the inference's org, which cannot take it back.
+    once, even when its own alias has no rate yet: with both aliases served, the first
+    search of one can answer `busy` while the other's inference runs. A search of
+    another org than the running inference's also keeps its order at once when its
+    caller's cut (below), less 500 ms, comes before then; only a `search.query`
+    section's own waits on providers or live sources move that cut. Waiting on that
+    chance, it would keep the wait from the next search of the inference's org, which
+    cannot take it back.
   - **The rate.** A search that finds the slot taken keeps its order, before its wait or
-    after it, when it has less time left, to its deadline or to its fixed cut less 500 ms
-    when that comes first (below), than the alias's last finished inference took for as
-    much text. Before the wait, what is left counts from when the running
+    after it, when it has less time left, to its deadline or to its fixed cut less
+    500 ms when that comes first (below), than the alias's last finished inference took
+    for as much text. Before the wait, what is left counts from when the running
     inference should end, so a search that would fit were the running inference faster
     can still keep its order; waiting on that chance, it would keep other searches from
     the wait. A search the rate refuses starts no inference, which would end past its
-    deadline and hold the slot from the next search. A search that finds the slot free
-    starts its inference whatever the rate, so the finished inference keeps the rate
-    current: an alias slower than the rerank timeout fails as such, and a `code.search`
-    whose earlier stages left the rerank stage less time than its text takes at the rate
-    starts and is cut with that stage. Only the checks it makes before the inference
-    stop it: when its text at the rate fits the time from the rerank's call to its
-    deadline (below) but not the time left to it, it starts none and names
+    deadline or its fixed cut less 500 ms and hold the slot from the next search. A
+    search that finds the slot free starts its inference whatever the rate, so the
+    finished inference keeps the rate current: an alias slower than the rerank timeout
+    fails as such, and a caller that cuts a search before its text at the rate would end
+    cuts the inference with it, with no provider failure: a `code.search` whose earlier
+    stages left the rerank stage less time, or a search under a fixed cut (below) that
+    comes first, as in a `code.search` over several namespaces, a `context.pack`
+    section, memory search's re-read and retry, or an assistant tool call. Only the
+    checks it makes before the inference stop it: when its text at the rate fits the
+    time from the rerank's call to its deadline (below) but not the time left to it, it
+    starts none and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`,
     which counts no provider failure.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so

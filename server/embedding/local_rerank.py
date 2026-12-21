@@ -43,10 +43,10 @@ LOAD_RETRY_S = 60.0
 # query would hold the one inference slot.
 QUERY_CHARS = 2000
 # not a setting: how long before its caller's cut (`cut_deadline`) a search stops waiting
-# for the slot, keeping its order as busy, and before a fixed cut the inference it waits for
-# must end, so the steps after the rerank still finish before the cut: search.query's memory
-# section then reads the namespace's serve line to drop the hits off it
-# (`serve_line.drop_off_line_search_hits`)
+# for the slot, keeping its order as busy, and before a fixed cut the inference it would run
+# after the wait must end, so the steps after the rerank still finish before the cut:
+# search.query's memory section then reads the namespace's serve line to drop the hits off
+# it (`serve_line.drop_off_line_search_hits`)
 CUT_RESERVE_S = 0.5
 # not a setting: how often a search waiting for the slot reads its caller's cut again, which
 # can move out while another call is a provider wait (`BudgetDeadline`)

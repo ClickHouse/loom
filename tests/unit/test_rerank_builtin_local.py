@@ -2447,8 +2447,8 @@ async def test_a_code_search_fan_out_member_takes_no_seat_for_an_inference_its_f
 async def test_a_search_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fixed cut (`cut_deadline.cut_at`) bounds the inference a search would wait for, not
-    only its wait: org a's inference should end in 2 s and a's waiter is seated; org b's
+    """A fixed cut (`cut_deadline.cut_at`) bounds the inference a search would run after its
+    wait, not only the wait: org a's inference should end in 2 s and a's waiter is seated; org b's
     search, a pair that takes 2 s with 30 s to its deadline, runs under a cut 2.8 s away.
     Its wait would end 2.3 s away, after a's inference, but its own inference would end at
     4 s, past the cut less CUT_RESERVE_S. It keeps its order as busy at once, and a's
@@ -2477,42 +2477,85 @@ async def test_a_search_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
 async def test_a_search_of_the_holders_org_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The holder's org is judged by its fixed cut too, not by its deadline alone: org a's
-    inference should end in 2 s, and a's next search, a pair that takes 2 s with 30 s to its
-    deadline, runs under a cut 2.8 s away, which a's inference does not move. It keeps its
-    order as busy at once and takes no seat. So does a's search of another alias, with no
-    rate to judge its own inference by, under a cut whose 500 ms reserve falls before a's
-    inference should end."""
+    """The holder's org is judged by its fixed cut too, not by its deadline alone. On a
+    manual loop clock, org a's inference should end at 2 s, and a's next search, a pair
+    that takes 2 s with 30 s to its deadline, runs under a cut at 2.8 s, which a's
+    inference does not move. It keeps its order as busy at once and takes no seat. So does
+    a's search of another alias, with no rate to judge its own inference by, under a cut at
+    2.3 s, whose 500 ms reserve falls before a's inference should end."""
     await _loaded()
     other = next(
         a for a in sorted(catalog.LOCAL_RERANK_MODELS) if a != catalog.DEFAULT_LOCAL_RERANK_MODEL
     )
     await _loaded(other)
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     reranker = local_rerank.reranker(alias)
     turns = local_rerank._turns()
     pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
     turns.rate[alias] = 2.0 / pair  # a pair takes 2 s
     stub_model.hold = threading.Event()
-    loop = asyncio.get_running_loop()
+
+    async def _refused(model: local_rerank.LocalReranker, cut: float) -> None:
+        with cut_deadline.cut_at(cut):
+            search = asyncio.create_task(model.scores("q", ["s 1"], org="a", **_within(30)))
+        await _until(lambda: search.done() or turns.seat is not None)
+        assert turns.seat is None
+        with pytest.raises(local_rerank.Busy):
+            await search
+
     try:
         held = asyncio.create_task(reranker.scores("q", ["h 1"], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 1)
-        with cut_deadline.cut_at(loop.time() + 2.8):
-            with pytest.raises(local_rerank.Busy):
-                await asyncio.wait_for(reranker.scores("q", ["s 1"], org="a", **_within(30)), 0.1)
-        assert turns.seat is None
+        assert turns.ends == pytest.approx(2.0)
+        await _refused(reranker, 2.8)
         assert other not in turns.rate
-        with cut_deadline.cut_at(loop.time() + 2.3):
-            with pytest.raises(local_rerank.Busy):
-                await asyncio.wait_for(
-                    local_rerank.reranker(other).scores("q", ["s 1"], org="a", **_within(30)), 0.1
-                )
-        assert turns.seat is None
+        await _refused(local_rerank.reranker(other), 2.3)
     finally:
         stub_model.hold.set()
     assert await held == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_a_seated_search_starts_no_inference_its_fixed_cut_leaves_no_time_for(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that waited is judged by its fixed cut again once it holds the slot, since
+    the inference it waited for can run past when it should end. On a manual loop clock, at
+    1 s a pair, org a's inference should end at 1 s, and org b's one-pair search, with 30 s
+    to its deadline under a fixed cut at 4 s, takes the seat: its pair would end at 2 s.
+    a's inference ends at 3.2 s and writes 3.2 s a pair, so b's would end at 6.4 s, past
+    the cut less CUT_RESERVE_S, though 0.3 s of its wait is left: b keeps its order as
+    busy, starts nothing and frees the slot."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", ["h 1"], org="a", **_within(30)))
+        await _until(lambda: len(stub_model.calls) == 1)
+        assert turns.ends == pytest.approx(1.0)
+        with cut_deadline.cut_at(4.0):
+            seated = asyncio.create_task(reranker.scores("q", ["s 1"], org="b", **_within(30)))
+        await _until(lambda: turns.seat is not None)
+        seat = turns.seat
+        assert seat is not None and seat.org == "b"
+        clock.advance(3.2)  # a's inference runs on past when it should end
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0]
+    with pytest.raises(local_rerank.Busy):
+        await seated
+    assert clock.t == pytest.approx(3.2) and len(stub_model.calls) == 1
+    assert not turns.slot.locked() and turns.seat is None
 
 
 @pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
