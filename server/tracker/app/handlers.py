@@ -14,9 +14,10 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.observability import degradations
 from server.tracker.api.models import (
+    ITEM_NUMBERS_MAX,
     TrackerAnswerInput,
     TrackerAnswerOutput,
     TrackerBindingInput,
@@ -50,7 +51,7 @@ async def handle_tracker_item(input: TrackerItemInput) -> TrackerItemOutput:
     input = await common._bound_input(input)
 
     src = tsource.tracker_source(input.org, input.namespace)
-    nums = sorted({int(n) for n in input.numbers if int(n) > 0})[:10]
+    nums = _item_numbers(input)
     try:
         rows = await src.items_by_number(input.org, input.namespace, nums) if nums else {}
         refs = [f"{r.get('repo') or ''}#{n}" for n, r in rows.items()]
@@ -87,12 +88,12 @@ async def handle_tracker_item(input: TrackerItemInput) -> TrackerItemOutput:
 
 
 async def tracker_records(input: TrackerItemInput) -> list[dict[str, Any]]:
-    """The records `input.numbers` name (the first ten), each by its number, kind, state,
-    title and url alone: `tracker.item`'s read of the rows without the graph, the facts
-    and the fixes' files, for a reader that lists records as a search does. A tracker
-    that cannot answer gives none."""
+    """The records `input.numbers` name, each by its number, kind, state, title and url
+    alone: `tracker.item`'s read of the rows without the graph, the facts and the fixes'
+    files, for a reader that lists records as a search does. A tracker that cannot
+    answer raises `BackendUnavailableError`, as a search's tracker leg does."""
     input = await common._bound_input(input)
-    nums = sorted({int(n) for n in input.numbers if int(n) > 0})[:10]
+    nums = _item_numbers(input)
     if not nums:
         return []
     src = tsource.tracker_source(input.org, input.namespace)
@@ -100,7 +101,7 @@ async def tracker_records(input: TrackerItemInput) -> list[dict[str, Any]]:
         rows = await src.items_by_number(input.org, input.namespace, nums)
     except TrackerUnavailable as e:
         common._unavailable("tracker.item", input.namespace, e)
-        return []
+        raise BackendUnavailableError("the tracker record is unavailable") from e
     return [
         {
             "number": n,
@@ -112,6 +113,12 @@ async def tracker_records(input: TrackerItemInput) -> list[dict[str, Any]]:
         for n in nums
         if (r := rows.get(n))
     ]
+
+
+def _item_numbers(input: TrackerItemInput) -> list[int]:
+    """The numbers of `input` a read takes: each positive one once, ascending, the first
+    `ITEM_NUMBERS_MAX`."""
+    return sorted({int(n) for n in input.numbers if int(n) > 0})[:ITEM_NUMBERS_MAX]
 
 
 def search_record(namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:

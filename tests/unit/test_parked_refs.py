@@ -296,6 +296,46 @@ async def test_a_page_names_its_list_and_what_validates_the_call(
     assert args["tags"] == ["plan"] and args["top_k"] == 7 and args["query"] == "launch plan"
 
 
+async def test_a_search_by_date_with_no_word_continues_with_its_empty_query(
+    parked_blobs: list[dict[str, Any]],
+) -> None:
+    """A search ordered by date that names a literal needs no word. Its continuation
+    keeps the empty query, which the call requires, so the call it names is valid."""
+    input = KnowledgeSearchInput(
+        org=ORG,
+        namespace=NS,
+        query="",
+        contains="ERR_42",
+        order="recent",
+        search_mode="lexical",
+        reply_chars=500,
+    )
+    answer = KnowledgeSearchOutput(
+        results=[
+            _SearchHit(
+                ref=f"doc-ref-{i}",
+                source_uri=f"doc://{i}",
+                chunk_idx=0,
+                content="ERR_42 in the export",
+                tags=[],
+                distance=1.0,
+                similarity=0.0,
+                namespace=NS,
+            )
+            for i in (1, 2)
+        ],
+        embedding_model="m",
+    )
+    with parked.ref_book():
+        _note_documents()
+        call = await parked.park(
+            op="knowledge.search", auth=_auth(), input=input, result=answer, kept=1, dropped=1
+        )
+    assert call is not None and call.arguments["query"] == ""
+    page = KnowledgeSearchInput.model_validate(call.arguments)
+    assert (page.page, page.query) == (call.arguments["page"], "")
+
+
 async def test_with_no_ref_book_a_document_hit_parks_nothing(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
@@ -463,15 +503,16 @@ async def test_a_page_parked_for_another_principal_answers_as_a_missing_one(
 async def test_a_page_serves_each_section_and_counts_what_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each section's refs are read on their own; a section that raises counts its refs
-    failed and the others are still served, each with its place in the list."""
+    """Each section's refs are read on their own; a section that raises is listed
+    `unavailable` with its error's code, its refs not counted, and the others are still
+    served, each with its place in the list."""
     from server.observability import degradations
 
-    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
+    async def serve(section: str, asked: Any, blob: Any, refs: Any) -> Any:
         if section == "tracker":
             raise RuntimeError("tracker unreachable")
         served = [(i, {"key": ref["item"]}) for i, ref in refs if ref["item"] != "gone"]
-        return served, len(refs) - len(served)
+        return served, len(refs) - len(served), []
 
     noted: list[str] = []
     narrowed: list[tuple[str, list[str]]] = []
@@ -495,16 +536,97 @@ async def test_a_page_serves_each_section_and_counts_what_failed(
         "v": 3,
         "op": "search.query",
         "principal": principal_of(_auth()),
-        "args": {"org": ORG, "namespace": NS},
+        "args": {"org": ORG, "namespace": NS, "query": "launch"},
         "refs": refs,
     }
     answer = await parked.serve_page(op="search.query", found=("page/k", 1, blob))
     assert answer is not None
     assert answer.hits("conversations") == [{"key": "kept"}, {"key": "last"}]
     assert answer.at() == [1, 4]
-    assert answer.failed == 2
+    assert answer.failed == 1
     assert noted == ["search.query:page_section_unread"]
+    cov = parked.page_coverage(answer, view="full")
+    assert [(leg.leg, leg.state, leg.reason, leg.hits) for leg in cov.legs] == [
+        ("conversations", "searched", None, 2),
+        ("tracker", "unavailable", "INTERNAL_ERROR", 0),
+    ]
+    assert cov.withheld == {"changed_since_page": 1} and cov.complete is False
     assert narrowed == [(ORG, ["other", NS, "tracker-acme"])]
+
+
+async def test_a_tracker_that_cannot_answer_a_page_leaves_its_leg_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose tracker cannot answer lists the tracker leg `unavailable`, as a search
+    does, and notes it in `degraded`: its records are not counted as changed since the
+    page was made, and the page is not complete."""
+    from server.observability import degradations
+    from server.tracker.app import handlers
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    class _Down:
+        async def items_by_number(self, org: str, namespace: str, nums: list[int]) -> Any:
+            raise TrackerUnavailable("down")
+
+    async def bound(input: Any) -> Any:
+        return input
+
+    async def readable_of(org: str, namespaces: Any) -> set[str]:
+        return set(namespaces)
+
+    monkeypatch.setattr(handlers.tsource, "tracker_source", lambda org, ns: _Down())
+    monkeypatch.setattr(handlers.common, "_bound_input", bound)
+    monkeypatch.setattr(tracker_reads, "readable_of", readable_of)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    record = {"section": "tracker", "org": ORG, "ns": "tracker-acme", "kind": "issue"}
+    blob = {
+        "v": 3,
+        "op": "search.query",
+        "principal": principal_of(_auth()),
+        "args": {"org": ORG, "namespace": NS, "query": "export crash"},
+        "refs": [{**record, "item": "41"}, {**record, "item": "42"}],
+    }
+    with degradations.scoped() as noted:
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+    assert answer is not None and answer.hits("tracker") == [] and answer.failed == 0
+    cov = parked.page_coverage(answer, view="full")
+    assert [(leg.leg, leg.state, leg.reason) for leg in cov.legs] == [
+        ("tracker", "unavailable", "BACKEND_UNAVAILABLE")
+    ]
+    assert cov.withheld == {} and cov.complete is False
+    assert len(noted) == 1 and str(noted[0]).startswith("search.query: page_section_unread")
+
+
+async def test_a_knowledge_page_names_what_it_served_otherwise_than_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a page's documents were served otherwise than the first call asked is named
+    in the page's `applied`, as a search names it."""
+    from server.knowledge.domain import lifecycle as lifecycle_domain
+
+    unread = lifecycle_domain.unread("exclude_archived")
+
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        return "page/k", 0, blob
+
+    async def serve(section: str, asked: Any, blob: Any, refs: Any) -> Any:
+        return [], len(refs), [unread]
+
+    monkeypatch.setattr(parked, "read_page", read)
+    monkeypatch.setattr(parked, "_serve_section", serve)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    monkeypatch.setattr(knowledge_search, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    args = {"org": ORG, "namespace": NS, "query": "plan", "lifecycle": "exclude_archived"}
+    blob = {
+        "v": 3,
+        "op": "knowledge.search",
+        "principal": principal_of(_auth()),
+        "args": args,
+        "refs": [{"section": "knowledge", "ns": NS, "uri": "doc://a"}],
+    }
+    page = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", page="page/k@0")
+    out = await knowledge_search.handle_knowledge_search(page)
+    assert out.applied == [unread] and out.abstain_code is None
 
 
 async def test_a_tracker_record_read_in_another_org_narrows_that_orgs_consent(
@@ -518,8 +640,8 @@ async def test_a_tracker_record_read_in_another_org_narrows_that_orgs_consent(
     async def narrow(org: str, namespaces: list[str]) -> None:
         narrowed.append((org, namespaces))
 
-    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
-        return [], len(refs)
+    async def serve(section: str, asked: Any, blob: Any, refs: Any) -> Any:
+        return [], len(refs), []
 
     monkeypatch.setattr(parked, "narrow_to", narrow)
     monkeypatch.setattr(parked, "_serve_section", serve)
@@ -532,7 +654,7 @@ async def test_a_tracker_record_read_in_another_org_narrows_that_orgs_consent(
         "v": 3,
         "op": "search.query",
         "principal": principal_of(_auth()),
-        "args": {"org": ORG, "namespace": NS},
+        "args": {"org": ORG, "namespace": NS, "query": "launch"},
         "refs": refs,
     }
     assert await parked.serve_page(op="search.query", found=("page/k", 0, blob)) is not None
@@ -724,8 +846,8 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
         (5, {"section": "conversations", "ns": NS, "item": "session:s2#8"}),
         (7, {"section": "conversations", "ns": NS, "item": "session:s3#1"}),
     ]
-    args = {"org": ORG, "namespace": NS, "query": "launch moved"}
-    served, failed = await parked._serve_conversations(args, refs)
+    asked_for = SearchInput(org=ORG, namespace=NS, query="launch moved")
+    served, failed = await parked._serve_conversations(asked_for, refs)
     # The excerpt is centred on the first call's words, as the search centred it.
     assert asked == [(ORG, NS, ["s1#3", "s2#8", "s3#1"], 0, ["", "launch", "moved"])]
     assert [(i, hit["ref"], hit["msg_id"], hit["match"], hit["title"]) for i, hit in served] == [
@@ -734,7 +856,8 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
     assert served[0][1]["content_excerpt"] == "we moved the launch"
     assert failed == 2
     # A literal is searched alone, so the excerpt is centred on it.
-    await parked._serve_conversations({**args, "contains": "the launch"}, refs[:1])
+    literal = asked_for.model_copy(update={"contains": "the launch"})
+    await parked._serve_conversations(literal, refs[:1])
     assert asked[-1][-1] == ["the launch"]
 
 
@@ -897,7 +1020,7 @@ async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
         (6, {"section": "memory", "row": _row("summary", source="entity_summary", identity=None)}),
     ]
     served, failed = await parked._serve_memory(
-        {"org": ORG, "namespace": NS, "query": "launch plan"}, blob, refs
+        SearchInput(org=ORG, namespace=NS, query="launch plan"), blob, refs
     )
     assert [(i, hit.memory_key) for i, hit in served] == [(5, "chunk")]
     assert failed == 1
@@ -1076,10 +1199,10 @@ async def test_a_page_under_a_budget_reads_its_list_in_two_windows(
     alone. With no budget it reads every ref."""
     windows: list[list[int]] = []
 
-    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
+    async def serve(section: str, asked: Any, blob: Any, refs: Any) -> Any:
         windows.append([i for i, _ in refs])
         served = [(i, ref["item"]) for i, ref in refs if ref["item"] != "gone"]
-        return served, len(refs) - len(served)
+        return served, len(refs) - len(served), []
 
     monkeypatch.setattr(parked, "_serve_section", serve)
     monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
@@ -1088,7 +1211,7 @@ async def test_a_page_under_a_budget_reads_its_list_in_two_windows(
         "v": 3,
         "op": "search.query",
         "principal": principal_of(_auth()),
-        "args": {"org": ORG, "namespace": NS},
+        "args": {"org": ORG, "namespace": NS, "query": "launch"},
         "kept": 5,
         "kept_chars": 900,
         "refs": [
@@ -1239,8 +1362,8 @@ async def test_a_repository_document_a_tagged_search_parked_is_read_without_its_
     monkeypatch.setattr(parked_reads, "get_client", lambda: object())
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     refs = list(enumerate(blob["refs"]))
-    served, failed = await parked._serve_section(
-        "search.query", "knowledge", blob["args"], blob, refs
+    served, failed, _ = await parked._serve_section(
+        "knowledge", SearchInput.model_validate(blob["args"]), blob, refs
     )
     assert [(hit.namespace, hit.source_uri) for _, hit in served] == [
         (NS, "doc://a"),
@@ -1309,7 +1432,7 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     input = KnowledgeSearchInput(
         org=ORG, namespace=NS, query="plan", narrow_spans=True, match="all"
     )
-    served, failed = await parked_reads.serve_parked_chunks(input, refs)
+    served, failed, _ = await parked_reads.serve_parked_chunks(input, refs)
     narrowed, whole, named = (hit for _, hit in served)
     assert (narrowed.span, narrowed.span_start, narrowed.span_end) == ("The plan holds.", 19, 34)
     assert narrowed.span_similarity == 0.8
@@ -1325,7 +1448,9 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     assert reads == [("all", [1, 2]), ("any", [3])]
     # A page of a search ordered by date serves its hits unscored, as the search did.
     recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")
-    dated, _ = await parked_reads.serve_parked_chunks(recent, [(4, {"ns": NS, "uri": "doc://d"})])
+    dated, _, _ = await parked_reads.serve_parked_chunks(
+        recent, [(4, {"ns": NS, "uri": "doc://d"})]
+    )
     assert [(hit.source, hit.ranked_by) for _, hit in dated] == [(UNSCORED_SOURCE, None)]
 
 
@@ -1339,8 +1464,8 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
 ) -> None:
     """The page call does not name `include_hidden`; the list it reads does. A page of
     such a search is refused, before any document read, to an agent and over MCP, as the
-    search would be: its refs fail and no hidden chunk is served. A person over HTTP reads
-    it."""
+    search would be: its documents leg is `refused`, no hidden chunk is served and the
+    refusal is no degraded read. A person over HTTP reads it."""
     from server.knowledge.app import document_rules, parked_reads
     from server.knowledge.app.search import ChunkHit
     from server.observability import degradations, invocation
@@ -1370,7 +1495,6 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
         return hits
 
     monkeypatch.setattr(document_rules, "review_actor", lambda: actor)
-    monkeypatch.setattr(degradations, "partial", lambda *_a, **_k: None)
     monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads, "_own_chunks", own)
@@ -1391,14 +1515,16 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
         if transport == "http"
         else invocation.mcp_call({}, {}, "knowledge.search")
     )
-    with call:
+    with call, degradations.scoped() as noted:
         answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))
-    assert answer is not None
+    assert answer is not None and noted == []
+    legs = [(leg.state, leg.reason) for leg in parked.page_coverage(answer, view="full").legs]
     if served:
         assert [hit.source_uri for hit in answer.hits("knowledge")] == ["doc://a", "doc://b"]
-        assert (answer.failed, reads) == (0, [True])
+        assert (answer.failed, reads, legs) == (0, [True], [("searched", None)])
     else:
-        assert (answer.hits("knowledge"), answer.failed, reads) == ([], 2, [])
+        assert (answer.hits("knowledge"), answer.failed, reads) == ([], 0, [])
+        assert legs == [("refused", "not_permitted")]
 
 
 async def test_a_page_under_exclude_archived_leaves_out_a_source_archived_since_the_cut(
@@ -1406,15 +1532,17 @@ async def test_a_page_under_exclude_archived_leaves_out_a_source_archived_since_
 ) -> None:
     """A search with `lifecycle: exclude_archived` serves no hit of an archived source; a
     page does not either: one whose source was archived after the cut fails, and the page
-    labels the others from the archives it read, reading them once."""
+    labels the others from the archives it read, reading them once. Under `include` the
+    page labels each hit from one read of the archives. With the archives unread the
+    page serves its hits, as `include` would, and says so in `applied`, as a search does."""
     from datetime import date
 
-    from server.knowledge.app import parked_reads
+    from server.knowledge.app import hit_marks, parked_reads
     from server.knowledge.app.search import ChunkHit
     from server.knowledge.domain import lifecycle as lifecycle_domain
 
     archived = lifecycle_domain.Archive(date(2026, 11, 3), (), 0.1)
-    lmap = lifecycle_domain.LifecycleMap(sources={(NS, "old-wiki"): archived})
+    lmap: Any = lifecycle_domain.LifecycleMap(sources={(NS, "old-wiki"): archived})
     tags = {"doc://a": ["source:old-wiki"], "doc://b": ["source:new-wiki"]}
 
     async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
@@ -1441,31 +1569,40 @@ async def test_a_page_under_exclude_archived_leaves_out_a_source_archived_since_
         lifecycle_reads.append([hit.source_uri for hit in hits])
         return lmap
 
-    dressed_with: list[dict[str, Any]] = []
+    async def documented(input: Any, hits: list[Any]) -> dict[Any, Any]:
+        return {}
 
-    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
-        dressed_with.append(kw)
-        return hits
+    async def marks(org: str, hits: list[Any], *, op: str) -> hit_marks.ServedPage:
+        return hit_marks.ServedPage(None, {})
+
+    async def rules(org: str, hits: list[Any], *, op: str) -> None:
+        return None
 
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads, "_own_chunks", own)
     monkeypatch.setattr(parked_reads.lifecycle, "read", read)
-    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(knowledge_search, "_documented", documented)
+    monkeypatch.setattr(hit_marks, "read", marks)
+    monkeypatch.setattr(hit_marks, "reader_rules", rules)
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+
+    def labels(served: list[tuple[int, _SearchHit]]) -> list[tuple[int, str]]:
+        return [(i, hit.use_guidance.lifecycle.status) for i, hit in served if hit.use_guidance]
+
     refs: list[Any] = [(3, {"ns": NS, "uri": "doc://a"}), (4, {"ns": NS, "uri": "doc://b"})]
     input = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", lifecycle="exclude_archived")
-    served, failed = await parked_reads.serve_parked_chunks(input, refs)
-    assert [(i, hit.source_uri) for i, hit in served] == [(4, "doc://b")] and failed == 1
+    served, failed, applied = await parked_reads.serve_parked_chunks(input, refs)
+    assert labels(served) == [(4, "current")] and (failed, applied) == (1, [])
     assert lifecycle_reads == [["doc://a", "doc://b"]]
-    [kw] = dressed_with
-    assert kw["lmap"] is lmap and kw["read_lifecycles"] is False
-    # Under `include` the page reads no archive first: the dressing labels the page.
     lifecycle_reads.clear()
-    dressed_with.clear()
     included = input.model_copy(update={"lifecycle": "include"})
-    served, failed = await parked_reads.serve_parked_chunks(included, refs)
-    assert [i for i, _ in served] == [3, 4] and failed == 0 and lifecycle_reads == []
-    assert dressed_with[0]["lmap"] is None and dressed_with[0]["read_lifecycles"] is True
+    served, failed, applied = await parked_reads.serve_parked_chunks(included, refs)
+    assert labels(served) == [(3, "archived"), (4, "current")] and (failed, applied) == (0, [])
+    assert lifecycle_reads == [["doc://a", "doc://b"]]
+    lmap = None  # the archives cannot be read
+    served, failed, applied = await parked_reads.serve_parked_chunks(input, refs)
+    assert [i for i, _ in served] == [3, 4] and failed == 0
+    assert applied == [lifecycle_domain.unread("exclude_archived")]
 
 
 async def test_a_page_of_a_duplicate_checks_related_records_is_served_as_related(
@@ -1496,8 +1633,9 @@ async def test_a_page_reads_tracker_records_without_their_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A page lists a record by its number, kind, state, title and url: one read of the
-    rows, no read of the tracker graph or of the fixes' files, and none for a tracker that
-    cannot answer."""
+    rows, no read of the tracker graph or of the fixes' files. A tracker that cannot
+    answer raises, as it fails a search's tracker leg."""
+    from server.core.errors import BackendUnavailableError
     from server.tracker.api.models import TrackerItemInput
     from server.tracker.app import handlers
     from server.tracker.domain.errors import TrackerUnavailable
@@ -1527,7 +1665,8 @@ async def test_a_page_reads_tracker_records_without_their_graph(
         }
     ]
     down = TrackerItemInput(org=ORG, namespace="tracker-down", numbers=[57])
-    assert await handlers.tracker_records(down) == []
+    with pytest.raises(BackendUnavailableError):
+        await handlers.tracker_records(down)
 
 
 async def test_a_search_without_a_ref_book_builds_no_refs(
@@ -1547,9 +1686,9 @@ async def test_a_search_without_a_ref_book_builds_no_refs(
     parked.note_records(ORG, {"mode": "search", "results": [record]})
     noting: list[bool] = []
 
-    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
+    async def serve(section: str, asked: Any, blob: Any, refs: Any) -> Any:
         noting.append(parked.noting())
-        return [], len(refs)
+        return [], len(refs), []
 
     monkeypatch.setattr(parked, "_serve_section", serve)
     monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
@@ -1557,7 +1696,7 @@ async def test_a_search_without_a_ref_book_builds_no_refs(
         "v": 3,
         "op": "search.query",
         "principal": principal_of(_auth()),
-        "args": {"org": ORG, "namespace": NS},
+        "args": {"org": ORG, "namespace": NS, "query": "launch"},
         "refs": [{"section": "conversations", "ns": NS, "item": "session:s1#3"}],
     }
     with parked.ref_book():

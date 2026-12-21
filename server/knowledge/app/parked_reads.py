@@ -8,18 +8,22 @@ and the copy freshness check included, so a predicate that scope gains holds on 
 A chunk of the repository a code scope added is read under that leg's filters, and a
 passage the glossary added under its pass's `match`. A mirrored copy is admitted to the
 reader as a search admits one (`ReadPlan.check`), under the original namespace it was
-served in, and read at its key once admitted (`hydrate`). Under `lifecycle:
-exclude_archived` a hit archived since the cut is left out, as a search leaves one out. The
-survivors get their document's fields as a search serves them (`dressed_hits`), and what
-the first answer set on each beside its chunk (`_as_served`). A ref that any step leaves
-out fails: a document changed, removed or archived since, an excluded one, a copy whose
-access list no longer admits the reader, a read that failed. A page of a search with
+served in, and read at its key once admitted (`hydrate`). These reads run at once. Under
+`lifecycle: exclude_archived` a hit archived since the cut is left out, as a search leaves
+one out; when the archives cannot be read the hits are served as `include` would serve
+them, and the page names it in `applied`, as a search does. The survivors get their
+document's fields as a search serves them (`dressed_hits`), each in its parked place, and
+what the first answer set on each beside its chunk (`_as_served`). A ref that any step
+leaves out fails: a document changed, removed or archived since, an excluded one, a copy
+whose access list no longer admits the reader, a read that failed. A page of a search with
 `include_hidden` is refused, before any read, to whom the search would refuse it
 (`document_rules.require_person`): the page call does not name the field, its list does.
+The refusal raises, and the page lists the documents leg `refused`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 from collections.abc import Mapping, Sequence
@@ -29,6 +33,7 @@ from typing import Any
 from server.core import request_work
 from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import private_work
+from server.core.read_envelope import Applied
 from server.embedding import get_embedder
 from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
@@ -54,14 +59,15 @@ _BATCH = 64
 
 async def serve_parked_chunks(
     input: KnowledgeSearchInput, refs: Sequence[Ref], *, repo_namespace: str = ""
-) -> tuple[list[tuple[int, _SearchHit]], int]:
+) -> tuple[list[tuple[int, _SearchHit]], int, list[Applied]]:
     """The hits of the parked chunk refs `refs` that the caller reads now, each with its
-    ref's index, in the order of `refs`, as `input`'s search serves its hits; and how many
-    refs failed. The own documents of `repo_namespace`, the repository a code scope added
-    to the search, are read as that leg searched them (`repo_docs.repo_input`). Their
-    scores are left at zero: a page serves the order it was parked in."""
+    ref's index, in the order of `refs`, as `input`'s search serves its hits; how many
+    refs failed; and the options served otherwise than `input` asks (`applied`). The own
+    documents of `repo_namespace`, the repository a code scope added to the search, are
+    read as that leg searched them (`repo_docs.repo_input`). Their scores are left at
+    zero: a page serves the order it was parked in."""
     if not refs:
-        return [], 0
+        return [], 0, []
     if input.include_hidden:  # before any read, as the search it continues
         document_rules.require_person("include_hidden")
     readable = await readable_subset(
@@ -74,15 +80,15 @@ async def serve_parked_chunks(
     own = [(i, r) for i, r in held if not r.get("stored")]
     repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
     searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
-    chunks = await _own_chunks(input, model, [(i, r) for i, r in searched if not _named(r)])
+    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if not _named(r)])]
     if named := [(i, r) for i, r in searched if _named(r)]:
         # The glossary's pass wants any of the names' words, not every word of the query.
-        glossary = input.model_copy(update={"match": "any"})
-        chunks |= await _own_chunks(glossary, model, named)
+        reads.append(_own_chunks(input.model_copy(update={"match": "any"}), model, named))
     if repo:
-        chunks |= await _own_chunks(repo_input(input, repo_namespace), model, repo)
+        reads.append(_own_chunks(repo_input(input, repo_namespace), model, repo))
     if plan is not None:
-        chunks |= await _mirrored_chunks(plan, model, mirrored)
+        reads.append(_mirrored_chunks(plan, model, mirrored))
+    chunks = {i: chunk for read in await asyncio.gather(*reads) for i, chunk in read.items()}
     order = [(i, chunks[i]) for i, _ in refs if i in chunks]
     by_index = dict(refs)
     with private_work() if plan is not None and plan.marked else nullcontext():
@@ -92,15 +98,20 @@ async def serve_parked_chunks(
             index_of[id(hit)] = i
             _as_served(hit, by_index[i], recent=input.order == "recent")
         # As a search: an option but `include` reads the archives before the other reads,
-        # and `exclude_archived` leaves out a hit archived since the cut (it fails).
+        # and `exclude_archived` leaves out a hit archived since the cut (it fails), or
+        # with the archives unread serves it and says so. `down_rank` ordered the parked
+        # list, so a page does not apply it again.
         option = input.lifecycle
         reach = reach_of(input.org)
         lmap = None if option == "include" else await lifecycle.read(input.org, hits, reach)
-        if option == "exclude_archived" and lmap is not None:
-            hits, _, _ = lifecycle_domain.apply(
-                hits, option, functools.partial(lifecycle.archive_for, lmap=lmap)
-            )
-        # In any order but relevance a mark keeps each hit in its place.
+        applied: list[Applied] = []
+        if option == "exclude_archived":
+            if lmap is None:
+                applied.append(lifecycle_domain.unread(option))
+            else:
+                hits, _, _ = lifecycle_domain.apply(
+                    hits, option, functools.partial(lifecycle.archive_for, lmap=lmap)
+                )
         hits = await dressed_hits(
             input,
             hits,
@@ -108,10 +119,10 @@ async def serve_parked_chunks(
             lmap=lmap,
             read_lifecycles=option == "include",
             proofs=None,
-            order="recent",
+            keep_order=True,
         )
     served = [(index_of[id(hit)], hit) for hit in hits]
-    return served, len(refs) - len(served)
+    return served, len(refs) - len(served), applied
 
 
 def served_note(hits: Sequence[_SearchHit]) -> str:

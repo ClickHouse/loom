@@ -181,7 +181,7 @@ class _SearchRenderer:
             lmap=lmap,
             read_lifecycles=option == "include",
             proofs=proofs,
-            order=self.input.order,
+            keep_order=self.input.order != "relevance",
         )
         missed = _missed(
             self.input, top, skipped=bool(self.skipped), dropped=bool(dropped or archived)
@@ -276,15 +276,15 @@ async def dressed_hits(
     lmap: lifecycle_domain.LifecycleMap | None,
     read_lifecycles: bool,
     proofs: SearchProofs | None,
-    order: str,
+    keep_order: bool,
 ) -> list[_SearchHit]:
     """The hits of a page as a search serves them. With `documents`, each gets its
     document's fields, its code marks and their note, its lifecycle and its evidence,
     from reads of its stored address: the lifecycles `lmap` a ranking already read (None
     when that read failed), or with `read_lifecycles` those read here beside the others;
-    without `documents`, its use guidance alone. In relevance `order`
-    a hit an open mark ranks lower moves below its fresh peers; in any other order every
-    hit keeps its place. `proofs`, the publication check of a page of mirrored copies, is
+    without `documents`, its use guidance alone. With `keep_order` every hit keeps its
+    place; without, a hit an open mark ranks lower moves below its fresh peers, as in a
+    relevance order. `proofs`, the publication check of a page of mirrored copies, is
     rechecked once the reads end."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
@@ -306,6 +306,8 @@ async def dressed_hits(
     if proofs is not None:
         await proofs.check()
     if marked is not None:
+        # `apply` moves a lowered hit in relevance order alone.
+        order = "recent" if keep_order else "relevance"
         top = hit_marks.apply(top, found, marked, order=order, rules=rules)
         hit_marks.note_lowered(top)
     else:
@@ -571,6 +573,7 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         code_note=parked_reads.served_note(hits),
         embedding_model=get_embedder().model_name,
         coverage=coverage,
+        applied=answer.applied,
     )
     output._parked_page = answer.parked_page()
     return output

@@ -511,6 +511,14 @@ their linked fixes' titles as read now, under its verdict, or under `related` wh
 the records on the page is a duplicate. A page that serves none of its hits counts them
 so and carries no `abstain_code`.
 
+A section that cannot be read on a page, such as a tracker that does not answer, is listed
+`unavailable` with the error code, as it is in a search, and its hits are not counted as
+changed. A page of a `knowledge.search` with `include_hidden` is read only by a person over
+HTTP, as the search is; for anyone else the documents leg is `refused`. Under
+`lifecycle: exclude_archived` a page leaves out a hit whose source was archived after the
+cut; when the archives cannot be read it serves the hits as `include` would and says so in
+`applied`, as a search does.
+
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and
 at least four. When some of them were withheld, the second holds four more for each one

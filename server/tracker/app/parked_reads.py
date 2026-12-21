@@ -7,7 +7,8 @@ A record of a duplicate check also keeps the check's reading of it, parked with 
 each linked fix's title read again with the records and cut as the check cuts it, and the
 records of a page are served under the check's verdict, or `related` when none of them is
 a duplicate (`served_verdict`). A ref whose namespace the caller no longer reads, or whose
-record is not found, fails.
+record is not found, fails. A tracker that cannot answer fails the page's tracker leg, as
+it fails a search's.
 """
 
 from __future__ import annotations
@@ -16,23 +17,21 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.tracker.api.models import TrackerItemInput
+from server.tracker.api.models import ITEM_NUMBERS_MAX, TrackerItemInput
 from server.tracker.app.dupcheck_fanout import readable_of
 from server.tracker.app.dupcheck_links import PR_TITLE_CHARS
 from server.tracker.app.handlers import search_record, tracker_records
 
 # A parked ref of a tracker record, with its index in the parked list.
 Ref = tuple[int, Mapping[str, Any]]
-# The numbers one read of a tracker takes (`tracker_records`).
-# not a setting: `TrackerItemInput.numbers` holds ten at most
-_NUMBERS_PER_READ = 10
 
 
 async def serve_parked_records(refs: Sequence[Ref]) -> tuple[list[tuple[int, Any]], int]:
     """The records of the parked refs `refs` the caller reads now, each with its ref's
     index, in the order of `refs`, as the first answer listed them; and how many refs
-    failed. Each tracker is gated once, and read `_NUMBERS_PER_READ` numbers at a time,
-    the linked fixes of a duplicate check's records with them."""
+    failed. Each tracker is gated once, and read `ITEM_NUMBERS_MAX` numbers at a time,
+    the linked fixes of a duplicate check's records with them. A tracker that cannot
+    answer raises (`tracker_records`)."""
     names: dict[str, set[str]] = {}
     for _, ref in refs:
         org, namespace = _place(ref)
@@ -46,9 +45,9 @@ async def serve_parked_records(refs: Sequence[Ref]) -> tuple[list[tuple[int, Any
             numbers[int(number)] = None
             numbers.update(dict.fromkeys(int(link["number"]) for link in _links(ref)))
     reads = [
-        (place, list(numbers)[start : start + _NUMBERS_PER_READ])
+        (place, list(numbers)[start : start + ITEM_NUMBERS_MAX])
         for place, numbers in wanted.items()
-        for start in range(0, len(numbers), _NUMBERS_PER_READ)
+        for start in range(0, len(numbers), ITEM_NUMBERS_MAX)
     ]
     outputs = await asyncio.gather(
         *(

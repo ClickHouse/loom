@@ -13,11 +13,12 @@ under the caller's current access and the scope the fresh search would read with
 document chunk at its parked version (`knowledge.app.parked_reads`), a memory row under
 `memory.search`'s own page checks (`output.serve_parked_rows`), a conversation turn by its
 ref and a tracker record by its number (`tracker.app.parked_reads`). A ref that fails is
-counted `withheld.changed_since_page`; the others are served in parked order. Under a
-reply budget a page reads its refs in two bounded windows (`serve_page`), and names the
-refs after them as the rest of its list. A handle that is unknown, expired, of another
-version or another op, or parked for another principal gets one expired answer, so none
-tells whether a page exists.
+counted `withheld.changed_since_page`; the others are served in parked order. A section
+whose read raises is listed `unavailable`, or `refused` when the caller may not read it,
+and its refs are not counted. Under a reply budget a page reads its refs in two bounded
+windows (`serve_page`), and names the refs after them as the rest of its list. A handle
+that is unknown, expired, of another version or another op, or parked for another
+principal gets one expired answer, so none tells whether a page exists.
 
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
 the org it was read in. Each render of a document hit or a tracker record notes its
@@ -44,7 +45,9 @@ from pydantic import BaseModel
 
 from server.auth.context import current_auth, principal_of
 from server.core.ch import current_query_tag, get_client, query_tag
+from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
+    Applied,
     Coverage,
     LegCoverage,
     NextCall,
@@ -353,7 +356,8 @@ def _next(op: str, input: BaseModel, handle: str) -> NextCall:
         "query": getattr(input, "query", None),
         "reply_chars": getattr(input, "reply_chars", None),
     }
-    return NextCall(op=op, arguments={k: v for k, v in arguments.items() if v})
+    # A query may be empty: a search ordered by date that names a literal needs no word.
+    return NextCall(op=op, arguments={k: v for k, v in arguments.items() if v is not None})
 
 
 async def park(
@@ -438,18 +442,30 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
 # ------------------------------------------------------------------------------ serving
 
 
+# The first call a parked list continues, as its op validates it.
+Asked = SearchInput | KnowledgeSearchInput
+# What a section's read of its refs gives: each surviving hit with its ref's index, in
+# parked order, how many of the refs failed, and the request options it served otherwise
+# than the first call sent (the answer's `applied`).
+SectionPage = tuple[list[tuple[int, Any]], int, list[Applied]]
+
+
 @dataclass
 class PageAnswer:
     """What a page serves: each section's surviving hits with the index of their ref in
     the list, in parked order, how many of the refs it read failed, the verdict of the
-    duplicate check whose records it serves ("" for a general tracker search), and the
-    index of the first ref it did not read (None when it read the list to its end)."""
+    duplicate check whose records it serves ("" for a general tracker search), the index
+    of the first ref it did not read (None when it read the list to its end), the leg of
+    each section whose read raised (`_unread_leg`), whose refs are not counted failed,
+    and the options its sections served otherwise than sent."""
 
     blob_key: str
     served: dict[str, list[tuple[int, Any]]]
     failed: int
     verdict: str = ""
     end: int | None = None
+    unread: dict[str, LegCoverage] = field(default_factory=dict)
+    applied: list[Applied] = field(default_factory=list)
 
     def hits(self, section: str) -> list[Any]:
         return [hit for _, hit in self.served.get(section, [])]
@@ -497,10 +513,10 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     ):
         return None
     refs: list[ParkedRef] = list(blob.get("refs") or [])
-    args = dict(blob.get("args") or {})
+    asked = _asked(op, blob.get("args") or {})
     # A page carries text from each namespace its refs name, as the search did: the
     # request's capture is narrowed to theirs in each org (`build_plan`).
-    for org, namespaces in _namespaces(args, refs[offset:]).items():
+    for org, namespaces in _namespaces(asked, refs[offset:]).items():
         await narrow_to(org, namespaces)
     verdict = next((str(ref["verdict"]) for ref in refs if ref.get("verdict")), "")
     answer = PageAnswer(blob_key, {}, 0, verdict)
@@ -512,7 +528,7 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
             if start >= len(refs) or missing <= 0:
                 break
             end = min(len(refs), start + (REFILL_PER_MISSING_HIT * missing if refill else first))
-            await _serve_window(op, args, blob, [(i, refs[i]) for i in range(start, end)], answer)
+            await _serve_window(op, asked, blob, [(i, refs[i]) for i in range(start, end)], answer)
             start = end
     answer.end = start if start < len(refs) else None
     return answer
@@ -532,81 +548,95 @@ def _first_window(blob: Mapping[str, Any], total: int) -> int:
 
 async def _serve_window(
     op: str,
-    args: dict[str, Any],
+    asked: Asked,
     blob: Mapping[str, Any],
     window: list[tuple[int, ParkedRef]],
     answer: PageAnswer,
 ) -> None:
     """Serve the refs of `window`, each with its index, into `answer`, the sections at
-    once: a section that fails counts its refs failed."""
+    once. A section whose read raises gets its leg (`_unread_leg`), and is not read again
+    in a later window."""
     by_section: dict[str, list[tuple[int, ParkedRef]]] = {}
     for i, ref in window:
         by_section.setdefault(str(ref.get("section") or ""), []).append((i, ref))
-    names = [s for s in PARKABLE if s in by_section]
+    names = [s for s in PARKABLE if s in by_section and s not in answer.unread]
     outcomes = await asyncio.gather(
-        *(_serve_section(op, s, args, blob, by_section[s]) for s in names),
+        *(_serve_section(s, asked, blob, by_section[s]) for s in names),
         return_exceptions=True,
     )
     answer.failed += sum(len(refs) for s, refs in by_section.items() if s not in PARKABLE)
     for name, outcome in zip(names, outcomes, strict=True):
         if isinstance(outcome, Exception):
-            degradations.partial(op, "page_section_unread", outcome)
-            answer.failed += len(by_section[name])
+            answer.unread[name] = _unread_leg(op, name, outcome)
             continue
         if isinstance(outcome, BaseException):
             raise outcome  # a cancellation is not a section that failed
-        hits, missed = outcome
+        hits, missed, applied = outcome
         answer.served.setdefault(name, []).extend(hits)
         answer.failed += missed
+        answer.applied += [entry for entry in applied if entry not in answer.applied]
 
 
-def _namespaces(args: Mapping[str, Any], refs: Sequence[ParkedRef]) -> dict[str, list[str]]:
+def _unread_leg(op: str, section: str, error: Exception) -> LegCoverage:
+    """The leg of `section` when its read raised `error`: `refused` when it refused the
+    caller, as the search it continues does, with no note; else `unavailable` with the
+    error's code, as a search's failed section is, noted in `degraded`."""
+    if isinstance(error, AuthInsufficientError):
+        return LegCoverage(leg=section, state="refused", reason="not_permitted")
+    degradations.partial(op, "page_section_unread", error)
+    return LegCoverage(leg=section, state="unavailable", reason=error_code(error))
+
+
+def _namespaces(asked: Asked, refs: Sequence[ParkedRef]) -> dict[str, list[str]]:
     """The namespaces a page of `refs` reads, by org: the one the search addressed and
     each a ref was served in, in the request's org; a tracker record's in the org it was
     read in."""
-    org = str(args.get("org") or "")
-    named: dict[str, set[str]] = {org: {str(args.get("namespace") or "")}}
+    named: dict[str, set[str]] = {asked.org: {asked.namespace}}
     for ref in refs:
         namespace = ref.get("ns") or (ref.get("row") or {}).get("namespace") or ""
-        named.setdefault(str(ref.get("org") or org), set()).add(str(namespace))
+        named.setdefault(str(ref.get("org") or asked.org), set()).add(str(namespace))
     return {at: sorted(namespaces - {""}) for at, namespaces in named.items()}
 
 
+def _asked(op: str, args: Mapping[str, Any]) -> Asked:
+    """The first call of a parked list as `op` took it, from the arguments it parked."""
+    model = KnowledgeSearchInput if op == "knowledge.search" else SearchInput
+    return model.model_validate(args)
+
+
 async def _serve_section(
-    op: str,
-    section: str,
-    args: dict[str, Any],
-    blob: Mapping[str, Any],
-    refs: list[tuple[int, ParkedRef]],
-) -> tuple[list[tuple[int, Any]], int]:
+    section: str, asked: Asked, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
+) -> SectionPage:
     if section == "knowledge":
         from server.knowledge.app import parked_reads
 
         return await parked_reads.serve_parked_chunks(
-            _knowledge_input(op, args), refs, repo_namespace=str(blob.get("repo") or "")
+            _knowledge_input(asked), refs, repo_namespace=str(blob.get("repo") or "")
         )
+    # Only a `search.query` list parks a hit of another section.
+    assert isinstance(asked, SearchInput)
     if section == "memory":
-        return await _serve_memory(args, blob, refs)
-    if request_scope().narrowed:
+        hits, missed = await _serve_memory(asked, blob, refs)
+    elif request_scope().narrowed:
         # As the fresh search: a read scoped below the namespace gets neither.
-        return [], len(refs)
-    if section == "conversations":
-        return await _serve_conversations(args, refs)
-    return await tracker_reads.serve_parked_records(refs)
+        hits, missed = [], len(refs)
+    elif section == "conversations":
+        hits, missed = await _serve_conversations(asked, refs)
+    else:
+        hits, missed = await tracker_reads.serve_parked_records(refs)
+    return hits, missed, []
 
 
-def _knowledge_input(op: str, args: dict[str, Any]) -> KnowledgeSearchInput:
-    """The `knowledge.search` input the fresh search of `args` ran its documents with."""
-    if op == "knowledge.search":
-        return KnowledgeSearchInput.model_validate(args)
-    asked = SearchInput.model_validate(args)
+def _knowledge_input(asked: Asked) -> KnowledgeSearchInput:
+    """The `knowledge.search` input the fresh search `asked` ran its documents with."""
+    if isinstance(asked, KnowledgeSearchInput):
+        return asked
     return knowledge_input(asked, asked.namespace_scope or "all_mine")
 
 
 async def _serve_memory(
-    args: dict[str, Any], blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
+    asked: SearchInput, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
 ) -> tuple[list[tuple[int, Any]], int]:
-    asked = SearchInput.model_validate(args)
     rows = [dict(ref.get("row") or {}) for _, ref in refs]
     served, missed = await serve_parked_rows(
         MemorySearchInput(
@@ -629,21 +659,21 @@ async def _serve_memory(
 
 
 async def _serve_conversations(
-    args: dict[str, Any], refs: list[tuple[int, ParkedRef]]
+    asked: SearchInput, refs: list[tuple[int, ParkedRef]]
 ) -> tuple[list[tuple[int, Any]], int]:
     """Each parked turn read again by its ref, as `conversation.get` reads one with no
     window: in the namespace that holds its session, under the caller's reach there. One
     read of the caller's fan-out, reach and labels serves every turn
     (`read_turns_around`). Its excerpt is centred on the first call's words, as the
     search centred it."""
-    org, addressed = str(args.get("org") or ""), str(args.get("namespace") or "")
+    addressed = asked.namespace
     reads = await read_turns_around(
-        org,
+        asked.org,
         addressed,
         [parse_ref(str(ref.get("item") or "")) for _, ref in refs],
         window=0,
         max_chars=settings.conversation_search_excerpt_chars,
-        needles=excerpt_needles(*conversation_words(SearchInput.model_validate(args))),
+        needles=excerpt_needles(*conversation_words(asked)),
     )
     served: list[tuple[int, Any]] = []
     for (i, ref), read in zip(refs, reads, strict=True):
@@ -679,12 +709,15 @@ def _match(ref: ParkedRef) -> Any:
 
 
 def page_coverage(answer: PageAnswer, *, view: Any) -> Coverage:
-    """The coverage of a page: one searched leg per section it serves refs of, and the
-    refs that failed as `changed_since_page`."""
+    """The coverage of a page: one leg per section it read refs of, searched, or as its
+    read ended when it raised (`PageAnswer.unread`), and the refs that failed as
+    `changed_since_page`."""
     cov = Coverage(complete=True, summary="")
     for section in PARKABLE:
-        if section in answer.served:
-            hits = len(answer.served[section])
+        hits = len(answer.served.get(section, ()))
+        if (leg := answer.unread.get(section)) is not None:
+            coverage_add_leg(cov, leg.model_copy(update={"hits": hits}))
+        elif section in answer.served:
             coverage_add_leg(cov, LegCoverage(leg=section, state="searched", hits=hits))
     coverage_withhold(cov, "changed_since_page", answer.failed)
     empty = not any(answer.served.values())
@@ -732,7 +765,7 @@ async def search_query_page(
         )
     coverage = page_coverage(answer, view=input.coverage)
     metrics.record_coverage("search.query", coverage)
-    out = SearchOutput.model_validate({**sections, "coverage": coverage})
+    out = SearchOutput.model_validate({**sections, "coverage": coverage, "applied": answer.applied})
     out._memory_hits = memory
     out._parked_page = answer.parked_page()
     return out
