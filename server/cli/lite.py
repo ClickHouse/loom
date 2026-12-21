@@ -920,6 +920,7 @@ def _banner(settings: Any, url: str, health: dict[str, Any], *, ephemeral: bool 
             namespace=settings.default_namespace,
             token="",
             build_commit=build_commit,
+            filled=f"{settings.self_signup_org}/{settings.default_namespace}",
         )
     else:
         print(f"\n✓ Loom is up at {url} (build {build_commit}); sign in or sign up at {url}/")

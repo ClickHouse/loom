@@ -4019,12 +4019,16 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary">;
   include_decisions?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
   scoped_ended_since?: string | null;
   attention_slot?: boolean;
+  include_vocabulary?: boolean | null;
+  vocabulary_seen?: string[];
+  vocabulary_query?: string | null;
+  vocabulary_manifest?: boolean;
 }
 
 export interface ContextBlock {
@@ -4299,6 +4303,35 @@ export interface ValidBasis {
   first_write?: number;
 }
 
+export interface VocabularyManifest {
+  version?: 1;
+  label: string;
+  lead: string;
+  entries: VocabularyManifestEntry[];
+  first: Record<string, VocabularyKey[]>;
+  paths: Record<string, number[]>;
+  complete: boolean;
+  lines_complete: boolean;
+  paths_complete: boolean;
+  prompt_tokens: number;
+}
+
+export interface VocabularyManifestEntry {
+  id: string;
+  has_refs: boolean;
+  line?: string;
+  file_line?: string;
+  tokens?: number;
+  file_tokens?: number;
+}
+
+export interface VocabularyKey {
+  rest: string[];
+  code_only: boolean;
+  entry: number;
+  alias?: string;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
@@ -4324,6 +4357,7 @@ export interface ContextPackOutput {
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
   coverage?: Coverage | null;
+  vocabulary_manifest?: VocabularyManifest | null;
 }
 
 export interface ConversationAppendInput {
@@ -18044,6 +18078,7 @@ export interface OntologyEntry {
   possibly_stale?: boolean;
   stale_hidden?: boolean;
   rejected?: boolean;
+  delivered?: boolean;
 }
 
 export interface RelationAttribute {
@@ -18053,10 +18088,17 @@ export interface RelationAttribute {
   required?: boolean;
 }
 
+export interface VocabularyDelivery {
+  enabled: boolean;
+  deliverable: number;
+  capped: number;
+}
+
 export interface NamespaceListOntologyOutput {
   entries: OntologyEntry[];
   org: string;
   namespace: string;
+  delivery?: VocabularyDelivery | null;
 }
 
 export interface NamespaceMarkSeenInput {
@@ -18446,6 +18488,71 @@ export interface NamespaceTaxonomyOutput {
   communities_computed_at?: string;
 }
 
+export interface TryEntry {
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  status?: "accepted" | "pending" | "tombstoned" | null;
+  description?: string | null;
+  usage_notes?: string | null;
+  code_refs?: string[] | null;
+  transitive?: boolean | null;
+  aliases?: string[] | null;
+}
+
+export interface NamespaceTryOntologyInput {
+  org: string;
+  namespace: string;
+  prompt?: string;
+  file_path?: string;
+  repo?: string;
+  seen?: string[];
+  entry?: TryEntry | null;
+}
+
+export interface TriedEntry {
+  id: string;
+  name: string;
+  why: string;
+  line: string;
+  tokens: number;
+}
+
+export interface SkippedEntry {
+  id: string;
+  name: string;
+  reason: "common_word_guard" | "over_budget" | "entry_cap";
+  why?: string;
+  code_only?: boolean;
+}
+
+export interface TryPreview {
+  line: string;
+  tokens: number;
+  code: "full" | "count" | "none";
+  file_line: string;
+  file_tokens: number;
+  delivered: boolean;
+  why?: string;
+  code_only?: boolean;
+  code_refs?: string[];
+  code_refs_declared?: string[];
+}
+
+export interface NamespaceTryOntologyOutput {
+  matched?: TriedEntry[];
+  skipped?: SkippedEntry[];
+  text?: string;
+  tokens?: number;
+  file_matched?: TriedEntry[];
+  file_text?: string;
+  file_tokens?: number;
+  enabled: boolean;
+  entries?: number;
+  capped?: number;
+  budget_tokens?: number;
+  preview?: TryPreview | null;
+}
+
 export interface NamespaceTuneInput {
   reply_chars?: number | null;
   org: string;
@@ -18796,6 +18903,7 @@ export interface OpsCapabilitiesInput {
   reply_chars?: number | null;
   org?: string;
   consumer?: string;
+  cursor?: string | null;
 }
 
 export interface OpCapability {
@@ -18826,6 +18934,7 @@ export interface OpsCapabilitiesOutput {
   build_commit?: string;
   schema_version?: string;
   ops?: OpCapability[];
+  next_cursor?: string | null;
   consumer_field?: string;
   extractors?: ExtractorRoute[];
   hidden_text_unchecked?: string[];
@@ -23134,6 +23243,7 @@ export type OpName =
   | "namespace.snapshot"
   | "namespace.summary"
   | "namespace.taxonomy"
+  | "namespace.try_ontology"
   | "namespace.tune"
   | "namespace.tune_apply"
   | "namespace.validate"
@@ -23707,6 +23817,7 @@ export interface OpMap {
   "namespace.snapshot": { input: NamespaceSnapshotInput; output: NamespaceSnapshotOutput };
   "namespace.summary": { input: NamespaceSummaryInput; output: NamespaceSummaryOutput };
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
+  "namespace.try_ontology": { input: NamespaceTryOntologyInput; output: NamespaceTryOntologyOutput };
   "namespace.tune": { input: NamespaceTuneInput; output: NamespaceTuneOutput };
   "namespace.tune_apply": { input: NamespaceTuneApplyInput; output: NamespaceTuneApplyOutput };
   "namespace.validate": { input: NamespaceValidateInput; output: NamespaceValidateOutput };
@@ -24280,13 +24391,14 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.snapshot", group: "namespace", method: "snapshot", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "namespace.summary", group: "namespace", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
+  { name: "namespace.try_ontology", group: "namespace", method: "tryOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"code_repos": "", "max_code_proposals": "", "sources": ""} },
   { name: "namespace.tune_apply", group: "namespace", method: "tuneApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"upstream_key": ""} },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
-  { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"cursor": ""} },
   { name: "ops.health", group: "ops", method: "health", idempotent: true, role: "org_admin", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "ops.incidents", group: "ops", method: "incidents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "ops.projection_failures.list", group: "ops", method: "projectionFailuresList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },

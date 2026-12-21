@@ -570,7 +570,7 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces` and `taken_up_memories` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share) and 300 tokens and their tags.                               |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces`, `taken_up_memories` and `vocabulary` sections are served on top of it: `rendered` is longer by them, at most 200, 400 (plus 500 its guides share), 300 and 250 tokens and their tags.            |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
@@ -581,8 +581,8 @@ plugins' session primer and per-prompt recall call it.
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
 Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
-`mentor`, `memory_stack`, `memories`, `taken_up_memories`, `procedures`, `decisions`, `knowledge`, `conversations`,
-`runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
+`mentor`, `vocabulary`, `memory_stack`, `memories`, `taken_up_memories`, `procedures`, `decisions`, `knowledge`,
+`conversations`, `runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
 working memory, profile, pins or a guide change.
 
 - `skills` lists the published skills of the pack's namespace and of the other namespaces the caller has taken
@@ -696,10 +696,17 @@ working memory, profile, pins or a guide change.
   a `knowledge` or `memory_stack` section runs after
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
   one the pack waits for every section.
+- `vocabulary` holds the namespace's [team vocabulary](./team-vocabulary.md#delivery): at startup an index of the
+  terms agents are told, at most 100 tokens; in the other modes the lines of up to five terms `query` names, within
+  `vocabulary_section_tokens` (250) or the caller's `section_token_budgets["vocabulary"]`, never under 80. It is
+  served on top of `token_budget` (`section_meta.vocabulary.added_chars`), it is absent for a namespace with no term
+  agents are told, and `section_meta.vocabulary` lists the terms served (`served_ids`) and those a governed
+  definition the pack printed replaced (`shadowed`). It has no coverage leg: it reads the namespace's own terms, not a
+  search.
 - `coverage` lists one leg per section the request asked for (`only_sections`, and `include_knowledge`,
   `include_conversations` or `include_runs` for the sections served under one), in pack order, except `skills`,
   `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or session, which does
-  not run them. A leg is `searched`; `partial` with `sources_unread` for knowledge when its sources' states could
+  not run them, and `vocabulary`, which has none. A leg is `searched`; `partial` with `sources_unread` for knowledge when its sources' states could
   not be read; `cut_off` with `deadline` for a section the deadline left out; `unavailable` with the error code for
   one that failed; or `skipped`, with `filtered_out` for one `reviewed_only` leaves out, with `identity` for
   `conversations` and `runs` under a narrowed request, which runs neither, and with `no_query` for a section
@@ -748,6 +755,9 @@ each holding only rows a person other than their writer attested at their curren
   not read.
 - `taken_up_memories`, for a pack that sends `namespace_scope: "taken_up"`: the search
   filters the taken-up hits by the same rule.
+
+The `vocabulary` section is served too: an admin wrote every term in it, as namespace
+configuration.
 
 Every other section is left out, since nothing in it records a review by another person:
 `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`,

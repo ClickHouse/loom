@@ -10,11 +10,13 @@ site not listed fails, and so does a listed one that no longer matches.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
    into, directly or by passing it to a parameter some function writes into directly, and
    that the module never measures with `len()`. A local name a function binds to the map
-   (`learned = _TRAITS`) stands for it, in a write and a `len()` alike. Callees are matched
-   by name: a parameter that any function so named writes counts as written, and as
-   measured when every function of the module so named that writes it also measures it. A
-   map handed on by a function that only hands it to another is not followed. Each listed
-   one carries a reason that starts with a tag saying why it stays small.
+   with a plain assignment (`learned = _TRAITS`) stands for it in that function's own
+   writes and `len()` calls, and in its calls to a function the module also hands the map
+   by name; one bound with an annotation is not followed. Callees are matched by name: a
+   parameter that any function so named writes counts as written, and as measured when
+   every function of the module so named that writes it also measures it. A map handed on
+   by a function that only hands it to another is not followed. Each listed one carries a
+   reason that starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -677,6 +679,8 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "def f(k):\n    _X[k] = 1\n    return _remember(_X, k)\n",
         "_X = {}\ndef f(k, other):\n    _X[k] = 1\n    other.mark(_X, k)\n",
         "_X = {}\ndef f(k, m=None):\n    if m is None:\n        m = _X\n    m[k] = 1\n",
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef h(k):\n    _planted_put(k, _X)\n"
+        "def f(k):\n    m = _X\n    _planted_put(m, k)\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
@@ -692,14 +696,29 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
         "_X = {}\ndef f(k):\n    m = _X\n    if len(m) < 8:\n        m[k] = 1\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
-        # A helper that only hands the map on is not followed, and this case keeps it so:
-        # callees match by name, so following such helpers would keep growing through every
-        # name two functions share.
-        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
-        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
     ],
 )
-def test_a_handed_map_the_helper_leaves_unwritten_or_measures_is_not_found(source: str) -> None:
+def test_a_map_left_unwritten_or_measured_is_not_found(source: str) -> None:
+    assert _walk(source, unbounded_maps) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A helper that only hands the map on: callees match by name, so following such
+        # helpers would keep growing through every name two functions share.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
+        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
+        # An alias bound with an annotation.
+        "_X = {}\ndef f(k):\n    m: dict = _X\n    m[k] = 1\n",
+        # An alias handed to a function the module never hands the map by name.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
+    ],
+)
+def test_a_write_the_census_does_not_follow_is_not_found(source: str) -> None:
+    """Each case writes the map and never measures it, through a path the docstring says
+    the census does not follow: it fails when that path is followed, and the docstring
+    then needs to say so."""
     assert _walk(source, unbounded_maps) == set()
 
 

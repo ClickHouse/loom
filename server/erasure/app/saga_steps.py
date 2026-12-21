@@ -1572,8 +1572,13 @@ PG_ONLY_STEPS = frozenset(
         "pg_reports.delete",
         "pg_corrections.delete",
         "pg_person_aliases.delete",
+        "content_keys.rewrite",
     }
 )
+
+# The steps whose transactions delete content keys: `content_keys.rewrite` follows every
+# one, and runs again whenever one does.
+KEY_DELETING_STEPS = frozenset({"pg_memory.delete"})
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -1766,6 +1771,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
     # last rewrite still finds a name, so only the removal from a pre-copy, the record
     # of held documents and the census stand behind it. Every run of the saga runs it,
@@ -1875,6 +1883,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # rows: a page of the boot's copy that read one of those has committed its copy by the
     # time this step holds the suite locks.
     ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),

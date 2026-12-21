@@ -151,6 +151,25 @@ def test_s4_samples_a_document_where_the_label_speaks(spoken_first: bool) -> Non
     assert row["sample_uri"] == "zoom://spoke"
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0)])
+def test_s4_samples_the_same_document_whatever_order_the_maps_are_read_in(
+    order: tuple[int, ...],
+) -> None:
+    """The label speaks in three meetings of each of two sources, which tie on count: the
+    sample is the last address where it speaks, of the first source, however the maps
+    were written."""
+    label = "name:ana ruiz"
+    pairs = [(source, n) for source in ("a", "b") for n in order]
+    maps = [_map("eng", f"zoom://{s}-{n}", 1, 1, [label], ["Ana Ruiz"]) for s, n in pairs]
+    heads = [_doc("eng", f"zoom://{s}-{n}", 1, tags=[f"source:{s}"]) for s, n in pairs]
+    params = {"org": "acme", "ns": "eng", "labels": [label], "per_source": 1}
+    rows = _rows(maps + heads, sm.LABEL_COUNTS, params)
+    assert [(r["source_tag"], int(r["items"]), r["sample_uri"]) for r in rows] == [
+        ("source:a", 3, "zoom://a-2"),
+        ("source:b", 3, "zoom://b-2"),
+    ]
+
+
 def test_s1_counts_every_head_past_its_cap() -> None:
     """1,005 transcripts name her: S1 reads one past a cap of 1,000, and its count leg
     answers all 1,005, so the preview says 5 more and not 1."""

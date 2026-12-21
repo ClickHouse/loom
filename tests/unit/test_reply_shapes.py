@@ -65,6 +65,7 @@ DECLARED = {
     "knowledge.search": ("items", ("results",), ("top_k",)),
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
+    "ops.capabilities": ("items", ("ops",), ()),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
     "knowledge.get": ("self", ("content",), ("chars", "lines")),

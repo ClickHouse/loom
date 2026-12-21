@@ -1645,6 +1645,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["org"],
         &["namespace"],
     ),
+    (
+        "namespace.try_ontology",
+        true,
+        true,
+        &["org"],
+        &["namespace"],
+    ),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -3124,6 +3131,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
     ("memory.set_from_messages", &[("source_class", "")]),
     ("namespace.worklist", &[("upstream_key", "")]),
+    ("ops.capabilities", &[("cursor", "")]),
     ("run.active", &[("my_repos", ""), ("pr_number", "")]),
     (
         "search.query",
@@ -3190,6 +3198,7 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "memory.search",
     "memory.set",
     "memory.set_from_messages",
+    "namespace.try_ontology",
     "namespace.validate",
     "observe.crystallize",
     "observe.record",
@@ -4367,6 +4376,66 @@ pub struct Coverage {
     pub valid_basis: Option<ValidBasis>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VocabularyManifestVersion;
+impl Serialize for VocabularyManifestVersion {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("1").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for VocabularyManifestVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("1").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyManifestEntry {
+    pub id: String,
+    pub has_refs: bool,
+    #[serde(default = "default_vocabulary_manifest_entry_line")]
+    pub line: String,
+    #[serde(default = "default_vocabulary_manifest_entry_file_line")]
+    pub file_line: String,
+    #[serde(default = "default_vocabulary_manifest_entry_tokens")]
+    pub tokens: Integer,
+    #[serde(default = "default_vocabulary_manifest_entry_file_tokens")]
+    pub file_tokens: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyKey {
+    pub rest: Vec<String>,
+    pub code_only: bool,
+    pub entry: Integer,
+    #[serde(default = "default_vocabulary_key_alias")]
+    pub alias: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyManifest {
+    #[serde(default = "default_vocabulary_manifest_version")]
+    pub version: VocabularyManifestVersion,
+    pub label: String,
+    pub lead: String,
+    pub entries: Vec<VocabularyManifestEntry>,
+    pub first: std::collections::HashMap<String, Vec<VocabularyKey>>,
+    pub paths: std::collections::HashMap<String, Vec<Integer>>,
+    pub complete: bool,
+    pub lines_complete: bool,
+    pub paths_complete: bool,
+    pub prompt_tokens: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ContextPackOutput {
@@ -4410,6 +4479,8 @@ pub struct ContextPackOutput {
     pub out_of_date: Option<OutOfDateSlot>,
     #[serde(default = "default_context_pack_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_context_pack_output_vocabulary_manifest")]
+    pub vocabulary_manifest: Option<VocabularyManifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4474,6 +4545,8 @@ pub enum ContextPackInputOnlySectionsItem {
     OtherNamespaces,
     #[serde(rename = "skills")]
     Skills,
+    #[serde(rename = "vocabulary")]
+    Vocabulary,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4665,6 +4738,30 @@ pub struct ContextPackInput {
         deserialize_with = "present_value"
     )]
     pub attention_slot: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_vocabulary: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vocabulary_seen: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub vocabulary_query: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub vocabulary_manifest: Option<bool>,
 }
 impl Default for ContextPackInput {
     fn default() -> Self {
@@ -4705,6 +4802,10 @@ impl ContextPackInput {
             deadline_ms: None,
             scoped_ended_since: None,
             attention_slot: None,
+            include_vocabulary: None,
+            vocabulary_seen: None,
+            vocabulary_query: None,
+            vocabulary_manifest: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -4851,6 +4952,33 @@ impl ContextPackInput {
     }
     pub fn attention_slot(mut self, attention_slot: bool) -> Self {
         self.attention_slot = Some(attention_slot);
+        self
+    }
+    pub fn include_vocabulary(mut self, include_vocabulary: bool) -> Self {
+        self.include_vocabulary = Some(Some(include_vocabulary));
+        self
+    }
+    pub fn include_vocabulary_null(mut self) -> Self {
+        self.include_vocabulary = Some(None);
+        self
+    }
+    pub fn vocabulary_seen(
+        mut self,
+        vocabulary_seen: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.vocabulary_seen = Some(vocabulary_seen.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn vocabulary_query(mut self, vocabulary_query: impl Into<String>) -> Self {
+        self.vocabulary_query = Some(Some(vocabulary_query.into()));
+        self
+    }
+    pub fn vocabulary_query_null(mut self) -> Self {
+        self.vocabulary_query = Some(None);
+        self
+    }
+    pub fn vocabulary_manifest(mut self, vocabulary_manifest: bool) -> Self {
+        self.vocabulary_manifest = Some(vocabulary_manifest);
         self
     }
     pub async fn send(
@@ -11419,6 +11547,8 @@ pub struct OpsCapabilitiesOutput {
     pub schema_version: String,
     #[serde(default = "default_ops_capabilities_output_ops")]
     pub ops: Vec<OpCapability>,
+    #[serde(default = "default_ops_capabilities_output_next_cursor")]
+    pub next_cursor: Option<String>,
     #[serde(default = "default_ops_capabilities_output_consumer_field")]
     pub consumer_field: String,
     #[serde(default = "default_ops_capabilities_output_extractors")]
@@ -11452,6 +11582,12 @@ pub struct OpsCapabilitiesInput {
         deserialize_with = "present_value"
     )]
     pub consumer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for OpsCapabilitiesInput {
     fn default() -> Self {
@@ -11464,6 +11600,7 @@ impl OpsCapabilitiesInput {
             reply_chars: None,
             org: None,
             consumer: None,
+            cursor: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -11480,6 +11617,14 @@ impl OpsCapabilitiesInput {
     }
     pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
         self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -88179,6 +88324,16 @@ pub struct OntologyEntry {
     pub stale_hidden: bool,
     #[serde(default = "default_ontology_entry_rejected")]
     pub rejected: bool,
+    #[serde(default = "default_ontology_entry_delivered")]
+    pub delivered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VocabularyDelivery {
+    pub enabled: bool,
+    pub deliverable: Integer,
+    pub capped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88187,6 +88342,8 @@ pub struct NamespaceListOntologyOutput {
     pub entries: Vec<OntologyEntry>,
     pub org: String,
     pub namespace: String,
+    #[serde(default = "default_namespace_list_ontology_output_delivery")]
+    pub delivery: Option<VocabularyDelivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91618,6 +91775,328 @@ impl NamespaceTaxonomyInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<NamespaceTaxonomyOutput>, crate::CallFailure> {
         client.call("namespace.taxonomy", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TriedEntry {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+    pub line: String,
+    pub tokens: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkippedEntryReason {
+    #[serde(rename = "common_word_guard")]
+    CommonWordGuard,
+    #[serde(rename = "over_budget")]
+    OverBudget,
+    #[serde(rename = "entry_cap")]
+    EntryCap,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkippedEntry {
+    pub id: String,
+    pub name: String,
+    pub reason: SkippedEntryReason,
+    #[serde(default = "default_skipped_entry_why")]
+    pub why: String,
+    #[serde(default = "default_skipped_entry_code_only")]
+    pub code_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryPreviewCode {
+    #[serde(rename = "full")]
+    Full,
+    #[serde(rename = "count")]
+    Count,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TryPreview {
+    pub line: String,
+    pub tokens: Integer,
+    pub code: TryPreviewCode,
+    pub file_line: String,
+    pub file_tokens: Integer,
+    pub delivered: bool,
+    #[serde(default = "default_try_preview_why")]
+    pub why: String,
+    #[serde(default = "default_try_preview_code_only")]
+    pub code_only: bool,
+    #[serde(default = "default_try_preview_code_refs")]
+    pub code_refs: Vec<String>,
+    #[serde(default = "default_try_preview_code_refs_declared")]
+    pub code_refs_declared: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceTryOntologyOutput {
+    #[serde(default = "default_namespace_try_ontology_output_matched")]
+    pub matched: Vec<TriedEntry>,
+    #[serde(default = "default_namespace_try_ontology_output_skipped")]
+    pub skipped: Vec<SkippedEntry>,
+    #[serde(default = "default_namespace_try_ontology_output_text")]
+    pub text: String,
+    #[serde(default = "default_namespace_try_ontology_output_tokens")]
+    pub tokens: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_file_matched")]
+    pub file_matched: Vec<TriedEntry>,
+    #[serde(default = "default_namespace_try_ontology_output_file_text")]
+    pub file_text: String,
+    #[serde(default = "default_namespace_try_ontology_output_file_tokens")]
+    pub file_tokens: Integer,
+    pub enabled: bool,
+    #[serde(default = "default_namespace_try_ontology_output_entries")]
+    pub entries: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_capped")]
+    pub capped: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_budget_tokens")]
+    pub budget_tokens: Integer,
+    #[serde(default = "default_namespace_try_ontology_output_preview")]
+    pub preview: Option<TryPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryEntryKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryEntryStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "tombstoned")]
+    Tombstoned,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TryEntry {
+    pub kind: TryEntryKind,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub status: Option<Option<TryEntryStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub description: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub usage_notes: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub code_refs: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub transitive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub aliases: Option<Option<Vec<String>>>,
+}
+impl TryEntry {
+    pub fn new(kind: TryEntryKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            status: None,
+            description: None,
+            usage_notes: None,
+            code_refs: None,
+            transitive: None,
+            aliases: None,
+        }
+    }
+    pub fn status(mut self, status: TryEntryStatus) -> Self {
+        self.status = Some(Some(status));
+        self
+    }
+    pub fn status_null(mut self) -> Self {
+        self.status = Some(None);
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(Some(description.into()));
+        self
+    }
+    pub fn description_null(mut self) -> Self {
+        self.description = Some(None);
+        self
+    }
+    pub fn usage_notes(mut self, usage_notes: impl Into<String>) -> Self {
+        self.usage_notes = Some(Some(usage_notes.into()));
+        self
+    }
+    pub fn usage_notes_null(mut self) -> Self {
+        self.usage_notes = Some(None);
+        self
+    }
+    pub fn code_refs(mut self, code_refs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.code_refs = Some(Some(code_refs.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn code_refs_null(mut self) -> Self {
+        self.code_refs = Some(None);
+        self
+    }
+    pub fn transitive(mut self, transitive: bool) -> Self {
+        self.transitive = Some(Some(transitive));
+        self
+    }
+    pub fn transitive_null(mut self) -> Self {
+        self.transitive = Some(None);
+        self
+    }
+    pub fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.aliases = Some(Some(aliases.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn aliases_null(mut self) -> Self {
+        self.aliases = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceTryOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prompt: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub file_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub seen: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entry: Option<Option<TryEntry>>,
+}
+impl Default for NamespaceTryOntologyInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceTryOntologyInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            prompt: None,
+            file_path: None,
+            repo: None,
+            seen: None,
+            entry: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompt = Some(prompt.into());
+        self
+    }
+    pub fn file_path(mut self, file_path: impl Into<String>) -> Self {
+        self.file_path = Some(file_path.into());
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn seen(mut self, seen: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.seen = Some(seen.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn entry(mut self, entry: TryEntry) -> Self {
+        self.entry = Some(Some(entry));
+        self
+    }
+    pub fn entry_null(mut self) -> Self {
+        self.entry = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceTryOntologyOutput>, crate::CallFailure> {
+        client.call("namespace.try_ontology", &self, options).await
     }
 }
 
@@ -113257,6 +113736,27 @@ fn default_coverage_valid_basis() -> Option<ValidBasis> {
 fn default_context_pack_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_vocabulary_manifest_version() -> VocabularyManifestVersion {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_file_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vocabulary_manifest_entry_file_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_vocabulary_key_alias() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_context_pack_output_vocabulary_manifest() -> Option<VocabularyManifest> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_add_output_outcome() -> Option<KnowledgeAddOutputOutcome> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -114770,6 +115270,9 @@ fn default_op_capability_toolsets() -> Vec<String> {
 }
 fn default_ops_capabilities_output_ops() -> Vec<OpCapability> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_ops_capabilities_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ops_capabilities_output_consumer_field() -> String {
     serde_json::from_str("\"consumer\"").expect("schema default")
@@ -127972,6 +128475,12 @@ fn default_ontology_entry_stale_hidden() -> bool {
 fn default_ontology_entry_rejected() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_ontology_entry_delivered() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
@@ -128185,6 +128694,57 @@ fn default_namespace_taxonomy_output_communities() -> Vec<TaxonomyCommunity> {
 }
 fn default_namespace_taxonomy_output_communities_computed_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_try_ontology_output_matched() -> Vec<TriedEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skipped_entry_why() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skipped_entry_code_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_try_ontology_output_skipped() -> Vec<SkippedEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_try_ontology_output_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_try_ontology_output_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_file_matched() -> Vec<TriedEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_try_ontology_output_file_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_try_ontology_output_file_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_entries() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_capped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_try_ontology_output_budget_tokens() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_try_preview_why() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_try_preview_code_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_try_preview_code_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_try_preview_code_refs_declared() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_try_ontology_output_preview() -> Option<TryPreview> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tune_proposal_current_revision() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

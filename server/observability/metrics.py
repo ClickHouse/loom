@@ -73,6 +73,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
+_vocabulary_reads: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -368,7 +369,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused
+    global _suggestion_events, _links_refused, _vocabulary_reads
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -415,6 +416,16 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+
+    # Team vocabulary reads by `read` (the presence read or the build) and `result`: hit
+    # (answered from this process's cache), miss (read now), failed (serves no vocabulary
+    # for 10 s and is noted on no pack of a namespace without it) or stale (a build not
+    # kept because a register of its namespace moved its generation meanwhile).
+    _vocabulary_reads = meter.create_counter(
+        name="loom.vocabulary.reads",
+        description="Team vocabulary presence reads and builds, by read and result",
         unit="1",
     )
 
@@ -2028,6 +2039,18 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
     try:
         for reason, n in refused.items():
             _links_refused.add(int(n), attributes={"reason": str(reason)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_vocabulary_read(read: str, result: str) -> None:
+    """Count one team vocabulary read: `read` "presence" or "build", `result` "hit",
+    "miss", "failed" or "stale". Never raises."""
+    if _vocabulary_reads is None:
+        return
+    try:
+        _vocabulary_reads.add(1, attributes={"read": read[:32], "result": result[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

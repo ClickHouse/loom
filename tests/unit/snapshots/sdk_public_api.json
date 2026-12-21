@@ -2124,6 +2124,10 @@
               "body",
               "options"
             ],
+            "try_ontology": [
+              "body",
+              "options"
+            ],
             "tune": [
               "body",
               "options"
@@ -3180,6 +3184,7 @@
           "include_decisions",
           "namespace_scope",
           "reviewed_only",
+          "include_vocabulary",
           "user_id",
           "session_id",
           "run_id",

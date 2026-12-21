@@ -2618,8 +2618,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
-        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes "
+        "agents are told, code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    ),
+    "namespace.try_ontology": (
+        "Show which team vocabulary terms a prompt, or a read of a file, would give an agent, "
+        "with the exact text; reads no memory."
     ),
     "namespace.confirm_ontology": (
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
