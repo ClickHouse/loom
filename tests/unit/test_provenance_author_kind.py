@@ -83,6 +83,15 @@ def test_a_document_takes_the_kind_every_turn_states() -> None:
     assert provenance.turns_author_kind(None) == ""
 
 
+def test_text_only_bots_and_agents_wrote_is_machine_written() -> None:
+    """A chunk or document whose turns only bots and agents wrote ranks and is cut as
+    machine-written, so the search and the get leave out the same text."""
+    turns = _map("bot", "agent", "person")
+    assert provenance.turns_author_kind(_map("bot", "agent")) == "bot"
+    assert provenance.chunk_author_kinds([(0, 20), (15, 25)], turns, "") == ["bot", "person"]
+    assert provenance.machine_turns(turns, "") == [(0, 10), (10, 20)]
+
+
 def test_a_writer_may_declare_its_text_machine_written_never_a_persons() -> None:
     assert provenance.declared_kind("bot", "person") == "bot"
     assert provenance.declared_kind("agent", "person") == "agent"

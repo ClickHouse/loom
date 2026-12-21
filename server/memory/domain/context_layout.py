@@ -94,8 +94,8 @@ class DisputeItem:
     actor: str
     lead: str
     body: str
-    # The body is text its writer copied from outside Loom (`UNTRUSTED_CLASSES`), which a
-    # text a model reads fences as data; false for a claim served without its text.
+    # The claim's body was copied from outside Loom (`copied_claim`), so a text a model
+    # reads fences it as data; false for a claim served without its text.
     copied: bool = False
 
 
@@ -138,6 +138,12 @@ def _name(detail: Any) -> str:
     return str(names[0]) if names else ""
 
 
+def copied_claim(claim: Any) -> bool:
+    """Whether another claim of a dispute object (a model or its wire form) is served with
+    a body its writer copied from outside Loom (`UNTRUSTED_CLASSES`)."""
+    return bool(_of(claim, "body")) and _of(claim, "source_class") in UNTRUSTED_CLASSES
+
+
 def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
     """One item per other claim of `detail`, the dispute object served with the
     definition under `key` (a model or its wire form), in the object's order. The lead
@@ -152,7 +158,7 @@ def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
                 actor=str(_of(other, "actor") or ""),
                 lead=_lead(state, name, key, _of(other, "applies_to"), scope),
                 body=_NO_TEXT if body is None else str(body),
-                copied=bool(body) and _of(other, "source_class") in UNTRUSTED_CLASSES,
+                copied=copied_claim(other),
             )
         )
     return items

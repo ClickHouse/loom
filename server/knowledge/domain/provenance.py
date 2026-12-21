@@ -53,17 +53,19 @@ def declared_kind(declared: str, kind: str) -> str:
 
 
 def _shared_kind(turns: Iterable[Turn], default: str) -> str:
-    """The one kind `turns` state, `person` when they state more than one, `default` when
-    none states one."""
+    """The one kind `turns` state; of more than one, `person` when a person wrote any of
+    them, else `bot` (bots and agents, all machine-written); `default` when none states
+    one."""
     kinds = {t.author_kind for t in turns} - {""}
-    if not kinds:
-        return default
-    return kinds.pop() if len(kinds) == 1 else "person"
+    if len(kinds) > 1:
+        return "person" if "person" in kinds else "bot"
+    return kinds.pop() if kinds else default
 
 
 def turns_author_kind(turn_map: TurnMap | None) -> str:
-    """A chat or meeting document's own kind: the one every turn states, `person` when
-    the turns state more than one, '' when none states one (or there is no turn map)."""
+    """A chat or meeting document's own kind: the one every turn states, `person` when a
+    person wrote any of several kinds, `bot` when only bots and agents did, '' when none
+    states one (or there is no turn map)."""
     return _shared_kind(turn_map.turns if turn_map is not None else (), "")
 
 
@@ -71,9 +73,9 @@ def chunk_author_kinds(
     ranges: Sequence[tuple[int, int]], turn_map: TurnMap | None, document: str
 ) -> list[str]:
     """Per chunk (`ranges`, each `[char_start, char_end)` in the document's text): the one
-    kind every turn it overlaps states, `person` when they state more than one, and
-    `document` for a chunk outside every turn, one whose turns state none, or every chunk
-    without a turn map."""
+    kind every turn it overlaps states, of several `person` when a person wrote any of them
+    and `bot` when only bots and agents did, and `document` for a chunk outside every turn,
+    one whose turns state none, or every chunk without a turn map."""
     if turn_map is None or not turn_map.turns:
         return [document] * len(ranges)
     return [_shared_kind(turn_map.overlapping(start, end), document) for start, end in ranges]

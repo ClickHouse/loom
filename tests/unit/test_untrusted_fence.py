@@ -1,8 +1,8 @@
 """The text of a document, passage, memory, definition claim or live result copied from
-outside Loom or read live reaches a model fenced as data, with its links written as text: in the assistant's
-tool messages and the search results a citing route sends, in the MCP text block and
-`loom_search`'s lines and reader block, and in `structuredContent` for a client whose
-model reads it and that checks no output schema."""
+outside Loom or read live reaches a model fenced as data, with its links written as text:
+in the assistant's tool messages and the search results a citing route sends, in the MCP
+text block and `loom_search`'s lines and reader block, and in `structuredContent` for a
+client whose model reads it and that checks no output schema."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import copy
 import json
 import re
 import time
+from collections.abc import Iterator
+from typing import get_args
 
 import pytest
 
@@ -405,31 +407,53 @@ def test_a_single_channel_client_keeps_the_note_on_its_pointer() -> None:
     structured = {"results": [_hit("imported")]}
     fenced = _call_result(lean_results.tool_text(None, structured), structured)
     out = lean_results.single_channel(
-        lean_results.fence_structured(fenced, "codex", profile="standard"), "codex"
+        lean_results.fence_structured(fenced, "codex", profile="standard"),
+        "codex",
+        profile="standard",
     )
     (block,) = out["result"]["content"]
     assert block["text"] == f"{UNTRUSTED_NOTE}\n{lean_results.STRUCTURED_POINTER}"
     plain = _call_result("{}", {"results": [_hit("asserted")]})
-    (block,) = lean_results.single_channel(plain, "codex")["result"]["content"]
+    (block,) = lean_results.single_channel(plain, "codex", profile="standard")["result"]["content"]
     assert block["text"] == lean_results.STRUCTURED_POINTER
+
+
+def test_a_single_channel_client_keeps_the_fenced_text_when_the_structure_is_unfenced() -> None:
+    """On the `full` profile `structuredContent` is served unfenced, so the fenced text block
+    is the answer's one fenced copy and stays."""
+    structured = {"results": [_hit("imported")]}
+    fenced = _call_result(lean_results.tool_text(None, structured), structured)
+    served = lean_results.fence_structured(fenced, "codex", profile="full")
+    assert lean_results.single_channel(served, "codex", profile="full") is served
+    plain = _call_result("{}", {"results": [_hit("asserted")]})
+    (block,) = lean_results.single_channel(plain, "codex", profile="full")["result"]["content"]
+    assert block["text"] == lean_results.STRUCTURED_POINTER
+
+
+def _named_types(annotation: object) -> Iterator[object]:
+    """`annotation` and every type its generic arguments name, at any depth, so a field of
+    `list[Output]` or `dict[str, Output]` names `Output`."""
+    yield annotation
+    for arg in get_args(annotation):
+        yield from _named_types(arg)
 
 
 def test_an_answer_another_op_takes_back_is_never_fenced_by_mcp() -> None:
     """MCP fences the copied text it serves, so an answer that an op takes back unchanged
     (`namespace.restore` takes a `namespace.snapshot`) is served only where nothing fences
     it: the op that answers it is off MCP, neither listed nor callable."""
-    from typing import get_args
-
     from server.operations.registry import ALL_OPERATIONS
     from server.operations.toolsets import hidden_from_mcp
 
-    answers = {op.output_model: op.name for op in ALL_OPERATIONS}
+    answers: dict[object, list[str]] = {}
+    for op in ALL_OPERATIONS:
+        answers.setdefault(op.output_model, []).append(op.name)
     fed = {
-        answers[a]
+        name
         for op in ALL_OPERATIONS
         for f in op.input_model.model_fields.values()
-        for a in (f.annotation, *get_args(f.annotation))
-        if a in answers
+        for a in _named_types(f.annotation)
+        for name in answers.get(a, ())
     }
     assert "namespace.snapshot" in fed
     assert [

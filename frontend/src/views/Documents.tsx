@@ -1938,6 +1938,8 @@ export function Documents() {
   const pastPanel = !!then || !!pastDoc;
   // The open marks of the document as it is now, each above its section in the text.
   const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
+  // Where the document as it is now came from and who wrote it, "" when the read states none.
+  const previewProvenance = !pastPanel && previewDoc?.found ? provenanceLine(previewDoc) : "";
   // A document with no stored file shows its text where the file would be, once it is read.
   const textInPlace = !previewLoading && !!previewEntry && !previewEntry.has_blob;
   // A linked mark's callout, once the document's text shows it.
@@ -3423,9 +3425,7 @@ export function Documents() {
               onChoose={(visible) => void chooseHidden(visible)}
             />
           )}
-          {previewDoc?.found && !pastPanel && provenanceLine(previewDoc) && (
-            <p className="mt-2 text-xs text-text-muted">{provenanceLine(previewDoc)}</p>
-          )}
+          {previewProvenance && <p className="mt-2 text-xs text-text-muted">{previewProvenance}</p>}
           {previewDoc?.found && !pastPanel && !!previewDoc.bidi_controls && (
             <p className="mt-2 text-xs text-text-muted">{bidiLine(previewDoc.bidi_controls)}</p>
           )}

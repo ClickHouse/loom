@@ -386,7 +386,9 @@ async def _dispatch_request(
         agent = _client_name_to_agent(client_name)
         answer = classify_tool_errors(_with_op_detail(called, op))
         profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
-        return single_channel(fence_structured(answer, agent, profile=profile), agent)
+        return single_channel(
+            fence_structured(answer, agent, profile=profile), agent, profile=profile
+        )
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)

@@ -42,6 +42,7 @@ from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
+    copied_claim,
     dispute_item_line,
     place_dispute_items,
     unshown_note,
@@ -1251,7 +1252,7 @@ def _memory_section_lines(
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
-            nonce = prompt_fence.new_nonce()
+            nonce = prompt_fence.new_nonce() if claim.copied else None
             item = dispute_item_line(claim, body_chars=200, read=not read_named, nonce=nonce)
             out.append(f"      {item}")
             read_named = True
@@ -1512,11 +1513,10 @@ def _untrusted(text: str) -> str:
 
 def _copied(hit: dict[str, Any]) -> bool:
     """Whether the text fences what it prints of `hit`: a hit copied from outside Loom, or a
-    definition that lists another claim copied so with its body (`DisputeItem.copied`)."""
+    definition that lists another claim copied so with its body (`copied_claim`)."""
     if hit.get("source_class") in UNTRUSTED_CLASSES:
         return True
-    others = (_dispute_of(hit) or {}).get("others") or ()
-    return any(o.get("source_class") in UNTRUSTED_CLASSES and o.get("body") for o in others)
+    return any(map(copied_claim, (_dispute_of(hit) or {}).get("others") or ()))
 
 
 def _fence_note(

@@ -749,17 +749,31 @@ def _plan(
     if live is None or not (keep_kind or _keeps_author(live, body.content, fresh_sha)):
         if kind is None:
             return _Plan(revision, author)
-        declared = provenance.declared_kind(body.author_kind, kind)
-        return _Plan(revision, author, declared, True, body.evidence_class or "")
+        return _Plan(
+            revision,
+            author,
+            author_kind=provenance.declared_kind(body.author_kind, kind),
+            refine=True,
+            evidence_class=body.evidence_class or "",
+        )
     if kind is None:
         # A kind stored past the gate is carried, its turns stating each chunk's again;
         # a head stored before it holds '' and keeps it.
         return _Plan(
-            revision, author, live.author_kind, bool(live.author_kind), live.evidence_class
+            revision,
+            author,
+            author_kind=live.author_kind,
+            refine=bool(live.author_kind),
+            evidence_class=live.evidence_class,
         )
     sent = None if keep_kind else body.evidence_class
-    evidence = live.evidence_class if sent is None else sent
-    return _Plan(revision, author, live.author_kind, True, evidence)
+    return _Plan(
+        revision,
+        author,
+        author_kind=live.author_kind,
+        refine=True,
+        evidence_class=live.evidence_class if sent is None else sent,
+    )
 
 
 def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEntry) -> str:
