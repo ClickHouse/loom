@@ -329,9 +329,9 @@ def _originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> 
     """The (namespace, sha) of the originals and artifacts of the held namespaces'
     documents a hold keeps (`held`), else of those it does not keep: those their heads
     name, or with `stored` those every stored version of them names, as a user's scope
-    reads the kept ones. A hold keeps a document's stored versions, so the original of an
-    older version stays while its row does. With `among`, only those of the hashes bound
-    as `{shas}`."""
+    reads the kept ones. A hold keeps a document's stored versions, so for a held
+    document whose held head ClickHouse stores, the original of an older version stays
+    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
     final = "" if stored else " FINAL"
     return (
         "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
@@ -385,8 +385,9 @@ class Unpublished(NamedTuple):
     # The scope's: every head, or for a user those they wrote or that name them; under a
     # replay's bound, of those only the heads its erasure covered.
     mine: list[_Head]
-    # The rest: for a user the other writers', and under a replay's bound the heads its
-    # erasure did not cover. None of the scope's documents, and held all the same.
+    # The rest: for a user the other writers' that do not name the user, and under a
+    # replay's bound the heads its erasure did not cover. None of the scope's documents:
+    # the originals they name are kept all the same.
     others: list[_Head]
 
 
@@ -533,10 +534,9 @@ async def held_originals_among(
     """Of the hashes `shas` of one held namespace, the originals and artifacts a
     namespace's scope keeps: those a held head names, one committed in Postgres and not
     yet published (`_unpublished`) or one ClickHouse stores (`_originals_sql(held=True)`
-    cut to the hashes). One statement in each store, as many hashes as a parameter
-    carries in ClickHouse's, and Postgres's first, as `held_scope` orders them: a head
-    published between the two is stored at the second. HoldsUnreadable when either
-    cannot be read."""
+    cut to the hashes). Postgres once and first, then ClickHouse with one statement per
+    64 KiB of hashes, as `held_scope` orders them: a head published between the two is
+    stored at the second. HoldsUnreadable when either cannot be read."""
     unpublished = await _unpublished(
         org, [namespace], (), owners=holds.owners, sets=holds.sets, ch=ch
     )

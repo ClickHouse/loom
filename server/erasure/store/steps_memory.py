@@ -2498,12 +2498,12 @@ async def catalog_rows_without_bytes(
     deletes the rows of a page before it asks for the next, and for its census, which
     counts them a page at a time. Read sequentially consistent, as a decision: a replica
     behind a bytes row, or a short answer, would name an original that is stored. A page
-    with a row whose bytes are gone asks each store once which of those originals a held
-    head names (`steps_held.held_originals_among`), after one read of the namespace's
-    holds for the walk: a hold keeps the catalog row and the upload records of an
-    original its document names, also where neither store holds the bytes. A failed
-    read or listing raises, with nothing of its page answered, and so do holds that
-    cannot be read."""
+    with a row whose bytes are gone asks which of those originals a held head names
+    (`steps_held.held_originals_among`: Postgres once, then ClickHouse with one
+    statement per 64 KiB of hashes), after one read of the namespace's holds for the
+    walk: a hold keeps the catalog row and the upload records of an original its
+    document names, also where neither store holds the bytes. A failed read or listing
+    raises, with nothing of its page answered, and so do holds that cannot be read."""
     ch = ch or _default_client()
     bucket = settings.document_s3_bucket
     root = object_store.Location(bucket, object_store.root_prefix()).uri()

@@ -761,11 +761,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse holds at an older version; then runs the erasures, skipping their Postgres
   steps (they hold, and running them again would delete what the user wrote after the
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
-  ([republication](#republication)), and publishes the held knowledge deliveries when
-  every erasure completed (after a run in which one did not they stay held, so the
-  replay of the next run reads the addresses the restored ClickHouse lists, and records
-  no document published since); then runs
-  again every redaction Postgres records after the point, which scrubs what ClickHouse
+  ([republication](#republication)), and publishes the held knowledge deliveries only
+  when every erasure it ran again completed and every open one was requeued (after any
+  other run they stay held, so the replay of the next run reads the addresses the
+  restored ClickHouse lists, and records no document published since); then runs again
+  every redaction Postgres records after the point, which scrubs what ClickHouse
   restored and the cached answers and precedents quoting it;
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold

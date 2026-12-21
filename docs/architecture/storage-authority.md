@@ -2126,7 +2126,8 @@ time, which the census also counts; a retry that takes over a fenced claim resta
 on other writers' documents (`document_people.scrub`) marks nothing: the replay after a
 Postgres restore runs its Postgres side whatever the restored row marks, on the heads
 and owed rows that name the user with a name set up to the second the erasure completed
-in, but those of a held document the erasure waits on
+in, but those of a held document the erasure waits on or that ClickHouse still names the
+user on
 ([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
