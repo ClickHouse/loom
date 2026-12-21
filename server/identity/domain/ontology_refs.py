@@ -25,7 +25,9 @@ FILE_REF_PRINT: Final = "file"
 DATA_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type"})
 # The display states that flag an entry as possibly stale, worst first.
 STALE_SHOWN: Final = ("missing", "changed", "renamed")
-# not settings: what a reviewer reads of a container's members or a table's columns
+# not a setting: what a reviewer reads of a container's members or a table's columns. A
+# ref row keeps the list it was written with, so a list read under another bound would
+# differ from it where the code does not
 MEMBERS_MAX: Final = 30
 MEMBER_CHARS: Final = 120
 

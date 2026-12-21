@@ -51,9 +51,10 @@ log = logging.getLogger(__name__)
 
 # the state key of the head a repository's refs were last checked at
 CHECKED_MARK: Final = "ontology_refs_checked"
-# not settings: rows one catch-up page and one page of owed baselines read; a page runs
-# inside a slice a confirm may be waiting on
+# not a setting: the rows one catch-up page reads; a page runs inside a slice a confirm
+# may be waiting on, so its size is bound to the slice
 CATCH_UP_BATCH: Final = 200
+# not a setting: the rows one page of owed baselines reads, inside the same slice
 BASELINE_PAGE: Final = 500
 # not settings: how far a refs pass searches the mirror for a lost definition (the memory
 # link defaults, as document anchors keep them)

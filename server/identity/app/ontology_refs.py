@@ -45,13 +45,13 @@ OWED_PREFIX: Final = "owed/"
 # the reconcile pass's cursor: JSON [org, namespace] of the first namespace a pass that ran
 # out of time did not reach, where the next pass starts; '' once a pass reached them all
 RECONCILE_START: Final = "reconcile/start"
-# not settings: a writer's lease is renewed while held, so its TTL is only the takeover
+# not a setting: a writer's lease is renewed while held, so its TTL is only the takeover
 # wait once its holder died; its block is a read and an insert
 WRITER_LEASE_TTL_S: Final = 30
-# the most a register waits for a repository's lease before it leaves owed items: a
-# waiting writer polls at most every 2 s (leases._POLL_MAX_S)
+# not a setting: the most a register waits for a repository's lease before it leaves owed
+# items; a waiting writer polls at most every 2 s (leases._POLL_MAX_S)
 REGISTER_LEASE_WAIT_S: Final = 2.0
-# the erasure step's wait: longer than one follow slice
+# not a setting: the erasure step's wait, longer than one follow slice
 PURGE_LEASE_WAIT_S: Final = 60.0
 # what the rows the reconcile pass inserts are written as: no register named them
 REFS_WORKER_ACTOR: Final = "worker:ontology-code-refs"
