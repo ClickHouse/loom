@@ -321,7 +321,8 @@ async def settle_owed_entries(org: str, cns: str, *, until: float = math.inf) ->
     by_entry: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     actors: dict[tuple[str, str, str], str] = {}
     for key, item in (await _owed(f"{OWED_PREFIX}{org}/{cns}/")).items():
-        # an org or a code namespace whose name extends this one's shares the prefix
+        # an org or a code namespace whose name continues this one's with a `/` shares
+        # the prefix
         if item.get("org") != org or item.get("code_namespace") != cns:
             continue
         entry = (item["namespace"], item["kind"], item["name"])
@@ -371,8 +372,8 @@ async def purge_leases(org: str, cnss: Sequence[str]) -> AsyncIterator[list[str]
 
 async def forget_owed(org: str, cnss: Sequence[str]) -> int:
     """Delete every owed item of `cnss` in `org`: the erasure step, and the reconcile pass
-    for a retired code namespace. An org whose name extends this one's shares the key
-    prefix, so the item's own org decides. The items deleted."""
+    for a retired code namespace. An org whose name continues this one's with a `/` shares
+    the key prefix, so the item's own org decides. The items deleted."""
     wanted = set(cnss)
     keys = [
         key
@@ -444,11 +445,13 @@ async def reconcile(result: RefsReconcileResult, *, until: float) -> None:
 
 async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     """Delete the rows and owed items of each listed code namespace whose retirement the
-    registry holds, under its lease, after one registry read made now (a retirement
-    another replica wrote). A read that failed keeps the last snapshot, which may hold the
-    retirement of a repository added again since, so it deletes nothing; neither does an
-    unread registry."""
-    from server.code.app.index.repo_registry import read_registry
+    registry holds, under its lease, after one registry read made now that sees every
+    write before it (a retirement another replica wrote, a repository added again). A
+    read that failed keeps the last snapshot, which may hold the retirement of a
+    repository added again since, so it deletes nothing and says so in `result.errors`;
+    neither does an unread registry. A namespace registered again by the time its lease
+    is held is left."""
+    from server.code.app.index.repo_registry import read_registry, registered
 
     listed = set(await store.code_namespaces(live=False)) | await owed_code_namespaces()
     unconfigured = sorted(
@@ -458,7 +461,10 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     )
     if not unconfigured:
         return
-    if not await read_registry():
+    with sequential_reads():  # a lagging read would show a retirement an add replaced
+        read = await read_registry()
+    if not read:
+        result.errors.append("retired repositories: registry unread")
         return
     for org, cns in unconfigured:
         if not retired_code_namespace(org, cns):
@@ -467,7 +473,9 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
             async with leases.cluster_lease(
                 lease_name(org, cns), ttl_s=WRITER_LEASE_TTL_S, wait_s=0
             ):
-                if await erasing.being_erased(org, cns):
+                # the registry is asked again here: the namespace may have been added
+                # again since the read above
+                if await erasing.being_erased(org, cns) or await registered(org, cns):
                     continue
                 # `code.repo.remove` or `code.repo.remove_all` recorded the removal before
                 # it wrote the retirement.
