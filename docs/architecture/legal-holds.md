@@ -453,8 +453,8 @@ and its held documents are the copies its namespace's source targets cover.
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
 that name the user as publisher, protector or hidden-passage reviewer. A held document of
-another writer that names the user keeps the name, in both stores, while its hold is in
-force. Where a run of the erasure recorded a wait for it, the release blanks the name.
+another writer that both stores name the user on keeps the name in both while its hold is
+in force. Where a run of the erasure recorded a wait for it, the release blanks the name.
 Where the erasure holds no wait for it, `loom erasure-re-verify --completed-since` with
 `--resume`, run after the release, counts it and rewrites the name
 ([erasure](../operations/maintenance.md#erasure)). The code ingest pass copies no setting to the document a file gets
@@ -604,12 +604,12 @@ whose bytes are gone then asks which of those originals a held head names
 (`held_originals_among`): Postgres once, for the held heads committed and not yet
 published, then ClickHouse for the heads it stores, with the hashes bound, one statement
 per 64 KiB of hashes. The namespace's holds are read once for the walk, and holds or
-heads that cannot be read fail the step. An original whose bytes stay keeps its catalog row and its upload
-records: one a held document names, and one no head names. An original a held head
-names keeps them whether a store holds its bytes or not. A row naming an object the
-listing cannot reach stays and is not counted, since nothing shows its bytes are gone:
-an object outside the configured bucket and prefix or outside the prefix of its own
-original, or any object while no bucket is configured.
+heads that cannot be read fail the step. An original whose bytes stay keeps its catalog
+row and its upload records: one a held document names, and one no head names. An
+original a held head names keeps them whether a store holds its bytes or not. A row
+naming an object the listing cannot reach stays and is not counted, since nothing shows
+its bytes are gone: an object outside the configured bucket and prefix or outside the
+prefix of its own original, or any object while no bucket is configured.
 
 A page's rows are deleted in one transaction with the upload records of their originals:
 a row only while its location and its write time are those the page read, and a record

@@ -916,11 +916,11 @@ async def held_by_address(
     same addresses), whether a row names them or not, and whether ClickHouse lists the
     document as held or only a head committed in Postgres and not yet published holds
     it: ClickHouse's side of the rewrite leaves out every held document of the scope,
-    so the rewrite touches such a document in neither store. The head at any
-    other held address is left to the statement, as a document outside the holds. The
-    filter also carries, of the originals the held documents of the scope's held
-    namespaces name, those the user's own upload records name, read with the held
-    scope, whose upload records a user's catalog step keeps.
+    so the rewrite touches such a document in neither store. The head at any other held
+    address is left to the statement, as a document outside the holds. The filter also
+    carries, of the originals the held documents of the scope's held namespaces name,
+    those the user's own upload records name, read with the held scope, whose upload
+    records a user's catalog step keeps.
     HoldsUnreadable when the holds, the wait rows or the named versions cannot be read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
