@@ -357,7 +357,7 @@ async def test_a_rewrite_tries_the_partition_lock_and_never_waits_in_postgres(
 
 
 @pytest.mark.parametrize("ask", [(0, 0), (3, 3)])
-async def test_a_caller_whose_deletes_a_rewrite_covered_opens_no_session(
+async def test_a_caller_that_finds_the_partition_count_covered_opens_no_session(
     monkeypatch: pytest.MonkeyPatch, rewriting: list[str], ask: tuple[int, int]
 ) -> None:
     """No key delete was counted in the partition, or the last finished rewrite read the
