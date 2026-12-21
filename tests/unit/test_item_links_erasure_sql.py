@@ -17,7 +17,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_item_links as steps
 from server.erasure.store.mutations import doc_filter_scope
 from server.erasure.store.predicates import NS_EQ, person_ends
-from server.knowledge.domain.addresses import key, person_address
+from server.knowledge.domain.addresses import ENTITY_KEY_CHARS_MAX, key, person_address
 from tests.unit import clickhouse_local
 from tests.unit.item_link_rows import (
     ORG,
@@ -285,8 +285,10 @@ async def test_a_held_owner_keeps_its_rows(tmp_path: Path) -> None:
 
 
 def test_person_ends_binds_each_spelling() -> None:
-    ends = person_ends(ORG, ["Bo", "bo", "bo@example.com", " ", "x/"])
-    # a contact has no person address, and a blank spelling binds nothing
+    grows = "ß" * (ENTITY_KEY_CHARS_MAX - 1)
+    ends = person_ends(ORG, ["Bo", "bo", "bo@example.com", " ", "x/", grows])
+    # a contact has no person address, a blank spelling binds nothing, and neither does
+    # one over the bound once folded
     assert ends["person_addresses"] == ["entity:person/bo", "entity:person/x/"]
     assert ends["person_keys"] == sorted({key(ORG, a) for a in ends["person_addresses"]})
     # an asserter ending in `/` would read as a prefix: it binds nothing

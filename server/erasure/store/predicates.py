@@ -524,13 +524,23 @@ def person_ends(org: str, spellings: Sequence[str]) -> dict[str, list[Any]]:
     row can hold what the rule refuses, so an odd spelling never fails an erasure; a
     blank one binds nothing either."""
     named = [s for s in spellings if s.strip()]
-    addresses = sorted({a for s in named if (a := _or_blank(person_address, s))})
+    keyed = dict(end for s in named if (end := _person_end(org, s)))
     asserters = {a for p in label_actors(named) if (a := _or_blank(person_asserter, p))}
     return {
-        "person_addresses": addresses,
-        "person_keys": sorted({key(org, a) for a in addresses}),
+        "person_addresses": sorted(keyed),
+        "person_keys": sorted(set(keyed.values())),
         "person_asserters": sorted(asserters),
     }
+
+
+def _person_end(org: str, spelling: str) -> tuple[str, int] | None:
+    """The person address of `spelling` and its key, or None for a spelling the address
+    rule refuses."""
+    try:
+        address = person_address(spelling)
+        return address, key(org, address)
+    except ValueError:
+        return None
 
 
 def _or_blank(build: Callable[[str], str], value: str) -> str:

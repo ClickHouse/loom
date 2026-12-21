@@ -86,23 +86,27 @@ def key(org: str, address: str) -> int:
 
 def entity_address(kind: str, key: str) -> str:
     """`entity:<kind>/<key>`: `kind` lower-case letters, digits and underscores starting
-    with a letter, at most 64 characters; `key` trimmed, 1 to ENTITY_KEY_CHARS_MAX
-    characters, with no control character and no leading `/`, its case kept (error codes
-    and versions are case-sensitive) but for a person's, which is case-folded as a
-    principal is. ValueError("contact_in_clear") for a key holding a contact, so no
-    entity address holds one in clear; ValueError("address_invalid") otherwise."""
+    with a letter, at most 64 characters; `key` trimmed, its case kept (error codes and
+    versions are case-sensitive) but for a person's, which is case-folded as a principal
+    is, and then 1 to ENTITY_KEY_CHARS_MAX characters, with no control character, no
+    leading `/` and no mirror suffix, so the result is its own canonical form.
+    ValueError("contact_in_clear") for a key holding a contact, so no entity address
+    holds one in clear; ValueError("address_invalid") otherwise."""
     k = key.strip()
+    if kind == PERSON_KIND:
+        k = fold_principal(k)  # before the bound: folding lengthens `ß` to `ss`
     if (
         not KIND_RE.fullmatch(kind)
         or not k
         or len(k) > ENTITY_KEY_CHARS_MAX
         or k.startswith("/")
         or _CONTROL.search(k)
+        or _MIRROR_SUFFIX.search(k)
     ):
         raise ValueError("address_invalid")
     if contains_contact(k):
         raise ValueError("contact_in_clear")
-    return f"{ENTITY_SCHEME}{kind}/{fold_principal(k) if kind == PERSON_KIND else k}"
+    return f"{ENTITY_SCHEME}{kind}/{k}"
 
 
 def parse_entity(address: str) -> EntityRef | None:

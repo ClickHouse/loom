@@ -195,8 +195,8 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
-# The tables derived from one item, each view's target before its source, lightweight but
-# for the two small ones; a user's rows by whole key, every version.
+# The tables derived from one item, each view's target before its source, lightweight; a
+# user's rows by whole key, every version.
 _LINK_TABLES = (
     (L, "loom.item_link_ends"),
     (L, "loom.item_links"),
@@ -204,15 +204,10 @@ _LINK_TABLES = (
     (L, "loom.address_aliases"),
 )
 _FACET_TABLES = ((L, "loom.document_facet_items"), (L, "loom.document_facets"))
-_ITEM_LINKS_USER = (
+_ITEM_LINKS = (
     ("item_links.delete", _LINK_TABLES),
     ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),
     ("link_audits.delete", ((L, "loom.link_audit_labels"),)),
-)
-_ITEM_LINKS_NS = (
-    ("item_links.delete", _LINK_TABLES),
-    ("document_facets.delete", (*_FACET_TABLES, (D, "loom.item_derivations"))),
-    ("link_audits.delete", ((D, "loom.link_audit_labels"),)),
 )
 # The archive import decisions naming the user rewritten without the name, then their older
 # versions deleted; a namespace's jobs and decisions whole.
@@ -356,7 +351,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
-    *_ITEM_LINKS_NS,
+    *_ITEM_LINKS,
     (
         "conversations.tombstone",
         (
@@ -658,7 +653,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
-    *_ITEM_LINKS_USER,
+    *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.

@@ -59,7 +59,7 @@ _PERSON_ADDRESSES: Final = "{person_addresses:Array(String)}"
 LINK_USER: Final = (
     f"({SPELLED} OR from_key IN {_PERSON_KEYS} OR to_key IN {_PERSON_KEYS} OR {ASSERTED})"
 )
-# An end row a stopped run left is found by its asserter too.
+# LINK_USER read off an end row, whose two keys are the link's two ends.
 END_USER: Final = (
     f"({SPELLED} OR end_key IN {_PERSON_KEYS} OR other_key IN {_PERSON_KEYS} OR {ASSERTED})"
 )
@@ -131,7 +131,8 @@ async def delete_links_by_user(
             f"WHERE org = {{org:String}} AND {LINK_USER}{kept}",
             params,
         )
-        # An end left by a run that stopped between the two deletes still counts.
+        # The user's end rows whose link row is already gone. A stopped run leaves link
+        # rows, since each chunk deletes the ends first, and the read above finds them.
         found += await ch.query_all(
             f"SELECT DISTINCT {END_AS_LINK} AS k FROM {ENDS_TABLE} "
             f"WHERE org = {{org:String}} AND {END_USER}{kept}",

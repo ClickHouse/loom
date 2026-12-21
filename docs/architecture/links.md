@@ -397,16 +397,20 @@ Every row of these tables is derived from one item, its owner, and carries the i
 tuple of its writer. Migration 317 creates them; no build writes them yet
 ([rolling upgrade](#rolling-upgrade)).
 
-| Table                  | One row per                                                                           | Written by                       |
-| ---------------------- | ------------------------------------------------------------------------------------- | -------------------------------- |
-| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)` | the row builder `link_row`       |
-| `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                | `item_link_ends_mv`              |
-| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | the row builder `alias_row`      |
-| `address_alias_owners` | the same alias, keyed by its owner                                                    | `address_alias_owners_mv`        |
-| `document_facets`      | typed field value of an item, keyed by field and value                                | no writer yet                    |
-| `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv`        |
-| `item_derivations`     | item: the revision, digests and counts of its last derivation                         | the row builder `derivation_row` |
-| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | no writer yet                    |
+| Table                  | One row per                                                                           | Written by                |
+| ---------------------- | ------------------------------------------------------------------------------------- | ------------------------- |
+| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)` | no writer yet             |
+| `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                | `item_link_ends_mv`       |
+| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | no writer yet             |
+| `address_alias_owners` | the same alias, keyed by its owner                                                    | `address_alias_owners_mv` |
+| `document_facets`      | typed field value of an item, keyed by field and value                                | no writer yet             |
+| `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv` |
+| `item_derivations`     | item: the revision, digests and counts of its last derivation                         | no writer yet             |
+| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | no writer yet             |
+
+`server/knowledge/store/item_links.py` builds the rows of `item_links` (`link_row`),
+`address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`); no op or worker
+calls them yet.
 
 A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
 states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
@@ -440,8 +444,9 @@ thing:
   lower-cased; its user info, path and query are kept byte for byte, with no parse and
   rebuild;
 - an entity address is `entity:<kind>/<key>`: the kind lower-case letters, digits and
-  underscores, the key at most 512 characters with no leading `/`, its case kept but for
-  a person's, which is case-folded as a principal is (`person_address`);
+  underscores; the key's case kept but for a person's, which is case-folded as a
+  principal is (`person_address`), and then at most 512 characters, with no leading `/`
+  and no mirror suffix, so an entity address is its own canonical form;
 - any other address is kept as stored, a `?` or `#` in it too.
 
 An entity key holding a contact, such as an email address, is refused
@@ -474,6 +479,12 @@ user wrote would let a read of the newest version serve an older one again. A ke
 read from both tables of a pair, so a run that stopped between two deletes finds what it
 left on the retry. Another item's link that names an erased address stays: that item's
 own text states it.
+
+A person erasure (a `speaker` scope) binds none of these steps. Its
+`speaker.purge_versions` purge reaches the tables as any privacy purge does (below): a
+removed document's rows go from all eight, and below each rewritten head the keys its
+owner no longer asserts. The person's link ends, aliases, person facet values and
+`person:` assertions go in a `user_id` erasure of the person.
 
 A legal hold keeps a held owner's rows. A link or alias row belongs to the item that
 asserts it, so its hold kind is `owner_doc`, which names the row by

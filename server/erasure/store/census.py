@@ -1678,7 +1678,9 @@ def census_tables(scope_type: str) -> list[str]:
 # records who uploaded which original, and a usage event a request's use of a memory,
 # with no content; a document's anchors go with its loom.documents row (and are ordered
 # by code namespace), and so do its mark events (ordered by repository); a message's state
-# rows go with its loom.conversations rows.
+# rows go with its loom.conversations rows; a link's end rows go with its loom.item_links
+# row and an alias with its loom.address_alias_owners row, the same rows ordered by end
+# and by alias.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.conversation_states",
@@ -1690,6 +1692,8 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.memory_usage_events",
         "loom.document_anchors",
         "loom.document_mark_events",
+        "loom.item_link_ends",
+        "loom.address_aliases",
     }
 )
 

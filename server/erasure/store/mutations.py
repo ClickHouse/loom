@@ -490,14 +490,18 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Copies of a code namespace's declaration heads and member lines: every version
         # goes at once, and the table has no projection.
         "loom.ontology_code_refs",
-        # Links, aliases and facet values: unpartitioned and large, so a namespace's rows
-        # sit in every part, and a mutation would rewrite them all. No projection, for good.
+        # Links, aliases, facet values, derivation records and audit samples: unpartitioned,
+        # so a namespace's rows sit in every part and a mutation would rewrite them all; the
+        # user steps and the privacy purge delete them lightweight too. No projection, for
+        # good.
         "loom.item_links",
         "loom.item_link_ends",
         "loom.address_aliases",
         "loom.address_alias_owners",
         "loom.document_facets",
         "loom.document_facet_items",
+        "loom.item_derivations",
+        "loom.link_audit_labels",
     }
 )
 

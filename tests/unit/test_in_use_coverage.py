@@ -140,6 +140,14 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.item_link_ends": (
+        "the two end rows of each loom.item_links row, filled by its view; the check reads "
+        "the links"
+    ),
+    "loom.address_aliases": (
+        "the rows of loom.address_alias_owners ordered by alias; its view fills that table, "
+        "which the check reads"
+    ),
     "loom.decision_proposals": (
         "a proposal belongs to a decision with the matching key, whose rows the lookup "
         "reads; the cited namespace identifies the document it quotes"

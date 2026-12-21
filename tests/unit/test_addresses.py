@@ -116,6 +116,24 @@ def test_entity_addresses() -> None:
         person_address("ada@example.com")
 
 
+def test_a_person_key_is_bounded_once_folded() -> None:
+    """Folding lengthens `ß` to `ss`, so the bound applies to the folded key: a person
+    address is its own canonical form, and its key never refuses."""
+    half = "ß" * (ENTITY_KEY_CHARS_MAX // 2)
+    folded = person_address(half)
+    assert folded == canonical(folded) == f"entity:person/{'ss' * len(half)}"
+    assert key("acme", folded)
+    with pytest.raises(ValueError, match="^address_invalid$"):
+        person_address(half + "ß")
+
+
+def test_an_entity_key_ending_in_a_mirror_suffix_is_refused() -> None:
+    """The canonical form would strip the suffix and name another entity."""
+    with pytest.raises(ValueError, match="^address_invalid$"):
+        person_address(f"ada#{SID}")
+    assert canonical(f"entity:person/ada#{SID}") == person_address("ada")
+
+
 def test_parse_entity() -> None:
     assert parse_entity("entity:error/a/b") == EntityRef("error", "a/b")
     assert parse_entity("Entity:Error/X") == EntityRef("error", "X")
