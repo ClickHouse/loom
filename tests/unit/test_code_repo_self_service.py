@@ -2679,8 +2679,17 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
 
 _ROW_CANNOT_HOLD = (
     "'code-team' takes no branch: the remote of this entry is one code.repo.add does not "
-    "take, which a branch would copy; remove the entry and add it by a remote code.repo.add "
-    "takes"
+    "take, which a branch would copy; where the repository has a remote code.repo.add takes, "
+    "remove the entry and add it by that remote, and where it has none ask the operator to "
+    "list it over a path on the server"
+)
+# The repository of the row below, by every form of remote `code.repo.add` reads: the
+# bracket is part of its path, so each form holds it, written or percent-encoded.
+_REMOTES_OF_THE_ROW = (
+    "git@git.example:acme/[team].git",
+    "ssh://git@git.example/acme/[team].git",
+    "https://git.example/acme/[team].git",
+    "https://git.example/acme/%5Bteam%5D.git",
 )
 
 
@@ -2691,11 +2700,14 @@ async def test_a_branch_of_a_registry_row_whose_remote_the_parser_refuses_is_ref
     """A registry row can hold a remote `code.repo.add` does not take: one stored by a
     build whose parser took a square bracket in a path. A branch of that row is refused
     before any job, as a branch of an operator's entry is, and in a sentence for the
-    row's admin: the operator holds no such entry, so it names none and says what the
-    admin does. It shows nothing of the remote."""
+    row's admin: the operator holds no such entry, so the sentence calls the row no
+    entry of the operator's. A removal erases the row's namespace, so the sentence asks
+    one only of a repository an add takes back. For a repository no add takes, as this
+    row's, it names the other route: an entry of the operator's over a path on the
+    server. It shows nothing of the remote."""
     from server.code.app.index import sandbox
 
-    remote = "git@git.example:acme/[team].git"
+    remote = _REMOTES_OF_THE_ROW[0]
     stored = _row(
         namespace="code-team", repo="git.example/acme/[team]", git_remote=remote, row_kind="page"
     )
@@ -2710,10 +2722,12 @@ async def test_a_branch_of_a_registry_row_whose_remote_the_parser_refuses_is_ref
 
     monkeypatch.setattr(sandbox, "run_job", _run)
     monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
-    # no add takes the remote, so what the sentence says of it holds
-    with pytest.raises(ValidationError) as add:
-        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote, branch="main"))
-    assert add.value.to_detail()["code"] == "BAD_REPO"
+    # no add takes the repository, by the remote as stored or by another form of it, so
+    # the sentence asks no removal of this row
+    for form in _REMOTES_OF_THE_ROW:
+        with pytest.raises(ValidationError) as add:
+            await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=form, branch="main"))
+        assert add.value.to_detail()["code"] == "BAD_REPO"
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="code-team", branch="release/1.2")
@@ -2722,9 +2736,38 @@ async def test_a_branch_of_a_registry_row_whose_remote_the_parser_refuses_is_ref
     entry = repos.repo_for_namespace(ORG, "code-team")
     assert entry is not None and (entry.source, entry.git_remote) == ("registry", remote)
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
-    assert ei.value.to_detail()["message"] == _ROW_CANNOT_HOLD
-    assert "operator" not in _ROW_CANNOT_HOLD and "[team]" not in _ROW_CANNOT_HOLD
+    message = ei.value.to_detail()["message"]
+    assert message == _ROW_CANNOT_HOLD
+    # the removal stands after its condition, and the route with no removal is named
+    condition = message.index("where the repository has a remote code.repo.add takes")
+    assert condition < message.index("remove the entry") < message.index("where it has none")
+    assert "operator's entry" not in message and "[team]" not in message
     assert started == [] and _registered(plane) == [stored]
+
+
+@pytest.mark.asyncio
+async def test_an_operator_entry_over_a_path_that_holds_a_square_bracket_takes_a_branch(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The route the sentence of a registry row names for a repository no `code.repo.add`
+    takes holds for that repository: listed by the operator over a path on the server,
+    it takes a branch, the read runs on the path, and the branch's row holds the path
+    as the entry writes it, square bracket included."""
+    mirror = str(tmp_path / "mirrors" / "[team].git")
+    started = _operator_entry(monkeypatch, plane, mirror, "git.example/acme/[team]")
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+    ((argv, options),) = started
+    assert argv[-2:] == [mirror, "refs/heads/release/1.2"]
+    assert options["readonly"] == [Path(mirror)] and "network" not in options
+    (row,) = _registered(plane)
+    assert (out.remote, out.remote_head) == (mirror, "b" * 40)
+    assert (row["repo"], row["git_remote"], row["git_branch"]) == (
+        "git.example/acme/[team]",
+        mirror,
+        "release/1.2",
+    )
 
 
 @pytest.mark.asyncio

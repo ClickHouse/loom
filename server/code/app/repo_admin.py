@@ -170,7 +170,10 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     names the entry, whose admin named no URL, says what that admin does and shows
     nothing of the URL or of the parse's words: for the operator's entry, whom to ask;
     for a row of the registry (`of_registry`), which the operator does not hold, to add
-    it again. User info that can be a credential has its own sentence."""
+    it again where an add takes the repository back. A removal erases the row's
+    namespace, so the sentence states that condition first, and for a repository no add
+    takes (one whose path holds a square bracket) it names an entry of the operator's
+    over a path on the server. User info that can be a credential has its own sentence."""
     from server.code.app.index.gitrepo import is_local_remote
 
     try:
@@ -190,8 +193,9 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
         if of_registry:
             raise ValidationError(
                 f"{quoted_name(namespace)} takes no branch: the remote of this entry is one "
-                "code.repo.add does not take, which a branch would copy; remove the entry and "
-                "add it by a remote code.repo.add takes",
+                "code.repo.add does not take, which a branch would copy; where the repository "
+                "has a remote code.repo.add takes, remove the entry and add it by that remote, "
+                "and where it has none ask the operator to list it over a path on the server",
                 code="REMOTE_REFUSED",
             ) from None
         raise ValidationError(
