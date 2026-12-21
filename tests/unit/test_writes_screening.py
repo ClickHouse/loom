@@ -557,7 +557,7 @@ def test_a_link_that_loses_a_credentials_signature_counts_as_a_masked_value(
     """Fails when the screen takes a credential out of a link and counts nothing: every
     link it unsigns holds a value the detector read as a credential."""
     store = _Documents(monkeypatch)
-    link = "https://files.example.com/a.pdf?X-Store-Signature=Qm9Lp2Xr8Tz4Vw6Yb3Nc5Df7&page=2"
+    link = "https://files.example.com/a.pdf?X-Store-Signature=test-Qm9Lp2Xr8Tz4Vw6Yb3Nc5Df7&page=2"
     with screening.sync_turn(screening.ScreenPolicy("redact")) as counts:
         _upsert(f"see {link} now")
     assert store.documents[-1]["content"] == "see https://files.example.com/a.pdf?page=2 now"
