@@ -16391,10 +16391,11 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     """Source cards of namespace A, named by nonces, are the catalogue hits of a search
     for their names by a reader of A. A reader of B alone, searching B over every
     namespace it reads or A directly, and a token of another org get no answer that
-    names one: the catalogue section reads only the fan-out's namespaces, and the card
-    reads that order it only the cards the caller is shown. The page of the cards a
-    reply budget cut from A's answer serves them to A, and answers another reader of A,
-    or a reader of B in its own namespace, as an unknown handle, naming none of them."""
+    names one: the catalogue section reads only the fan-out's namespaces
+    (`test_catalog_usage_prior.py` checks that the card reads that order it ask only for
+    the cards the caller is shown). The page of the cards a reply budget cut from A's
+    answer serves them to A, and answers another reader of A, or a reader of B in its
+    own namespace, as an unknown handle, naming none of them."""
     from server.auth import machines
     from server.knowledge.app import catalog_admin, catalog_section
     from server.knowledge.domain.sources import KnowledgeSource

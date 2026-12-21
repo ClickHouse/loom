@@ -572,10 +572,12 @@ async def recorded(
 def _as_subject_alone() -> bool:
     """Whether the request reads as its token's subject alone: no party acts for another
     (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
-    agent), and it reads as no end user, under no read scope and for no person a trusted
-    caller named."""
+    agent), and it reads as no end user (none its token pins and none other than the
+    subject it names to the transport, which `_read_as` files a receipt under), under no
+    read scope and for no person a trusted caller named."""
     from server.auth import unmapped_person
     from server.auth.context import current_auth
+    from server.observability.genai import admitted_identity
 
     auth = current_auth()
     acting = auth is not None and (
@@ -585,7 +587,9 @@ def _as_subject_alone() -> bool:
         or auth.read_user_id
         or auth.read_scope
     )
-    return not acting and not unmapped_person.person()
+    # The transports record a request that names no user as the token's subject.
+    named_user = named(admitted_identity().get("user_id"))
+    return not acting and named_user in (None, _caller_subject()) and not unmapped_person.person()
 
 
 def card_reads_readable() -> bool:

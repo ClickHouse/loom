@@ -3080,6 +3080,30 @@ def test_a_card_read_as_the_subject_alone_leaves_a_receipt_and_one_for_a_named_p
     assert (row["kind"], row["item_key"], row["actor"]) == (CATALOG_CARD, "source:chat", "alice")
 
 
+@pytest.mark.usefixtures("chat_card")
+def test_a_request_that_names_an_end_user_reads_no_card_reads_and_leaves_no_card_receipt(
+    card_reads: list[tuple[Any, ...]],
+    written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request that names an end user to the transport, on an op whose input
+    declares none, reads the subject's card reads or leaves a `catalog_card` receipt: it
+    reads as that user, under whom the receipt would be filed. Naming the subject itself
+    is reading as the subject alone."""
+    from server.observability import genai
+
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": "carol"})
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    _get_card("chat")
+    assert card_reads == [] and written == []
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": "alice"})
+    assert rr.card_reads_readable()
+    _get_card("chat")
+    [[row]] = written
+    assert (row["kind"], row["actor"], row["user_id"]) == (CATALOG_CARD, "alice", "-")
+
+
 def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
     """The statement reads the asked cards' receipts of one kind, actor and window, filed
     for no end user, a prefix of the sort key each, one row per card at most; none is sent

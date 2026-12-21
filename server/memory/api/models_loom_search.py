@@ -214,8 +214,8 @@ class SearchInput(ReplyChars, PerItemInput):
     include_turns: bool = False
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
-    # and coverage does not list it; `catalog` left out is absent, and on a later page
-    # holds only the card hits the first page's cut parked.
+    # (the tracker's and the catalogue's are absent) and coverage does not list it. On a
+    # later page `catalog` holds only the card hits the first page's cut parked.
     sections: list[SectionName] | None = Field(default=None, min_length=1, max_length=8)
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
@@ -486,7 +486,9 @@ class SearchOutput(BaseModel):
     conversations: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Catalogue cards the query names, then those whose line it means at the catalogue
     # similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its
-    # reader is shown it. Absent when the request's `sections` leave it out, on a later
-    # page, at another time (`known_as_of`, `as_of`), and when the deployment turns it
-    # off (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`.
+    # reader is shown it. Absent when the request's `sections` leave it out, at another
+    # time (`known_as_of`, `as_of`), and when the deployment turns it off
+    # (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`. On a
+    # later page it holds the card hits the first page's cut parked, each read again, and
+    # is absent when the cut parked none.
     catalog: CatalogSearchSection | None = None

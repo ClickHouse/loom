@@ -296,8 +296,8 @@ keeps its place.
   served, and its key never reaches the statement.
 - Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
   token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
-  scope, and a request that names a person leave no `catalog_card` receipt and read no prior, so another party's
-  reads under the subject never lift the subject's cards.
+  scope, and a request that names an end user or a person leave no `catalog_card` receipt and read no prior, so
+  another party's reads under the subject never lift the subject's cards.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the
