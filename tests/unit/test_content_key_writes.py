@@ -946,7 +946,7 @@ async def test_a_boot_after_the_seal_reads_the_mark_and_takes_no_lock(
     conn = _BootSession(True)
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
-    assert conn.statements == [content_keys._SEALED_MARK]
+    assert conn.statements == [content_keys.MARKED]
 
 
 async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
@@ -958,7 +958,7 @@ async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
     assert conn.statements[2:] == [
-        content_keys._SEALED_MARK,
+        content_keys.MARKED,
         content_keys._NO_PAGES,
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
