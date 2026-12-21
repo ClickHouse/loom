@@ -28,9 +28,9 @@ FROM pg_roles WHERE rolname = $1
 # `RoleState.entries` for the role $1, the surface's relations named in $2: the entries
 # `Entry` describes, those of the surface's relations too when the role does not exist. An
 # object is named by pg_identify_object's identity, which qualifies a name whatever the
-# search_path. `orphan` counts a grantor's option as Postgres does when it picks the role a
-# revoke runs as: an item that grants the grantor itself the option, in the object's ACL or
-# a column's table's.
+# search_path. `orphan` follows how Postgres picks the role a grantor's revoke runs as: the
+# owner for a superuser, else the grantor only when an item grants it the option, in the
+# object's ACL or a column's table's.
 _ENTRIES = """
 WITH me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
@@ -63,10 +63,12 @@ SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, o
        CASE grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(grantee)) END
          AS grantee,
        quote_ident(pg_get_userbyid(grantor)) AS grantor,
-       e.grantor <> e.owner AND NOT EXISTS (
-         SELECT FROM aclexplode(e.acl || e.table_acl) held
-         WHERE held.grantee = e.grantor AND held.privilege_type = e.privilege_type
-           AND held.is_grantable) AS orphan
+       e.grantor <> e.owner AND (
+         EXISTS (SELECT FROM pg_roles WHERE oid = e.grantor AND rolsuper)
+         OR NOT EXISTS (
+           SELECT FROM aclexplode(e.acl || e.table_acl) held
+           WHERE held.grantee = e.grantor AND held.privilege_type = e.privilege_type
+             AND held.is_grantable)) AS orphan
 FROM acl e CROSS JOIN here LEFT JOIN me ON true
 WHERE (me.oid IN (grantee, grantor) OR (surface AND (grantee = 0 OR grantor <> owner)))
   AND NOT (classid = 'pg_database'::regclass AND objid = here.oid

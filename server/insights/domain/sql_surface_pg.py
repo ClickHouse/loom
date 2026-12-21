@@ -58,11 +58,12 @@ RELATIONS = ("sql_access", *PG_VIEWS)
 # schema loom and SELECT on the three views.
 _WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") for v in PG_VIEWS)})
 _OPTION = " WITH GRANT OPTION"
-# How an object's owner removes a grant its grantor cannot revoke.
+# How an admin and the object's owner remove a grant its grantor's revoke leaves.
 _ORPHAN_STEP = (
-    "; the owner of the object removes a grant whose grantor holds no grant option of its own "
-    "for it: the owner grants that grantor the privilege on the same object WITH GRANT OPTION, "
-    "the grantor revokes its grant, then the owner revokes the privilege from the grantor"
+    "; for a grant a revoke by its grantor leaves, an admin removes SUPERUSER from a grantor "
+    "that is a superuser, whose revoke Postgres runs as the owner's, then the owner of the "
+    "object grants the grantor the privilege on the same object WITH GRANT OPTION, the grantor "
+    "revokes its grant, and the owner revokes the privilege from the grantor"
 )
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -195,16 +196,17 @@ class Entry(NamedTuple):
     privilege: str
     grantee: str = ""
     grantor: str = ""
-    # A grant whose grantor, not the object's owner, holds no grant option of its own for
-    # it, for a column in the table's ACL either: the grantor's revoke takes nothing of it,
-    # as Postgres runs that revoke as a role the grantor inherits the option from, if any.
+    # A grant by a role other than the object's owner that the grantor's revoke takes
+    # nothing of: Postgres runs that revoke as the owner when the grantor is a superuser,
+    # and as the grantor only when it holds the option of its own (for a column, in the
+    # table's ACL either), else as a role it inherits the option from, if any.
     orphan: bool = False
 
     def line(self) -> str:
         if not self.grantor:
             return f"{self.object}: {self.privilege}"
         line = f"{self.object}: {self.privilege} to {self.grantee} granted by {self.grantor}"
-        return f"{line}, who holds no grant option of its own for it" if self.orphan else line
+        return f"{line}, which a revoke by its grantor leaves" if self.orphan else line
 
 
 @dataclass(frozen=True)
