@@ -20,10 +20,11 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.seal import SEALED
 from server.erasure.store import consent, exports, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app.use_guidance import procedure_status_for_row
-from server.memory.domain.content_keys import SEALED, seal_row
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._eventually import eventually
@@ -564,12 +565,9 @@ async def admin(dsn: str) -> AsyncIterator[Any]:
         await session.close()
 
 
-@pytest.fixture
-async def repacking(admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`pg_repack` against the test's database as its owner, which is no superuser, with
-    the grants postgres.md names, and the rewrite's session on it."""
-    import asyncpg
-
+async def allow_repack(admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pg_repack` against the test's database as its owner, which is no superuser, with the
+    grants postgres.md names."""
     from server.settings import settings
 
     role = await admin.fetchval(
@@ -579,6 +577,14 @@ async def repacking(admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> No
     await admin.execute(f'GRANT USAGE, CREATE ON SCHEMA repack TO "{role}"')
     await admin.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA repack TO "{role}"')
     monkeypatch.setattr(settings, "pg_dsn", dsn)
+
+
+@pytest.fixture
+async def repacking(admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`allow_repack`, and the rewrite's session on the test's database."""
+    import asyncpg
+
+    await allow_repack(admin, dsn, monkeypatch)
 
     @contextlib.asynccontextmanager
     async def dedicated(**_kw: Any) -> AsyncIterator[Any]:
@@ -773,7 +779,7 @@ async def test_two_rewrites_of_one_partition_both_finish(
 
 async def _asks_for_the_partition(admin: Any) -> bool:
     """A caller has asked for the partition's lock and not got it."""
-    return await _activity(admin, "query LIKE '%advisory_lock($1, $2)'")
+    return await _activity(admin, "query LIKE '%advisory_lock($1, hashtext($2))'")
 
 
 async def test_a_cut_off_rewrite_interrupts_its_pg_repack_which_leaves_nothing(
@@ -966,8 +972,10 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     """The heads, the journal's rows and a shared head copied from ClickHouse, all plain:
     each reader's answer is the same once they are sealed, and no page of the three tables
     holds a plain row."""
-    from server.memory.app import content_seal
-    from server.memory.store import pg_content_keys, pg_shared
+    from server import boot
+    from server.core import content_keys
+    from server.memory.domain import sealed_memory
+    from server.memory.store import pg_shared
 
     @contextlib.asynccontextmanager
     async def session() -> AsyncIterator[Any]:
@@ -997,12 +1005,13 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     monkeypatch.setattr(pg, "migration_session", session)
     plain = await answers()
     assert plain["shared definitions"][0]["term"] == "value of k"
-    tables = [f"loom.{t.table}" for t in pg_content_keys.STORED]
+    stored = (sealed_memory.HEADS, sealed_memory.JOURNAL, sealed_memory.SHARED_HEADS)
+    tables = [f"loom.{t.table}" for t in stored]
     for table in tables:
         assert await _pages_holding(admin, table, b"value of k") >= 1
-    assert await content_seal.seal_at_boot() == 9
-    for t in pg_content_keys.STORED:
-        still_plain = f"SELECT count(*) FROM loom.{t.table} WHERE NOT {t.row} ? '{SEALED}'"
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 9
+    for t in stored:
+        still_plain = f"SELECT count(*) FROM loom.{t.table} WHERE NOT ({t.sealed_sql})"
         assert await conn.fetchval(still_plain) == 0
     assert await answers() == plain
     # VACUUM FULL left no page of the plain rows.
@@ -1010,7 +1019,7 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
         assert await _pages_holding(admin, table, b"value of k") == 0
     # Marked: the next boot seals nothing, a plain row included.
     await _memory(conn, ("o", "n", "a", "u1", "s1", "late"), uuid.uuid4(), seq=5)
-    assert await content_seal.seal_at_boot() == 0
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
 
 
 async def test_the_boot_check_reads_the_extension_the_role_may_use(
@@ -1023,3 +1032,57 @@ async def test_the_boot_check_reads_the_extension_the_role_may_use(
     role = dsn.rsplit("/", 1)[-1]
     await admin.execute(f'REVOKE USAGE ON SCHEMA repack FROM "{role}"')
     assert "(InsufficientPrivilegeError)" in await key_rewrite.check_pg_repack()
+
+
+async def test_the_answer_keys_migration_keys_each_partitions_counts_by_its_name(
+    tmp_path: Any,
+) -> None:
+    """A database migrated before the answer keys holds a row a key partition, keyed by
+    `part`: the migration keeps its counts under the partition's name, which the rewrite
+    reads, and the table of answer keys counts beside them."""
+    import shutil
+
+    import asyncpg
+
+    from server.core import key_rewrite
+    from server.core.schema import pg_migrate
+    from server.core.schema.journal import migration_number
+    from tests.integration._pg_database import create_database, drop_database
+
+    dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
+    files = pg_migrate.migration_files()
+    (answer_keys,) = [f for f in files if f.name.endswith("_answer_keys.sql")]
+    name, target = await create_database(dsn)
+
+    @contextlib.asynccontextmanager
+    async def connect() -> AsyncIterator[Any]:
+        session = await asyncpg.connect(target)
+        try:
+            yield session
+        finally:
+            await session.close()
+
+    try:
+        for f in files:
+            if (migration_number(f.name) or 0) < (migration_number(answer_keys.name) or 0):
+                shutil.copy(f, tmp_path / f.name)
+        await pg_migrate.migrate(tmp_path, connect=connect)
+        async with connect() as conn:
+            part = await conn.fetchval(key_rewrite._PARTITION, "o")
+            await conn.execute(
+                "INSERT INTO loom.content_key_rewrites (part, deletes, covered) VALUES ($1, 3, 2)",
+                part,
+            )
+        shutil.copy(answer_keys, tmp_path / answer_keys.name)
+        assert await pg_migrate.migrate(tmp_path, connect=connect) == [answer_keys.name]
+        async with connect() as conn:
+            assert tuple(await conn.fetchrow(key_rewrite._COUNTS, "o")) == (
+                f"loom.content_keys_{part}",
+                3,
+                2,
+            )
+            await key_rewrite.count_answer_key_delete(conn)
+            counts = await conn.fetchrow(key_rewrite._ANSWER_KEY_COUNTS)
+            assert tuple(counts) == ("loom.answer_keys", 1, 0)
+    finally:
+        await drop_database(dsn, name)

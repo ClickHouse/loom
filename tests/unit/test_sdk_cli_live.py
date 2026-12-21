@@ -1,0 +1,644 @@
+"""`loom live` over a scripted server: the op and body each `loom live source` subcommand
+sends, the lines it prints for an answer and the commands it prints, which the parser
+reads back; `loom live query`'s one request, its estimate, rows, refusals and cut; the
+mixed-version answers; and the wire names the commands read, held to the generated ops."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import sys
+import typing
+from pathlib import Path
+from typing import Any
+
+import pytest
+from loom import cli, cli_live, ops
+from loom.cli_output import NOT_APPLIED_LINE, THEN_RETRY, stored_without
+
+from server.cli.login import SDK_COMMANDS
+from server.live.api.models_sources import LiveSourceAddInput, LiveSourceRotateInput
+from server.operations.base import CREDENTIAL
+from server.transport import mcp_op
+from tests.unit.cli_commands import parsed
+from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.docs_cli import ScriptedServer, Wire, wiring
+
+ADDRESS = "analytics/events/errors_by_service"
+DIGEST = "d" * 64
+FAILED = {
+    "item": 7,
+    "code": "grants",
+    "ok": False,
+    "sentence": "The user holds a grant beyond SELECT.",
+    "statement": "REVOKE INSERT ON *.* FROM loom_reader",
+    "subject": "INSERT ON *.*",
+}
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Wire:
+    return wiring(monkeypatch, tmp_path)
+
+
+def _row(**over: Any) -> dict[str, Any]:
+    return {
+        "name": "events",
+        "source_id": "src_1",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 1,
+        "check_state": "ready",
+        "serving": "ready",
+        **over,
+    }
+
+
+def _live(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    """Run `loom live <args>` in org acme; its exit code, output and error."""
+    try:
+        code = cli.main(["live", *args, "--org", "acme"])
+    except SystemExit as e:
+        code = int(e.code or 0)
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _source(capsys: pytest.CaptureFixture[str], verb: str, *args: str) -> tuple[int, str, str]:
+    named = () if verb == "list" else ("--name", "events")
+    return _live(capsys, "source", verb, "--namespace", "analytics", *named, *args)
+
+
+def _sent(server: ScriptedServer, op: str) -> list[dict[str, Any]]:
+    """The bodies sent to `op`, less the identity every call carries."""
+    identity = {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
+    return [{k: v for k, v in b.items() if k not in identity} for b in server.sent(op)]
+
+
+def _call(**over: Any) -> dict[str, Any]:
+    return {
+        "id": "c0",
+        "op": ADDRESS,
+        "status": "ok",
+        "columns": [["service", "String"], ["n", "UInt64"]],
+        "rows": [{"service": "checkout", "n": 12}, {"service": "search\nv2", "n": 3}],
+        "row_count": 2,
+        "estimate": {"rows": 8192, "marks": 1, "parts": 1, "ceiling": 1000000, "estimable": True},
+        **over,
+    }
+
+
+def _answer(*calls: dict[str, Any], **over: Any) -> dict[str, Any]:
+    return {"request_id": "req_1", "calls": list(calls), **over}
+
+
+# ---- loom live source ----
+
+
+def test_each_source_subcommand_sends_its_op_and_body(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"operations": []}), encoding="utf-8")
+    server = wired(
+        ScriptedServer(
+            live_source_add=[_row(), _row()],
+            live_source_set_spec=[{"name": "events", "digest": DIGEST, "state": "unchanged"}],
+            live_source_approve=[_row()],
+            live_source_check=[_row()],
+            live_source_list=[{"sources": []}],
+            live_source_remove=[
+                {"removed": False, "dry_run": True, "name": "events", "summary": ""}
+            ],
+        )
+    )
+    assert (
+        _source(capsys, "add", "--engine", "clickhouse", "host=db.example.com", "port:=9440")[0]
+        == 0
+    )
+    assert _source(capsys, "add", "limits:={}")[0] == 0
+    assert _source(capsys, "set-spec", "--spec-file", str(spec))[0] == 0
+    assert _source(capsys, "approve", "--digest", DIGEST)[0] == 0
+    assert _source(capsys, "check")[0] == 0
+    assert _source(capsys, "list", "limit:=5")[0] == 0
+    assert _source(capsys, "remove")[0] == 1
+    assert _sent(server, "live.source.add") == [
+        {"name": "events", "engine": "clickhouse", "host": "db.example.com", "port": 9440},
+        {"name": "events", "limits": {}},
+    ]
+    assert _sent(server, "live.source.set_spec") == [{"name": "events", "spec": {"operations": []}}]
+    assert _sent(server, "live.source.approve") == [{"name": "events", "digest": DIGEST}]
+    assert _sent(server, "live.source.check") == [{"name": "events"}]
+    assert _sent(server, "live.source.list") == [{"limit": 5}]
+    assert _sent(server, "live.source.remove") == [{"name": "events"}]
+
+
+def test_a_flag_and_a_field_for_one_name_or_a_bad_spec_file_exit_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = wired(ScriptedServer())
+    listed = tmp_path / "list.json"
+    listed.write_text("[]", encoding="utf-8")
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    assert _source(capsys, "add", "--engine", "clickhouse", "engine=clickhouse")[0] == 2
+    code, _, err = _source(capsys, "set-spec", "--spec-file", str(listed))
+    assert code == 2 and "not a JSON object" in err
+    code, _, err = _source(capsys, "set-spec", "--spec-file", str(broken))
+    assert code == 2 and "not JSON" in err
+    assert _source(capsys, "set-spec", "--spec-file", str(tmp_path / "missing"))[0] == 2
+    assert _source(capsys, "approve", "--digest", DIGEST, "name=x")[0] == 2
+    # --spec-file - reads standard input, so a token is refused before it reads it.
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    code, _, err = _source(capsys, "set-spec", "--spec-file", "-", "spec:=@-")
+    assert code == 2 and "standard input can be read once" in err
+    assert sys.stdin.read() == "{}"
+    assert server.bodies == {}
+
+
+def test_check_prints_each_failed_check_and_exits_1_while_one_fails(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    passed = {**FAILED, "item": 1, "code": "host", "ok": True, "sentence": "The host answers."}
+    wired(
+        ScriptedServer(
+            live_source_check=[
+                _row(check_state="refused", serving="refused", checks=[passed, FAILED]),
+                _row(checks=[passed]),
+                _row(checks=None),
+                _row(serving="stale", check_expires_at="2026-12-01T10:00:00Z"),
+            ]
+        )
+    )
+    code, out, _ = _source(capsys, "check")
+    assert code == 1
+    assert out.splitlines() == [
+        "events: refused",
+        "  failed: 7: The user holds a grant beyond SELECT.",
+        "    INSERT ON *.*",
+        "    run: REVOKE INSERT ON *.* FROM loom_reader",
+    ]
+    assert _source(capsys, "check")[:2] == (0, "events: ready\n")
+    assert _source(capsys, "check")[:2] == (0, "events: ready\n")
+    assert _source(capsys, "check")[1] == ("events: stale; check expired at 2026-12-01 10:00 UTC\n")
+
+
+def test_an_approval_whose_check_failed_prints_the_failed_check_and_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sentence = (
+        "Operation errors_by_service did not return its declared columns with its golden "
+        "parameters (columns_mismatch)."
+    )
+    golden = {
+        "item": 12,
+        "code": "golden",
+        "ok": False,
+        "sentence": sentence,
+        "statement": "Run the operation's statement with its golden parameters.",
+        "operation": "errors_by_service",
+        "subject": "column n",
+    }
+    detail = {
+        "code": "VALIDATION_ERROR",
+        "message": sentence,
+        "reason": "check_failed",
+        "checks": [golden],
+    }
+    wired(ScriptedServer(live_source_approve=[(422, {"detail": detail})]))
+    code, out, err = _source(capsys, "approve", "--digest", DIGEST)
+    assert code == 1
+    assert out.splitlines() == [
+        f"  failed: 12: {sentence}",
+        "    column n",
+        "    run: Run the operation's statement with its golden parameters.",
+    ]
+    assert err == f"loom live source approve: VALIDATION_ERROR: {sentence}\n"
+
+
+def test_set_spec_prints_the_digest_the_changes_the_hosts_and_the_approve_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    spec = tmp_path / "spec.json"
+    spec.write_text("{}", encoding="utf-8")
+    answered = {"name": "events", "digest": DIGEST, "state": "pending"}
+    changes = {
+        "added": ["errors"],
+        "changed": ["latency"],
+        "changes": [{"id": "latency", "change": "changed", "widens_audience": True}],
+        "hosts_added": ["a.example", "b.example"],
+    }
+    wired(
+        ScriptedServer(
+            live_source_set_spec=[
+                {**answered, **changes},
+                {**answered, "state": "unchanged", "hosts_added": ["a.example"]},
+                {**answered, "hosts_added": []},
+                answered,
+            ]
+        )
+    )
+    code, out, _ = _source(capsys, "set-spec", "--spec-file", str(spec))
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[:4] == [
+        f"spec stored for events, waiting for approval; digest {DIGEST}",
+        "  added: errors",
+        "  changed: latency (widens its audience)",
+        "Approving this spec lets the live broker reach: a.example, b.example",
+    ]
+    approve = lines[4].removeprefix("approve it with `").removesuffix("`")
+    args = parsed(approve)
+    assert (args.cmd, args.live_cmd, args.source_cmd) == ("live", "source", "approve")
+    assert (args.namespace, args.name, args.digest, args.org) == (
+        "analytics",
+        "events",
+        DIGEST,
+        "acme",
+    )
+    assert len(lines) == 5
+    code, out, _ = _source(capsys, "set-spec", "--spec-file", str(spec))
+    assert out.splitlines() == [
+        f"events: this spec is already active; digest {DIGEST}",
+        "Approving this spec lets the live broker reach: a.example",
+    ]
+    for _ in range(2):
+        out = _source(capsys, "set-spec", "--spec-file", str(spec))[1]
+        assert "reach" not in out and "approve it with" in out
+
+
+def test_remove_is_a_dry_run_until_confirmed_by_the_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = {"removed": True, "dry_run": True, "name": "events", "operations": 2}
+    server = wired(
+        ScriptedServer(
+            live_source_remove=[
+                {**would, "summary": "Removes events, its stored credential and its 2 operations."},
+                {**would, "dry_run": False, "summary": "Removed events and its 2 operations."},
+                {**would, "removed": False, "summary": "No live source named events in analytics."},
+                would,
+            ]
+        )
+    )
+    code, out, _ = _source(capsys, "remove")
+    assert code == 0
+    summary, confirm = out.splitlines()
+    assert summary == "Removes events, its stored credential and its 2 operations."
+    args = parsed(confirm.removeprefix("confirm with `").removesuffix("`"))
+    assert (args.source_cmd, args.namespace, args.name, args.confirm) == (
+        "remove",
+        "analytics",
+        "events",
+        "events",
+    )
+    assert _source(capsys, "remove", "--confirm", "events")[:2] == (
+        0,
+        "Removed events and its 2 operations.\n",
+    )
+    assert _source(capsys, "remove", "--confirm", "events")[:2] == (
+        1,
+        "No live source named events in analytics.\n",
+    )
+    code, out, _ = _source(capsys, "remove")
+    assert code == 0
+    assert out.splitlines()[0] == "events: would be removed, with its stored credential"
+    assert _sent(server, "live.source.remove") == [
+        {"name": "events"},
+        {"name": "events", "apply": True},
+        {"name": "events", "apply": True},
+        {"name": "events"},
+    ]
+    code, _, err = _source(capsys, "remove", "--confirm", "other")
+    assert code == 2 and "--confirm events" in err
+    assert len(server.sent("live.source.remove")) == 4
+
+
+def test_list_prints_each_source_its_connection_and_its_operations(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
+    ops_ = [{"address": ADDRESS, "probe_state": "failing"}]
+    rows = [
+        _row(checked_at="2026-12-01T10:00:00Z", host="db.example.com", login="r", operations=ops_),
+        _row(name="other", serving="pending"),
+    ]
+    wired(ScriptedServer(live_source_list=[{"sources": rows}, {"sources": []}]))
+    code, out, _ = _source(capsys, "list")
+    assert code == 0
+    assert out.splitlines() == [
+        "events  clickhouse  ready  checked 3h ago",
+        "  db.example.com  r",
+        f"  {ADDRESS}  probe failing",
+        "other  clickhouse  pending  never checked",
+    ]
+    assert _source(capsys, "list")[1] == "No live sources.\n"
+
+
+# ---- loom live query ----
+
+
+def test_query_sends_one_request_and_prints_the_estimate_before_the_rows(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer(live_query=[_answer(_call())]))
+    code, out, err = _live(capsys, "query", ADDRESS, "service=checkout", "limit:=10")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "estimate: 8192 rows, 1 marks, 1 parts; refused above 1000000 estimated rows",
+        "service     n",
+        "checkout    12",
+        "search\\nv2  3",
+    ]
+    assert _sent(server, "live.query") == [
+        {"calls": [{"op": ADDRESS, "params": {"service": "checkout", "limit": 10}}]}
+    ]
+    assert server.sent("live.query")[0]["namespace"] == "analytics"
+
+
+def test_estimate_only_sends_it_in_the_one_request_and_prints_no_rows(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unestimated = {"ceiling": 500, "estimable": False}
+    server = wired(
+        ScriptedServer(
+            live_query=[
+                _answer(_call(columns=None, rows=None, row_count=0, estimate=unestimated)),
+                _answer(_call(estimate={**unestimated, "counts_withheld": True})),
+                _answer(_call(estimate=unestimated)),
+            ]
+        )
+    )
+    code, out, _ = _live(capsys, "query", ADDRESS, "--estimate-only", "--max-age-s", "0")
+    assert (code, out) == (
+        0,
+        "estimate: no estimate for this source; refused above 500 estimated rows\n",
+    )
+    assert _sent(server, "live.query")[0] == {
+        "calls": [{"op": ADDRESS, "params": {}, "estimate_only": True}],
+        "max_age_s": 0.0,
+    }
+    out = _live(capsys, "query", ADDRESS)[1]
+    assert out.startswith("estimate: counts withheld (table not attested); refused above 500")
+    # A run whose source gave no estimate prints its rows alone.
+    assert _live(capsys, "query", ADDRESS)[1].startswith("service")
+
+
+def test_a_refused_call_prints_the_servers_fix_and_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rewrite = {"param": "limit", "schema": {"type": "integer", "maximum": 1000}, "value": 5000}
+    refused = {"status": "refused", "reason": "param_invalid", "rewrite": rewrite}
+    limited = {"status": "rate_limited", "retry_after_s": 2.5, "rewrite": {"text": "Wait."}}
+    blank = {"columns": None, "rows": None, "row_count": 0, "estimate": None}
+    server = wired(
+        ScriptedServer(
+            live_query=[_answer(_call(**blank, **refused)), _answer(_call(**blank, **limited))]
+        )
+    )
+    code, out, err = _live(capsys, "query", ADDRESS, "limit:=5000")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom live query: refused (param_invalid)",
+        json.dumps(rewrite, separators=(",", ":")),
+    ]
+    code, _, err = _live(capsys, "query", ADDRESS, "--json")
+    assert code == 1
+    assert err.splitlines() == ["loom live query: rate_limited", "Wait.", "retry after 2.5 s"]
+    assert len(server.sent("live.query")) == 2
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["analytics/events"],
+        [ADDRESS, "limit:=x"],
+        [ADDRESS, "limit"],
+        [ADDRESS, "a=1", "a=2"],
+        [ADDRESS, "--calls-json", "-"],
+        ["--calls-json", "-", "--estimate-only"],
+        ["--calls-json", "-", "--max-rows", "5"],
+        [],
+    ],
+    ids=lambda args: " ".join(args) or "nothing",
+)
+def test_a_request_that_cannot_be_sent_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    server = wired(ScriptedServer())
+    code, _, err = _live(capsys, "query", *args)
+    assert code == 2 and err.startswith("loom live query: ")
+    assert server.bodies == {}
+
+
+def test_a_cut_call_prints_its_rows_then_how_many_it_read_and_why(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cut = _call(status="cut_off", reason="bytes", truncated=True, rows_total_at_least=500)
+    limited = _call(truncated=True, rows_total_at_least=3, cut={"reason": "limit"})
+    server = wired(
+        ScriptedServer(live_query=[_answer(cut), _answer(limited), _answer(_call(truncated=True))])
+    )
+    code, out, err = _live(capsys, "query", ADDRESS)
+    assert code == 0 and "checkout    12" in out
+    assert err == "cut: 2 rows read, at least 500 in all (cut_off: bytes)\n"
+    code, _, err = _live(capsys, "query", ADDRESS, "--max-rows", "2")
+    assert (code, err) == (0, "cut: 2 rows read, at least 3 in all (limit)\n")
+    assert _sent(server, "live.query")[1] == {
+        "calls": [{"op": ADDRESS, "params": {}, "max_rows": 2}]
+    }
+    assert _live(capsys, "query", ADDRESS)[2] == "cut: 2 rows read\n"
+    # Not a count of rows: refused by the parser, nothing sent.
+    assert _live(capsys, "query", ADDRESS, "--max-rows", "0")[0] == 2
+    assert len(server.sent("live.query")) == 3
+
+
+def test_calls_json_sends_the_calls_as_written_in_one_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = [
+        {"id": "a", "op": ADDRESS, "params": {"service": "checkout"}, "fields": ["service"]},
+        {"id": "b", "op": ADDRESS, "params": {}, "estimate_only": True},
+    ]
+    estimated = _call(id="b", columns=None, rows=None, row_count=0)
+    refused = _call(id="b", status="not_found", reason="unknown_operation", columns=None)
+    server = wired(
+        ScriptedServer(
+            live_query=[_answer(_call(id="a"), estimated), _answer(_call(id="a"), refused)]
+        )
+    )
+    for _ in range(2):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(calls)))
+        code, out, err = _live(capsys, "query", "--calls-json", "-")
+    assert code == 1
+    assert out.splitlines()[0] == "a:" and "b:" in out.splitlines()
+    assert err.startswith("loom live query: b: not_found (unknown_operation)")
+    assert [body["calls"] for body in server.sent("live.query")] == [calls, calls]
+    assert server.sent("live.query")[0]["namespace"] == "analytics"
+
+
+def test_calls_json_prints_a_table_with_its_constants_and_a_csv_text(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    columns = [["region", "String"], ["service", "String"], ["n", "UInt64"]]
+    table = _call(id="t", columns=columns, rows=[["checkout", 12], ["search", 3]])
+    table["constants"] = {"region": "eu"}
+    csv = _call(id="c", rows="service,n\r\ncheckout,12\r\n")
+    wired(ScriptedServer(live_query=[_answer(table, csv)]))
+    calls = [{"op": ADDRESS, "params": {}, "format": f} for f in ("table", "csv")]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(calls)))
+    code, out, _ = _live(capsys, "query", "--calls-json", "-")
+    assert code == 0
+    assert [line for line in out.splitlines() if not line.startswith("estimate")] == [
+        "t:",
+        "region  service   n",
+        "eu      checkout  12",
+        "eu      search    3",
+        "c:",
+        "service,n",
+        "checkout,12",
+    ]
+
+
+@pytest.mark.parametrize("held", ["{}", "[]", "[1]", "nope"])
+def test_calls_json_that_is_no_array_of_calls_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    server = wired(ScriptedServer())
+    monkeypatch.setattr("sys.stdin", io.StringIO(held))
+    assert _live(capsys, "query", "--calls-json", "-")[0] == 2
+    assert server.bodies == {}
+
+
+# ---- mixed versions and notes ----
+
+
+def test_a_field_an_older_server_ignored_exits_1_with_the_not_applied_line(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            live_query=[_answer(_call(), ignored_args=["max_age_s"])],
+            live_source_add=[_row(ignored_args=["port"])],
+        )
+    )
+    code, out, err = _live(capsys, "query", ADDRESS, "--max-age-s", "0")
+    assert code == 1 and "checkout" in out
+    assert err == NOT_APPLIED_LINE.format(fields="max_age_s", then=THEN_RETRY) + "\n"
+    code, _, err = _source(capsys, "add", "port:=9440")
+    assert code == 1
+    assert err == NOT_APPLIED_LINE.format(fields="port", then=stored_without(["port"])) + "\n"
+
+
+def test_notes_of_fields_not_sent_print_after_the_output(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(live_source_check=[_row(**NOTED)]))
+    assert _source(capsys, "check") == (0, "events: ready\n", NOTES)
+
+
+@pytest.mark.parametrize(
+    ("args", "op"),
+    [(["query", ADDRESS], "live.query"), (["source", "list"], "live.source.list")],
+)
+def test_a_server_without_the_op_exits_1_saying_so(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str
+) -> None:
+    wired(ScriptedServer())
+    code, out, err = _live(capsys, *args)
+    assert (code, out) == (1, "")
+    assert f"this server does not support {op}; nothing was read" in err
+
+
+def test_a_refusal_prints_the_servers_words_and_with_json_its_detail(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    detail = {"code": "AUTH_INSUFFICIENT", "message": "needs a namespace admin"}
+    wired(ScriptedServer(live_source_check=[(403, {"detail": detail})] * 2))
+    code, out, err = _source(capsys, "check")
+    assert (code, out) == (1, "")
+    assert err == "loom live source check: AUTH_INSUFFICIENT: needs a namespace admin\n"
+    code, out, _ = _source(capsys, "check", "--json")
+    assert code == 1 and json.loads(out)["code"] == "AUTH_INSUFFICIENT"
+
+
+def test_a_validation_refusal_names_each_field_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    errors = [{"loc": ["port"], "msg": "Input should be less than or equal to 65535"}]
+    detail = {"code": "VALIDATION_FAILED", "message": "Input validation failed", "errors": errors}
+    wired(ScriptedServer(live_source_add=[(422, {"detail": detail})]))
+    code, out, err = _source(capsys, "add", "port:=99999")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom live source add: VALIDATION_FAILED: Input validation failed",
+        "  port: Input should be less than or equal to 65535",
+    ]
+
+
+# ---- the wire names and the surfaces ----
+
+
+def _keys(name: str) -> set[str]:
+    return set(typing.get_type_hints(getattr(ops, name)))
+
+
+def _body(op: str) -> set[str]:
+    return _keys(ops.OPS[op].body)
+
+
+def _output(op: str) -> set[str]:
+    return _keys(ops.OPS[op].output)
+
+
+def test_field_names_match_the_generated_ops() -> None:
+    live = cli_live
+    add, rotate = _body("live.source.add"), _body("live.source.rotate")
+    assert {live.NAME_FIELD, live.ENGINE_FIELD, live.CREDENTIAL_FIELD, live.LOGIN_FIELD} <= add
+    assert live.CREDENTIAL_FIELD in rotate
+    assert live.SPEC_FIELD in _body("live.source.set_spec")
+    assert live.ENGINE_FIELD not in _body("live.source.set_spec")
+    assert live.DIGEST_FIELD in _body("live.source.approve")
+    spec = _output("live.source.set_spec")
+    assert {live.DIGEST_FIELD, live.HOSTS_FIELD, "state", "added", "changed", "changes"} <= spec
+    assert "widens_audience" in _keys("LiveOpChange")
+    assert live.APPLY_FIELD in _body("live.source.remove")
+    removed = {live.REMOVED_FIELD, live.DRY_RUN_FIELD, live.SUMMARY_FIELD}
+    assert removed <= _output("live.source.remove")
+    row = {live.STATE_FIELD, live.SERVING_FIELD, live.CHECKS_FIELD, live.LOGIN_FIELD}
+    for op in ("add", "rotate", "check", "approve"):
+        assert row | {live.HOST_FIELD, "checked_at", "check_expires_at"} <= _output(
+            cli_live.OPS[op]
+        )
+    item = {live.SENTENCE_FIELD, "item", "ok", "subject", "statement"}
+    assert item <= _keys("LiveCheckItem")
+    assert {"address", "probe_state"} <= _keys("LiveOperationCard")
+    assert live.CALLS_FIELD in _body("live.query") and live.MAX_AGE_FIELD in _body("live.query")
+    assert live.CALLS_FIELD in _output("live.query")
+    assert {"op", "params", "estimate_only", "max_rows", "format"} <= _keys("LiveCallIn")
+    result = {"id", "status", "reason", "rewrite", "retry_after_s", "columns", "rows", "hint"}
+    read = {"estimate", "row_count", "rows_total_at_least", "truncated", "constants", "cut"}
+    assert result | read <= _keys("LiveCallResult")
+    assert "reason" in _keys("Cut")
+    estimate = {"rows", "marks", "parts", "ceiling", "estimable", "counts_withheld"}
+    assert estimate <= _keys("LiveCallEstimate")
+    assert live.ROWS_FIELD in _output("live.source.list")
+    for model in (LiveSourceAddInput, LiveSourceRotateInput):
+        extra = model.model_fields[live.CREDENTIAL_FIELD].json_schema_extra
+        assert isinstance(extra, dict) and CREDENTIAL.items() <= extra.items()
+
+
+def test_mcp_refusals_name_real_subcommands() -> None:
+    """Each `loom live source` command an MCP refusal names parses, placeholders filled."""
+    named = []
+    for op, text in mcp_op._INSTEAD.items():
+        if op.startswith("live.source."):
+            for span in re.findall(r"`(loom live source [^`]+)`", text):
+                named.append(parsed(re.sub(r"<(\w+)>", r"\1", span)).source_cmd)
+    assert sorted(named) == ["add", "approve", "remove", "rotate"]
+
+
+def test_the_command_is_in_both_command_lists() -> None:
+    assert "live" in cli.COMMANDS and "live" in SDK_COMMANDS
+    assert len(SDK_COMMANDS["live"]) <= 200

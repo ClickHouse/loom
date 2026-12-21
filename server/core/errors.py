@@ -140,6 +140,12 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
+    `grants.create`, `grants.approve`, `grants.invite` and an invitation's accept, a
+    namespace adoption, `namespace.join` (a join over a row held under `public`) and
+    `namespace.register` answer it with `reason` `public_reserved` for the reserved
+    subject `public`: no grant is written under it, which includes a grant to an email
+    whose account signs in under the handle `public`, and no new account takes it as its
+    owner or its name (self-signup and an org claim too); nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
@@ -733,8 +739,10 @@ class PreconditionFailedError(LoomServerError):
     longer needed, or have a platform admin raise the setting, then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
-    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `outbound_hosts_implicit=false`, a save or a reset of
+    an outbound host setting that leaves `enforce` with no allowlist entry,
+    `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
+    10,000): set or reset it once the rollout ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
@@ -1650,7 +1658,8 @@ class BackendUnavailableError(LoomServerError):
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
     build that would still serve the org: resend once the rollout ends.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
-    while its process has not read the approved live source hosts: nothing was checked.
+    with `outbound_hosts_implicit` true while its process has not read the approved live
+    source hosts: nothing was checked.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait

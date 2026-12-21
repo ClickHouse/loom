@@ -9322,6 +9322,11 @@ fn erasure_request() {
         "erasure.request:census"
     );
     assert_eq!(
+        encoded["copies_reached"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:copies_reached"
+    );
+    assert_eq!(
         encoded["held_skipped"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.request:held_skipped"
@@ -9441,6 +9446,11 @@ fn erasure_status() {
         encoded["census"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:census"
+    );
+    assert_eq!(
+        encoded["copies_reached"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:copies_reached"
     );
     assert_eq!(
         encoded["storage_clear_at"],
@@ -11757,6 +11767,11 @@ fn ops_capabilities() {
         encoded["access_lists"],
         serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
         "ops.capabilities:access_lists"
+    );
+    assert_eq!(
+        encoded["bot_flags"],
+        serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
+        "ops.capabilities:bot_flags"
     );
 }
 #[test]

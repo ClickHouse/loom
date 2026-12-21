@@ -16522,6 +16522,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     residue: NotRequired[dict[str, int]]
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
+    copies_reached: NotRequired[Optional[list["CopyReachedOut"]]]
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
@@ -16537,6 +16538,16 @@ class ErasureStepResult(TypedDict, total=False):
     step: Required[str]
     rows_affected: Required[int]
     notes: NotRequired[str]
+
+
+class CopyReachedOut(TypedDict, total=False):
+    store: Required[str]
+    label: NotRequired[str]
+    residue: Required[Optional[int]]
+    rows: NotRequired[Optional[int]]
+    step: NotRequired[str]
+    gone_by: NotRequired[Optional[str]]
+    note: NotRequired[str]
 
 
 class MemoriesWrittenLeft(TypedDict, total=False):
@@ -16749,6 +16760,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     residue: NotRequired[dict[str, int]]
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
+    copies_reached: NotRequired[Optional[list["CopyReachedOut"]]]
     storage_clear_at: NotRequired[Optional[str]]
     purge: NotRequired[bool]
     sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
@@ -25310,16 +25322,19 @@ class LiveQueryInput(TypedDict, total=False):
     offset: NotRequired[int]
     limit: NotRequired[int]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
 
 
 class LiveCallIn(TypedDict, total=False):
-    "One call of an approved operation."
+    "One call: an approved operation, or one ad hoc statement on a live source."
 
     id: NotRequired[Optional[str]]
-    op: Required[str]
+    op: NotRequired[Optional[str]]
+    source: NotRequired[Optional[str]]
+    sql: NotRequired[Optional[str]]
     params: NotRequired[
         dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
     ]
@@ -25327,6 +25342,30 @@ class LiveCallIn(TypedDict, total=False):
     estimate_only: NotRequired[bool]
     max_rows: NotRequired[Optional[int]]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
+
+
+class ReducePlan(TypedDict, total=False):
+    "Group and aggregate every row of a result in Loom's store, without reading its"
+
+    group_by: NotRequired[list[str]]
+    aggregates: NotRequired[list["ReduceAggregate"]]
+    order: NotRequired[list["ReduceOrder"]]
+    limit: NotRequired[int]
+
+
+class ReduceAggregate(TypedDict, total=False):
+    "One aggregate of a reduction, named in its result `count` for count() and"
+
+    fn: Required[Literal["count", "sum", "min", "max", "avg", "uniq"]]
+    column: NotRequired[Optional[str]]
+
+
+class ReduceOrder(TypedDict, total=False):
+    "One sort key of a reduction's groups."
+
+    column: Required[str]
+    desc: NotRequired[bool]
 
 
 class LiveQueryBody(TypedDict, total=False):
@@ -25337,6 +25376,7 @@ class LiveQueryBody(TypedDict, total=False):
     offset: NotRequired[int]
     limit: NotRequired[int]
     format: NotRequired[Literal["objects", "table", "csv"]]
+    reduce: NotRequired[Optional["ReducePlan"]]
     handle_ttl_s: NotRequired[Optional[int]]
     deadline_ms: NotRequired[Optional[int]]
     max_age_s: NotRequired[Optional[float]]
@@ -25390,6 +25430,8 @@ class LiveCallResult(TypedDict, total=False):
     estimate: NotRequired[Optional["LiveCallEstimate"]]
     hint: NotRequired[Optional[str]]
     operation_digest: NotRequired[Optional[str]]
+    statement_digest: NotRequired[Optional[str]]
+    generated: NotRequired[bool]
     rewrite: NotRequired[Optional[dict[str, Any]]]
     receipt: NotRequired[Optional["LiveReceipt"]]
 
@@ -25466,6 +25508,7 @@ class LiveSourceAddInput(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    ad_hoc_sql: NotRequired[Optional[bool]]
 
 
 class LiveLimits(TypedDict, total=False):
@@ -25502,6 +25545,7 @@ class LiveSourceAddBody(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    ad_hoc_sql: NotRequired[Optional[bool]]
 
 
 class LiveSourceRow(TypedDict, total=False):
@@ -25520,6 +25564,7 @@ class LiveSourceRow(TypedDict, total=False):
     active_spec: NotRequired[str]
     pending_spec: NotRequired[str]
     operations: NotRequired[list["LiveOperationCard"]]
+    ad_hoc_sql: NotRequired[bool]
     checks: NotRequired[Optional[list["LiveCheckItem"]]]
     host: NotRequired[Optional[str]]
     login: NotRequired[Optional[str]]
@@ -25531,6 +25576,8 @@ class LiveSourceRow(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    ad_hoc_sql_stored: NotRequired[Optional[bool]]
+    ad_hoc_sql_off: NotRequired[Optional[Literal["deployment", "role"]]]
 
 
 class LiveOperationCard(TypedDict, total=False):
@@ -34221,6 +34268,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
     access_lists: NotRequired[Literal["pending", "enforced"]]
+    bot_flags: NotRequired[Literal["pending", "enforced"]]
 
 
 class OpCapability(TypedDict, total=False):

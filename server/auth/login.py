@@ -41,6 +41,7 @@ from server.auth.passwords import hash_password, verify_password_off_loop
 from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.principals import subject_refusal
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -77,6 +78,12 @@ BAD_CREDENTIALS = (
     "or on its org's host."
 )
 _BAD_CREDS = {"code": "AUTH_INVALID", "message": BAD_CREDENTIALS}
+# Why an account whose login handle no Loom token carries signs in to nothing
+# (`handle_refusal`).
+RESERVED_HANDLE = (
+    "no Loom token carries this account's login handle, so it signs in to nothing; ask "
+    "your Loom operator for an account under another handle"
+)
 # Why a password is refused for an org that signs in through its own identity provider.
 ORG_SSO_ONLY = "this org signs in through its identity provider; use its org host"
 
@@ -546,6 +553,11 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
     if resolved is None:
         raise HTTPException(status_code=401, detail=_BAD_CREDS)
     subject, org, namespaces, roles = resolved
+    if refused := handle_refusal(subject):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "AUTH_INSUFFICIENT", "message": refused, "reason": "public_reserved"},
+        )
     token = mint_token(
         subject=subject,
         org=org,
@@ -563,6 +575,13 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         namespaces=namespaces,
         expires_at=expires_at,
     )
+
+
+def handle_refusal(subject: str) -> str:
+    """Why the account signed in as `subject` gets no token, '' when it may: no Loom token
+    carries its login handle (`subject_refusal`), as for `public`, which an older build let
+    an account take before it was reserved. Every sign-in checks it before its mint."""
+    return RESERVED_HANDLE if subject_refusal(subject) else ""
 
 
 async def sso_only_refusal(org: str) -> str:

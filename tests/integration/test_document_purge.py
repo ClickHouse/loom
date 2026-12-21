@@ -104,8 +104,11 @@ async def _records(org: str, ns: str, state: str) -> list[Removal]:
 
 
 async def _purge(org: str, ns: str) -> tuple[int, int, int]:
-    """The worker's batch over the namespace's removed records: (purged, left, deferred)."""
-    return await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    """The worker's batch over the namespace's removed records, purged and recorded:
+    (purged, left, deferred)."""
+    batch = await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
+    counts = await worker._record_run([batch], "p_t2")
+    return counts["purged"], counts["left"], counts["deferred"]
 
 
 async def _scan_slots_released() -> None:

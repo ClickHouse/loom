@@ -427,13 +427,17 @@ def test_initialize_and_the_prompt_write_no_profile_read_row(
         return {"org": "o", "namespace": "ns", "agent": "a"}
 
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    from server.operations.base import Role
+    from tests.unit.principals import principal
+
+    caller = principal(Role.WRITER, org="o", namespaces=("ns",), service_account=False)
     params = {"name": "loom"} if method == "prompts/get" else {}
     req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    out = asyncio.run(handle_request(req, auth=object(), toolset="assistant"))
+    out = asyncio.run(handle_request(req, auth=caller, toolset="assistant"))
     assert out is not None and "result" in out
     assert emitted == []
     # Elsewhere the prompt is a profile read and leaves its row.
-    asyncio.run(handle_request(req, auth=object(), toolset="core"))
+    asyncio.run(handle_request(req, auth=caller, toolset="core"))
     assert emitted
 
 

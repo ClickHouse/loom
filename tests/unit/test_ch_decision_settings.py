@@ -7,7 +7,8 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`.
+case in `tests/unit/test_cell_scim_precondition.py`, and the registry's reads of whether a
+namespace is a repository's, which the unit fixtures stand in for, have their case below.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import pytest
 from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.app.index import repo_registry
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -55,6 +57,7 @@ from server.knowledge.store.ingestions import Lane
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
+from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
@@ -362,6 +365,11 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
+_REDUCTION = live_reduce.resolve(
+    live_reduce.Plan(("status",), (live_reduce.Aggregate("count", None),), (), 1000),
+    [("id", "UInt64"), ("status", "String")],
+)
+assert isinstance(_REDUCTION, live_reduce.Resolved)
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
     memory_id="22222222-2222-2222-2222-222222222222",
@@ -523,6 +531,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live handle rows": lambda c: live_handles.page_rows("acme", _HANDLE, "p" * 64, [0], ch=c),  # type: ignore[arg-type]
     "live handle head": lambda c: live_handles.head("acme", _HANDLE, 900, ch=c),  # type: ignore[arg-type]
     "live handle org bytes": lambda c: live_handles.org_bytes("acme", ch=c),  # type: ignore[arg-type]
+    # What a reduction of a handle reads: which namespaces hold its pages, and its groups.
+    "live handle meta": lambda c: live_handles.meta_rows("acme", _HANDLE, "p" * 64, ch=c),  # type: ignore[arg-type]
+    "live handle reduction": lambda c: live_handles.reduce_rows(
+        _REDUCTION,
+        org="acme",
+        namespaces=["team"],
+        handle_id=_HANDLE,
+        principal="p" * 64,
+        max_execution_s=30,
+        max_bytes=1 << 20,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A document write lets a value back into its text by a person's decision, and keeps
     # the held rows whose placeholders its text still holds.
     "held value decisions": lambda c: held_items.decisions_for(
@@ -581,6 +601,27 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
 }
+
+
+@pytest.mark.registry_rows  # the registry's own reads are the statements
+@pytest.mark.parametrize("self_service", [True, False])
+async def test_the_registry_reads_of_a_repository_namespace_are_decision_reads(
+    monkeypatch: pytest.MonkeyPatch, self_service: bool
+) -> None:
+    """Whether a namespace is a repository's admits or refuses platform or org admin
+    authority on it and decides whether a retired repository's ref rows are deleted: the
+    point read and the read of an org's namespaces are current and send the condition
+    cache off, with self-service on and for the gate's read with it off."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr("server.settings.settings.code_self_service_enabled", self_service)
+    off_too = not self_service
+    assert not await repo_registry.registered("acme", "code-gone", self_service_off_too=off_too)
+    assert not await repo_registry.registered_namespaces("acme", self_service_off_too=off_too)
+    assert len(client.sent) == 2
+    for _sql, sent in client.sent:
+        assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
+    assert not ch.decision_reads_var.get()
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here

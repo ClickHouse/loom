@@ -21,7 +21,7 @@ from fastapi.responses import Response
 from server import __version__, boot
 from server.core.errors import shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
-from server.settings import settings
+from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -66,8 +66,10 @@ async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bo
 
 async def _platform_admin(request: Request) -> AuthInfo | None:
     """The caller's auth when its bearer token verifies as a platform admin's, who reads
-    each code-index entry that is not restricted. No token, or one that does not
-    verify, is an anonymous caller (None): `/v1/health` refuses no one."""
+    each code-index entry that is not restricted. No token, one that does not verify, or
+    a grants-only bot's, which no route outside the op endpoint serves, is an anonymous
+    caller (None): `/v1/health` refuses no one."""
+    from server.auth import bot_flags
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError, authenticate_token
     from server.operations.base import Role
@@ -79,7 +81,9 @@ async def _platform_admin(request: Request) -> AuthInfo | None:
         info = await authenticate_token(token)
     except TokenError:
         return None
-    return info if info.has_role(Role.PLATFORM_ADMIN) else None
+    if bot_flags.refuses(info) or not info.has_role(Role.PLATFORM_ADMIN):
+        return None
+    return info
 
 
 def _health_provider_fields(
@@ -132,7 +136,7 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
-    from server.core import deployment_config, rmt_carry
+    from server.core import deployment_config, rmt_carry, settings_overrides
     from server.insights.app import provider_barrier
 
     # The gauge passes no read: the last one stands.
@@ -192,6 +196,7 @@ def _health_provider_fields(
             # The hosts a deployment calls are its operator's to read.
             egress_names="hosts" if platform_admin else "none",
             egress_pending=egress_pending,
+            egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
         ),
     )
     return {

@@ -650,7 +650,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # marker other than through memory_unconfirmed_documents.
     import asyncpg
 
-    from server.memory.domain.content_keys import seal_row
+    from server.memory.domain.sealed_memory import seal_row
     from server.memory.store import pg_journal
     from server.memory.store.rows import MemoryRow, build_memory_version_row
 

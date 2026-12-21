@@ -1213,6 +1213,9 @@ def _init_assistant_instruments(meter: Any) -> None:
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
+# `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
+# grants-only bot's op or route; `grants_only_read`: its content read, answered as a
+# missing namespace (server/auth/bot_flags.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -1221,6 +1224,9 @@ AUTH_REFUSAL_REASONS = (
     "invalid",
     "unavailable",
     "authorized_party",
+    "bot_flags_pending",
+    "grants_only",
+    "grants_only_read",
 )
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
@@ -1239,11 +1245,17 @@ PROCESS_REFUSAL_CODES = (
 
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
-    none, else the `reason` its TokenError was raised with."""
+    none, else the `reason` its TokenError was raised with. A wait under a
+    reason of its own (a provisioning check that cannot run yet) is
+    `unavailable`, the server's state as every other wait is."""
     if error is None:
         return "missing"
     reason = getattr(error, "reason", "invalid")
-    return reason if reason in AUTH_REFUSAL_REASONS else "invalid"
+    if reason in AUTH_REFUSAL_REASONS:
+        return reason
+    from server.auth.jwt import AuthUnavailable
+
+    return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
 
 
 @public_only

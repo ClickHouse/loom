@@ -233,7 +233,7 @@ async def remembered_deactivated(email: str, org: str) -> bool:
     from server.auth import authz
 
     scope = revocation.scim_org(org)
-    return await authz._remembered(
+    return await authz.remembered(
         ("scim", scope, email), lambda address: deactivated(address, org=scope)
     )
 

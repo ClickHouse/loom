@@ -161,6 +161,11 @@ are held to `knowledge.document_purge`'s tables by the strict-guard cases in
 holds that path to every content table of the purge's own list,
 `document_purge.PURGED_TABLES`.
 
+The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
+in the caller's pair) are held to `decision.purge`'s tables by
+`tests/unit/test_decision_purge_coverage.py` and the strict-guard case in
+`tests/unit/test_decision_purge.py`.
+
 ## Governance field changes
 
 Every write of a governance table runs through `governance_journal.governed_write(table,

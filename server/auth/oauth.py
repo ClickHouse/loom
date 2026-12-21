@@ -35,6 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from server.auth import (
     agents,
     attempts,
+    bot_flags,
     claims,
     machines,
     org_connections,
@@ -1302,22 +1303,29 @@ async def _signed_in_as(
 async def _refused_sign_in(
     subject: str, pending: dict[str, Any], upstream: str, *, org: str = "", verified_email: str = ""
 ) -> Response | None:
-    """A person refused by provisioning, a retryable read failure, or None to carry on."""
+    """A person refused by provisioning or by a login handle no token carries
+    (`login.handle_refusal`), a retryable read failure, or None to carry on."""
     from server.auth import device
-    from server.auth.login import SignInUnavailable
+    from server.auth.login import SignInUnavailable, handle_refusal
 
-    try:
-        deactivated = await scim.refuses_subject(subject, org=org, verified_email=verified_email)
-    except SignInUnavailable:
-        await revoke_at(pending, upstream)
-        return sign_in_unavailable(restart_url(pending))
-    if not deactivated:
-        return None
-    await signin_denied(subject, _SIGN_IN_REFUSED)
+    if refused := handle_refusal(subject):
+        why, shown = "reserved login handle", refused
+    else:
+        try:
+            deactivated = await scim.refuses_subject(
+                subject, org=org, verified_email=verified_email
+            )
+        except SignInUnavailable:
+            await revoke_at(pending, upstream)
+            return sign_in_unavailable(restart_url(pending))
+        if not deactivated:
+            return None
+        why, shown = _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
+    await signin_denied(subject, why)
     await revoke_at(pending, upstream)
     if pending["kind"] == "device":
         await device.deny(pending["user_code"])
-    return denied_page(f"{_SIGN_IN_REFUSED}; ask your Loom operator for access")
+    return denied_page(shown)
 
 
 def _link_cookie(ticket: str) -> str:
@@ -1774,11 +1782,14 @@ async def issue_tokens(
     snapshot, and a failed read raises so the caller puts the credential back.
     `generation` is the refresh token's place in its session's rotations. An org the
     registry does not admit gets nothing (`_refuse_unadmitted_org`): these grants mint with
-    no call the gate checks."""
+    no call the gate checks. A subject no token carries (`login.handle_refusal`) gets
+    nothing either, from a grant an older build saved for it too."""
     from server.auth.device import DEVICE_CLIENT_ID
-    from server.auth.login import roles_at_issue
+    from server.auth.login import handle_refusal, roles_at_issue
     from server.auth.revocation import subjects_revoked
 
+    if refused := handle_refusal(grant["subject"]):
+        raise _invalid_grant(refused)
     await _refuse_unadmitted_org(grant["org"])
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
@@ -2570,6 +2581,8 @@ async def _machine_tokens(
         issued_at=since,
         parent_subjects=[trust] if agent else None,
         parent_iats=[since] if agent else None,
+        # The bot's narrowing flags, on an agent's token too; none on an unflagged bot's.
+        bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
     )
     await audit.emit(
         "auth.machine_token",
