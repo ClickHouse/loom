@@ -5,9 +5,10 @@ move to."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -82,3 +83,34 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
         nodes.append(node)
         stack.extend(node.get("Plans", []))
     return nodes
+
+
+class _Planning:
+    """A connection that plans each `fetchval` statement holding `marker` before it runs
+    it, on the same connection and under the settings in force there."""
+
+    def __init__(self, conn: Any, marker: str, plans: list[list[dict[str, Any]]]) -> None:
+        self._conn, self._marker, self._plans = conn, marker, plans
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        if self._marker in sql:
+            self._plans.append(await plan_nodes(self._conn, (sql, args), "force_custom_plan"))
+        return await self._conn.fetchval(sql, *args)
+
+
+def plan_dedicated(monkeypatch: pytest.MonkeyPatch, marker: str) -> list[list[dict[str, Any]]]:
+    """The custom plan of each statement holding `marker` that a `pg.dedicated` connection
+    runs with `fetchval` from now on, in order, as `plan_nodes` answers it."""
+    plans: list[list[dict[str, Any]]] = []
+    dedicated = pg.dedicated
+
+    @contextlib.asynccontextmanager
+    async def _planning(**kw: Any) -> AsyncIterator[_Planning]:
+        async with dedicated(**kw) as conn:
+            yield _Planning(conn, marker, plans)
+
+    monkeypatch.setattr(pg, "dedicated", _planning)
+    return plans

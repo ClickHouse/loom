@@ -49,10 +49,12 @@ record's rows to ClickHouse, and before `records.tombstone`, which then finds ev
 such a send landed.
 
 `pg_reports.delete` erases the knowledge reports (`loom.knowledge_reports`) after the
-ClickHouse step `knowledge_reports.delete` and before `pg_learnings.delete`, in pages under
-the org's report lock (see ERASE_PAGE_BYTES). `pg_corrections.delete` erases the corrections
-(`loom.corrections`) after the ClickHouse step `corrections.delete`, in the same pages
-under the org's corrections lock.
+ClickHouse step `knowledge_reports.delete`, in pages under the org's report lock (see
+ERASE_PAGE_BYTES). It runs before `pg_learnings.delete`, which in a user's scope takes the
+curator drafts whose report the reports' table no longer holds (`_orphan_drafts`): the other
+way round, a draft answering a report the user filed would find it still held and stay.
+`pg_corrections.delete` erases the corrections (`loom.corrections`) after the ClickHouse
+step `corrections.delete`, in the same pages under the org's corrections lock.
 
 `pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
@@ -1952,7 +1954,9 @@ _UserErase = Callable[[Any, str, Sequence[Mapping[str, Any]], set[str]], Awaitab
 # range, under the LIMIT: a cost that grows with the table or the org rather than with the
 # user's rows. The index read grows with the user's rows, those earlier pages cleared
 # included until a vacuum drops them. The scans are back on for the page's writes, which
-# find their rows by primary key; each setting ends with the page's transaction.
+# find their rows by primary key; each setting ends with the page's transaction. The residue
+# census and the count of a user's later writes (`pg_written_after`) read a user's rows the
+# same way (`_count_named`).
 _GIN_ONLY = (
     "SELECT set_config('plan_cache_mode', 'force_custom_plan', true), "
     "set_config('enable_seqscan', 'off', true), set_config('enable_indexscan', 'off', true)"
@@ -1960,6 +1964,17 @@ _GIN_ONLY = (
 _SCANS_BACK = (
     "SELECT set_config('enable_seqscan', 'on', true), set_config('enable_indexscan', 'on', true)"
 )
+
+
+async def _count_named(conn: Any, sql: str, *args: Any, by_keys: bool) -> int:
+    """`sql`, a count of a user's rows found by a name they hold. One that finds them by
+    `person_keys` (`by_keys`) reads the GIN index alone, as a user's page reads them, in a
+    transaction of its own that ends the settings."""
+    if not by_keys:
+        return int(await conn.fetchval(sql, *args) or 0)
+    async with conn.transaction():
+        await conn.execute(_GIN_ONLY)
+        return int(await conn.fetchval(sql, *args) or 0)
 
 
 async def _delete_user_pages(
@@ -4068,12 +4083,13 @@ async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> di
     keys = person_keys(org, names)
     if keys:
         for table in _BY_PERSON:
-            n = await conn.fetchval(
+            out["pg:" + table] = await _count_named(
+                conn,
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND person_keys && $2::text[]",
                 org,
                 keys,
+                by_keys=True,
             )
-            out["pg:" + table] = int(n)
     return out
 
 
@@ -4341,11 +4357,12 @@ _ACCESS_WRITES = {
 
 def _written_by_name(
     org: str, tables: Sequence[tuple[str, str]], spellings: Sequence[str]
-) -> list[tuple[str, list[str]]]:
+) -> list[tuple[str, list[str], bool]]:
     """The statement counting each of `tables`, (table, write time) pairs a user step
-    reaches by a name its rows hold rather than by user_id, written after $2, and the names
-    it binds as $3: who wrote the row (`_BY_ACTOR`) or any name the row holds
-    (`_BY_PERSON`). A table for which no name can be stored has none."""
+    reaches by a name its rows hold rather than by user_id, written after $2, the names it
+    binds as $3, who wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`),
+    and whether it finds them by `person_keys` (`_count_named`'s `by_keys`). A table for
+    which no name can be stored has none."""
     actors = _label_actors(spellings)
     keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
     out = []
@@ -4356,7 +4373,7 @@ def _written_by_name(
             names, held = keys, "person_keys && $3::text[]"
         if names:
             sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2"
-            out.append((sql, names))
+            out.append((sql, names, table in _BY_PERSON))
     return out
 
 
@@ -4450,8 +4467,8 @@ async def pg_written_after(
             if count is None:
                 return None
             total += int(count)
-        for sql, names in by_name:
-            total += int(await conn.fetchval(sql, org, after, names) or 0)
+        for sql, names, by_keys in by_name:
+            total += await _count_named(conn, sql, org, after, names, by_keys=by_keys)
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
         for sql, named in access:
