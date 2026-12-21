@@ -3055,12 +3055,13 @@ type CodePathsIngestOutput struct {
 
 // CodePathsStatusInput is the request to code.paths_status.
 type CodePathsStatusInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	BatchID   *string `json:"batch_id,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	Consumer   *string         `json:"consumer,omitempty"`
+	BatchID    *string         `json:"batch_id,omitempty"`
 }
 
 // CodePathsStatusOutput is the response from code.paths_status.

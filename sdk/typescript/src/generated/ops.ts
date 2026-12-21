@@ -2287,6 +2287,7 @@ export interface CodePathsIngestOutput {
 }
 
 export interface CodePathsStatusInput {
+  reply_chars?: number | null;
   org?: string;
   namespace?: string;
   agent?: string;

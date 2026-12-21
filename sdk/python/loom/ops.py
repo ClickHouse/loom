@@ -11453,6 +11453,7 @@ class CodePathsIngestOutput(TypedDict, total=False):
 
 
 class CodePathsStatusInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -11462,6 +11463,7 @@ class CodePathsStatusInput(TypedDict, total=False):
 
 
 class CodePathsStatusBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
