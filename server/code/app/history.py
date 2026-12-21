@@ -213,10 +213,14 @@ async def history_for_numbers(
 
 
 def holds_tracker_records(section: dict[str, Any] | None) -> bool:
-    """Whether a history section holds a tracker's record beside one of its items: the
-    tracker's text, read under the reading principal's grant (`_tracker_facts`)."""
+    """Whether a history section, as built or as served, holds a tracker's record beside
+    one of its items: the tracker's text, read under the reading principal's grant
+    (`_tracker_facts`)."""
     items = (section or {}).get("items") or []
-    return any(isinstance(it.get("tracker"), dict) and it["tracker"] for it in items)
+    return any(
+        isinstance(it, dict) and isinstance(it.get("tracker"), dict) and it["tracker"]
+        for it in items
+    )
 
 
 async def merged_prs_files(org: str, namespace: str, prs: Sequence[int]) -> dict[int, list[str]]:

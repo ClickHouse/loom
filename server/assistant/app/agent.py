@@ -14,6 +14,7 @@ from server.assistant.app import service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
+from server.code.app.history import holds_tracker_records
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
@@ -264,9 +265,8 @@ def _records_held(receipt: Receipt) -> set[str]:
     each of its keys names (`record_keys.record_kind`), and `unknown`, which no call
     notes, for a key of no known form or an answer with no key."""
     if receipt.op == "code.search":
-        items = (receipt.result.get("history") or {}).get("items") or []
-        held = any(isinstance(it, dict) and it.get("tracker") for it in items)
-        return {"tracker"} if held else set()
+        # the predicate the search handler notes the tracker by
+        return {"tracker"} if holds_tracker_records(receipt.result.get("history")) else set()
     if receipt.op != "memory.ask" or receipt.result.get("source") != "record":
         return set()
     keys = receipt.result.get("memory_keys") or []

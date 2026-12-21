@@ -174,6 +174,7 @@ def test_the_rerank_is_skipped_without_calling_the_model(monkeypatch: pytest.Mon
                 report_text="report",
                 report_scope=[],
                 report_at=None,
+                pool_scope=[("o", "t")],
             )
         )
         assert pool == _pool()

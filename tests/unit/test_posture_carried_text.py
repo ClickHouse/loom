@@ -316,6 +316,7 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
             report_text="my report",
             report_scope=[],  # the caller's text: the tracker's PRs alone carry it
             report_at=None,
+            pool_scope=[(ORG, tracker)],
         )
 
     with customer.for_org(ORG, namespace="code-open"), degradations.unit():
@@ -323,6 +324,76 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
         assert sent == []
         assert _held_note("llm: bisect_rerank_skipped")
         await second("qa-open")
+    assert len(sent) == 1
+
+
+async def test_a_bisect_rerank_is_judged_by_each_linked_tracker_whose_prs_it_ranks(
+    sent, monkeypatch
+) -> None:
+    """The scan reads the repository's other linked trackers under the caller's grant, and
+    their PRs join the pool whose titles the rerank's prompt holds: it carries each."""
+    import server.llm.client as llm_client
+    from server.code.app import bisect, bisect_scan
+    from server.tracker.domain import bisect as bi
+
+    monkeypatch.setattr(
+        llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, '{"ranking": []}')
+    )
+    linked: list[str] = []
+
+    async def scan(source: object, org: str, tracker: str, plan: object, **_: object) -> Any:
+        number = 1 if tracker == "qa-open" else 2
+        row = {"pr_number": number, "title": f"a change in {tracker}", "author": "a"}
+        return [{**row, "merged_at": "", "affected_file_paths": ["src/a.cpp"]}], True
+
+    async def readable(org: str, ns: str, *, hides_answer: bool = True) -> list[str]:
+        return ["qa-open", *linked]
+
+    monkeypatch.setattr(bisect_scan, "_scan", scan)
+    monkeypatch.setattr("server.tracker.app.binding.authorized_tracker_namespaces", readable)
+    monkeypatch.setattr("server.tracker.app.source.tracker_source", lambda org, t: object())
+
+    async def reranked(other: str) -> dict[str, Any]:
+        linked[:] = [other]
+        plan = bisect_scan.ScanPlan(paths=["src/a.cpp"])
+        rows, _, _ = await bisect_scan._candidate_rows(
+            object(),
+            ORG,
+            "code-x",
+            "qa-open",
+            plan,
+            SimpleNamespace(qa_ok=True),
+            scan=True,
+            frames=[],
+            patterns=[],
+            weights={},
+            limit=5,
+        )
+        pool = bi.rank_candidates(
+            rows, frames=[], paths=plan.paths, limit=5, patterns=[], pattern_weights={}
+        )
+        assert {c.title for c in pool} == {"a change in qa-open", f"a change in {other}"}
+        _, rerank = await bisect._second_reading(
+            SimpleNamespace(rerank=True, paths=[]),
+            None,
+            ORG,
+            "qa-open",
+            pool,
+            {},
+            {},
+            facts=SimpleNamespace(),
+            plan=SimpleNamespace(versions=[]),
+            report_text="my report",
+            report_scope=[],
+            report_at=None,
+            pool_scope=bisect_scan.rows_scope(ORG, "qa-open", rows),
+        )
+        return rerank
+
+    with customer.for_org(ORG, namespace="code-open"), degradations.unit():
+        held = await reranked("secret")
+        assert sent == [] and held.get("status") == "failed"
+        await reranked("qa-two")
     assert len(sent) == 1
 
 
@@ -361,6 +432,7 @@ async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracke
             report_text=report,
             report_scope=scope,
             report_at=datetime(2026, 9, 1),
+            pool_scope=[(ORG, tracker)],
         )
 
     with customer.for_org(ORG, namespace="code-open"):
@@ -478,7 +550,10 @@ async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, m
         ctx = SimpleNamespace(repo=None, org=ORG, ns="code-open", question="q", model="m")
         items = [{"number": 7, "kind": "issue", "tracker": fact}]
         retrieval = SimpleNamespace(
-            units=[_unit("a")], history={"items": items}, history_tracker=read_from
+            units=[_unit("a")],
+            history={"intent": "number", "items": items},
+            history_tracker=read_from,
+            history_as_caller=True,
         )
         return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, ["#7 is an issue"])
 
@@ -708,7 +783,7 @@ async def test_carried_text_is_noted_for_the_caller_watching_the_request() -> No
             endpoint_posture.quotes(ORG, "qa-x", records="tracker")
             endpoint_posture.quotes(ORG, "", records="code")
             with endpoint_posture.watch_quotes() as inner:
-                endpoint_posture.quotes(ORG, "qa-inner", records="lessons")
+                endpoint_posture.quotes(ORG, "qa-inner", records=None)
     assert quoted.scopes == {
         (ORG, "secret"),
         ("other", "code-y"),
@@ -716,7 +791,7 @@ async def test_carried_text_is_noted_for_the_caller_watching_the_request() -> No
         (ORG, endpoint_posture.UNNAMED),
     }
     assert quoted.records == {"tracker", "code"}
-    assert (inner.scopes, inner.records) == ({(ORG, "qa-inner")}, {"lessons"})
+    assert (inner.scopes, inner.records) == ({(ORG, "qa-inner")}, set())
 
 
 async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
@@ -794,7 +869,7 @@ async def test_a_code_reads_lessons_note_the_namespaces_they_are_read_from(monke
         shown = await code_plane_reads.lesson_namespaces(ORG, "code-branch", ["hidden"])
     assert shown == ["open", "code-trunk"]
     assert quoted.scopes == {(ORG, "open"), (ORG, "code-trunk")}
-    assert quoted.records == {"lessons"}
+    assert quoted.records == set()  # text of no kind an answer is checked for
 
 
 class _CodeIndex(_NumberedItems):
@@ -985,9 +1060,9 @@ async def test_a_code_search_memo_never_serves_one_callers_tracker_records_to_an
         return receipt
 
     first = await search("bob")  # reads the code namespace, not the tracker
-    assert not _tracker_items(first.result) and first.quoted_records == {"lessons"}
+    assert not _tracker_items(first.result) and first.quoted_records == frozenset()
     second = await search("alice")
-    assert _tracker_items(second.result) and second.quoted_records == {"tracker", "lessons"}
+    assert _tracker_items(second.result) and second.quoted_records == {"tracker"}
     assert (ORG, "secret") in second.quoted
     third = await search("bob")
     assert not _tracker_items(third.result) and (ORG, "secret") not in third.quoted
@@ -1054,7 +1129,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     unnamed = (ORG, endpoint_posture.UNNAMED)
 
     async def carried(
-        tool: str, result: dict[str, Any], *noted: tuple[str, str]
+        tool: str, result: dict[str, Any], *noted: tuple[str, Any]
     ) -> set[tuple[str, str]]:
         async def request(self: object, name: str, args: object) -> dict[str, Any]:
             for namespace, records in noted:
@@ -1069,7 +1144,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
 
     items = [{"number": 117585, "kind": "issue", "tracker": {"verdict": "bisected"}}]
     search = {"results": [], "history": {"items": items}}
-    lessons = ("code-x", "lessons")
+    lessons = ("code-x", None)
     assert await carried("loom_code_search", search, lessons) == {(ORG, "code-x"), unnamed}
     noted = {(ORG, "code-x"), (ORG, "qa-x")}
     assert await carried("loom_code_search", search, lessons, ("qa-x", "tracker")) == noted

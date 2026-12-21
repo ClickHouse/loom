@@ -1196,9 +1196,10 @@ tracker linked to a public repository adds nothing to a `code.search` history, a
 history of numbered items is read this way, the tracker's records or none by who asked,
 so neither cache that every reader of the repository shares keeps one: `code.search`
 does not store in its memo a search whose history looked up numbered items, and
-`code.ask` does not keep in its answer cache an answer built on such a history. The
-memo's version (3) and the answer cache's policy (`policy-4`) are in their keys, so a
-row or an entry an earlier build stored is not served.
+`code.ask` does not keep in its answer cache an answer built on such a history, nor an
+abstain on one, which a caller with the grant could have been answered past. The memo's
+version (3) and the answer cache's policy (`policy-4`) are in their keys, so a row or an
+entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
@@ -3395,8 +3396,9 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   namespaces under `all_mine` included; the tracker's vector leg names the tracker for an
   item's own text and for the items its catch-up embeds, and a search of a repository's
   linked trackers names the first one for the item text it searches the others by.
-  `code.bisect_candidates` names the bound tracker for its rerank and, when the caller
-  sends no text, for the issue text it embeds. A mirrored hit or chunk is named by the
+  `code.bisect_candidates` names for its rerank the bound tracker and each linked tracker
+  whose pull requests its scan kept, and the bound tracker, when the caller sends no
+  text, for the issue text it embeds. A mirrored hit or chunk is named by the
   mirror that stores it. The scope is restricted when one of those is a mirror, a
   namespace classified [restricted](#restricted-namespaces), or no single namespace: a
   call for the whole org may carry any of its namespaces' text, a mirror's included. A

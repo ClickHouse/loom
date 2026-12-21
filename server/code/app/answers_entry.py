@@ -182,7 +182,8 @@ def cache_hit_threshold(model: str) -> float:
 # text does not show (what is memoized, what is cited).
 _ANSWER_POLICY = (
     "policy-4: incomplete retrieval or synthesis, coverage-none, non-public memory "
-    "context and a history read under the caller's tracker grant are never memoized; "
+    "context and a history read under the caller's tracker grant are never memoized, "
+    "nor is an abstain on such a history; "
     "synthesis keeps provider-bounded output without a character cut; memory excerpts are "
     "scoped and stamped on the entry"
 )

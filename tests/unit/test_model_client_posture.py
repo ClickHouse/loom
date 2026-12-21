@@ -321,7 +321,7 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
 
     async def answer(units: list[object]) -> object:
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
-        retrieval = SimpleNamespace(units=units)
+        retrieval = SimpleNamespace(units=units, history_as_caller=False)
         return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)

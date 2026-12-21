@@ -201,6 +201,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             abstain_reason="no strong match in the code index",
             units=[] if state["abstain"] else _units(),
             history={},
+            history_as_caller=False,
             retrieval_confidence=0.5,
         )
 
@@ -414,6 +415,36 @@ def test_a_narrowed_memory_reader_neither_reads_nor_writes_the_cache(
     assert len(repo.inserts) == 1  # nothing written for the narrowed caller either
 
 
+class _Echo(_LLM):
+    """A synthesizer whose answer repeats the prompt it was shown, so an answer holds the
+    tracker's records exactly when its history showed them."""
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        out = await super().complete(system, user, max_tokens, **kw)
+        if system != answers_entry._EXPAND_SYSTEM:
+            out.text = f"{user} [src/a.cpp:1-10].\nCOVERAGE: full"
+        return out
+
+
+def _numbered(granted: dict[str, Any], *, units: bool = True) -> Any:
+    """A search for issue 7 whose history looked it up in the bound tracker as its caller:
+    `granted` holds the tracker's record when the caller may read it."""
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        item = {"number": 7, "kind": "issue" if granted or units else "unknown", **granted}
+        return SimpleNamespace(
+            abstain=not units,
+            abstain_reason="no strong match in the code index",
+            units=_units() if units else [],
+            history={"intent": "number", "numbers": [7], "items": [item], "prs": []},
+            history_tracker="qa-restricted" if granted else "",
+            history_as_caller=True,
+            retrieval_confidence=0.5,
+        )
+
+    return _search
+
+
 def test_an_answer_on_a_history_read_under_the_trackers_grant_is_never_cached(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -424,29 +455,35 @@ def test_an_answer_on_a_history_read_under_the_trackers_grant_is_never_cached(
 
     canary = "CANARY-restricted-verdict"
     granted: dict[str, Any] = {}
-
-    async def _search(*a: Any, **k: Any) -> Any:
-        item = {"number": 7, "kind": "issue", "title": "a crash", **granted}
-        return SimpleNamespace(
-            abstain=False,
-            units=_units(),
-            history={"intent": "number", "numbers": [7], "items": [item], "prs": []},
-            history_tracker="qa-restricted" if granted else "",
-            history_as_caller=True,
-            retrieval_confidence=0.5,
-        )
-
-    monkeypatch.setattr(cs, "search", _search)
+    monkeypatch.setattr(cs, "search", _numbered(granted))
     repo, q = env["repo"], "what fixed issue 7?"
-    verdict = _LLM(f"{canary} in [src/a.cpp:1-10].\nCOVERAGE: full")
-    first = _ask(repo, q)  # a caller who reads the code namespace and not the tracker
-    assert first.source == "synthesized" and canary not in first.answer
+    first = _ask(repo, q, llm=_Echo())  # a caller who reads the code namespace, not the tracker
+    assert first.source == "synthesized" and "#7 is an issue" in first.answer
     granted["tracker"] = {"kind": "issue", "bisect_outcome": canary}
-    second = _ask(repo, q, llm=verdict)  # a caller with the grant
+    second = _ask(repo, q, llm=_Echo())  # a caller with the grant
     assert second.source == "synthesized" and canary in second.answer
     granted.clear()
-    third = _ask(repo, q)
+    third = _ask(repo, q, llm=_Echo())
     assert third.source == "synthesized" and canary not in third.answer
+    assert repo.inserts == []
+
+
+def test_an_abstain_on_a_history_read_under_the_trackers_grant_is_not_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 7 is in the bound tracker and not yet in the code index's items: a caller
+    without the grant on the tracker abstains, and a caller with it is answered from the
+    tracker's record, not served the first caller's abstain."""
+    import server.code.app.search as cs
+
+    granted: dict[str, Any] = {}
+    monkeypatch.setattr(cs, "search", _numbered(granted, units=False))
+    repo, q = env["repo"], "what is #7?"
+    first = _ask(repo, q, llm=_Echo())
+    assert first.abstain and first.abstain_reason == "no strong match in the code index"
+    granted["tracker"] = {"kind": "issue", "bisect_outcome": "bisected"}
+    second = _ask(repo, q, llm=_Echo())
+    assert second.source == "synthesized" and "bisect bisected" in second.answer
     assert repo.inserts == []
 
 

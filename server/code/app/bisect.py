@@ -75,7 +75,7 @@ from server.code.app.bisect_fusion import (
     start_prefetch,
     wide_extras,
 )
-from server.code.app.bisect_scan import ScanPlan, _candidate_rows, _plan
+from server.code.app.bisect_scan import ScanPlan, _candidate_rows, _plan, rows_scope
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -488,10 +488,12 @@ async def _second_reading(
     report_text: str,
     report_scope: Sequence[tuple[str, str]],
     report_at: datetime | None,
+    pool_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], dict[str, Any]]:
     """A weak fused top gets the wider window's candidates and the rerank; a strong one keeps
     the fusion's order (unless `rerank`). `report_scope` as for `_named_or_prefetch`; the
-    rerank's prompt holds the tracker's PRs whatever the report, so it carries the tracker."""
+    rerank's prompt holds the PRs of the trackers in `pool_scope` whatever the report (the
+    bound tracker's, and each linked tracker's the scan read), so it carries them."""
     weak = bool(fusion.get("weak"))
     if (weak or input.rerank) and _short(RERANK_MIN_S, "rerank"):
         # the fused order stands; say why it was not read a second time
@@ -524,7 +526,7 @@ async def _second_reading(
         extras=extras,
         cued=named,
         timeout_s=_budget(float(settings.code_bisect_rerank_timeout_s)),
-        carried=[(org, tracker_ns)],
+        carried=pool_scope,
     )
     if rerank.get("status") == "failed" and _expired("rerank"):
         rerank["status"] = "deadline"
@@ -561,9 +563,11 @@ async def _rank_pool(
     prefetch: Any,
     report_text: str,
     report_scope: Sequence[tuple[str, str]],
+    pool_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], list[bi.Candidate], MarkStage, dict[str, Any], dict[str, Any]]:
     """The scan's pool through its priors and the report-time fusion: (pool, dropped after
-    the report, the marks stage, the fusion summary, the fix-blame summary)."""
+    the report, the marks stage, the fusion summary, the fix-blame summary). `pool_scope`:
+    the trackers whose PRs the pool holds."""
     dropped: list[bi.Candidate] = []
     if not named:
         # The caller's `before` (the report's time) walls the candidates too, not only the
@@ -606,6 +610,7 @@ async def _rank_pool(
             report_text=report_text,
             report_scope=report_scope,
             report_at=facts.opened_at or before,
+            pool_scope=pool_scope,
         )
         if rerank:
             fusion["rerank"] = rerank
@@ -810,8 +815,7 @@ async def _run_bisect(
     # a re-scan ignores what the record already names; the answer still carries it
     introduced = "" if input.rescan else facts.introduced
     report_text, report_scope = _report(input, facts, org, tracker_ns)
-    # The fusion's window reads run beside the diff scan and the duplicate check, so they
-    # start now: the window needs no fix.
+    # the fusion's window needs no fix: its reads start now, beside the scan and the dupcheck
     named, prefetch = await _named_or_prefetch(
         input,
         source,
@@ -883,6 +887,7 @@ async def _run_bisect(
         prefetch=prefetch,
         report_text=report_text,
         report_scope=report_scope,
+        pool_scope=rows_scope(org, tracker_ns, rows),
     )
     ranked = pool[: input.limit]
     await _attach_merge_shas(repo, org, ns, ranked)

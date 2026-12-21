@@ -83,9 +83,10 @@ _carried: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 )
 
 
-# The kinds of another namespace's records a request's answer may hold (`quotes`): a
-# tracker's records, a code namespace's items and pull requests, a code read's lessons.
-RecordKind = Literal["tracker", "code", "lessons"]
+# The kinds of another namespace's records a request's answer may hold that its watcher
+# checks the answer for (`quotes`): a tracker's records, a code namespace's items and pull
+# requests.
+RecordKind = Literal["tracker", "code"]
 
 
 @dataclass
@@ -167,10 +168,11 @@ def watch_quotes() -> Iterator[Quotes]:
         _quoted.reset(token)
 
 
-def quotes(org: str, namespace: str, *, records: RecordKind) -> None:
+def quotes(org: str, namespace: str, *, records: RecordKind | None) -> None:
     """Note that this request's answer holds `records`, text `namespace` of `org` stores
     (a tracker's records beside a code search's history items), for the caller watching
-    it (`watch_quotes`); nothing outside a watch. A blank namespace is `UNNAMED`."""
+    it (`watch_quotes`); nothing outside a watch. `None` for text of no kind the watcher
+    checks an answer for (a code read's lessons). A blank namespace is `UNNAMED`."""
     _note_quoted([(org, namespace or UNNAMED)], records)
 
 
