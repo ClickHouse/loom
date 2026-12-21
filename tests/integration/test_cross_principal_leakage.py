@@ -16388,11 +16388,13 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
 def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A source card of namespace A, named by a nonce, is the first catalogue hit of a
-    search for its name by a reader of A. A reader of B alone, searching B over every
+    """Source cards of namespace A, named by nonces, are the catalogue hits of a search
+    for their names by a reader of A. A reader of B alone, searching B over every
     namespace it reads or A directly, and a token of another org get no answer that
-    names it: the catalogue section reads only the fan-out's namespaces, and the card
-    reads that order it only the cards the caller is shown."""
+    names one: the catalogue section reads only the fan-out's namespaces, and the card
+    reads that order it only the cards the caller is shown. The page of the cards a
+    reply budget cut from A's answer serves them to A, and answers another reader of A,
+    or a reader of B in its own namespace, as an unknown handle, naming none of them."""
     from server.auth import machines
     from server.knowledge.app import catalog_admin, catalog_section
     from server.knowledge.domain.sources import KnowledgeSource
@@ -16403,20 +16405,23 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
 
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
-    ns_a, ns_b, name = f"a-{tag}", f"b-{tag}", f"zq-{_canary()}"
+    ns_a, ns_b = f"a-{tag}", f"b-{tag}"
+    names = [f"zq-{_canary()}" for _ in range(4)]
+    name = names[0]
 
     async def indexed() -> bool:
-        src = KnowledgeSource(
-            org=org,
-            namespace=ns_a,
-            name=name,
-            kind="notion",
-            source_id=str(uuid.uuid4()),
-            created_at=datetime.now(UTC).replace(microsecond=0),
-            active=True,
-        )
-        await sources.insert_source(src)
-        await catalog_admin.insert_add_card(src, {"description": "The team's plans."})
+        for each in names:
+            src = KnowledgeSource(
+                org=org,
+                namespace=ns_a,
+                name=each,
+                kind="notion",
+                source_id=str(uuid.uuid4()),
+                created_at=datetime.now(UTC).replace(microsecond=0),
+                active=True,
+            )
+            await sources.insert_source(src)
+            await catalog_admin.insert_add_card(src, {"description": "The team's plans."})
         return await catalog_section.refresh_index(org, ns_a)
 
     assert _in_process.run(indexed)
@@ -16424,6 +16429,14 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     def search(token: str, namespace: str, at: str = org) -> httpx.Response:
         body = {"org": at, "namespace": namespace, "query": name, "namespace_scope": "all_mine"}
         return _past_own_pace(control_plane_url, token, "search.query", body)
+
+    def answer(token: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = _past_own_pace(control_plane_url, token, "search.query", body)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    def named(body: Any) -> list[str]:
+        return [n for n in names if n in json.dumps(body)]
 
     reader_a = mint_test_token(org=org, namespaces=[ns_a], roles=["viewer"], subject="leak-a")
     owner = search(reader_a, ns_a)
@@ -16439,4 +16452,32 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
         ("other_org", search(foreign, ns_a, f"{org}-other")),
     ):
         assert r.status_code in _OK_STATUSES, (label, r.status_code, r.text[:200])
-        assert name not in r.text, label
+        assert not named(r.text), label
+
+    # A budget that holds about one card hit: the cut parks the others by their cards.
+    every = {"org": org, "namespace": ns_a, "query": " ".join(names), "sections": ["catalog"]}
+    full = answer(reader_a, every)
+    order = [h["name"] for h in full["catalog"]["results"]]
+    assert sorted(order) == sorted(names), order
+    head = {**full, "catalog": {"results": full["catalog"]["results"][:1]}}
+    budget = len(json.dumps(head, separators=(",", ":"), ensure_ascii=False)) + 600
+    cut = answer(reader_a, {**every, "reply_chars": budget})
+    kept = [h["name"] for h in cut["catalog"]["results"]]
+    dropped = order[len(kept) :]
+    assert cut["truncated"] is True and kept == order[: len(kept)] and dropped, cut.get("cut")
+    arguments = cut["cut"]["next"]["arguments"]
+
+    def owners_page() -> dict[str, Any] | None:
+        # The list is parked by an unwaited insert; one budget reads the rest of it.
+        page = answer(reader_a, {**arguments, "reply_chars": 200_000})
+        return None if page.get("abstain_code") == "page_expired" else page
+
+    mine = wait_until(owners_page, max_wait=30, description="the parked cards are readable")
+    assert [h["name"] for h in mine["catalog"]["results"]] == dropped
+    peer = mint_test_token(org=org, namespaces=[ns_a], roles=["viewer"], subject="leak-a-peer")
+    for token, namespace in ((peer, ns_a), (reader_b, ns_b)):
+        asked = {**arguments, "namespace": namespace}
+        page = answer(token, asked)
+        assert page == answer(token, {**asked, "page": "page/0123456789abcdef0123@1"})
+        assert page["abstain_code"] == "page_expired" and not page["coverage"].get("withheld")
+        assert not named(page), namespace

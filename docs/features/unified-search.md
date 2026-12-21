@@ -285,8 +285,9 @@ skips the section (`order_recent`).
 `search_catalog_usage_prior_weight` (0, off, by default; at most 0.06) lifts the cards a caller itself read lately
 through their address, among the first 20 it is shown after those the query names exactly. A read counts once, from
 the card's start: a later page of it, or a `chars` or `lines` span that starts further in, is not counted. A card's
-reads of the last 30 days, over those of the card read most, add up to the weight times the best card's score. A
-card the query names exactly stays first at any weight, and a card past the first 20 keeps its place.
+score rises by up to the weight times the best card's score, in proportion to its reads of the last 30 days over
+those of the card read most. A card the query names exactly stays first at any weight, and a card past the first 20
+keeps its place.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
   the org it searches that name its token's subject. Another caller's reads and another org's never move its order.

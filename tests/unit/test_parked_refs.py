@@ -370,6 +370,85 @@ async def test_a_page_serves_a_parked_card_as_the_reader_is_shown_it_now(
     assert cov.withheld == {"changed_since_page": 1}
 
 
+@pytest.mark.parametrize(
+    ("sections", "version"),
+    [
+        (None, parked.PAGE_VERSION_REFS),
+        (["knowledge", "tracker"], parked.PAGE_VERSION_REFS),
+        (["knowledge", "catalog"], parked.PAGE_VERSION_REFS_CATALOG),
+    ],
+)
+async def test_a_list_whose_call_names_the_catalogue_takes_a_version_of_its_own(
+    parked_blobs: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    sections: list[str] | None,
+    version: int,
+) -> None:
+    """Fails when a cut of a call whose `sections` names `catalog` parks a version 3
+    list, whose reader in a build without that section fails to validate the call's
+    arguments instead of answering the page expired, or when this build does not serve
+    the list it parked."""
+
+    async def serve(section: str, asked: Any, blob: Any, refs: Any) -> Any:
+        assert asked.sections == sections
+        return [(i, {"section": section}) for i, _ in refs], 0, []
+
+    monkeypatch.setattr(parked, "_serve_section", serve)
+    fields = {} if sections is None else {"sections": sections}
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=900, **fields)
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
+        _note_documents()
+        call = await parked.park(
+            op="search.query",
+            auth=_auth(),
+            input=input,
+            result=_search_answer([]),
+            kept=1,
+            dropped=3,
+        )
+    assert call is not None
+    [row] = parked_blobs
+    blob = row["blob"]
+    assert blob["v"] == version and blob["args"].get("sections") == sections
+    page = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+    assert page is not None and len(page.at()) == 3
+
+
+@pytest.mark.parametrize(
+    ("version", "reader"),
+    [
+        (parked.PAGE_VERSION_REFS, "search_query_page"),
+        (parked.PAGE_VERSION_REFS_CATALOG, "search_query_page"),
+        (parked.PAGE_VERSION_RECENT, "search_query_recent_page"),
+        (parked.PAGE_VERSION_RECENT_CATALOG, "search_query_recent_page"),
+    ],
+)
+async def test_a_page_is_read_as_the_list_its_version_stands_for(
+    monkeypatch: pytest.MonkeyPatch, version: int, reader: str
+) -> None:
+    """Fails when `search.query` answers a list of a call that named the catalogue as
+    expired, or reads it as a list of the other kind."""
+    from server.memory.app.loom_search import handler
+
+    read: list[str] = []
+
+    async def found(op: str, org: str, namespace: str, handle: str) -> Any:
+        return "page/k", 0, {"v": version}
+
+    def reading(name: str) -> Any:
+        async def serve(input: SearchInput, page: Any) -> SearchOutput:
+            read.append(name)
+            return SearchOutput()
+
+        return serve
+
+    monkeypatch.setattr(parked, "read_page", found)
+    for name in ("search_query_page", "search_query_recent_page"):
+        monkeypatch.setattr(parked, name, reading(name))
+    await handler.handle_search(SearchInput(org=ORG, namespace=NS, query="plan", page="page/k@0"))
+    assert read == [reader]
+
+
 async def test_a_page_names_its_list_and_what_validates_the_call(
     parked_blobs: list[dict[str, Any]],
 ) -> None:

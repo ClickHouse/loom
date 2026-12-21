@@ -42,6 +42,10 @@ searched no documents parks a version 4 blob too, with no cursor, so only a buil
 reads a search by date serves its page: an older build, which reads no version 4 blob,
 answers it as expired. The page of a query with no word sends that empty `query`, which
 an older build refuses at validation instead, before any blob is read.
+
+A list whose call names `catalog` in `sections` is stored as version 5 in place of 3, or
+6 in place of 4, and read as the version it stands for: a build without the catalogue
+section cannot validate that call, and answers a version it does not read as expired.
 """
 
 from __future__ import annotations
@@ -106,6 +110,12 @@ if TYPE_CHECKING:
 PAGE_VERSION_REFS: Final = 3
 # A listing of a search ordered by date: parked refs and the cursor of the next documents.
 PAGE_VERSION_RECENT: Final = 4
+# The same two lists of a call whose `sections` names `catalog` (`_version`).
+PAGE_VERSION_REFS_CATALOG: Final = 5
+PAGE_VERSION_RECENT_CATALOG: Final = 6
+# The versions each page reader serves.
+REFS_VERSIONS: Final = frozenset({PAGE_VERSION_REFS, PAGE_VERSION_REFS_CATALOG})
+RECENT_VERSIONS: Final = frozenset({PAGE_VERSION_RECENT, PAGE_VERSION_RECENT_CATALOG})
 # Ends the query tag of each statement a page runs (`query_step_tag`).
 PAGE_TAG: Final = "search.page"
 # The sections whose hits a cut parks, in the order a `search.query` reply serves them.
@@ -397,6 +407,13 @@ def continued(input: BaseModel) -> dict[str, Any]:
     return {k: v for k, v in sent.items() if k not in _NOT_CONTINUED}
 
 
+def _version(args: Mapping[str, Any], plain: int, named_catalog: int) -> int:
+    """The version a list of the call sent with `args` is stored as: `named_catalog`
+    when its `sections` names `catalog`, a value a build without that section cannot
+    validate, so that it answers the list's pages expired; else `plain`."""
+    return named_catalog if "catalog" in (args.get("sections") or ()) else plain
+
+
 def _next(op: str, input: BaseModel, handle: str) -> NextCall:
     """The call that reads the page `handle`: the handle, the budget, and what any build
     validates the call by. The list holds the first call's other arguments."""
@@ -432,10 +449,11 @@ async def park(
     refs = _dropped_refs(op, input, result, kept, dropped)
     if not refs:
         return None
+    args = continued(input)
     blob = {
-        "v": PAGE_VERSION_REFS,
+        "v": _version(args, PAGE_VERSION_REFS, PAGE_VERSION_REFS_CATALOG),
         "op": op,
-        "args": continued(input),
+        "args": args,
         "repo": getattr(result, "_repo_namespace", ""),
         "kept": kept,
         "refs": refs,
@@ -500,14 +518,14 @@ async def park_recent(
     refs: list[ParkedRef],
     kept: int = 0,
 ) -> NextCall | None:
-    """Store one version 4 blob: `refs`, the hits a reply budget cut from a page of the
-    listing `note` continues (empty when nothing was cut), and its cursor, digest and
-    listed time; the call that reads it, made from `call`, the call answered. None when
-    there are neither refs nor a cursor."""
+    """Store one version 4 blob (`_version`): `refs`, the hits a reply budget cut from a
+    page of the listing `note` continues (empty when nothing was cut), and its cursor,
+    digest and listed time; the call that reads it, made from `call`, the call answered.
+    None when there are neither refs nor a cursor."""
     if not refs and note.cursor is None:
         return None
     blob = {
-        "v": PAGE_VERSION_RECENT,
+        "v": _version(note.args, PAGE_VERSION_RECENT, PAGE_VERSION_RECENT_CATALOG),
         "op": "search.query",
         "args": note.args,
         "repo": note.repo,
@@ -617,7 +635,7 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
         return None
     blob_key, offset, blob = found
     if (
-        blob.get("v") != PAGE_VERSION_REFS
+        blob.get("v") not in REFS_VERSIONS
         or blob.get("op") != op
         or blob.get("principal") != principal_of(current_auth())
     ):
@@ -767,7 +785,7 @@ def _knowledge_input(asked: Asked, blob: Mapping[str, Any]) -> KnowledgeSearchIn
     build served may hold no word and no filter."""
     if isinstance(asked, KnowledgeSearchInput):
         return asked
-    order: Order = "recent" if blob.get("v") == PAGE_VERSION_RECENT else "relevance"
+    order: Order = "recent" if blob.get("v") in RECENT_VERSIONS else "relevance"
     return knowledge_input(asked, asked.namespace_scope or "all_mine", order=order)
 
 
@@ -933,7 +951,7 @@ async def search_query_recent_page(
     cannot be told."""
     blob_key, _, blob = found
     if (
-        blob.get("v") != PAGE_VERSION_RECENT
+        blob.get("v") not in RECENT_VERSIONS
         or blob.get("op") != "search.query"
         or blob.get("principal") != principal_of(current_auth())
     ):
@@ -1095,8 +1113,12 @@ def _listing_coverage(answer: PageAnswer, fresh: Coverage | None, *, view: Any) 
 
 __all__ = [
     "PAGE_VERSION_RECENT",
+    "PAGE_VERSION_RECENT_CATALOG",
     "PAGE_VERSION_REFS",
+    "PAGE_VERSION_REFS_CATALOG",
     "PARKABLE",
+    "RECENT_VERSIONS",
+    "REFS_VERSIONS",
     "PageAnswer",
     "ParkedRef",
     "RefBook",

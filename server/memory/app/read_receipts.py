@@ -567,14 +567,17 @@ async def recorded(
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
 
 
-def asks_as_itself() -> bool:
-    """Whether the request asks as its token's subject alone, so the receipts that name
-    the subject are its own principal set's reads: no party acts for another (a delegated
-    token's creator, a bearer acting on the subject's behalf, an end user's agent), and it
-    reads as no end user, under no read scope and for no person a trusted caller named."""
+def card_reads_readable() -> bool:
+    """Whether `card_reads` reads anything for this request: read receipts are on and the
+    request asks as its token's subject alone, so the receipts that name the subject are
+    its own principal set's reads. No party acts for another (a delegated token's
+    creator, a bearer acting on the subject's behalf, an end user's agent), and it reads
+    as no end user, under no read scope and for no person a trusted caller named."""
     from server.auth import unmapped_person
     from server.auth.context import current_auth
 
+    if not settings.read_receipts_enabled:
+        return False
     auth = current_auth()
     acting = auth is not None and (
         auth.creator
@@ -584,13 +587,6 @@ def asks_as_itself() -> bool:
         or auth.read_scope
     )
     return not acting and not unmapped_person.person()
-
-
-def card_reads_readable() -> bool:
-    """Whether `card_reads` reads anything for this request: read receipts are on and the
-    request asks as its subject alone (`asks_as_itself`), so the subject's receipts are
-    its own reads."""
-    return settings.read_receipts_enabled and asks_as_itself()
 
 
 async def card_reads(

@@ -13887,11 +13887,13 @@ in ClickHouse as before.
      key and so serves the card. A cut N parks lists a dropped card hit by its card in
      the version 3 list; N-1 counts such a ref in `withheld.changed_since_page` and
      serves the other refs. A parked list, a cut's or a listing's by date, keeps the
-     call's arguments, and N-1 cannot read one whose call named `catalog` in `sections`:
-     it fails each page of that list with 500 `INTERNAL_ERROR`, its other refs included.
-     The receipts live in `loom.read_receipts`, which the erasure of a namespace or a
-     user covers, so a rollback leaves nothing behind.
-     `tests/unit/test_catalog_section.py` and `tests/unit/test_parked_refs.py` check N's
+     call's arguments, which N-1 cannot validate when its `sections` names `catalog`. N
+     stores such a list as version 5 in place of 3, or 6 in place of 4, and reads all
+     four; N-1 answers a page of version 5 or 6 `page_expired`, and the caller runs the
+     search again. After a rollback those lists expire after `search_page_ttl_s`. The
+     receipts live in `loom.read_receipts`, which the erasure of a namespace or a user
+     covers, so a rollback leaves nothing behind. `tests/unit/test_catalog_section.py`,
+     `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
      side; the mixed-version gate does not check this rule.
 
 ## What checks them

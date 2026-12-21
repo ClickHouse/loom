@@ -439,6 +439,26 @@ async def test_a_version_4_page_is_read_by_its_principal_alone(
     assert await parked.serve_page(op="search.query", found=found) is None
 
 
+async def test_a_listing_whose_call_names_the_catalogue_takes_a_version_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a listing whose call names `catalog` in `sections` is stored as version
+    4, whose reader in a build without that section fails to validate the call's
+    arguments instead of answering the page expired, or when this build does not serve
+    it as a page of a listing."""
+    sections = ["knowledge", "catalog"]
+    note = parked.RecentNote(CURSOR, "scope-1", LISTED, {**_note().args, "sections": sections})
+    await parked.continue_listing(_call(sections=sections), {"results": []}, note)
+    [row] = blobs
+    blob = row["blob"]
+    assert blob["v"] == parked.PAGE_VERSION_RECENT_CATALOG and blob["args"] == note.args
+    assert blob["v"] in handler._PAGE_VERSIONS
+    _Listing(monkeypatch)
+    found = ("page/x", 0, blob)
+    assert await parked.search_query_recent_page(_call(), found) is not None
+    assert await parked.serve_page(op="search.query", found=found) is None
+
+
 def test_a_page_of_a_listing_drops_set_changed_when_unknown() -> None:
     """Fails when an answer that could not tell whether its listing changed carries
     `set_changed: null`."""
