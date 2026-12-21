@@ -2759,6 +2759,9 @@ type KnowledgeSourceSetRulesOutput = wire.KnowledgeSourceSetRulesOutput
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
 
+// KnowledgeSourceSyncFields is a model used by Loom operations.
+type KnowledgeSourceSyncFields = wire.KnowledgeSourceSyncFields
+
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
 type KnowledgeSourceSyncNowInput = wire.KnowledgeSourceSyncNowInput
 
@@ -6172,6 +6175,9 @@ type WorkerProfileChoice = wire.WorkerProfileChoice
 
 // WorkerProfileCursor is a model used by Loom operations.
 type WorkerProfileCursor = wire.WorkerProfileCursor
+
+// WorkerProfileFields is a model used by Loom operations.
+type WorkerProfileFields = wire.WorkerProfileFields
 
 // WorkerProfilesInput is a model used by Loom operations.
 type WorkerProfilesInput = wire.WorkerProfilesInput

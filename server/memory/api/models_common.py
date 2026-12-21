@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
+from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
@@ -265,7 +266,7 @@ class PastTimeItem(BaseModel):
     # When the version's content was removed; set with `verdict: "redacted"`.
     redacted_at: datetime | None = None
     # Why the version's content was removed; set with `verdict: "redacted"`.
-    redaction_reason: str | None = None
+    redaction_reason: Annotated[str | None, CONTENT] = None
     # `refused` when the version's text matches a deletion and is not served.
     withheld: Literal["refused"] | None = None
 

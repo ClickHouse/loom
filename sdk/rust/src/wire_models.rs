@@ -53281,6 +53281,17 @@ impl KnowledgeSourceImportArchiveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceSyncFields {
+    #[serde(default = "default_knowledge_source_sync_fields_dropped")]
+    pub dropped: Integer,
+    #[serde(default = "default_knowledge_source_sync_fields_redactions")]
+    pub redactions: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_sync_fields_refused")]
+    pub refused: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceSync {
     #[serde(default = "default_knowledge_source_sync_requested_at")]
     pub requested_at: String,
@@ -53318,6 +53329,10 @@ pub struct KnowledgeSourceSync {
     pub paused_until: String,
     #[serde(default = "default_knowledge_source_sync_reader_stats")]
     pub reader_stats: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_sync_profile_changed")]
+    pub profile_changed: bool,
+    #[serde(default = "default_knowledge_source_sync_fields")]
+    pub fields: Option<KnowledgeSourceSyncFields>,
     #[serde(default = "default_knowledge_source_sync_slack_changes_reflected_at")]
     pub slack_changes_reflected_at: String,
     #[serde(default = "default_knowledge_source_sync_slack_reply_edits_reflected_at")]
@@ -56130,6 +56145,12 @@ pub struct KnowledgeSourceWorkerCounts {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub over_cap_moved: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub over_budget: Option<Integer>,
     #[serde(
         default,
@@ -56149,6 +56170,36 @@ pub struct KnowledgeSourceWorkerCounts {
         deserialize_with = "present_value"
     )]
     pub withheld_n1: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fields_dropped: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub redactions_domain: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub redactions_mask: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub redactions_drop: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub profile_refused: Option<Integer>,
 }
 impl Default for KnowledgeSourceWorkerCounts {
     fn default() -> Self {
@@ -56164,10 +56215,16 @@ impl KnowledgeSourceWorkerCounts {
             too_large: None,
             failed: None,
             over_cap: None,
+            over_cap_moved: None,
             over_budget: None,
             absent: None,
             access_missing: None,
             withheld_n1: None,
+            fields_dropped: None,
+            redactions_domain: None,
+            redactions_mask: None,
+            redactions_drop: None,
+            profile_refused: None,
         }
     }
     pub fn listed(mut self, listed: impl Into<Integer>) -> Self {
@@ -56194,6 +56251,10 @@ impl KnowledgeSourceWorkerCounts {
         self.over_cap = Some(over_cap.into());
         self
     }
+    pub fn over_cap_moved(mut self, over_cap_moved: impl Into<Integer>) -> Self {
+        self.over_cap_moved = Some(over_cap_moved.into());
+        self
+    }
     pub fn over_budget(mut self, over_budget: impl Into<Integer>) -> Self {
         self.over_budget = Some(over_budget.into());
         self
@@ -56208,6 +56269,26 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn withheld_n1(mut self, withheld_n1: impl Into<Integer>) -> Self {
         self.withheld_n1 = Some(withheld_n1.into());
+        self
+    }
+    pub fn fields_dropped(mut self, fields_dropped: impl Into<Integer>) -> Self {
+        self.fields_dropped = Some(fields_dropped.into());
+        self
+    }
+    pub fn redactions_domain(mut self, redactions_domain: impl Into<Integer>) -> Self {
+        self.redactions_domain = Some(redactions_domain.into());
+        self
+    }
+    pub fn redactions_mask(mut self, redactions_mask: impl Into<Integer>) -> Self {
+        self.redactions_mask = Some(redactions_mask.into());
+        self
+    }
+    pub fn redactions_drop(mut self, redactions_drop: impl Into<Integer>) -> Self {
+        self.redactions_drop = Some(redactions_drop.into());
+        self
+    }
+    pub fn profile_refused(mut self, profile_refused: impl Into<Integer>) -> Self {
+        self.profile_refused = Some(profile_refused.into());
         self
     }
 }
@@ -56580,6 +56661,18 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_checked: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields_digest: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub reader_options: Option<
@@ -56630,6 +56723,8 @@ impl KnowledgeSourceWorkerCommitInput {
             error: None,
             observations: None,
             absence_cut: None,
+            absence_checked: None,
+            fields_digest: None,
             reader_options: None,
             reader_stats: None,
             qualification: None,
@@ -56671,6 +56766,18 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn absence_cut(mut self, absence_cut: bool) -> Self {
         self.absence_cut = Some(absence_cut);
+        self
+    }
+    pub fn absence_checked(mut self, absence_checked: bool) -> Self {
+        self.absence_checked = Some(absence_checked);
+        self
+    }
+    pub fn fields_digest(mut self, fields_digest: impl Into<String>) -> Self {
+        self.fields_digest = Some(Some(fields_digest.into()));
+        self
+    }
+    pub fn fields_digest_null(mut self) -> Self {
+        self.fields_digest = Some(None);
         self
     }
     pub fn reader_options(
@@ -58466,6 +58573,13 @@ pub enum WorkerProfilesOutputWorkerMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WorkerProfileFields {
+    pub keep: Vec<String>,
+    pub redact: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct WorkerProfileChoice {
     pub worker_id: String,
     pub profile_digest: String,
@@ -58476,6 +58590,8 @@ pub struct WorkerProfileChoice {
     pub enrollment_configured: bool,
     pub approval_active: bool,
     pub approval_generation: String,
+    #[serde(default = "default_worker_profile_choice_fields")]
+    pub fields: Option<WorkerProfileFields>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122147,6 +122263,21 @@ fn default_knowledge_source_sync_paused_until() -> String {
 fn default_knowledge_source_sync_reader_stats() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_knowledge_source_sync_profile_changed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_sync_fields_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_fields_redactions() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_sync_fields_refused() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_fields() -> Option<KnowledgeSourceSyncFields> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_sync_slack_changes_reflected_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -122233,7 +122364,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -122626,7 +122757,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -123276,6 +123407,9 @@ fn default_worker_preview_output_team_links_end() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_preview_output_retiring() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_profile_choice_fields() -> Option<WorkerProfileFields> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_profiles_output_profiles() -> Vec<WorkerProfileChoice> {

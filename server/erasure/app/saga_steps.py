@@ -46,6 +46,7 @@ from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
+from server.erasure.store import steps_item_links as item_link_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
@@ -354,6 +355,25 @@ async def _step_delete_discussion_turns_by_user(org: str, user_id: str) -> int:
 async def _step_delete_discussion_turns_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's turn maps."""
     return await discussion_turn_steps.delete_by_namespace(org, namespace)
+
+
+async def _step_delete_item_links_by_user(org: str, user_id: str) -> int:
+    """The links, end rows and aliases the user wrote, those with an end at the user's
+    person entity and the person: assertions the user made, whoever owns them, by whole
+    key under every spelling the directory ties to the user."""
+    return await item_link_steps.delete_links_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_document_facets_by_user(org: str, user_id: str) -> int:
+    """The facet values and derivation records the user wrote and the person facet values
+    naming the user, by whole key under every spelling the directory ties to the user."""
+    return await item_link_steps.delete_facets_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_link_audits_by_user(org: str, user_id: str) -> int:
+    """The extractor audit samples the user labelled or that end at the user's person
+    entity, by whole key under every spelling the directory ties to the user."""
+    return await item_link_steps.delete_audits_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_archive_imports_by_user(org: str, user_id: str) -> int:
@@ -1082,6 +1102,8 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "document_drafts.delete",
         "discussion_turns.delete",
         "discussion_turns.delete_by_user",
+        "item_links.delete",
+        "document_facets.delete",
     }
 )
 
@@ -1523,6 +1545,12 @@ USER_STEPS: tuple[UserStep, ...] = (
     # After the documents, as the step above: a map written by a write that read its
     # document before the tombstone is residue the census finds.
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
+    # After the documents, as the steps above: a derivation that read an item before its
+    # tombstone and wrote after these steps leaves residue the census finds, and a resumed
+    # saga runs them again.
+    ("item_links.delete", _step_delete_item_links_by_user),
+    ("document_facets.delete", _step_delete_document_facets_by_user),
+    ("link_audits.delete", _step_delete_link_audits_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's email aliases, found by the spellings the directory ties to them while it
@@ -1664,6 +1692,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),
     ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
+    ("item_links.delete", item_link_steps.delete_links_by_namespace),
+    ("document_facets.delete", item_link_steps.delete_facets_by_namespace),
+    ("link_audits.delete", item_link_steps.delete_audits_by_namespace),
     *_LATE_STEPS_NS,
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first

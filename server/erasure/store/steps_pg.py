@@ -143,7 +143,6 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND, writer_fence
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
-    HISTORY,
     delete_deliveries_sql,
     delete_followers_sql,
     evidence_cte,
@@ -157,13 +156,13 @@ from server.tasks.domain.reminders import REMINDER_KIND
 
 log = logging.getLogger(__name__)
 
-# A memory's rows a page removes beside its head: its revisions (`HISTORY`), and its
+# A memory's rows a page removes beside its head: its revisions (journal rows), and its
 # redaction rows, which outlive its journal rows by up to the horizon
 # (`pg_journal.trim_redactions`), so a memory whose head and journal rows are gone is still
 # found by them.
 _ROWS = (
-    f"{HISTORY} UNION ALL SELECT org, namespace, user_id, memory_id, NULL "
-    "FROM loom.memory_redactions"
+    "SELECT org, namespace, user_id, memory_id, seq FROM loom.memory_journal "
+    "UNION ALL SELECT org, namespace, user_id, memory_id, NULL FROM loom.memory_redactions"
 )
 
 # The consolidated heads a page's user rows fed, under any identity, with their revision
@@ -183,9 +182,6 @@ mine AS (
         WHERE c.org = $1 AND c.memory_id = ANY($3::uuid[]) AND c.user_id = $4
         UNION SELECT r.namespace, r.memory_key FROM loom.memory_journal r
         JOIN cut USING (namespace, memory_id)
-        WHERE r.org = $1 AND r.memory_id = ANY($3::uuid[]) AND r.user_id = $4
-        UNION SELECT r.namespace, coalesce(r.memory_key, r.row->>'memory_key')
-        FROM loom.memory_revisions r JOIN cut USING (namespace, memory_id)
         WHERE r.org = $1 AND r.memory_id = ANY($3::uuid[]) AND r.user_id = $4) AS keys),
 tagged AS MATERIALIZED (
     SELECT c.namespace, c.memory_id, t.tag FROM loom.memory_current c
@@ -409,7 +405,7 @@ async def _erase_page(
         await conn.execute(_BUMP_SCOPES, org, bumped)
         await conn.execute(
             "SELECT 1 FROM loom.memory_deliveries d WHERE (d.org, d.namespace, d.seq) IN ("
-            f"SELECT r.org, r.namespace, r.seq FROM ({HISTORY}) r WHERE {where_r}) "
+            f"SELECT r.org, r.namespace, r.seq FROM loom.memory_journal r WHERE {where_r}) "
             "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
             *args,
         )
@@ -432,8 +428,7 @@ async def _erase_page(
         # The deliveries go before the journal rows that find them, each owed audit row
         # moved to the outbox, its leases read (any committed since the locks above
         # included) and each removed id kept as deletion evidence, refused at a commit. The
-        # revisions' unconfirmed markers (`server.core.unconfirmed`) and the revisions an
-        # older build left go with them.
+        # revisions' unconfirmed markers (`server.core.unconfirmed`) go with them.
         removed = await conn.fetchrow(
             delete_deliveries_sql(
                 where_r, f"${len(args) + 1}", lease_left=pg.LEASE_LEFT_S, audit_row=_AUDIT_ROW
@@ -461,7 +456,7 @@ async def _erase_page(
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     leases = [float(x) for x in [*removed["left_s"], *earlier, *sends, *job_leases]]
-    return int(removed["old_revisions"] or 0) + int(heads["n"]) + shared + int(follow), leases, last
+    return int(heads["n"]) + shared + int(follow), leases, last
 
 
 async def _erase_shared(
@@ -657,21 +652,13 @@ async def _candidates(
 async def _capture_history(
     conn: Any, where_r: str, where_c: str, args: list[Any], user_id: str | None
 ) -> None:
-    """Keep payload fingerprints and dependent keys before native history is removed.
-
-    A revision whose payload an older build cleared keeps only typed metadata. Its
-    plaintext is captured from `loom.memory_versions` by `memory.refusals.delivered`,
-    after this step's wait; its keys still find raw dependents.
-    Each batch's refusals also go to the refusal twin before the page commits.
-    """
+    """Keep payload fingerprints and dependent keys before native history is removed: of
+    the page's journal rows and heads. Each batch's refusals also go to the refusal twin
+    before the page commits."""
     from server.erasure.store.refusals import capture_native_chunks, record_with_twin
 
     async def capture(batch: list[dict[str, Any]]) -> None:
-        payloads = [
-            open_row(source["row"], source["content_key"])
-            for source in batch
-            if source["row"] is not None
-        ]
+        payloads = [open_row(source["row"], source["content_key"]) for source in batch]
         await record_with_twin(
             conn,
             payloads,
@@ -688,12 +675,6 @@ async def _capture_history(
                 user_id,
             )
 
-    revisions = (
-        f"SELECT r.row, {key_sql('r')} AS content_key, r.org, r.namespace, "
-        "coalesce(r.agent, r.row->>'agent', '') AS agent, "
-        "r.user_id, coalesce(r.memory_key, r.row->>'memory_key', '') AS memory_key "
-        f"FROM loom.memory_revisions r WHERE {where_r}"
-    )
     # A journal row is stored as a head is: its typed columns and the rest of its row.
     journal = (
         f"SELECT {', '.join('r.' + f for f in TYPED_HEAD_FIELDS)}, r.payload->'row' AS row, "
@@ -711,8 +692,6 @@ async def _capture_history(
             await capture(batch)
             batch.clear()
 
-    async for source in conn.cursor(revisions, *args):
-        await add(dict(source))
     for stored in (journal, heads):
         async for source in conn.cursor(stored, *args):
             # The payload is its row, opened, with its typed columns laid over it.
@@ -3346,7 +3325,6 @@ _PG_SUITES = tuple(PG_TABLES.values())
 # must leave at zero in its scope, and the step that owns each.
 PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_current": "pg_memory.delete",
-    "pg:loom.memory_revisions": "pg_memory.delete",
     "pg:loom.memory_journal": "pg_memory.delete",
     "pg:loom.memory_vector_stage": "pg_memory.delete",
     "pg:loom.memory_redactions": "pg_memory.delete",
@@ -3749,12 +3727,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.memory_deliveries": (
         "which targets a revision still owes, by (org, namespace, seq), and the commit time "
-        "naming its journal row; deleted with its revision (`_erase_page`)."
+        "naming its journal row; no content; deleted with its revision (`_erase_page`). One "
+        "parked with nothing to send (`pg_memory.PAYLOAD_CLEARED`) points at no journal row, "
+        "so an erasure leaves it: an operator deletes it, or the org's deletion does."
     ),
     "loom.memory_journal_floor": (
         "per namespace, the highest seq and newest commit time the journal lacks: a "
-        "dropped partition's, or a migrated namespace's copied heads and newest version; "
-        "no content; erasure deletes none."
+        "dropped partition's, a migrated namespace's copied heads and newest version, or "
+        "the revisions an older build wrote that migration 137 emptied; no content; "
+        "erasure deletes none."
     ),
     "loom.content_keys": (
         "the key a memory's sealed rows are encrypted under, per (org, namespace, memory_id); "
@@ -3883,7 +3864,6 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
-    "loom.memory_revisions": "",
     "loom.memory_vector_stage": "",
     "loom.knowledge_heads": "",
     "loom.knowledge_deliveries": "",
@@ -4323,12 +4303,10 @@ async def pg_residue(
 # write; the jobs count by their enqueue (`jobs.NAMESPACE_ENQUEUED_AFTER`). Every other
 # table the steps delete is written with one of these, or holds nothing a writer would miss
 # (a redaction, an unconfirmed marker). Approvals keep no write time (the failover runbook
-# in docs/operations/backup-and-recovery.md). A commit writes the journal; the revisions
-# hold what an older build wrote. A candidate dates from its proposal or its decision,
-# whichever is later.
+# in docs/operations/backup-and-recovery.md). A commit writes the journal. A candidate dates
+# from its proposal or its decision, whichever is later.
 _WRITE_TIMES = {
     "loom.memory_journal": "committed_at",
-    "loom.memory_revisions": "committed_at",
     "loom.knowledge_heads": "committed_at",
     "loom.knowledge_jobs": "created_at",
     "loom.knowledge_uploads": "created_at",
@@ -4360,16 +4338,13 @@ _WRITE_TIMES = {
     _REPORTS: "updated_at",
     _CORRECTIONS: "updated_at",
 }
-# A journal row a drop's carry-forward (a late delivery's among them) or `loom migrate`
-# copied is stamped with the copy's now(). A revision with a row dated by the cut, in the
-# journal or in the revisions, was committed by then and is not counted. Once the journal
-# drops the partition of a revision's commit hour, a copy taken after the cut is its only
-# row, and it counts.
+# A journal row a drop's carry-forward (a late delivery's among them) or migration 137
+# copied is stamped with the copy's now(). A revision with a journal row dated by the cut
+# was committed by then and is not counted. Once the journal drops the partition of a
+# revision's commit hour, a copy taken after the cut is its only row, and it counts.
 _NOT_A_COPY = (
     " AND NOT EXISTS (SELECT 1 FROM loom.memory_journal o WHERE o.org = $1 "
     "AND (o.namespace, o.seq) = (t.namespace, t.seq) AND o.committed_at <= $3)"
-    " AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
-    "AND (r.namespace, r.seq) = (t.namespace, t.seq) AND r.committed_at <= $3)"
 )
 # The PG_NO_MEMORY_CONTENT tables a namespace step rewrites or deletes from, with that step
 # and the rows it changes, whose later writes count as a census row's do: a source retired
@@ -4484,8 +4459,9 @@ async def pg_written_after(
     table the user step reaches by who wrote them (`_BY_ACTOR`) or by any name a row holds
     (`_BY_PERSON`). None when the memory steps run and the journal, the only dated record of
     a memory write, dropped a row committed after `after`, or the newest version of a
-    migrated namespace, which only ClickHouse's history holds, was written after it: in one
-    of the namespaces, or in any namespace of the org for a user."""
+    migrated namespace or the newest revision an older build wrote, which only ClickHouse's
+    history holds, was written after it: in one of the namespaces, or in any namespace of
+    the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
@@ -4533,9 +4509,9 @@ async def pg_written_after(
     counts = " + ".join(counted)
     if counted and census.get("pg:loom.memory_journal") in steps:
         # A drop raises the floor of each namespace it took rows of to their newest commit
-        # time (`pg_journal._raise_floor`), and an authority migration's copy writes it at
-        # its namespace's newest version (`authority_mover.copy_scope`); the floor keeps no
-        # user.
+        # time (`pg_journal._raise_floor`), an authority migration's copy writes it at its
+        # namespace's newest version (`authority_mover.copy_scope`), and migration 137 at
+        # the newest revision an older build wrote; the floor keeps no user.
         floor = "org = $1 AND through_committed_at > $3"
         if scope_type == "namespace":
             floor += f" AND {pred}"

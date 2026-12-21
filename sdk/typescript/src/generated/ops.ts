@@ -10490,6 +10490,10 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
+  profile_changed?: boolean;
+  /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
+  fields?: KnowledgeSourceSyncFields | null;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
   slack_changes_reflected_at?: string;
   /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
@@ -10533,6 +10537,15 @@ export interface KnowledgeSourceSync {
   flagged_pinned?: number;
   unextracted?: number;
   extract_error?: string;
+}
+
+export interface KnowledgeSourceSyncFields {
+  /** Fields the profile left out of the records the reader read. */
+  dropped?: number;
+  /** Values redacted in the fields it kept, by form: domain (an email address's domain kept), mask (replaced with `masked`) and drop (deleted). */
+  redactions?: Record<string, number>;
+  /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
+  refused?: number;
 }
 
 export interface KnowledgeSourceDocument {
@@ -11456,6 +11469,8 @@ export interface KnowledgeSourceWorkerCounts {
   failed?: number;
   /** Documents not imported: the source is at its limit. */
   over_cap?: number;
+  /** Documents among `over_cap` that moved and hold a copy the limit left as it was made: at the id listed, when the limit kept out the id they moved to, or at the i */
+  over_cap_moved?: number;
   /** Documents not imported: the model gateway refused the embedding call for the namespace's identity. */
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
@@ -11464,6 +11479,16 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
   withheld_n1?: number;
+  /** Fields the reader's field profile left out of the records it read. */
+  fields_dropped?: number;
+  /** Values the field profile replaced with an email address's domain. */
+  redactions_domain?: number;
+  /** Values the field profile replaced with `masked`. */
+  redactions_mask?: number;
+  /** Values the field profile deleted from a kept field. */
+  redactions_drop?: number;
+  /** Documents not sent: their record does not have the shape the reader's field profile needs. */
+  profile_refused?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -11539,6 +11564,10 @@ export interface KnowledgeSourceWorkerCommitInput {
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
   absence_cut?: boolean;
+  /** With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing  */
+  absence_checked?: boolean;
+  /** The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks i */
+  fields_digest?: string | null;
   /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */
   reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;
   /** With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. */
@@ -12038,6 +12067,15 @@ export interface WorkerProfileChoice {
   approval_active: boolean;
   /** Exact decimal approval generation to send when changing it; 0 is none. */
   approval_generation: string;
+  /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
+  fields?: WorkerProfileFields | null;
+}
+
+export interface WorkerProfileFields {
+  /** Paths of a record the worker keeps; no other leaves. */
+  keep: string[];
+  /** Kept paths redacted before a record leaves, each `<path>: <form>`: domain (an email address's domain), mask (`masked`) or drop (deleted). */
+  redact: string[];
 }
 
 export interface KnowledgeSourceWorkerProfilesOutput {

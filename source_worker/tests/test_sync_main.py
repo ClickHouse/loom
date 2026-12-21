@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
+import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
 from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
@@ -113,6 +114,46 @@ def test_a_profile_digest_is_canonical_and_check_prints_it(
 
     feeds = parse_profile(b'{"reader": "feeds"}').digest
     assert capsys.readouterr().out == f"{feeds}  feeds.json\n{profile.digest}  wiki.json\n"
+
+
+def test_check_prints_how_many_paths_a_field_profile_keeps_and_redacts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = _settings(tmp_path)
+    fields = {"keep": ["item_id", "title", "contact.email"], "redact": {"contact.email": "mask"}}
+    password = table_fakes.secret(tmp_path / "password", "table-password")
+    for name, keys in (("plain.json", {}), ("profiled.json", {"fields": fields})):
+        (tmp_path / "profiles" / name).write_text(
+            json.dumps(table_fakes.document(password, **keys))
+        )
+    _run_main(monkeypatch, tmp_path, settings, "--check")
+
+    def digest(**keys: Any) -> str:
+        return parse_profile(json.dumps(table_fakes.document(password, **keys)).encode()).digest
+
+    assert capsys.readouterr().out == (
+        f"{digest()}  plain.json\n{digest(fields=fields)}  profiled.json  fields keep=3 redact=1\n"
+    )
+
+
+def test_check_reads_the_field_profile_of_a_reader_that_does_not_run_here(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--check` counts a field profile no reader read, or prints a line for
+    a profile whose field profile does not load."""
+    settings = _settings(tmp_path)
+    profile = {"reader": "pages", "origin": "https://docs.example.com"}
+    path = tmp_path / "profiles" / "pages.json"
+    path.write_text(json.dumps({**profile, "fields": {"keep": ["a", "b"]}}))
+    _run_main(monkeypatch, tmp_path, settings, "--check")
+    digest = parse_profile(path.read_bytes()).digest
+    assert capsys.readouterr().out == f"{digest}  pages.json  fields keep=2 redact=0\n"
+    for fields in ({"keep": ["a"], "redact": {"a": "hash"}}, {"keep": "a"}, {"redact": {}}):
+        path.write_text(json.dumps({**profile, "fields": fields}))
+        with pytest.raises(SystemExit) as stopped:
+            _run_main(monkeypatch, tmp_path, settings, "--check")
+        assert stopped.value.code == "loom-source-sync: invalid reader profile"
+        assert capsys.readouterr().out == ""
 
 
 def test_a_profile_its_reader_does_not_admit_stops_the_process(

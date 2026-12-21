@@ -15,6 +15,7 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from server.core.keyed_hash import CONTACT_RE
 from server.erasure.domain.person_hash import (
     MAX_NGRAM,
     normalize_form,
@@ -33,7 +34,6 @@ KEEP_OUT_UIDS_MIGRATION = 296  # not a setting: the number of the migration
 # The most active entries a build before KEEP_OUT_UIDS_MIGRATION reads in one namespace.
 KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous release
 
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # A chat's unrendered mention of an account, `<@U024BE7LH>` or `<@U024BE7LH|ana>`.
 _RAW_MENTION = re.compile(r"<@([\w.-]+)(?:\|[^>]*)?>")
 # An `@` that starts a mention: not inside an email, a raw mention or another word.
@@ -107,7 +107,7 @@ def _mention_runs(text: str, at: int) -> Iterable[str]:
 def _text_forms(text: str) -> Iterator[str]:
     """Every identifier-shaped token of `text`, as often as it is written: each email, raw
     mention, mention (`@` and up to MAX_NGRAM words) and login-shaped token."""
-    yield from (m.group() for m in _EMAIL.finditer(text))
+    yield from (m.group() for m in CONTACT_RE.finditer(text))
     yield from (f"<@{m.group(1)}>" for m in _RAW_MENTION.finditer(text))
     for m in _MENTION_AT.finditer(text):
         yield from _mention_runs(text, m.start())

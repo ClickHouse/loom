@@ -93,6 +93,15 @@ _SCHEME: Final = re.compile(r"(?:bearer|basic)\s+\S", re.IGNORECASE)
 # request carries.
 _MATCHED_TEXT: Final = frozenset({"drop_leading_blockquote_prefix"})
 _INLINE: Final = "a credential's value: name a file the operator mounts instead"
+# The top-level key of a field profile, in a mapping and in a table profile, which the
+# credential rules do not read. Its paths are the upstream record's: no request of a
+# mapping carries one, and a table profile writes each kept top-level name into its
+# fetch statement as a column, whose name is a plain identifier (`readers.table._NAME`)
+# with no space or dash, so it can neither hold a scheme and its token nor start a PEM
+# block. A field named like a credential, which a redaction is for, is no credential,
+# and the profile's own check refuses any other value, naming an entry by its position
+# and never its text.
+_FIELDS: Final = "fields"
 
 
 class Finding(NamedTuple):
@@ -170,18 +179,20 @@ def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
     there is none. A finding is a key named like a credential that holds a value written
     in it, a value that starts a PEM block, or a value a request may carry, as `sent`
     answers them, that starts with an authorization scheme and its token. A position is
-    named, never the text at it. A key written twice is read in its copy written last,
-    as `json` reads it: the file fails on that key, and the copy the operator keeps is
-    checked on the next run."""
+    named, never the text at it, and the field profile, `fields`, is not read. A key
+    written twice is read in its copy written last, as `json` reads it: the file fails on
+    that key, and the copy the operator keeps is checked on the next run."""
     try:
         document = json.loads(raw.decode("utf-8"))
-        findings = list(_inline_credentials(document, "$"))
-        if isinstance(document, dict):
-            findings += [
-                Finding(where, _INLINE, "credential_inline")
-                for where, value in sent(document)
-                if isinstance(value, str) and _SCHEME.match(value)
-            ]
+        if not isinstance(document, dict):
+            return document, list(_inline_credentials(document, "$"))
+        read = {key: value for key, value in document.items() if key != _FIELDS}
+        findings = list(_inline_credentials(read, "$"))
+        findings += [
+            Finding(where, _INLINE, "credential_inline")
+            for where, value in sent(read)
+            if isinstance(value, str) and _SCHEME.match(value)
+        ]
         return document, findings
     except UnicodeDecodeError:
         return None, [Finding("$", "the file is not UTF-8 text", "invalid")]

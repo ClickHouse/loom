@@ -236,15 +236,20 @@ class AuthSettings(BaseModel):
 
     # True: every operation requires a valid bearer JWT. False (laptop demos
     # only): missing tokens are not rejected, and the dashboard acts as the
-    # single user. An op call without one acts as the single user under the
-    # single-user identity provider, which auth off infers; under another, it
-    # names its org, and a code call takes code_org when that is set.
+    # single user. Under the single-user identity provider, which auth off
+    # infers, an op call without one takes the install's org and acts as the
+    # single user where only this machine reaches the server
+    # (`server.auth.single_user`); under another, it names its org. Under
+    # either, a code call that names no org takes code_org, and is refused when
+    # that is unset.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where a call without a token that names no namespace lands on a single-user
-    # server, and the namespace the dashboard opens by default (provisioned at
-    # boot). Ignored when auth is required; `personal-*` and a mirror's or code
-    # store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected.
+    # server, on the ops whose transport fills one (every MCP tool call but code.*
+    # and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace
+    # the dashboard opens by default (provisioned at boot). Ignored when auth is
+    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
+    # and 24 hex digits) are reserved and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")

@@ -156,6 +156,10 @@ jobs:
           python scripts/codegen/settings_schema.py --check
           python scripts/codegen/docs_reference.py --check
           python scripts/codegen/op_reach_census.py --check
+      # The content census of the op outputs is reviewed by hand: a field nobody
+      # classified, or an entry whose field is gone or tagged, fails it.
+      - name: content census is current
+        run: python scripts/codegen/content_census.py --check
       # The invisible-character ranges the dashboard and SDK ports test against are
       # generated from server/core/invisible_chars.py.
       - name: invisible-character fixture is current

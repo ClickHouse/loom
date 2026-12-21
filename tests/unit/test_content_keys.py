@@ -133,7 +133,7 @@ class _Conn:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.log.append(sql)
-        return {"n": 1, "live": 1, "old_revisions": 0, "left_s": []}
+        return {"n": 1, "live": 1, "left_s": []}
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.log.append(sql)
@@ -166,14 +166,11 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
     log = conn.log
     keys = log.index(steps_pg.DELETE_CONTENT_KEYS_SQL)
     heads = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_current" in s)
-    revisions = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_revisions" in s)
     journal = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_journal" in s)
     shared = next(i for i, s in enumerate(log) if "DELETE FROM loom.shared_current" in s)
     assert log[0] == "BEGIN" and log[-1] == "COMMIT"
-    assert max(heads, revisions, journal, shared) < keys < len(log) - 1
-    # Only a key no head, shared head or revision of the memory, in the journal or an older
-    # build's revisions, still holds.
+    assert max(heads, journal, shared) < keys < len(log) - 1
+    # Only a key no head, shared head or revision of the memory in the journal still holds.
     assert "NOT EXISTS (SELECT 1 FROM loom.memory_current" in steps_pg.DELETE_CONTENT_KEYS_SQL
-    assert f"NOT EXISTS (SELECT 1 FROM ({steps_pg.HISTORY})" in steps_pg.DELETE_CONTENT_KEYS_SQL
-    assert "FROM loom.memory_journal" in steps_pg.HISTORY
+    assert "NOT EXISTS (SELECT 1 FROM loom.memory_journal" in steps_pg.DELETE_CONTENT_KEYS_SQL
     assert "NOT EXISTS (SELECT 1 FROM loom.shared_current" in steps_pg.DELETE_CONTENT_KEYS_SQL

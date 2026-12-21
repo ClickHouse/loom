@@ -1419,8 +1419,9 @@ test("the tracker record's answer text and the gh-search denial", () => {
 
 test("a sed or awk pattern holding a run of backslashes is parsed in linear time", () => {
   const run = "\\".repeat(42);
-  const start = performance.now();
-  assert.equal(parseBashBulk(`sed -n '/${run}/d' notes.txt`), null);
-  assert.equal(parseBashBulk(`awk '/${run}' notes.txt`), null);
-  assert.ok(performance.now() - start < 500, "the pattern regex backtracks over the backslash run");
+  const best = bestOfThree(() => {
+    assert.equal(parseBashBulk(`sed -n '/${run}/d' notes.txt`), null);
+    assert.equal(parseBashBulk(`awk '/${run}' notes.txt`), null);
+  });
+  assert.ok(best < 500, "the pattern regex backtracks over the backslash run");
 });

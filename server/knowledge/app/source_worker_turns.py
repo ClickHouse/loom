@@ -811,6 +811,9 @@ async def _commit(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
         whole = _whole_listing(turn, input, full=full)
+        # Whether every copy the listing did not name was judged: a listing whose
+        # absence check did not run, as one resumed from a checkpoint, judged none.
+        checked = whole and input.absence_checked
         absent = await _absent_share(
             turn,
             input,
@@ -825,10 +828,10 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = dict(detail)
+        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
         if input.done:
             after = schedule.ended(
-                detail,
+                after,
                 version=src.version,
                 listing=input.listing,
                 error=input.error,
@@ -837,6 +840,9 @@ async def _commit(
                 claimed_at=turn.claimed_at,
                 now=now,
                 absence_cut=input.absence_cut,
+                # A `selected` source's listing names each document it holds.
+                absence_checked=checked or turn.config.selection != "listed",
+                absent_held=absent.held > 0,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -850,8 +856,8 @@ async def _commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            # A listing whose absence check was cut is not whole: it clears no held count.
-            **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            # A listing whose absence check did not run to its end clears no held count.
+            **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
         if input.qualification is not None:
@@ -872,6 +878,7 @@ async def _commit(
         )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
+        _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -879,6 +886,36 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _profile_read(
+    detail: dict[str, Any],
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    full: bool,
+    claimed_at: datetime,
+) -> dict[str, Any]:
+    """The sync state `detail` once the commit `input`, of a turn claimed at
+    `claimed_at` and `full` when it lists everything, named its reader's field profile
+    (`schedule.fields_read`) and carried the turn's counts so far
+    (`schedule.profile_noted`)."""
+    after = schedule.fields_read(detail, input.fields_digest, claimed_at=claimed_at)
+    counts = input.counts.model_dump()
+    return schedule.profile_noted(after, counts, full=full, claimed_at=claimed_at)
+
+
+def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None:
+    """Count what the turn's field profile did since its last commit that landed, from
+    the turn's totals so far `counts` and those it stored `before`."""
+
+    def since(name: str) -> int:
+        return max(0, counts[name] - before.get(name, 0))
+
+    metrics.record_source_fields(
+        dropped=since("fields_dropped"),
+        redactions={form: since(f"redactions_{form}") for form in ("domain", "mask", "drop")},
+        refused=since("profile_refused"),
+    )
 
 
 def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
@@ -1024,8 +1061,9 @@ async def _absent_share(
 def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[str, Any]:
     """The state keys a commit of turn `turn_id` writes for the share guard.
     `listed_all` says the commit ends a turn whose listing is evidence about every copy
-    (`_whole_listing`): a listing that could not report a copy absent, an empty one
-    included, clears no held count."""
+    (`_whole_listing`) and whose absence check ran to its end (`absence_checked`): a
+    listing that could not report a copy absent, an empty one or one resumed from a
+    checkpoint included, clears no held count."""
     # The turn the count is of: a commit a build without the guard recorded leaves the
     # count of an earlier turn, which this turn does not read.
     keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}

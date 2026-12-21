@@ -921,11 +921,11 @@ is its own.
 Where the namespace requires independent review, or over MCP, the accepter is not the
 proposer. A token for the same person who proposed the row answers `code`
 `not_independent` with its `reason`, and leaves `status` `proposed`. Where the
-namespace's `review_policy` is `off`, the proposer accepts it from the dashboard, the
-CLI or an SDK. On a server with sign-in
-off, a call that carries no token is the one user of that server, and that call can
-decide the proposal. The result codes are in the table under
-[deciding proposals from a script](#deciding-proposals-from-a-script).
+namespace's `review_policy` is `off`, the proposer accepts it from the dashboard, the CLI
+or an SDK. On a single-user server only this machine reaches, a call over HTTP from this
+machine that carries no token is the one user of that server, and that call can decide
+the proposal; an MCP call cannot. The result codes are in the table under [deciding
+proposals from a script](#deciding-proposals-from-a-script).
 
 A citation on the proposal is a quote from a stored document, checked at write time.
 It is not a copy of the chat turn. See

@@ -22618,6 +22618,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
     reader_stats: NotRequired[dict[str, int]]
+    profile_changed: NotRequired[bool]
+    fields: NotRequired[Optional["KnowledgeSourceSyncFields"]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
@@ -22646,6 +22648,14 @@ class KnowledgeSourceSync(TypedDict, total=False):
     flagged_pinned: NotRequired[int]
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
+
+
+class KnowledgeSourceSyncFields(TypedDict, total=False):
+    "What the field profile of a source's worker did in its last sync pass."
+
+    dropped: NotRequired[int]
+    redactions: NotRequired[dict[str, int]]
+    refused: NotRequired[int]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -23471,6 +23481,8 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
+    absence_checked: NotRequired[bool]
+    fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
@@ -23489,10 +23501,16 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     too_large: NotRequired[int]
     failed: NotRequired[int]
     over_cap: NotRequired[int]
+    over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
     access_missing: NotRequired[int]
     withheld_n1: NotRequired[int]
+    fields_dropped: NotRequired[int]
+    redactions_domain: NotRequired[int]
+    redactions_mask: NotRequired[int]
+    redactions_drop: NotRequired[int]
+    profile_refused: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -23568,6 +23586,8 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
+    absence_checked: NotRequired[bool]
+    fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
@@ -24105,6 +24125,14 @@ class WorkerProfileChoice(TypedDict, total=False):
     enrollment_configured: Required[bool]
     approval_active: Required[bool]
     approval_generation: Required[str]
+    fields: NotRequired[Optional["WorkerProfileFields"]]
+
+
+class WorkerProfileFields(TypedDict, total=False):
+    "What the operator states a profile's field profile lets leave the worker."
+
+    keep: Required[list[str]]
+    redact: Required[list[str]]
 
 
 class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
