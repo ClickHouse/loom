@@ -101,6 +101,7 @@ import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
+import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
 import {
@@ -208,6 +209,8 @@ type State =
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
+      /** A slack source may read private channels of a restricted place here. */
+      slackPrivateChannels: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -444,30 +447,14 @@ function SourceRow({
         <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
           {sourceColumns(s, admin)
             .filter((c) => c.key !== "name" && c.key !== "state")
-            .map((c) => {
-              const value = c.time ? (
-                <>
-                  {c.lead && `${c.lead} `}
-                  <ListTime time={c.time} quiet />
-                </>
-              ) : (
-                c.text
-              );
-              return (
-                <div key={c.key} className="flex min-w-0 gap-1">
-                  <dt className="text-text-muted">{c.label}</dt>
-                  <dd className="min-w-0 break-words">
-                    {c.tip ? (
-                      <TipTarget tip={c.tip} underline>
-                        {value}
-                      </TipTarget>
-                    ) : (
-                      value
-                    )}
-                  </dd>
-                </div>
-              );
-            })}
+            .map((c) => (
+              <div key={c.key} className="flex min-w-0 gap-1">
+                <dt className="text-text-muted">{c.label}</dt>
+                <dd className="min-w-0 break-words">
+                  <ColumnValue value={c} />
+                </dd>
+              </div>
+            ))}
         </dl>
         {counts && (
           <div className="text-xs text-text-muted tabular-nums">
@@ -750,6 +737,7 @@ function ScopedSourcesList({
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
+          slackPrivateChannels: r.slack_private_channels === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1199,6 +1187,7 @@ function ScopedSourcesList({
             label={place.label}
             noun={place.noun}
             allowShared={manageable}
+            slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}

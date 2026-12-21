@@ -79,9 +79,10 @@ async def test_a_token_without_its_scopes_or_installed_for_an_org_is_refused(
     assert (refused_.value.reason, refused_.value.scope) == (reason, scope)
 
 
-def test_the_client_checks_a_channel_id_as_the_source_reads_it() -> None:
-    # The client may not import the knowledge plane, so it keeps its own copy.
-    assert slack.CHANNEL_ID_RE.pattern == domain.SLACK_CHANNEL_ID_RE.pattern
+def test_the_client_checks_a_channel_id_as_a_private_source_reads_it() -> None:
+    # The client may not import the knowledge plane, so it keeps its own copy; the
+    # domain keeps a public source to C ids.
+    assert slack.CHANNEL_ID_RE.pattern == domain.PRIVATE_CHANNEL_ID_RE.pattern
 
 
 @pytest.mark.parametrize("credential", [f"  {TOKEN}\n", json.dumps({"bot_token": TOKEN})])

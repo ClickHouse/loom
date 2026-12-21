@@ -253,6 +253,7 @@ module ClickHouse
         "knowledge.source.import_archive" => OpSpec.new("knowledge.source.import_archive", "knowledge", "source_import_archive", false, false, "admin", "experimental", %w[org namespace name upload_ids channels since until dry_run cancel_job].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[reply_chars org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[reply_chars org namespace].freeze, %w[org namespace].freeze),
+        "knowledge.source.list_org" => OpSpec.new("knowledge.source.list_org", "knowledge", "source_list_org", true, false, "org_admin", "experimental", %w[org rows page_size cursor].freeze, %w[org].freeze, false),
         "knowledge.source.live" => OpSpec.new("knowledge.source.live", "knowledge", "source_live", true, true, "viewer", "experimental", %w[reply_chars org namespace name resource_id].freeze, %w[org namespace name resource_id].freeze),
         "knowledge.source.parse_links" => OpSpec.new("knowledge.source.parse_links", "knowledge", "source_parse_links", true, true, "viewer", "experimental", %w[reply_chars org namespace links].freeze, %w[org namespace links].freeze),
         "knowledge.source.push_configure" => OpSpec.new("knowledge.source.push_configure", "knowledge", "source_push_configure", false, false, "admin", "experimental", %w[org namespace name enabled agent user_id session_id].freeze, %w[org namespace name].freeze, false),
@@ -426,12 +427,12 @@ module ClickHouse
         "namespace.join" => OpSpec.new("namespace.join", "namespace", "join", true, false, "viewer", "experimental", %w[org namespace role subject].freeze, %w[org namespace].freeze),
         "namespace.leave" => OpSpec.new("namespace.leave", "namespace", "leave", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
         "namespace.list" => OpSpec.new("namespace.list", "namespace", "list", true, false, "org_admin", "experimental", %w[org active_only tags limit cursor].freeze, %w[org].freeze, false),
-        "namespace.list_accessible" => OpSpec.new("namespace.list_accessible", "namespace", "list_accessible", true, true, "viewer", "experimental", %w[org].freeze, %w[org].freeze),
+        "namespace.list_accessible" => OpSpec.new("namespace.list_accessible", "namespace", "list_accessible", true, true, "viewer", "experimental", %w[reply_chars org].freeze, %w[org].freeze),
         "namespace.list_categories" => OpSpec.new("namespace.list_categories", "namespace", "list_categories", true, true, "viewer", "experimental", %w[reply_chars org namespace].freeze, %w[org namespace].freeze),
         "namespace.list_mine" => OpSpec.new("namespace.list_mine", "namespace", "list_mine", true, true, "viewer", "stable", %w[reply_chars org subject include_review_counts].freeze, %w[org].freeze),
         "namespace.list_ontology" => OpSpec.new("namespace.list_ontology", "namespace", "list_ontology", true, true, "viewer", "experimental", %w[reply_chars org namespace kind status origin names].freeze, %w[org namespace].freeze),
         "namespace.mark_seen" => OpSpec.new("namespace.mark_seen", "namespace", "mark_seen", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
-        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email description kind tags traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections link_suggestions consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy archived_on preferred_namespaces archived_down_rank_factor attribution_opt_out_add attribution_opt_out_remove dry_run preview_sha256].freeze, %w[org namespace owner_email].freeze),
+        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email description kind tags classification traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep user_corrections link_suggestions consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence document_repo document_auto_anchors protected_prefixes document_review proposal_policy code_change_policy curator_mode review_policy archived_on preferred_namespaces archived_down_rank_factor attribution_opt_out_add attribution_opt_out_remove dry_run preview_sha256].freeze, %w[org namespace owner_email].freeze),
         "namespace.register_category" => OpSpec.new("namespace.register_category", "namespace", "register_category", false, false, "writer", "experimental", %w[org namespace name description summary if_match_sha256].freeze, %w[org namespace name].freeze),
         "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[org namespace kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases].freeze, %w[org namespace kind name].freeze),
         "namespace.restore" => OpSpec.new("namespace.restore", "namespace", "restore", true, false, "viewer", "experimental", %w[org target_namespace payload rebind_agent].freeze, %w[org target_namespace payload].freeze),
@@ -440,7 +441,7 @@ module ClickHouse
         "namespace.snapshot" => OpSpec.new("namespace.snapshot", "namespace", "snapshot", true, false, "admin", "experimental", %w[org namespace include_embeddings include_audit_tail_n].freeze, %w[org namespace].freeze),
         "namespace.summary" => OpSpec.new("namespace.summary", "namespace", "summary", true, true, "viewer", "stable", %w[reply_chars org namespace top_entities_limit activity_seconds].freeze, %w[org namespace].freeze),
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[reply_chars org namespace top_n_tags top_n_entities top_n_communities].freeze, %w[org namespace].freeze),
-        "namespace.try_ontology" => OpSpec.new("namespace.try_ontology", "namespace", "try_ontology", true, true, "viewer", "experimental", %w[org namespace prompt file_path repo seen entry].freeze, %w[org namespace].freeze),
+        "namespace.try_ontology" => OpSpec.new("namespace.try_ontology", "namespace", "try_ontology", true, true, "viewer", "experimental", %w[reply_chars org namespace prompt file_path repo seen entry].freeze, %w[org namespace].freeze),
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[reply_chars org namespace window_seconds sample_limit min_rows max_category_proposals max_ontology_proposals draft_entity_types sources max_code_proposals code_repos].freeze, %w[org namespace].freeze),
         "namespace.tune_apply" => OpSpec.new("namespace.tune_apply", "namespace", "tune_apply", true, false, "writer", "experimental", %w[org namespace proposals min_rows max_category_proposals].freeze, %w[org namespace proposals].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[reply_chars org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
@@ -628,7 +629,7 @@ module ClickHouse
         "decision.record" => { "depends_on" => "", "supersedes" => "" }.freeze,
         "erasure.list" => { "person_email" => "" }.freeze,
         "facts.traverse" => { "closure" => "" }.freeze,
-        "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "link_suggestions" => "", "preferred_namespaces" => "", "protected_prefixes" => "document_rules" }.freeze,
+        "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "classification" => "classification", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "link_suggestions" => "", "preferred_namespaces" => "", "protected_prefixes" => "document_rules" }.freeze,
         "namespace.list_mine" => { "include_review_counts" => "" }.freeze,
         "namespace.register_ontology" => { "code_refs" => "", "transitive" => "", "usage_notes" => "" }.freeze,
         "namespace.list_ontology" => { "names" => "" }.freeze,
@@ -645,7 +646,7 @@ module ClickHouse
         "knowledge.list" => { "cause" => "", "deleted_only" => "", "delimiter" => "", "exclude_replaced" => "", "has_open_draft" => "", "hidden_not_checked" => "", "holds_hidden_text" => "", "mine" => "", "my_drafts" => "", "property_equals" => "", "protected" => "", "repo" => "", "rests_on" => "", "stale" => "" }.freeze,
         "knowledge.ingest" => { "recheck_hidden" => "", "transcription" => "" }.freeze,
         "knowledge.outline" => { "include_hidden" => "" }.freeze,
-        "knowledge.search" => { "contains_whole" => "", "exclude_tags" => "", "include_hidden" => "", "include_turns" => "", "lifecycle" => "", "reply_chars" => "" }.freeze,
+        "knowledge.search" => { "contains_whole" => "", "exclude_tags" => "", "include_hidden" => "", "include_turns" => "", "lifecycle" => "", "page" => "", "reply_chars" => "" }.freeze,
         "knowledge.source.worker_assign" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "" }.freeze,
         "knowledge.source.worker_assign_preview" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "" }.freeze,
         "knowledge.synthesize" => { "include_hidden" => "", "include_turns" => "" }.freeze,
@@ -2369,6 +2370,13 @@ module ClickHouse
         # Required: org, namespace.
         def source_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list", body, fields, request_options)
+        end
+
+        # `knowledge.source.list_org` (org_admin, Idempotency-Key, no replay, experimental).
+        # Every source of the org, a page at a time, for an org admin.
+        # Required: org.
+        def source_list_org(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.list_org", body, fields, request_options)
         end
 
         # `knowledge.source.live` (viewer, read-only, experimental).

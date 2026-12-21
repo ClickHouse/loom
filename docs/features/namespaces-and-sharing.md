@@ -57,6 +57,17 @@ right. For
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
 
+`classification: "restricted"` turns a registered namespace restricted, for good: a read
+or write then needs a token that names it and a live direct grant of the caller's own
+([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). Only a
+person whose token names the namespace and who holds a direct admin grant there sends it,
+over HTTP or with `loom namespace set <namespace> classification=restricted --apply`,
+which shows what changes and asks the person to type the namespace's name. MCP refuses
+the field, and a repository's or tracker's namespace is restricted by its own writer. The
+answer's `classification` is the one stored. A restricted namespace can take a Slack
+source that reads private channels
+([private channels](../guides/slack-channels.md#private-channels)).
+
 `review_policy` is `off` (the default) or `independent`, under which new shared memory from a service account or a
 pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). The rule also says who accepts a proposal
 and publishes a skill draft. With `off`, an administrator signed in as a person accepts their own proposal and
@@ -1720,13 +1731,15 @@ dismisses it. The admin's next read no longer lists it.
 
 #### Channels waiting for their notice in the worklist
 
-The `channel_pending_notice` kind lists the public Slack channels that a Slack source of
-the namespace [follows by name](../guides/slack-channels.md#follow-channels-by-name) and
-that wait for their notice: the source's app is in the channel and its follow item
-matches the channel's name, and nothing of the channel is read until an admin posts the
-source's notice in it and confirms that. The kind is listed to an admin of the namespace
-(`listing_role: admin`), the role that confirms a notice. A writer or a viewer gets the
-kind in `not_listed` with `cause: role`, and learns neither a channel's name nor a count.
+The `channel_pending_notice` kind lists the Slack channels that a Slack source of the
+namespace [follows by name](../guides/slack-channels.md#follow-channels-by-name) and that
+wait for their notice, public ones and those of a
+[private-channel source](../guides/slack-channels.md#private-channels): the source's app
+is in the channel and its follow item matches the channel's name, and nothing of the
+channel is read until an admin posts the source's notice in it and confirms that. The
+kind is listed to an admin of the namespace (`listing_role: admin`), the role that
+confirms a notice. A writer or a viewer gets the kind in `not_listed` with
+`cause: role`, and learns neither a channel's name nor a count.
 
 Each channel is one entry: `target_kind` is `channel`, `target_key` the Slack source's
 name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_notice`.

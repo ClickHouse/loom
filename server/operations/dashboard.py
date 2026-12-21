@@ -385,7 +385,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "live.source.add",
             "live.source.approve",
             "live.source.check",
-            "live.source.list",
             "live.source.remove",
             "live.source.rotate",
             "live.source.set_spec",

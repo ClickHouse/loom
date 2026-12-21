@@ -19,6 +19,12 @@ passed, and the next batch started in its namespace ends it and deletes its part
 (`_drop_left_batches`). A started batch is never refused a part for room, so it can be
 finished while its sender keeps uploading it.
 
+Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`): a start
+holds the namespace's advisory lock in the transaction that asks both bounds, ends the
+namespace's left jobs and creates the job, and a part is stored under the job's upload
+lease and recorded under its row lock (`_ingest_job`). No start or part lease is taken
+there.
+
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
 """
@@ -32,6 +38,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from typing import Any
 from urllib.parse import quote
 
 from server.code.api.models_paths import (
@@ -42,7 +49,7 @@ from server.code.api.models_paths import (
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index import erasing, tier_health
-from server.code.app.ingest import shown_batch_error
+from server.code.app.ingest import JOB_STATUS, lease_ended, shown_batch_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.index import path_snapshot
@@ -50,11 +57,11 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch
-from server.core import errors, leases
+from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.ch import sequential_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_scope
 from server.settings import settings
@@ -180,7 +187,8 @@ async def _record_refusal(repo: CodeRepo, cfg: RepoConfig, message: str, began: 
 
     The refusal itself does not wait for the lease. When another upload holds it, or the
     lease store does not answer, the record is skipped: the next upload of the shipment
-    writes it."""
+    writes it. Under the Postgres authority too: there no start takes the lease, but this
+    row belongs to no job whose lease an erasure's fence would wait out."""
     name = start_lease_name(cfg.org, cfg.namespace)
     try:
         async with leases.holding(name, ttl_s=_START_LEASE_TTL_S, settle_writes=True) as held:
@@ -235,11 +243,18 @@ def _waiting_window() -> dict[str, datetime]:
 
 async def _require_room_to_start(repo: CodeRepo, org: str, ns: str) -> None:
     """Refuse a new batch while the namespace holds `WAITING_BATCHES_MAX` batches that
-    wait to be applied. Asked under the start lease, so two starts cannot both pass it."""
+    wait to be applied (`_check_namespace_room`). Asked under the start lease, so two
+    starts cannot both pass it."""
     with sequential_reads():
         waiting = await repo.waiting_paths_batches(
             org, ns, WAITING_BATCHES_MAX, **_waiting_window()
         )
+    _check_namespace_room(org, ns, waiting)
+
+
+def _check_namespace_room(org: str, ns: str, waiting: list[str]) -> None:
+    """Refuse when `waiting`, the namespace's batches that wait to be applied, already
+    number `WAITING_BATCHES_MAX`. Under either authority."""
     if len(waiting) >= WAITING_BATCHES_MAX:
         raise OverloadedError(
             f"{quoted_scope(org, ns)} holds {len(waiting)} shipments not applied yet "
@@ -251,14 +266,21 @@ async def _require_room_to_start(repo: CodeRepo, org: str, ns: str) -> None:
 
 async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
     """Refuse a new batch whose part 0 would take the parts of the org's waiting batches
-    past `code_paths_org_waiting_max_bytes`. A gate on starts, not a bound on what is
-    stored: asked once, when part 0 starts the batch, its later parts are never refused for
-    room, so it can be finished, and its bytes leave the count once it is applied or left.
-    Starts in other namespaces at the same moment, under other leases, each pass on what is
-    stored."""
-    cap = settings.code_paths_org_waiting_max_bytes
+    past `code_paths_org_waiting_max_bytes` (`_check_org_room`). A gate on starts, not a
+    bound on what is stored: asked once, when part 0 starts the batch, its later parts are
+    never refused for room, so it can be finished, and its bytes leave the count once it is
+    applied or left. Starts in other namespaces at the same moment, under other leases, each
+    pass on what is stored."""
     with sequential_reads():
         waiting = await repo.waiting_paths_bytes(org, **_waiting_window())
+    _check_org_room(waiting, size)
+
+
+def _check_org_room(waiting: int, size: int) -> None:
+    """Refuse a part 0 of `size` bytes when `waiting + size` would exceed
+    `code_paths_org_waiting_max_bytes`, `waiting` being what the parts of the org's waiting
+    batches hold. Under either authority."""
+    cap = settings.code_paths_org_waiting_max_bytes
     if waiting + size > cap:
         raise OverloadedError(
             f"this org's shipments that wait to be applied hold {waiting} bytes, and this "
@@ -277,15 +299,19 @@ async def _drop_left_batches(repo: CodeRepo, org: str, ns: str, batch_id: str) -
     start lease, so a part another replica stored a moment ago keeps its batch waiting."""
     with sequential_reads():
         left = await repo.left_paths_batches(org, ns, **_waiting_window())
+    await repo.drop_paths_batches(org, ns, left, _left_error(batch_id))
+
+
+def _left_error(batch_id: str) -> str:
+    """The error a left batch is failed with when `batch_id` starts in its namespace."""
     # In `caller_text`'s shape, which code.paths_status shows: its text, not its code, says
     # that a newer batch ended it.
-    error = errors.caller_text(
+    return errors.caller_text(
         ValidationError(
             f"the batch was left short of a part, and batch {batch_id} started after it; its "
             "parts are deleted"
         )
     )
-    await repo.drop_paths_batches(org, ns, left, error)
 
 
 async def _start(
@@ -454,6 +480,8 @@ async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsInge
         raise ValidationError(why)
     repo = CodeRepo()
     header = await _fitting_header(repo, cfg, input, began)
+    if pg.enabled():
+        return await _ingest_job(repo, org, ns, input, header, began)
     total, status = await _batch_of(repo, org, ns, input, header, began)
     await _store_part(repo, org, ns, input, status, began)
     with sequential_reads():
@@ -466,12 +494,223 @@ async def handle_code_paths_ingest(input: CodePathsIngestInput) -> CodePathsInge
     )
 
 
-def _header_paths(batch: PathsBatch) -> int:
-    """How many path records the batch's stored header says it holds."""
+def _batch_gone(batch_id: str) -> NotFoundError:
+    return NotFoundError(f"paths batch {batch_id} takes no parts: an erasure has cancelled it")
+
+
+def _part_check(
+    batch_id: str, seq: int, payload_hash: str, header: PathsHeader | None
+) -> pg_paths_jobs.Check:
+    """The refusals a part meets under the Postgres authority, asked under the job's row
+    lock when the upload leases the job and again when it records the part; the check
+    answers whether the part is recorded with this content already. They are the ones
+    `_batch_of`, `_stored` and `_require_taking_parts` make under the ClickHouse
+    authority: a part 0 of another header, a number outside the batch, other content
+    under a recorded number, and a batch that is settled, taken by the apply or started
+    more than `PARTS_WINDOW_DAYS` days ago."""
+
+    def check(found: pg_paths_jobs.Found) -> bool:
+        if header is not None and found.header != header.canonical():
+            raise ValidationError(
+                f"batch {batch_id} was started with another header; start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        if seq >= found.total_parts:
+            raise ValidationError(f"seq {seq} outside [0, {found.total_parts})")
+        if found.recorded == payload_hash:
+            return True
+        if found.recorded:
+            raise ValidationError(
+                f"part {seq} of batch {batch_id} was uploaded with other content; "
+                "start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        if (status := JOB_STATUS[found.state]) != "pending":
+            raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
+        if found.taken or found.state != "ready":
+            raise ValidationError(
+                f"batch {batch_id} is being applied and takes no part; start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        if found.age_s > PARTS_WINDOW_DAYS * 86400:
+            raise ValidationError(
+                f"batch {batch_id} was started more than {PARTS_WINDOW_DAYS} days ago and "
+                "takes no further part; start a new batch",
+                code="BATCH_CONFLICT",
+            )
+        return False
+
+    return check
+
+
+async def _begin_job_part(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodePathsIngestInput,
+    header: PathsHeader | None,
+    check: pg_paths_jobs.Check,
+    size: int,
+) -> pg_paths_jobs.Begun:
+    """Step one of `_ingest_job`: the job leased for the part and held to `check`,
+    started by part 0 of `size` bytes when missing, where the bounds on what waits to be
+    applied are asked. A start ends the namespace's left jobs, and their parts are then
+    deleted where each was placed, the ClickHouse delete not waited on."""
+
+    def room(waiting: list[str], org_waiting: int) -> None:
+        _check_namespace_room(org, ns, waiting)
+        _check_org_room(org_waiting, size)
+
+    parts_at = None
+    if header is not None and settings.document_object_store == "s3":
+        # refused here when the key of its last possible part does not fit
+        parts_at = scip_objects.new_placement(org, ns, path_snapshot.MAX_PARTS)
+    limits = pg_paths_jobs.Limits(
+        waiting=WAITING_BATCHES_MAX,
+        window_s=PARTS_WINDOW_DAYS * 86400.0,
+        idle_s=UPLOAD_IDLE.total_seconds(),
+    )
+    begun = await pg_paths_jobs.begin_part(
+        org,
+        ns,
+        input.batch_id,
+        input.seq,
+        header,
+        check,
+        room=room,
+        limits=limits,
+        left_error=_left_error(input.batch_id),
+        parts_at=parts_at,
+    )
+    if begun is None:
+        raise ValidationError(
+            f"upload part 0 of batch {input.batch_id}, which carries its header, before part "
+            f"{input.seq}",
+            code="BATCH_NOT_STARTED",
+        )
+    if begun.state == "cancelled":
+        raise _batch_gone(input.batch_id)
+    in_clickhouse = [j.batch_id for j in begun.left if j.parts_in == "clickhouse"]
+    if in_clickhouse:
+        await repo.delete_paths_parts(org, ns, in_clickhouse)
+    await scip_objects.delete_job_parts(j.parts_at for j in begun.left if j.parts_in == "bucket")
+    return begun
+
+
+async def _ingest_job(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodePathsIngestInput,
+    header: PathsHeader | None,
+    began: int,
+) -> CodePathsIngestOutput:
+    """Under the Postgres authority the batch is a `code_paths` job (`pg_paths_jobs`): the
+    job is leased for the part (started by part 0), the part is stored under that lease
+    where the job was placed, and the job records it."""
+    batch_id, seq = input.batch_id, input.seq
+    data = input.payload.encode("utf-8")
+    payload_hash = hashlib.sha256(data).hexdigest()
+    check = _part_check(batch_id, seq, payload_hash, header)
+    started = time.monotonic()
+    begun = await _begin_job_part(repo, org, ns, input, header, check, len(data))
+    if begun.stored:
+        received, total = begun.received, begun.total_parts
+        return CodePathsIngestOutput(
+            batch_id=batch_id,
+            parts_received=received,
+            total_parts=total,
+            complete=received >= total,
+        )
+    # An erasure's fence waits out this lease, so a part stored within it lands first.
+    ends_at = pg_lease.lease_deadline(upload_jobs.UPLOAD_LEASE_S, started)
+    put_id = None
+    with rmt_carry.under_lease(ends_at):
+        try:
+            await _require_not_erased_since(org, ns, began)  # an erasure is the answer first
+            if time.monotonic() >= ends_at:
+                raise lease_ended()
+        except Exception:
+            await pg_paths_jobs.drop_unrecorded(org, begun)
+            raise
+        if begun.parts_in == "bucket":
+            put_id = await scip_objects.put(
+                begun.parts_at, seq, input.payload, payload_hash, ends_at=ends_at
+            )
+            if put_id is None:
+                raise lease_ended()
+        else:
+            await repo.insert_paths_part(org, ns, batch_id, seq, input.payload, payload_hash)
+    # Held to the check again: a concurrent upload may have recorded the part meanwhile.
+    recorded = await pg_paths_jobs.record_part(
+        org, ns, batch_id, seq, payload_hash, len(data), check, put_id=put_id
+    )
+    if recorded is None:
+        raise _batch_gone(batch_id)
+    received, total = recorded
+    return CodePathsIngestOutput(
+        batch_id=batch_id, parts_received=received, total_parts=total, complete=received >= total
+    )
+
+
+def _header_paths(header: str) -> int:
+    """How many path records a stored header says its batch holds."""
     try:
-        return PathsHeader.model_validate_json(str(batch["header"])).paths
+        return PathsHeader.model_validate_json(header).paths
     except ValueError:
         return 0
+
+
+async def _shown_batch(repo: CodeRepo, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+    """What `code.paths_status` shows of the batch, or with `batch_id` '' of the batch the
+    namespace started last: its row and its stored parts. None for none."""
+    if batch_id:
+        batch = await repo.get_paths_batch(org, ns, batch_id)
+    else:
+        batch = await repo.newest_paths_batch(org, ns)
+    if batch is None:
+        return None
+    found_id = str(batch["batch_id"])
+    received = set(await repo.paths_parts_received(org, ns, found_id))
+    total = int(batch["total_parts"])
+    missing = [seq for seq in range(total) if seq not in received]
+    return {
+        "batch_id": batch_id or found_id,
+        "status": str(batch["status"]),
+        "parts_received": len(received),
+        "total_parts": total,
+        "missing_parts": missing[:MISSING_PARTS_SHOWN],
+        "paths": _header_paths(str(batch["header"])),
+        "paths_applied": int(batch["paths_applied"]),
+        # A stored error may hold driver text (a statement, an address): the kind.
+        "error": shown_batch_error(str(batch["error"] or "")),
+        "commit_sha": sha_text(batch["commit_sha"]),
+        "applied_at": str(batch["applied_at"] or ""),
+    }
+
+
+async def _shown_job(org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+    """`_shown_batch` under the Postgres authority: the batch's job, its header row and
+    the part numbers it has not recorded."""
+    found = await pg_paths_jobs.status(org, ns, batch_id, missing_shown=MISSING_PARTS_SHOWN)
+    if found is None:
+        return None
+    status = JOB_STATUS[found.state]
+    applied_at = ""
+    if status == "applied" and found.finished_at is not None:
+        applied_at = str(to_naive_utc(found.finished_at).replace(microsecond=0))
+    return {
+        "batch_id": batch_id or found.batch_id,
+        "status": status,
+        "parts_received": int(found.payload["received"]),
+        "total_parts": int(found.payload["total_parts"]),
+        "missing_parts": found.missing,
+        "paths": _header_paths(found.header),
+        "paths_applied": int(found.payload.get("paths_applied") or 0),
+        "error": shown_batch_error(found.error if status == "failed" else ""),
+        "commit_sha": sha_text(found.payload["commit_sha"]),
+        "applied_at": applied_at,
+    }
 
 
 async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStatusOutput:
@@ -480,14 +719,13 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
-    cfg = repo_for_namespace(org, ns)
-    if input.batch_id:
-        batch = await repo.get_paths_batch(org, ns, input.batch_id)
-        if batch is None:
-            raise NotFoundError(f"paths batch not found: {input.batch_id}")
+    cfg = repo_for_namespace(org, ns) if input.batch_id else _entry(org, ns)
+    if pg.enabled():
+        shown = await _shown_job(org, ns, input.batch_id)
     else:
-        cfg = _entry(org, ns)
-        batch = await repo.newest_paths_batch(org, ns)
+        shown = await _shown_batch(repo, org, ns, input.batch_id)
+    if shown is None and input.batch_id:
+        raise NotFoundError(f"paths batch not found: {input.batch_id}")
     state = await repo.all_state(org, ns)
     out = CodePathsStatusOutput(
         format_version=path_snapshot.FORMAT_VERSION,
@@ -499,26 +737,8 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
             f: state_value(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES
         },
     )
-    if batch is None:
+    if shown is None:
         set_code_span_attributes(route="none", results=0)
         return out
-    batch_id = str(batch["batch_id"])
-    received = set(await repo.paths_parts_received(org, ns, batch_id))
-    total = int(batch["total_parts"])
-    missing = [seq for seq in range(total) if seq not in received]
-    set_code_span_attributes(route=str(batch["status"]), results=len(received))
-    return out.model_copy(
-        update={
-            "batch_id": input.batch_id or batch_id,
-            "status": str(batch["status"]),
-            "parts_received": len(received),
-            "total_parts": total,
-            "missing_parts": missing[:MISSING_PARTS_SHOWN],
-            "paths": _header_paths(batch),
-            "paths_applied": int(batch["paths_applied"]),
-            # A stored error may hold driver text (a statement, an address): the kind.
-            "error": shown_batch_error(str(batch["error"] or "")),
-            "commit_sha": sha_text(batch["commit_sha"]),
-            "applied_at": str(batch["applied_at"] or ""),
-        }
-    )
+    set_code_span_attributes(route=shown["status"], results=shown["parts_received"])
+    return out.model_copy(update=shown)

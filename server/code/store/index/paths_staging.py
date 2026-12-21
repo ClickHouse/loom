@@ -16,6 +16,7 @@ from typing import Any, TypedDict, cast
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import version_now
+from server.core import governance_journal
 from server.core.datetimes import naive_utc_now as _now
 
 # Every column of loom.code_paths_batches: a version row carries them all.
@@ -239,12 +240,20 @@ class PathsStagingMixin(CodeRepoBase):
             )
             rows.append(row)
         await self._ch.insert("loom.code_paths_batches", rows)
-        await self._ch.execute(
-            "DELETE FROM loom.code_paths_parts WHERE org = {org:String}"
-            " AND namespace = {ns:String} AND batch_id IN {ids:Array(UUID)}"
-            " SETTINGS lightweight_deletes_sync = 0",
-            {"org": org, "ns": ns, "ids": [str(b["batch_id"]) for b in batches]},
-        )
+        await self.delete_paths_parts(org, ns, [str(b["batch_id"]) for b in batches])
+
+    async def delete_paths_parts(self, org: str, ns: str, batch_ids: list[str]) -> None:
+        """Delete the parts of the namespace's batches `batch_ids`, without waiting for the
+        delete."""
+        if not batch_ids:
+            return
+        with governance_journal.not_journalled("store.settled"):  # parts never applied
+            await self._ch.execute(
+                "DELETE FROM loom.code_paths_parts WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND batch_id IN {ids:Array(UUID)}"
+                " SETTINGS lightweight_deletes_sync = 0",
+                {"org": org, "ns": ns, "ids": batch_ids},
+            )
 
     async def waiting_paths_bytes(
         self, org: str, *, started_after: datetime, touched_after: datetime

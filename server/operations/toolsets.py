@@ -182,6 +182,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
+        # An org-wide operator view; an agent reads one namespace's sources.
+        "knowledge.source.list_org",
         # The memory search is collapsed behind loom_search, one parallel
         # round-trip across all stores: both surfaces visible caused agent
         # indecision. SDK + HTTP keep the per-store endpoint reachable. The

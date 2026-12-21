@@ -374,8 +374,13 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   starting over, and left parts never count against a start. A left batch that no later
   batch ends keeps its parts until they expire.
 - **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
-  days in `code_paths_parts`, by their TTLs. A namespace's erasure purges both, and refuses
-  a part while it runs (`ERASURE_RUNNING`).
+  days in `code_paths_parts`, by their TTLs. Under the Postgres authority a batch is a
+  `code_paths` job instead, which `code_pg_retention_sweep` deletes 30 days after its part
+  0, and with `document_object_store=s3` its parts are objects under
+  `<document_s3_prefix>-scip/`, which the bucket's lifecycle rule expires after 7 days and
+  which go with the job at the latest
+  ([storage layout](../architecture/storage-layout.md#jobs)). A namespace's erasure purges
+  both, and refuses a part while it runs (`ERASURE_RUNNING`).
 
 With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
 ([MCP](../reference/mcp.md)).

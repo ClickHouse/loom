@@ -23762,7 +23762,7 @@
         "show": {
          "prog": "loom namespace show",
          "usage": null,
-         "description": "Print the settings a namespace's row holds.\n\n  loom namespace show support\n  loom namespace show support --json\n\nThe command posts `namespace.get` and prints one line a field: its name and its value.\nA setting is named as `namespace.register` takes it and its value is the token that sets\nit; the answer also holds fields no setting changes, such as `own`, `classification` and\n`guide_revision`. A text is printed as it is; an empty text, a number, a switch, a list,\nan object and `null` are printed as JSON, the form `name:=json` takes. First come the\nowner, the tags, the visibility, the retention, the review rule, the curator's mode, the\nreminder inbox, the proposal rule, the user-correction switch, the link-suggestion switch\nand the coverage sweep; then, after a blank line, every other field the server answers,\nin its order. A field the server does not serve prints no line.\n\n`--json` prints the operation's answer. The caller is a viewer of the namespace.\n\nExit codes: 0 when the row was printed, 1 when the namespace has no row or the server\nrefused the call, 2 for a usage error.\n",
+         "description": "Print the settings a namespace's row holds.\n\n  loom namespace show support\n  loom namespace show support --json\n\nThe command posts `namespace.get` and prints one line a field: its name and its value.\nA setting is named as `namespace.register` takes it and its value is the token that sets\nit; the answer also holds fields no setting changes, such as `own` and `guide_revision`.\n`classification` is `standard` or `restricted`; only `loom namespace set <namespace>\nclassification=restricted --apply` changes it, and never back. A text is printed as it\nis; an empty text, a number, a switch, a list, an object and `null` are printed as JSON,\nthe form `name:=json` takes. First come the owner, the tags, the visibility, the\nretention, the review rule, the curator's mode, the reminder inbox, the proposal rule,\nthe user-correction switch, the link-suggestion switch and the coverage sweep; then,\nafter a blank line, every other field the server answers, in its order. A field the\nserver does not serve prints no line.\n\n`--json` prints the operation's answer. The caller is a viewer of the namespace.\n\nExit codes: 0 when the row was printed, 1 when the namespace has no row or the server\nrefused the call, 2 for a usage error.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -23884,7 +23884,7 @@
         "set": {
          "prog": "loom namespace set",
          "usage": null,
-         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\n`--json` prints the row a dry run would send, the server's answer to an attribution\nopt-out dry run (the apply line goes to standard error), and with `--apply` the\noperation's answer. The caller is an admin of the namespace; a refusal is printed as the\nserver gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
+         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n  classification    `restricted` only: narrows who may read the namespace and is\n                    never undone\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\n`classification=restricted` is one too, and permanent: after it, a read or write needs a\ntoken that names the namespace and a direct grant of the caller's own, so grants that\nare not direct, tokens whose namespace claim is `*` and org-readable rules stop reaching\nit. The dry run prints that, with how many people hold a direct grant there\n(`grants.list`); `--apply` prints it again and asks the person to type the namespace's\nname, and any other answer sends nothing.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\n`--json` prints the row a dry run would send, the server's answer to an attribution\nopt-out dry run (the apply line goes to standard error), and with `--apply` the\noperation's answer. The caller is an admin of the namespace; a refusal is printed as the\nserver gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -26610,7 +26610,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]\n      [--cursor C] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]\n      [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, the source the copy came from and the source's link. A passage of a\nmeeting or chat adds a line of who speaks in it, where its first cited turn starts in the\nrecording and when, in UTC. Then, indented, the first lines of the passage. `--explain`\nadds a line of the hit's scores. An address of another namespace is\n`knowledge:<namespace>/<source_uri>`, which `loom docs cat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last. By default the search also reads your other\nnamespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the\ncollections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`\nmatches a pattern line by line and ranks nothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]\n      [--cursor C] [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS]\n      [--org O] [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, the source the copy came from and the source's link. A passage of a\nmeeting or chat adds a line of who speaks in it, where its first cited turn starts in the\nrecording and when, in UTC. Then, indented, the first lines of the passage. `--explain`\nadds a line of the hit's scores. An address of another namespace is\n`knowledge:<namespace>/<source_uri>`, which `loom docs cat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last. By default the search also reads your other\nnamespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the\ncollections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`\nmatches a pattern line by line and ranks nothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -26645,6 +26645,8 @@
             "exact",
             "order",
             "cursor",
+            "reply_chars",
+            "page",
             "explain"
            ]
           }
@@ -26900,6 +26902,36 @@
            "required": false,
            "help": "the next page of a search ordered by date: the cursor the page before printed",
            "metavar": "C"
+          },
+          {
+           "option_strings": [
+            "--reply-chars"
+           ],
+           "dest": "reply_chars",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "keep the answer within N characters; the passages it leaves out are read with the --page it prints",
+           "metavar": "N"
+          },
+          {
+           "option_strings": [
+            "--page"
+           ],
+           "dest": "page",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the passages an answer cut to --reply-chars left out: the page it printed",
+           "metavar": "HANDLE"
           },
           {
            "option_strings": [
@@ -47825,6 +47857,8 @@
                 "no_mining",
                 "backfill_days",
                 "members_notified",
+                "private_channels",
+                "audience_attested",
                 "kind_option",
                 "declared_rps",
                 "burst",
@@ -48205,6 +48239,39 @@
                "type": null,
                "required": false,
                "help": "slack: say you posted the notice in each channel the call adds, reads again or confirms, or whose window it widens; without it such a call prints the notice and writes nothing, and a dry run of such a call prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--private-channels"
+               ],
+               "dest": "private_channels",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "members",
+                "namespace"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "slack, on a restricted namespace when the deployment allows it: read the private channels the app is in; members: each copy is readable by the channel's current members only; namespace: by every reader of the namespace, which needs --audience-attested",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--audience-attested"
+               ],
+               "dest": "audience_attested",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: state that the namespace's readers are the intended audience of the private channels the source reads; only a person gives it",
                "metavar": null
               },
               {
