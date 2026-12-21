@@ -381,6 +381,42 @@ when its live version was written and the string values of its metadata, never i
 `run.turn` is the turn's record, which the kind's write path takes, and `run.cut_by()`
 names the turn's bound once it is reached.
 
+### A source past its deletion bound
+
+A namespace admin can set the deletion action of a source shown to every reader of its
+namespace to `withhold` (`deletion_lag_action`,
+[the admin's choice](source-contract.md#the-admins-choice)). While its deletion clock is
+past its bound ([the withhold action](source-contract.md#the-withhold-action)), its
+documents are left out of every served read, as a worker's copies are past their withhold
+bound ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)):
+a search, grep, a list, a page of hits, the read of one document, the documents
+`knowledge.inspect` names, the worklist and the agents' drafts. A document is the
+source's when its stored rows carry the tag `source:<name>`. The rows are not changed,
+so the documents are served again once a full listing brings the clock within its bound.
+With `flag`, the default, the clock shows `behind` and the documents are served. A
+mirrored source or a worker copy follows its own rule, and the action leaves it out.
+
+A process reads a namespace's withhold cards, with their sources and the sources' newest
+clocks rows, at most once in 30 s, apart from the copy stamps, and judges each clock on
+every request. A card written on another process applies there within 30 s. While a
+withhold applies in a namespace, a statement over its documents leaves the source out by
+a subquery over the documents table, and a read of named addresses reads their tags once
+for the list. A search of the namespace scans instead of reading the vector index, and the
+vector leg names it in `skipped` as `filtered`, which costs more CPU for each search.
+
+A read that cannot learn what is withheld leaves documents out rather than serve them,
+and its `degraded` notes say `knowledge: source_withhold_unread`:
+
+- **Cards.** A card read that fails answers a namespace from its last answer up to 600 s
+  old; a namespace with none leaves out every document that carries a `source:` tag.
+- **Sources and clocks.** A registry or clocks read that fails withholds every source
+  whose card says `withhold`, and keeps nothing.
+- **Tags.** A tags read that fails leaves out every address it asked that is no copy
+  address. A reader to which a missing address means a deleted document, such as
+  `knowledge.access.explain` or the head read of a stored reference, refuses instead.
+
+Copy stamps that cannot be read leave out copy addresses alone, as they always do.
+
 ## A source a worker syncs for an agent
 
 An agent that runs beside an account host has no person to own a source and no
@@ -1152,8 +1188,9 @@ embedding: by the next request on the process that took the worker's commit, and
 
 The address decides: a document a member stored under the source's address prefix
 (`source-doc:<source id>:`) in the source's namespace is withheld with the copies and
-stays stored. An address of any other form is never withheld, and a read of one costs no
-statement.
+stays stored. An address of any other form is never withheld with the copies; a source
+set to withhold leaves its own documents out by their tag
+([a source past its deletion bound](#a-source-past-its-deletion-bound)).
 
 A withheld copy is still seen by the readers that do not serve it, each for one reason:
 

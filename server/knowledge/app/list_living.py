@@ -167,8 +167,7 @@ class Selection:
             or input.property_equals
             or hidden
             or input.exclude_replaced
-            or withheld.pairs
-            or withheld.unread
+            or withheld.namespaces
             or self.mine is not None
             or self.rests_on is not None
             or self.drafts is not None

@@ -224,10 +224,11 @@ as itself.
 
 ## The admin's choice
 
-A namespace admin sets three parts of a source's contract with `knowledge.source.update`,
-or with `knowledge.source.worker_assign` when assigning a worker source. Each is stored as
-canonical JSON in a column of the source's card (`mode_choices`, `lag_bounds`,
-`terms_override`) by the one card write, beside any other card field of the call:
+A namespace admin sets four parts of a source's contract with `knowledge.source.update`,
+or with `knowledge.source.worker_assign` when assigning a worker source. Each is stored in
+a column of the source's card (`mode_choices`, `lag_bounds` and `terms_override` as
+canonical JSON, `deletion_lag_action` as its value) by the one card write, beside any
+other card field of the call:
 
 - `modes`: the rung of each named data set, in the shape of a card's `RungView`, so a
   rung read from a card is sent back unchanged. `null` for a data set removes its
@@ -239,6 +240,13 @@ canonical JSON in a column of the source's card (`mode_choices`, `lag_bounds`,
   `note`. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
   with no link allowed since the view reads no origin of the source, and a refusing
   finding refuses the call with reason `description_lint` before the checks below.
+- `deletion_lag_action`: what reads do once the deletion clock is past its bound. `flag`,
+  the default, shows the clock `behind`; `withhold` leaves the source's documents out of
+  every read ([the withhold action](#the-withhold-action)). While this source's deletion
+  clock is past its bound, its documents are left out of every read, and searches of its
+  namespace scan instead of reading the vector index, which costs more CPU for each
+  search. A mirrored source or a worker copy always withholds, and its contract view
+  answers `withhold`.
 
 ```bash
 loom call knowledge.source.update namespace=support name=team-wiki \
@@ -249,15 +257,16 @@ loom call knowledge.source.update namespace=support name=team-wiki \
 contract and the words it is proven to keep, and refuses the first check that fails with
 422 `BAD_CONFIG` and a `detail.reason`; nothing is written:
 
-| Reason                 | Refused when                                                                                                                                         |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unknown_data_set`     | a rung for a data set the source does not declare; the message lists those it does                                                                   |
-| `mode_not_built`       | the reserved rung `delegated`                                                                                                                        |
-| `lag_bound_looser`     | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds` |
-| `terms_looser`         | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                           |
-| `rung_unproven`        | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
-| `terms_ceiling`        | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
-| `cache_ttl_over_bound` | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound |
+| Reason                     | Refused when                                                                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown_data_set`         | a rung for a data set the source does not declare; the message lists those it does                                                                   |
+| `mode_not_built`           | the reserved rung `delegated`                                                                                                                        |
+| `lag_bound_looser`         | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds` |
+| `terms_looser`             | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                           |
+| `rung_unproven`            | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
+| `terms_ceiling`            | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
+| `cache_ttl_over_bound`     | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound |
+| `deletion_always_withheld` | `flag` for a mirrored source or a worker copy, which always withholds past its deletion bound                                                        |
 
 An unproven rung on a worker source says to qualify the source and set the rung again; on
 a native kind it names the kind and the highest rung its release proves. A new
@@ -272,8 +281,9 @@ spec or while a new assignment has no contract stored, is not read and binds no 
 it applies again, held to the ceilings and the permission bound, if a later spec
 declares that data set. A stored choice this build cannot read reads as `none` for every
 data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
-until terms are sent, and an unreadable bound as the spec's. The audit row of either op
-names the values sent, the terms' note only as sent or not.
+until terms are sent, and an unreadable bound as the spec's. A stored deletion action
+this build cannot read reads as `withhold`. The audit row of either op names the values
+sent, the terms' note only as sent or not.
 
 ### The declared contract
 
@@ -353,14 +363,26 @@ discoverability `knowledge_source_acl_stale_seconds`, and deletion
 complete turn, else the last sync; deletion reads the last full listing; a worker
 source's both read its last verified turn. Permissions applies to a mirrored source
 alone, discoverability to none yet. Mirrored and worker copies always withhold on the
-deletion clock. A source shown to every reader of its namespace flags it, and with no
-full listing within twice its bound is an `ops.incidents` incident of kind
+deletion clock. A source shown to every reader of its namespace follows its admin's
+deletion action, `flag` unless set, and with no full listing within twice its bound is an `ops.incidents` incident of kind
 `source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
 from when it was added, so a new one raises none before its first listing could
 complete. The clocks row keeps from when the source raises it, and `ops.incidents`
 compares that time with its own, so the incident starts on time between refreshes. A
 removed source, or a source of a deactivated namespace, raises none: no pass refreshes
 it, and its last clocks row stays until the table's TTL.
+
+### The withhold action
+
+A source shown to every reader of its namespace whose admin chose `withhold` leaves its
+documents out of every read while its deletion clock is past its bound
+([document sources](document-sources.md#a-source-past-its-deletion-bound)). The clock is
+judged at each read from the source's newest clocks row (`modes.native_withheld`): its
+stored deletion time against its stored bound, never the state the row was written with,
+so a source within its bound stays served until the bound passes, however late the next
+refresh. A source with no clocks row, a row whose body this build cannot read, or a row
+older than an hour and than its deletion bound is withheld: its clock is unknown. A
+withhold card whose source is removed counts for no source added again under its name.
 
 ### Card examples
 

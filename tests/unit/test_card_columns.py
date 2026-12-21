@@ -32,6 +32,7 @@ STORED: dict[str, Any] = {
     "mode_choices": '{"documents":{"days":28,"name":"rolling","ttl_s":null}}',
     "lag_bounds": '{"content":600}',
     "terms_override": '{"bounded_days":30,"note":"","storage":"bounded"}',
+    "deletion_lag_action": "withhold",
 }
 
 

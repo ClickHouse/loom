@@ -3008,6 +3008,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("modes", "contract"),
             ("lag_bounds", "contract"),
             ("terms", "contract"),
+            ("deletion_lag_action", "contract"),
         ],
     ),
     (
@@ -3105,6 +3106,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("modes", "contract"),
             ("lag_bounds", "contract"),
             ("terms", "contract"),
+            ("deletion_lag_action", "contract"),
         ],
     ),
     (
@@ -3116,6 +3118,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("modes", ""),
             ("lag_bounds", ""),
             ("terms", ""),
+            ("deletion_lag_action", ""),
         ],
     ),
     (
@@ -44365,6 +44368,15 @@ pub struct TermsView {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContractViewDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QualificationView {
@@ -44389,6 +44401,8 @@ pub struct ContractView {
     pub credential_mode: String,
     #[serde(default = "default_contract_view_data_sets")]
     pub data_sets: Vec<DataSetView>,
+    #[serde(default = "default_contract_view_deletion_lag_action")]
+    pub deletion_lag_action: ContractViewDeletionLagAction,
     #[serde(default = "default_contract_view_qualification")]
     pub qualification: Option<QualificationView>,
 }
@@ -58920,6 +58934,15 @@ impl TermsInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSourceUpdateInputSecretPolicy {
     #[serde(rename = "")]
     Empty,
@@ -59126,6 +59149,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub deletion_lag_action: Option<Option<KnowledgeSourceUpdateInputDeletionLagAction>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub rate_budget: Option<Option<KnowledgeSourceRateBudget>>,
     #[serde(
         default,
@@ -59187,6 +59216,7 @@ impl KnowledgeSourceUpdateInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            deletion_lag_action: None,
             rate_budget: None,
             secret_policy: None,
             secret_allow_patterns: None,
@@ -59420,6 +59450,17 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn terms_null(mut self) -> Self {
         self.terms = Some(None);
+        self
+    }
+    pub fn deletion_lag_action(
+        mut self,
+        deletion_lag_action: KnowledgeSourceUpdateInputDeletionLagAction,
+    ) -> Self {
+        self.deletion_lag_action = Some(Some(deletion_lag_action));
+        self
+    }
+    pub fn deletion_lag_action_null(mut self) -> Self {
+        self.deletion_lag_action = Some(None);
         self
     }
     pub fn rate_budget(mut self, rate_budget: KnowledgeSourceRateBudget) -> Self {
@@ -61229,6 +61270,15 @@ pub enum KnowledgeSourceWorkerAssignInputAccess {
     Mirrored,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignInputDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
+}
+
 /// Required fields for the request constructor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnowledgeSourceWorkerAssignInputRequired {
@@ -61326,6 +61376,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
         deserialize_with = "present_nullable"
     )]
     pub terms: Option<Option<TermsInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub deletion_lag_action: Option<Option<KnowledgeSourceWorkerAssignInputDeletionLagAction>>,
 }
 impl KnowledgeSourceWorkerAssignInput {
     pub fn new(required: KnowledgeSourceWorkerAssignInputRequired) -> Self {
@@ -61350,6 +61406,7 @@ impl KnowledgeSourceWorkerAssignInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            deletion_lag_action: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -61424,6 +61481,17 @@ impl KnowledgeSourceWorkerAssignInput {
         self.terms = Some(None);
         self
     }
+    pub fn deletion_lag_action(
+        mut self,
+        deletion_lag_action: KnowledgeSourceWorkerAssignInputDeletionLagAction,
+    ) -> Self {
+        self.deletion_lag_action = Some(Some(deletion_lag_action));
+        self
+    }
+    pub fn deletion_lag_action_null(mut self) -> Self {
+        self.deletion_lag_action = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -61489,6 +61557,15 @@ pub enum KnowledgeSourceWorkerAssignPreviewInputAccess {
     Namespace,
     #[serde(rename = "mirrored")]
     Mirrored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignPreviewInputDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
 }
 
 /// Required fields for the request constructor.
@@ -61588,6 +61665,13 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
         deserialize_with = "present_nullable"
     )]
     pub terms: Option<Option<TermsInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub deletion_lag_action:
+        Option<Option<KnowledgeSourceWorkerAssignPreviewInputDeletionLagAction>>,
 }
 impl KnowledgeSourceWorkerAssignPreviewInput {
     pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
@@ -61612,6 +61696,7 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            deletion_lag_action: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -61684,6 +61769,17 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn terms_null(mut self) -> Self {
         self.terms = Some(None);
+        self
+    }
+    pub fn deletion_lag_action(
+        mut self,
+        deletion_lag_action: KnowledgeSourceWorkerAssignPreviewInputDeletionLagAction,
+    ) -> Self {
+        self.deletion_lag_action = Some(Some(deletion_lag_action));
+        self
+    }
+    pub fn deletion_lag_action_null(mut self) -> Self {
+        self.deletion_lag_action = Some(None);
         self
     }
     pub async fn send(
@@ -127589,6 +127685,9 @@ fn default_terms_view_note() -> String {
 }
 fn default_contract_view_data_sets() -> Vec<DataSetView> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_contract_view_deletion_lag_action() -> ContractViewDeletionLagAction {
+    serde_json::from_str("\"flag\"").expect("schema default")
 }
 fn default_qualification_view_api_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")

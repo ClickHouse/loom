@@ -1,8 +1,9 @@
 """A source's contract as every answer shows it
 (docs/architecture/source-contract.md#the-contract-view): how each data set is read and
-why, the words the source is proven to keep, its lag bounds, its terms and its credential
-mode. `knowledge.source.list`, `.inspect`, a contract change and the catalogue's card all
-answer it from this module, so none can disagree with another.
+why, the words the source is proven to keep, its lag bounds, its terms, its credential
+mode and what reads do past its deletion bound. `knowledge.source.list`, `.inspect`, a
+contract change and the catalogue's card all answer it from this module, so none can
+disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
 columns of its card. Only a namespace admin is shown the qualification report, the spec
@@ -30,7 +31,7 @@ from server.knowledge.app import conformance
 from server.knowledge.domain import contract_choice, modes
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.source_contract import Capabilities, Contract, QualificationReport
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, always_withholds
 from server.observability import degradations
 from server.settings import settings
 
@@ -141,6 +142,7 @@ def view(
         terms=TermsView(**contract_choice.terms_json(terms) | {"note": _note(terms.note)}),
         credential_mode=contract.credential_mode,
         data_sets=data_sets,
+        deletion_lag_action="withhold" if always_withholds(src) else stored.deletion_lag_action,
         qualification=(
             QualificationView(
                 stage=report.stage, api_version=report.api_version, ran_at=report.ran_at

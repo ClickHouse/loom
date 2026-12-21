@@ -33,7 +33,12 @@ from server.knowledge.api.models_catalog import (
     PreferredSourcesField,
     SourceCardSummary,
 )
-from server.knowledge.api.models_contract import LagBoundsField, ModesField, TermsField
+from server.knowledge.api.models_contract import (
+    DeletionLagActionField,
+    LagBoundsField,
+    ModesField,
+    TermsField,
+)
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -1979,6 +1984,7 @@ class KnowledgeSourceUpdateInput(PerItemInput):
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
     terms: TermsField = None
+    deletion_lag_action: DeletionLagActionField = None
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         None,
         description="Namespace admins only, and for a connected source its owner, sent with "
@@ -2784,6 +2790,7 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     modes: ModesField = None
     lag_bounds: LagBoundsField = None
     terms: TermsField = None
+    deletion_lag_action: DeletionLagActionField = None
 
 
 # How an assignment switches a held source's access: `narrow`, namespace to mirrored;

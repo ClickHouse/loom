@@ -361,6 +361,10 @@ class ContractView(BaseModel):
     # Each data set and its mode: the rung it is read at, its ceilings and the rung a
     # namespace admin chose.
     data_sets: list[DataSetView] = Field(default_factory=list)
+    # What reads do once the deletion clock is past its bound: flag shows the clock behind,
+    # withhold leaves the source's documents out. Always withhold for a mirrored source or
+    # a worker copy.
+    deletion_lag_action: Literal["flag", "withhold"] = "flag"
     # The stored qualification report of the assigned spec, to a namespace admin; null for
     # anyone else, a native kind, and before a report is stored.
     qualification: QualificationView | None = None

@@ -4,13 +4,15 @@ clocks. Pure: no I/O and no settings."""
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.source_contract import (
     WORDS,
     Capabilities,
@@ -313,3 +315,49 @@ def clock_state(
 def deletion_incident(at: datetime | None, bound_s: int, now: datetime) -> bool:
     """Past twice the deletion bound, or unreadable: a namespace-wide source's incident."""
     return not _within(at, 2 * bound_s, now)
+
+
+# not a setting: four governance cadences of 900 s. A clocks row older than this and than
+# its deletion bound says nothing of the deletion clock now: a bound changed since it was
+# written is trusted that long at most.
+CLOCKS_KNOWN_MIN_S = 3_600
+
+
+def _deletion_of(body: str | None) -> tuple[datetime | None, int] | None:
+    """The deletion clock's time and bound a clocks row's body holds; None for a body this
+    build cannot read."""
+    try:
+        clock: Any = json.loads(body or "")["clocks"]["deletion"]
+        bound_s = clock["bound_s"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    if type(bound_s) is not int:
+        return None
+    return parse_iso_aware(clock.get("at")), bound_s
+
+
+def native_withheld(body: str | None, computed_at: datetime | None, now: datetime) -> bool:
+    """Whether a native source whose admin chose `withhold` leaves its documents out of
+    reads at `now`, from its newest clocks row, `body` written at `computed_at`: with no
+    row, no deletion time, a row older than max(CLOCKS_KNOWN_MIN_S, the deletion bound)
+    (the clock is unknown), or a deletion time past its bound at `now`. Decided from the
+    stored time and bound, never the row's stored state, which was judged when the row
+    was written: the stored time only moves forward, so a row within its bound serves the
+    source until the bound passes, however late the next refresh. A body this build
+    cannot read is no row."""
+    deletion = _deletion_of(body)
+    if deletion is None or computed_at is None:
+        return True
+    at, bound_s = deletion
+    if (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, bound_s):
+        return True
+    state = clock_state(
+        "deletion",
+        at,
+        bound_s,
+        now,
+        applies=True,
+        deletion_action="withhold",
+        always_withhold=False,
+    )
+    return state == "withheld"

@@ -75,6 +75,13 @@ def is_copy_address(source_uri: str) -> bool:
     return source_uri.startswith(_COPY_ADDRESSES)
 
 
+def outside_copies_sql(params: dict[str, Any]) -> str:
+    """`not is_copy_address` as a term over the column `source_uri`, its one value set in
+    `params` under the name the withheld term binds it to."""
+    params["wh_prefix"] = _COPY_ADDRESSES
+    return "NOT startsWith(source_uri, {wh_prefix:String})"
+
+
 # A source id as a copy address holds it: a UUID in its canonical text.
 _SOURCE_ID_LENGTH = 36
 
