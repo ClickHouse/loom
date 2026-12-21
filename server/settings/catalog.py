@@ -7952,6 +7952,13 @@ def alias_max_cap() -> int:
     return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
 
 
+def links_per_item_cap() -> int:
+    """The most links one item can hold: the upper bound of `knowledge_links_per_item_max`,
+    whatever its value now, since lowering the setting keeps the links an unchanged item
+    holds past it. A source's retraction sizes its first page of items by it."""
+    return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
+
+
 # ===== Task ===================================================================
 
 

@@ -9,15 +9,22 @@ from __future__ import annotations
 from typing import Any
 
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
-from server.knowledge.domain.item_links import STATEMENT_BYTES_MAX, statements
+from server.knowledge.domain.item_links import (
+    LINK_TABLE,
+    RETRACT_PAGE_GROWTH,
+    RETRACT_PAGE_MAX,
+    RETRACT_PAGE_ROWS,
+    STATEMENT_BYTES_MAX,
+    first_page,
+    next_page,
+    statements,
+)
 from server.knowledge.store.item_links import (
     RETRACT_BLOCK_BYTES,
     RETRACT_BLOCK_ROWS,
-    RETRACT_PAGE_MAX,
-    RETRACT_PAGE_ROWS,
-    next_page,
     retract_source_rows,
 )
+from server.settings.catalog import links_per_item_cap
 
 
 def rows(owner: str, n: int, *, kind: str, text: int = 0) -> list[dict[str, Any]]:
@@ -114,12 +121,59 @@ async def test_a_source_retraction_forms_parts_at_its_block_bounds_with_no_token
     ]
 
 
+def test_a_first_page_fits_items_at_the_caps_upper_bound() -> None:
+    """Fails when the first page of an attempt is sized from a cap an operator lowered: an
+    unchanged item keeps the links it holds past the cap, up to the cap's upper bound."""
+    cap = links_per_item_cap()
+    assert first_page(cap) * 3 * cap <= RETRACT_PAGE_ROWS < (first_page(cap) + 1) * 3 * cap
+    assert first_page(RETRACT_PAGE_ROWS) == 1
+
+
 def test_a_retraction_page_holds_what_its_rows_allow_at_the_last_pages_density() -> None:
-    """Fails when a page of dense items could outlast the write deadline, or a page of
-    sparse ones stays at the size items at the cap need."""
-    floor = RETRACT_PAGE_ROWS // (3 * 2_000)  # items at the default cap
+    """Fails when a page of dense items could outlast the statement deadline, a page grows
+    past `RETRACT_PAGE_GROWTH` times the last one's items, or a page of sparse ones stays
+    at the size items at the cap need."""
+    floor = first_page(links_per_item_cap())
     assert next_page(floor, RETRACT_PAGE_ROWS, floor=floor) == floor
-    assert next_page(1_000, 300_000, floor=floor) == RETRACT_PAGE_ROWS * 1_000 // 300_000
-    assert next_page(10, 10 * 3 * 20_000, floor=floor) == floor  # denser than the cap
-    assert next_page(floor, 0, floor=floor) == RETRACT_PAGE_MAX  # no link at all
-    assert next_page(RETRACT_PAGE_MAX, 4 * 3 * RETRACT_PAGE_MAX, floor=floor) == RETRACT_PAGE_MAX
+    assert next_page(1_000, 1_000_000, floor=floor) == RETRACT_PAGE_ROWS * 1_000 // 1_000_000
+    assert next_page(1_000, 300_000, floor=floor) == RETRACT_PAGE_GROWTH * 1_000
+    assert next_page(10, 10 * 3 * 40_000, floor=floor) == floor  # denser than the cap allows
+    assert next_page(floor, 0, floor=floor) == RETRACT_PAGE_GROWTH * floor  # no link at all
+    assert next_page(3, 0, floor=floor) == floor  # a short page
+    assert next_page(RETRACT_PAGE_MAX, 0, floor=floor) == RETRACT_PAGE_MAX
+
+
+async def test_each_page_is_read_at_the_size_the_page_before_gives() -> None:
+    """Fails when the loop reads a page at any size but what `next_page` gives for the
+    items and link rows of the page before: a sparse page, then a dense one, then a
+    sparse one."""
+    floor = first_page(2_000)
+    answered = [(floor, floor * 30), (4 * floor, 4 * floor * 3 * 20_000), (floor, floor * 300)]
+    pages = iter([*answered, (0, 0)])
+    sizes: list[int] = []
+    link_rows = 0
+
+    class Client:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            nonlocal link_rows
+            sizes.append(params["page"])
+            items, link_rows = next(pages)
+            return {"items": items, "last": f"kb://docs/{len(sizes)}.md"}
+
+        async def execute(
+            self, sql: str, params: Any = None, *, settings: Any = None, dedup: bool = True
+        ) -> int:
+            return link_rows if sql.split()[2] == LINK_TABLE else 0
+
+    await retract_source_rows(
+        "acme",
+        "pub",
+        "docs",
+        SOURCE_ASSERTERS,
+        actor="ops@example.com",
+        now_ns=1,
+        links_per_item=2_000,
+        ch=Client(),
+    )
+    assert sizes == [floor, *(next_page(i, r, floor=floor) for i, r in answered)]
+    assert sizes == [floor, 4 * floor, floor, 4 * floor]

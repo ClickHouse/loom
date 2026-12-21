@@ -96,6 +96,7 @@ from server.observability.metrics import (
     record_links_written,
 )
 from server.settings import settings
+from server.settings.catalog import links_per_item_cap
 
 if TYPE_CHECKING:
     from server.knowledge.app.document_effects import WriteContext
@@ -946,9 +947,10 @@ async def retract_source(src: KnowledgeSource) -> int:
     """Tombstone every live link of the source classes and every alias the source's items
     own, a page of items at a time, between marking their records `pending` and
     `retracted` (`store.retract_source_rows`, its first page sized for items at the
-    per-item cap), so a retry after a failure starts at the page it cut and a second call
-    writes nothing. 0 when no row may exist (`may_hold_rows`). The rows written; raises
-    on a store error."""
+    per-item cap's upper bound, since lowering the cap keeps the links an unchanged item
+    holds), so a retry after a failure starts at the page it cut and a second call writes
+    nothing. 0 when no row may exist (`may_hold_rows`). The rows written; raises on a
+    store error."""
     if (records := await _records_of(src)) is None:
         return 0
     with query_tag("knowledge.links.retract_source"):
@@ -958,7 +960,7 @@ async def retract_source(src: KnowledgeSource) -> int:
             SOURCE_ASSERTERS,
             actor=writer_actor(),
             now_ns=time.time_ns(),
-            links_per_item=settings.knowledge_links_per_item_max,
+            links_per_item=links_per_item_cap(),
         )
     if written:
         log.info("links of a removed source in %s retracted: %d rows", src.org, written)

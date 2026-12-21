@@ -657,6 +657,31 @@ def statements[R: Mapping[str, Any]](
     return out
 
 
+# The rows the link statement of one page of a source's retraction writes at most, its
+# tombstones and their end rows: a few seconds of a loaded server, far inside the
+# statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`).
+RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
+RETRACT_PAGE_MAX: Final = 50_000  # not a setting: the items of one page at most
+# A page holds at most this many times the items of the page before: after a short run
+# of sparse items a page grows a step at a time, not straight to RETRACT_PAGE_MAX.
+RETRACT_PAGE_GROWTH: Final = 4  # not a setting: as RETRACT_PAGE_MAX
+_ROWS_PER_LINK: Final = 3  # a tombstone and its two end rows
+
+
+def first_page(links_per_item: int) -> int:
+    """The items of a retraction's first page: as many as `RETRACT_PAGE_ROWS` holds when
+    each item has `links_per_item` links, the most any item may hold."""
+    return max(1, RETRACT_PAGE_ROWS // (_ROWS_PER_LINK * links_per_item))
+
+
+def next_page(items: int, link_rows: int, *, floor: int) -> int:
+    """The items of a retraction's next page: as many as `RETRACT_PAGE_ROWS` holds at the
+    link rows per item of the page before (`items`, `link_rows`), at most
+    `RETRACT_PAGE_GROWTH` times its items and `RETRACT_PAGE_MAX`, and at least `floor`."""
+    held = RETRACT_PAGE_ROWS * items // max(link_rows, 1)
+    return max(floor, min(RETRACT_PAGE_MAX, RETRACT_PAGE_GROWTH * items, held))
+
+
 @dataclass(frozen=True, slots=True)
 class WriteCounts:
     """What one write of an owner's links did: the rows written and tombstoned, the

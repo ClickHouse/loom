@@ -56,7 +56,7 @@ from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
-from server.core.ch_errors import is_passing_state
+from server.core.ch_errors import is_passing_state, no_answer
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -3303,9 +3303,9 @@ async def _links_retracted(
 
 def _retry_may_pass(e: Exception) -> bool:
     """What a retraction meets when the store cannot answer now: ClickHouse down, busy or
-    past the statement's deadline, a socket error, or a state of ClickHouse's own that
-    clears by itself (`is_passing_state`)."""
-    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e)
+    past the statement's deadline, a socket error, no answer from a server (`no_answer`),
+    or a state of ClickHouse's own that clears by itself (`is_passing_state`)."""
+    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
 
 
 async def _retract_links(src: KnowledgeSource) -> None:

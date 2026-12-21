@@ -530,11 +530,15 @@ Then, a page of items at a time in address order, three more tombstone each live
 the source classes, then each alias, then mark the page's records still `pending`
 `retracted`. Each statement of a page reads only the page's range of addresses and its
 items' rows. A page holds as many items as three million link rows allow (the tombstones
-and their end rows, `RETRACT_PAGE_ROWS`): the first one at the per-item cap, each next
-one at the link rows per item of the page before, up to 50,000 items (`next_page`). No
-statement of a page then outlasts the write deadline. A failed statement leaves the
-records of its page and of the pages after it `pending`. The retry starts at that page
-and keeps what the failed attempt finished, so retries converge, and a removal that
+and their end rows, `RETRACT_PAGE_ROWS`). The first page of an attempt counts each item
+at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
+an unchanged item holds (`first_page`), so it fits the statement deadline
+(`LOOM_CH_TIMEOUT_WRITE_S`). Each next page counts each item at the link rows per item of
+the page before, with at most four times its items and at most 50,000 (`next_page`). A
+dense run of items after a sparse one can still meet a page too large and be cut. A
+failed statement leaves the records of its page and of the pages after it `pending`. The
+retry starts at that page with a first page again and keeps what the failed attempt
+finished, so retries converge, and a removal that
 already ran writes no row. While the source stays, its syncs derive the items left again
 as they do a failed wave's. A record a wave wrote `current` while a page's statements
 ran stays `current`, since the wave's rows may have landed after the tombstones read, so
@@ -547,10 +551,11 @@ only the cut page's tombstones go again. The alias statement reads the view's ta
 where such a tombstone still reads live. These statements and a deletion's reads of the
 rows it tombstones are decision statements: they run with the query condition cache off,
 and each forms its parts at about 100,000 rows rather than the server's million, which
-bounds its memory. When a statement fails in a way a retry may pass (the store down,
-busy or past the deadline, or in a state of ClickHouse's own that clears by itself), the
-removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and the source stays. Any
-other error, such as a statement ClickHouse refuses, raises as it is.
+bounds its memory. When a statement fails in a way a retry may pass (the store down or
+giving no answer, busy or past the deadline, or in a state of ClickHouse's own that
+clears by itself), the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and
+the source stays. Any other error, such as a statement ClickHouse refuses, raises as it
+is.
 
 The retraction runs before the removal takes the namespace's sources lease, whose bound
 on one write a large source's retraction outlasts. A removal refused or failed after it,
@@ -688,12 +693,11 @@ the set its writer owns, and a privacy purge of the address removes every row it
   `parse_entity`, `person_address`, `strip_mirror`.
 - `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
   `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
-  keys; `diff`, `alias_diff`, `cap`, `statements`, `WriteCounts`, `LinkTally`,
-  `Contributor`.
+  keys; `diff`, `alias_diff`, `cap`, `statements`, a retraction's page sizes
+  (`first_page`, `next_page`), `WriteCounts`, `LinkTally`, `Contributor`.
 - `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
   `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
-  `retract_source_rows` and its page size (`next_page`), `mark_source_pending` and the
-  inserts.
+  `retract_source_rows`, `mark_source_pending` and the inserts.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
   `retract_late`, `behind`, `catch_up`, `carry_on_move`.

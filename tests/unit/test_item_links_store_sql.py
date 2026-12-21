@@ -31,9 +31,9 @@ from typing import Any
 import pytest
 
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
+from server.knowledge.domain import item_links as item_links_domain
 from server.knowledge.domain.addresses import key
-from server.knowledge.domain.item_links import owns
-from server.knowledge.store import item_links as item_links_store
+from server.knowledge.domain.item_links import RETRACT_PAGE_ROWS, owns
 from server.knowledge.store.item_links import (
     derivation_records,
     live_aliases,
@@ -418,7 +418,7 @@ async def test_each_retry_starts_at_the_page_a_cut_attempt_left(
     link statement and the second call in its own second, the third item's: each keeps
     the pages it finished, so the third call writes the third page, sending again the
     tombstone the cut attempt wrote, and the fourth, and nothing of the first two."""
-    monkeypatch.setattr(item_links_store, "RETRACT_PAGE_MAX", 1)
+    monkeypatch.setattr(item_links_domain, "RETRACT_PAGE_MAX", 1)
     uris = [f"kb://docs/{n}.md" for n in "abcd"]
     ch = item_link_rows.kept(tmp_path)
     await _seed(ch, "item_links", [link(u, "kb://docs/x.md", asserter="field:refs") for u in uris])
@@ -433,7 +433,7 @@ async def test_each_retry_starts_at_the_page_a_cut_attempt_left(
             SOURCE_ASSERTERS,
             actor=REMOVER,
             now_ns=now_ns,
-            links_per_item=item_links_store.RETRACT_PAGE_ROWS,  # a page of one item
+            links_per_item=RETRACT_PAGE_ROWS,  # a page of one item
             ch=client,
         )
 

@@ -36,6 +36,8 @@ from server.knowledge.domain.item_links import (
     LiveRow,
     OwnedKey,
     Writer,
+    first_page,
+    next_page,
 )
 
 # Every column of each table, in schema order.
@@ -482,19 +484,6 @@ _RETRACT_BLOCKS: Final = {
     "min_insert_block_size_rows": RETRACT_BLOCK_ROWS,
     "min_insert_block_size_bytes": RETRACT_BLOCK_BYTES,
 }
-# The rows one page's link statement writes at most, its tombstones and their end rows:
-# a few seconds of a loaded server, far inside the write deadline, so a retry after a cut
-# finds every page before the cut one retracted.
-RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
-RETRACT_PAGE_MAX: Final = 50_000  # not a setting: the items of one page at most
-_ROWS_PER_LINK: Final = 3  # a tombstone and its two end rows
-
-
-def next_page(items: int, link_rows: int, *, floor: int) -> int:
-    """The items of the next page: as many as `RETRACT_PAGE_ROWS` holds at the link rows
-    per item of the last page (`items`, `link_rows`), at least `floor` and at most
-    `RETRACT_PAGE_MAX`."""
-    return min(RETRACT_PAGE_MAX, max(floor, RETRACT_PAGE_ROWS * items // max(link_rows, 1)))
 
 
 async def retract_source_rows(
@@ -512,14 +501,15 @@ async def retract_source_rows(
     pending or current record `source_name` wrote. Their `current` records are marked
     `pending` first; then, a page of items at a time in address order, the page's link
     tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
-    The first page holds as many items at `links_per_item` (the per-item cap) as one
-    page's link rows allow, and each next one is sized from the last one's link rows per
-    item (`next_page`), so no page's statement outlasts the write deadline. Each
-    statement reads the page's range of addresses. A failure leaves the records of the
-    page it cut and of every page after it `pending`, so a retry starts at the cut page:
-    each attempt keeps what its whole pages wrote, and retries converge. While the source
-    stays active, a sync that marks copies behind derives the items left again at its
-    next turn, and any other sync an item that changes upstream. A record a wave wrote
+    The first page holds as many items with `links_per_item` links (the most an item may
+    hold) as one page's link rows allow (`first_page`), so it fits the statement deadline
+    (`LOOM_CH_TIMEOUT_WRITE_S`); each next one is sized from the link rows per item of the
+    page before (`next_page`). Each statement reads the page's range of addresses. A
+    failure leaves the records of the page it cut and of every page after it `pending`,
+    so a retry starts at the cut page with a first page again: each attempt keeps what
+    its whole pages wrote, and retries converge. While the source stays active, a sync
+    that marks copies behind derives the items left again at its next turn, and any
+    other sync an item that changes upstream. A record a wave wrote
     `current` meanwhile stays `current`, so the next call tombstones what the wave wrote
     after these statements read. A call after a whole one with no wave between writes no
     row. Each tombstone keeps its owner's identity columns, so it goes with the owner's
@@ -536,7 +526,7 @@ async def retract_source_rows(
         "actor": actor,
         "now_ns": now_ns,
     }
-    floor = max(1, RETRACT_PAGE_ROWS // (_ROWS_PER_LINK * links_per_item))
+    floor = first_page(links_per_item)
     page, after = floor, ""
     with decision_reads():
         written = await client.execute(

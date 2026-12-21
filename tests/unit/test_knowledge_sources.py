@@ -18,7 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
 from server.auth.authz import Role, check_authorized
@@ -1002,16 +1002,18 @@ def test_a_removed_worker_source_keeps_its_name_from_an_add(fake: _Store) -> Non
     "failure",
     [
         ConnectionError("store unavailable"),
+        OperationalError("HTTP driver received HTTP status 502"),
+        DatabaseError("Code: 209. DB::NetException: Timeout exceeded while reading from socket"),
         DatabaseError("Code: 252. DB::Exception: Too many parts (3000) in table"),
     ],
-    ids=["socket", "passing-state"],
+    ids=["socket", "proxy-status", "no-answer-code", "passing-state"],
 )
 def test_remove_fails_closed_when_its_links_are_not_retracted(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
-    """A failure a retry may pass while the source's links are retracted, the store down
-    or ClickHouse in a state that clears by itself, answers a retryable 503 and leaves
-    the source: the registry row stays active."""
+    """A failure a retry may pass while the source's links are retracted, the store down,
+    no answer from a server, or ClickHouse in a state that clears by itself, answers a
+    retryable 503 and leaves the source: the registry row stays active."""
     from server.core.errors import BackendUnavailableError
 
     async def down(src: Any) -> int:
