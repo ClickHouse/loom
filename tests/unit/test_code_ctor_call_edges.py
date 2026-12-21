@@ -716,6 +716,10 @@ async def test_a_full_delta_records_the_claim_or_withdraws_it(
     assert stats.ctor_calls_recorded is (state == ["1"])
 
 
+# a symbol the document holds, so its round reads the file's rows
+_A = {"qualified_name": "a", "line_start": 1, "line_end": 2}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("features", "state"), [(["full"], ["0"]), (["ctor_calls", "full"], [])])
 async def test_a_full_run_that_stops_partway_leaves_no_claim_over_its_rows(
@@ -728,7 +732,11 @@ async def test_a_full_run_that_stops_partway_leaves_no_claim_over_its_rows(
             raise RuntimeError("replica restarting")
 
     delta = scip_delta.ScipDelta.model_validate(
-        {"commit": "c0ffee", "files": [{"path": "src/a.cpp"}], "features": features}
+        {
+            "commit": "c0ffee",
+            "files": [{"path": "src/a.cpp", "symbols": [_A]}],
+            "features": features,
+        }
     )
     repo = _Failing()
     with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):

@@ -4642,6 +4642,39 @@ async def test_a_late_batch_leaves_a_file_an_earlier_late_batch_dropped_with_no_
 
 
 @pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_a_later_build_compiled_to_no_rows(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`web/extra.ts` holds only a call at `base`, `a` adds an exported function to it and
+    `b` restores the bytes of `base`. The batch of `b`, built from `a`, applies first: its
+    document of the file holds no symbol or edge, and the file holds no compiler row, so
+    the build is kept as `b`'s, as a deletion with no rows to retire is. The late batch of
+    `a` then leaves the file, with no rows, marked stale at `a`: written, its function
+    would read as the newest build's."""
+    extra = "web/extra.ts"
+    root = tmp_path / "mirror"
+    call, added = "console.log(1)\n", "console.log(1)\nexport function transient() {}\n"
+    c = _commits(
+        root,
+        [("base", {TS: "f()\n", extra: call}), ("a", {extra: added}), ("b", {extra: call})],
+    )
+    org, ns = unique_org("scip-ts-empty-doc"), "code-ts-empty-doc"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, extra]
+    blobs = {p: _git(root, "rev-parse", f"{c['base']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["base"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
+    empty = ScipDelta(commit=c["b"], base=c["a"], files=[ScipFile(path=extra)])
+    await _stage_and_apply(repo, org, ns, monkeypatch, empty, 120)
+    taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "transient")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)
+    assert await _names(repo, org, ns, extra) == set()
+    assert await repo.scip_stale_paths(org, ns, [extra]) == {extra}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("record", ["replaced", "kept", "unread"])
 async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_polled_commit(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, record: str

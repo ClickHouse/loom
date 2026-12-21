@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import entry_lock, scip_delta
-from server.code.app.index.scip_delta import ScipDelta, ScipFile
+from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.domain.index.compiler_tiers import owns_path, watermark_key_for
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
@@ -299,8 +299,14 @@ async def _run(monkeypatch: pytest.MonkeyPatch, repo: _Uploads) -> scip_apply.Co
     return result
 
 
+# a symbol a document holds: a document with none writes the record of an empty build
+_SYM = ScipSymbol(qualified_name="b.y", line_start=1, line_end=2)
+
+
 def _module_b(**kw: Any) -> ScipDelta:
-    return ScipDelta(delta_version=2, commit=C, files=[ScipFile(path="b/y.go")], **kw)
+    return ScipDelta(
+        delta_version=2, commit=C, files=[ScipFile(path="b/y.go", symbols=[_SYM])], **kw
+    )
 
 
 @pytest.mark.asyncio
@@ -556,6 +562,23 @@ async def test_a_manifest_check_past_its_bound_leaves_the_files_of_the_builds_it
     rows = {f"m{i}/f.go": {builds[i]} for i in range(10)}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == {"m0/f.go"}
     assert reads == [{C: set(manifests), builds[0]: set(manifests)}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newest", ["batch", "own"])
+async def test_a_manifest_check_counts_the_batch_s_commit_against_its_bound_before_joining(
+    monkeypatch: pytest.MonkeyPatch, newest: str
+) -> None:
+    """`m0/x.go` lies below a root workspace whose 11 modules' `go.mod` files the window
+    changed, with room for 10 names. Whether the file's newest build is the batch's commit
+    or one of its own, the 11 names the check would read at the batch's commit do not fit:
+    it sends no read, and the file is not among those it shows built."""
+    reads = _manifest_reads(monkeypatch)
+    monkeypatch.setattr(scip_delta, "_BUILT_NAMES", 10)
+    reach = {"m0/x.go": frozenset(f"m{i}/go.mod" for i in range(11))}
+    rows = {"m0/x.go": {C if newest == "batch" else "d" * 40}}
+    assert await scip_delta.built_against("o", "n", C, rows, reach) == set()
+    assert reads == []
 
 
 @pytest.mark.asyncio
@@ -1500,7 +1523,11 @@ async def test_an_applied_batch_whose_record_expired_leaves_no_later_build_a_mar
     repo.gone.add("b0")
     repo.rows_at = {"a.ts": repo.clock + 1}
     repo.payloads, repo.commits = (
-        {"b1": ScipDelta(commit=C, files=[ScipFile(path="b.ts")]).model_dump_json()},
+        {
+            "b1": ScipDelta(
+                commit=C, files=[ScipFile(path="b.ts", symbols=[_SYM])]
+            ).model_dump_json()
+        },
         {"b1": C},
     )
     async with entry_lock.tier_rows("scip_commit_ts", "o", "n"):

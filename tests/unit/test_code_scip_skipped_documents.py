@@ -14,7 +14,10 @@ import pytest
 
 from server.code.app.index import compiler_tier, sandbox, scip_delta
 from server.code.app.index.output_mask import Unmasked
-from server.code.app.index.scip_delta import ScipDelta, ScipFile
+from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
+
+# a symbol each document holds: a document with none writes the record of an empty build
+_SYM = ScipSymbol(qualified_name="f", line_start=1, line_end=2)
 
 
 def _warning(path: str) -> str:
@@ -83,7 +86,7 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
     repo.scip_stale_marks.return_value = {"src/a.cpp", "src/gone.cpp", "src/other.cpp"}
     delta = ScipDelta(
         commit="c" * 40,
-        files=[ScipFile(path="src/a.cpp")],
+        files=[ScipFile(path="src/a.cpp", symbols=[_SYM])],
         deleted_files=["src/gone.cpp"],
         skipped_files=["src/bad.cpp", "src/k.cu", "contrib/x.cpp", "src/conf.env.h"],
     )
@@ -118,7 +121,7 @@ async def test_a_mark_the_entry_no_longer_keeps_is_emptied(
     )
     repo = AsyncMock()
     repo.scip_stale_marks.return_value = {"vendor/old.cpp", "src/conf.env.h", "src/kept.cpp"}
-    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp", symbols=[_SYM])])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
     repo.set_states.assert_awaited_once_with(
         "o",
@@ -141,7 +144,10 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
     repo.scip_stale_marks.return_value = {"src/b.cpp", "src/gone.cpp"}
     delta = ScipDelta(
         commit="c" * 40,
-        files=[ScipFile(path="src/both.cpp"), ScipFile(path="src/b.cpp")],
+        files=[
+            ScipFile(path="src/both.cpp", symbols=[_SYM]),
+            ScipFile(path="src/b.cpp", symbols=[_SYM]),
+        ],
         deleted_files=["src/gone.cpp", "src/lost.cpp"],
         skipped_files=["src/both.cpp", "src/lost.cpp"],
     )
@@ -169,7 +175,7 @@ async def test_an_apply_that_marks_and_clears_nothing_writes_nothing(
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     repo = AsyncMock()
     repo.scip_stale_marks.return_value = {"src/other.cpp"}
-    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp", symbols=[_SYM])])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
     repo.set_states.assert_not_awaited()
 
@@ -203,8 +209,16 @@ async def test_a_cpp_delta_beside_a_python_one_keeps_the_python_marks(
     are not its own, so it neither reads nor writes them."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     state = _State({"scip_stale:python:pkg/a.py": "a" * 40})
-    cpp = ScipDelta(commit="b" * 40, files=[ScipFile(path="src/x.cpp")], deleted_files=["pkg/a.py"])
-    py = ScipDelta(commit="c" * 40, files=[ScipFile(path="pkg/c.py")], skipped_files=["pkg/b.py"])
+    cpp = ScipDelta(
+        commit="b" * 40,
+        files=[ScipFile(path="src/x.cpp", symbols=[_SYM])],
+        deleted_files=["pkg/a.py"],
+    )
+    py = ScipDelta(
+        commit="c" * 40,
+        files=[ScipFile(path="pkg/c.py", symbols=[_SYM])],
+        skipped_files=["pkg/b.py"],
+    )
     await asyncio.gather(
         scip_delta.apply_delta(state, "o", "n", cpp, tier="clang"),  # type: ignore[arg-type]
         scip_delta.apply_delta(state, "o", "n", py, tier="python"),  # type: ignore[arg-type]

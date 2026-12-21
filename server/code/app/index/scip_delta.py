@@ -483,8 +483,9 @@ async def _written_past(
     key holds no path, so a build that moved the symbol to another file wrote the row the
     document would replace. A row of a commit `later` does not contain, as a retirement
     at a commit a push rewrote away, is no build the watermark stood for. A build that
-    deleted the path with no compiler row to retire wrote it too (`SCIP_DROPPED_PREFIX`), as
-    one whose config stopped naming the file does. Raises where no mirror here holds `commit`, which
+    deleted the path, or compiled it to a document with no symbol or edge, with no compiler
+    row to retire wrote it too (`SCIP_DROPPED_PREFIX`), as one whose config stopped naming
+    the file does. Raises where no mirror here holds `commit`, which
     `watermark_past` read: the batch fails, its files marked; `OrderUnread` where a read of
     the mirror fails, and the batch waits."""
     from server.code.app.index import gitrepo
@@ -525,9 +526,9 @@ async def _written_past(
 async def _dropped_at(
     repo: CodeRepo, org: str, ns: str, tier: str, paths: Collection[str]
 ) -> dict[str, str]:
-    """Path -> the commit of the build that last deleted it with no compiler row to retire
-    (`SCIP_DROPPED_PREFIX`), for each of `paths` one did, in lists that each fit one HTTP
-    form field (`chunks`)."""
+    """Path -> the commit of the build that last deleted it, or compiled it to a document
+    with no symbol or edge, with no compiler row to retire (`SCIP_DROPPED_PREFIX`), for each
+    of `paths` one did, in lists that each fit one HTTP form field (`chunks`)."""
     keys = {f"{SCIP_DROPPED_PREFIX}{tier}:{p}": p for p in sorted(paths)}
     found: dict[str, str] = {}
     with own_write_reads():
@@ -539,9 +540,10 @@ async def _dropped_at(
 async def _dropped_past(
     repo: CodeRepo, org: str, ns: str, tier: str, commit: str, paths: set[str], later: str
 ) -> set[str]:
-    """Of `paths`, those a build of a commit after `commit` and up to `later` deleted with
-    no compiler row to retire (`_dropped_at`), by the entry's mirror; one whose record is
-    of an older build is not among them. `OrderUnread` where a read of the mirror fails."""
+    """Of `paths`, those a build of a commit after `commit` and up to `later` deleted, or
+    compiled to an empty document, with no compiler row to retire (`_dropped_at`), by the
+    entry's mirror; one whose record is of an older build is not among them.
+    `OrderUnread` where a read of the mirror fails."""
     from server.code.app.index import gitrepo
 
     if not (at := await _dropped_at(repo, org, ns, tier, paths)):
@@ -572,8 +574,9 @@ async def _apply_rounds(
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
     the rounds refreshed, those they applied, the tier's marks read before them, the
     deleted files whose rows they kept (`_restored`), those a `late` delta's rounds left
-    first, as a later build wrote them (`_written_past`), the deleted files with no
-    compiler row to record (`SCIP_DROPPED_PREFIX`), for a late delta those no later build
+    first, as a later build wrote them (`_written_past`), the files they deleted or
+    compiled to an empty document with no compiler row to record (`SCIP_DROPPED_PREFIX`),
+    for a late delta those no later build
     recorded, and the files whose rows they wrote, for a late delta those no later build
     wrote (`_late_unbuilt`)."""
     reading = False
@@ -1483,10 +1486,11 @@ async def built_against(
     beside it or one whose name a batch read cannot carry. Files that share their set of
     files beside them (`scip_apply._reaching` gives the modules below a workspace one) are
     compared once per newest commit. Each newest commit is read for the files beside its
-    own files alone, and `commit` for those of them all; past `_BUILT_NAMES` names, counted
-    before any set of them is joined, the newest commits left are not read, and no file of
-    theirs is among them, nor is one whose newest commit is past the ancestry read's bound
-    (`_newest_builds`)."""
+    own files alone, and `commit` for those of them all. The newest commits are taken
+    `commit` first, each charged the names it adds to both reads, its sets' names counted
+    before they are joined: past `_BUILT_NAMES` names, the newest commits left are not
+    read, and no file of theirs is among them, one built at `commit` too, nor is one whose
+    newest commit is past the ancestry read's bound (`_newest_builds`)."""
     from server.code.app.index import gitrepo
 
     if not reach or not (git_dir := await _mirror_for(org, ns, commit)):
@@ -1504,13 +1508,21 @@ async def built_against(
         for p, commits in built.items():
             if commits in newest:
                 reads.setdefault(newest[commits], set()).add(beside[p])
-        asked = {at: set().union(*{f for found in reads.values() for f in found})} if reads else {}
-        left = _BUILT_NAMES - len(asked.get(at, ()))
-        for top in sorted(reads.keys() - {at}):
-            if (left := left - sum(map(len, reads[top]))) < 0:
+        asked: dict[str, set[str]] = {}
+        target: set[str] = set()
+        left = _BUILT_NAMES
+        for top in sorted(reads, key=lambda c: (c != at, c)):
+            if sum(map(len, reads[top])) > left:
                 break
-            asked[top] = set().union(*reads[top])
-        blobs = await gitrepo.blob_ids_of(git_dir, asked, follow=True)
+            names = set().union(*reads[top])
+            if (left := left - len(names - target) - len(names) * (top != at)) < 0:
+                break
+            target |= names
+            if top != at:
+                asked[top] = names
+        if target:
+            asked[at] = target
+        blobs = await gitrepo.blob_ids_of(git_dir, asked, follow=True) if asked else {}
     except _unread_mirror() as e:
         logger.warning(
             "compiler tier: %s: no read of the builds' manifests at %s: %s",
@@ -1838,7 +1850,8 @@ async def _mark_stale(
     dropped: Collection[str] = (),
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`), and the rows of
-    the files the delta deleted with no compiler row (`dropped`, `SCIP_DROPPED_PREFIX`), at
+    the files the delta deleted, or compiled to a document with no symbol or edge, with no
+    compiler row (`dropped`, `SCIP_DROPPED_PREFIX`), at
     `commit`: each skipped file marked at `commit`, as is each file this delta applied
     whose fast-tier row, written no later than the watermark's stamp (`watermark_stamp`,
     read once), holds bytes the build did not compile, or that nothing here can tie to
@@ -1882,14 +1895,16 @@ async def _with_rows_to_retire(
 ) -> tuple[list[ScipFile], set[str]]:
     """`batch` without its deleted paths that hold no compiler row (`scip_rowed_paths`)
     and no mark of the tier (`marked`): they have nothing to retire. A rebuild lists every
-    tracked file its build leaves out, most of them never built. Also the deleted paths
-    that hold no compiler row, marked or not."""
-    if not (gone := [f.path for f in batch if f.deleted]):
+    tracked file its build leaves out, most of them never built. Also the paths that hold
+    no compiler row, marked or not, of those it deletes and of those whose document holds
+    no symbol or edge: the build writes no row of either."""
+    empty = [f.path for f in batch if f.deleted or not (f.symbols or f.edges or f.held_edges)]
+    if not empty:
         return batch, set()
     with own_write_reads():
-        rowed = await repo.scip_rowed_paths(org, ns, gone)
+        rowed = await repo.scip_rowed_paths(org, ns, empty)
     kept = [f for f in batch if not f.deleted or f.path in marked or f.path in rowed]
-    return kept, set(gone) - set(rowed)
+    return kept, set(empty) - set(rowed)
 
 
 async def _apply_files(
