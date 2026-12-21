@@ -1003,7 +1003,8 @@ async def test_a_code_reads_lessons_note_the_namespaces_they_are_read_from(monke
 
 class _CodeIndex(_NumberedItems):
     """A code index whose search legs rank four units of two files, whose items by number
-    are `_NumberedItems`' and whose search memo is a dict."""
+    are `_NumberedItems`', whose merged pull requests match no phrase and whose search memo
+    is a dict."""
 
     memo: dict[tuple[str, str, str], dict[str, Any]] = {}
 
@@ -1018,6 +1019,12 @@ class _CodeIndex(_NumberedItems):
 
     async def insert_search_memo_row(self, row: dict[str, Any]) -> None:
         self.memo[(row["org"], row["namespace"], row["key"])] = row
+
+    async def pr_corpus_stats(self, org: str, ns: str, tokens: list[str], **_: Any) -> Any:
+        return [1 for _ in tokens], 50
+
+    async def pr_history_search(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
 
 
 @pytest.fixture
@@ -1129,9 +1136,9 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr("server.transport.mcp_auth._may_read", may_read)
 
-    async def call(token: str) -> Any:
+    async def call(token: str, query: str = "Which code fixed issue 117585?") -> Any:
         native = tools.Tools(ORG, "n", token, f"answer-{token}")
-        arguments = {"query": "Which code fixed issue 117585?", "top_k": 3}
+        arguments = {"query": query, "top_k": 3}
         receipt = await native.call("loom_code_search", arguments, origin="model_tool")
         for _ in range(5):  # the memo's write runs after the answer
             await asyncio.sleep(0)
@@ -1193,6 +1200,22 @@ async def test_a_code_search_memo_never_serves_one_callers_tracker_records_to_an
     third = await search("bob")
     assert not _tracker_items(third.result) and (ORG, "secret") not in third.quoted
     assert _CodeIndex.memo == {} and code_search.rows == ["secret"]
+
+
+async def test_a_code_search_that_looked_up_no_number_is_stored_and_replayed(
+    code_search, monkeypatch
+) -> None:
+    """The rule for numbered lookups leaves the memo to every other search: a question
+    about a change by phrase reads merged pull requests, no tracker, and is stored, and
+    the same search asked by another caller is replayed."""
+    monkeypatch.setattr(settings, "code_search_history_route", "on")  # phrases too
+    query = "which change touched the upload retry"
+    first = await code_search.call("bob", query)
+    assert first.result["history"]["intent"] == "phrase" and len(_CodeIndex.memo) == 1
+    assert "memo_hit" not in first.result["retrieval_work"]
+    replayed = await code_search.call("alice", query)
+    assert replayed.result["retrieval_work"]["memo_hit"] == 1
+    assert str(replayed.result["route"]).endswith("+memo") and code_search.rows == []
 
 
 async def test_a_search_memo_row_of_the_previous_version_is_not_served(
@@ -1444,3 +1467,75 @@ def test_a_held_call_answers_503_over_http(embedder, sent, monkeypatch) -> None:
     trackers[:] = ["qa-first", "qa-open"]
     assert similar_to_7().status_code == 200
     assert _texts(sent) == ["\ncrash in qa-first\nthe trace"]
+
+
+def test_a_single_trackers_vector_leg_held_answers_503_over_http(
+    embedder, sent, monkeypatch
+) -> None:
+    """tracker.similar of a repository bound to one tracker, through the real op, its legs
+    and its vector leg: the query is the item's own text, the tracker's, so a restricted
+    tracker holds the embedding inside the vector leg, and the hold passes the leg's guard
+    and the legs' gather to answer 503 MODEL_ENDPOINT_INSECURE with nothing sent."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.tracker.api.ops import tracker_similar
+    from server.tracker.app import binding, embed_index, similar
+    from server.tracker.app import source as tsource
+    from server.transport import http as http_mod
+    from tests.unit.mcp_probe import serve_probe
+
+    bound = {"n": "secret"}
+
+    async def primary(org: str, ns: str, *, hides_answer: bool = True) -> str:
+        return bound.get(ns, "")
+
+    async def linked(org: str, ns: str, *, hides_answer: bool = True) -> list[str]:
+        return [bound[ns]] if ns in bound else []
+
+    class _Tracker:
+        """Pull request 7 of the tracker, its title naming the tracker; no other rows."""
+
+        async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
+            return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
+
+        async def token_stats(self, org: str, ns: str) -> dict[str, Any]:
+            return {}
+
+        async def similar_vector_local(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+    class _Table(_Index):
+        async def namespace_stats(self, org: str, ns: str) -> dict[str, int]:
+            return {"live": 0}
+
+    class _NoCursor:  # the pass never ran: no catch-up
+        async def get(self, org: str, ns: str, kind: str) -> None:
+            return None
+
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", primary)
+    monkeypatch.setattr(binding, "authorized_tracker_namespaces", linked)
+    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _Tracker())
+    monkeypatch.setattr(similar, "_embed_repo", lambda: _Table())
+    monkeypatch.setattr(embed_index, "cursor_state", lambda: _NoCursor())
+    serve_probe(monkeypatch)
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [tracker_similar])
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+
+    def similar_to_7() -> httpx.Response:
+        return TestClient(app).post(
+            "/v1/tracker.similar",
+            json={"namespace": "n", "issue_number": 7, "legs": ["vector"]},
+            headers={"Authorization": "Bearer alice"},
+        )
+
+    held = similar_to_7()
+    assert held.status_code == 503, held.text
+    assert held.json()["detail"]["code"] == "MODEL_ENDPOINT_INSECURE"
+    assert sent == []
+    bound["n"] = "qa-open"
+    went = similar_to_7()
+    assert went.status_code == 200, went.text
+    assert went.json()["legs"]["vector"] == "not_computed"
+    assert _texts(sent) == ["crash in qa-open\nthe trace"]

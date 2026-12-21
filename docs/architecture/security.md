@@ -1202,8 +1202,9 @@ answers the question. This holds for a repository with no linked tracker too, si
 call cannot tell that none is linked: each replica reads the links from a snapshot up to
 `code_repos_refresh_seconds` old, kept when a refresh fails (`binding.refresh_overrides`),
 so a repository linked with `code.repo.set_source` on one replica reads as unlinked on
-another until it refreshes. The memo's version (3) and the answer cache's policy
-(`policy-4`) are in their keys, so a row or an entry an earlier build stored is not served.
+another until it refreshes. The memo's version (`search_memo.MEMO_VERSION`) and the
+answer cache's policy (`answers_entry._ANSWER_POLICY`) are in their keys and change with
+these rules, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and

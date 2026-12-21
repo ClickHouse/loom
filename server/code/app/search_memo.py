@@ -28,10 +28,9 @@ The payload is the handler's own response (bodies included), scoped by
 (org, namespace) in the table key, so a hit serves exactly what the same
 caller would have been served up to `ttl` seconds earlier. A namespace
 that re-indexes inside the TTL is disclosed, not refused (`memo_stale`).
-A response whose history looked up numbered items in the bound tracker is
-never stored: it was read under the caller's grant on the tracker, which the
-key does not name, so it holds the tracker's records or not by who asked
-(`handler._finish_search`).
+A response whose history looked up numbered items is never stored: the lookup
+reads the bound tracker under the caller's grant, which the key does not name,
+so it holds the tracker's records or not by who asked (`handler._finish_search`).
 """
 
 from __future__ import annotations
@@ -50,8 +49,8 @@ from server.core.llm_free import reads_llm_free
 
 logger = logging.getLogger("loom.code_search_memo")
 
-# Bump when the served shape changes incompatibly, or what may be stored narrows: a row of
-# another version is never replayed (3: no history read under the caller's tracker grant).
+# In the key, so a row stored under an earlier served shape or storage rule is never
+# replayed: bump it when the shape changes incompatibly or what may be stored narrows.
 MEMO_VERSION = 3
 hits = 0
 misses = 0

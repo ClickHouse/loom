@@ -62,10 +62,10 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/clock_fake.py`            | `ManualClock`: time that moves only when told, and a record of every sleep; `idle_time`: a loop whose deadlines expire only while every task waits |
 | `tests/unit/principals.py`            | `principal(...)` builds an `AuthInfo`; `acting_as(...)` sets it and always resets it                                                               |
 | `tests/unit/not_public.py`            | `not_public(kind)`, `NOT_PUBLIC`: a block where diagnostics are not public (private work, a mirror-marked owner); `unfiltered_lines`: what it logs |
-| `tests/unit/posture_world.py`         | `RestrictedDirectory`, `sent`, `wire_client`, `WireLLM`, `reranker`, hits, code units, `ask`, `assistant`: calls judged by their text's namespace  |
-| `tests/unit/bisect_world.py`          | `BisectSource`, `issue_record`, `scan_prs`, `BisectRepo`: a bisect's tracker and index reads; `WindowSource`, `window_row`: a fusion window        |
-| `tests/unit/code_search_world.py`     | `ChunkRepo`, `Embedder`, `ISSUE`, `PickModel`: code.search over four made-up units, and a pick model that keeps what it was sent                   |
-| `tests/unit/tracker_ask_world.py`     | `wired`, `RouteSource`, `ask_input`: memory.ask's code namespace bound to a tracker, whose test, release and component records are given           |
+| `tests/unit/posture_world.py`         | `RestrictedDirectory`, `sent`, `wire_client`, `WireLLM`, `reranker`, `EMBED_URL`, hits, `code_unit`, `ask`, `assistant`: calls by text's namespace |
+| `tests/unit/bisect_world.py`          | `BisectSource`, `BisectRepo`, `issue_record`, `scan_prs`, `BODY`, `STATS`, `SRC`: a bisect's reads; `WindowSource`, `window_row`: a fusion window  |
+| `tests/unit/code_search_world.py`     | `ChunkRepo`, `chunk_row`, `Embedder`, `ISSUE`, `PickModel`: code.search over four made-up units, and a pick model that keeps what it was sent      |
+| `tests/unit/tracker_ask_world.py`     | `wired`, `RouteSource`, `ask_input`, `ORG`, `CODE_NS`, `QA`: memory.ask's code namespace bound to a tracker with test, release, component records  |
 | `tests/unit/identity_world.py`        | `IdentityDirectory`, `directory`: identity headers' reads, stubbed; `request_as(...)`: a token's request; `embedding_stub(...)`: a job's row       |
 | `tests/unit/memory_ask_world.py`      | `make_env(...)` and `ask_memory(...)`: a two-call `memory.ask` against fakes, whose model records each call                                        |
 | `tests/unit/model_cache_fake.py`      | `CacheTables`: the model caches' tables; `settle()`: waits for the cache writes left running                                                       |

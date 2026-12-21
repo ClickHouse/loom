@@ -336,9 +336,8 @@ def _handle(
         return over_cap
 
     async def no_coverage_note(repo: Any, org: str, ns: str) -> str:
-        return (
-            ""  # `ChunkRepo` has no counts read, whose failure would keep the answer from the memo
-        )
+        # `ChunkRepo` has no counts read, whose failure would keep the answer from the memo
+        return ""
 
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", cap)
     monkeypatch.setattr(memo, "enabled", lambda _input: True)
