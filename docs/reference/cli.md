@@ -746,7 +746,7 @@ python scripts/codegen/docs_reference.py
 | `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |
 | `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
-| `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the… |  |
+| `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, turn a Zoom source's recording links on or off, and print the catalogue's cards with their lint findings… |  |
 | `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending`, `--follow-store`, `--no-follow-store`, `--check-store` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources links` | turn a Zoom source's recording links on or off | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--on`, `--off`, `--confirm` |
@@ -757,6 +757,17 @@ python scripts/codegen/docs_reference.py
 | `loom sources rules remove` | remove one exclusion rule | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--rule`, `--dry-run`, `--confirm` |
 | `loom sources rules cancel` | stop a rule's pending deletion | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--cancel-pending` |
 | `loom sources held` | list a source's held values; release or purge one | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--release`, `--purge`, `--confirm` |
+| `loom sources catalog` | print the catalogue's cards and, with --lint, their findings | `--namespace`, `--source`, `--kind`, `--lint`, `--json`, `--org`, `--server`, `--profile` |
+| `loom live` | Connect a live source, approve its spec by digest, check, rotate and remove it, and run one of its named operations (`loom live --help`). |  |
+| `loom live source` | register, approve, check, list, rotate and remove a live source |  |
+| `loom live source add` | register or change a live source | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--engine`, `--credential-file`, `--credential-env`, `--credential`, `name=value` [fields](#operation-fields) of `live.source.add` |
+| `loom live source set-spec` | store a spec for approval | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--spec-file`, `name=value` [fields](#operation-fields) of `live.source.set_spec` |
+| `loom live source approve` | approve the pending spec by its digest | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--digest` |
+| `loom live source check` | run the checklist again | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom live source list` | list the namespace's live sources | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `live.source.list` |
+| `loom live source rotate` | replace the credential | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--credential-file`, `--credential-env`, `--credential`, `name=value` [fields](#operation-fields) of `live.source.rotate` |
+| `loom live source remove` | remove a live source | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--confirm` |
+| `loom live query` | run one named operation of a live source | `<address>`, `<PARAM>`, `--calls-json`, `--estimate-only`, `--max-age-s`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory` | Write, read and search memories (`loom memory set\|get\|search`, as `loom call memory.set\|get\|search`); preview one change over a set of memories and apply a plan file; preview the merges of an agent's… |  |
 | `loom memory set` | write one memory: KEY VALUE [name=value ...] (`loom call memory.set`) |  |
 | `loom memory get` | read one memory: KEY [name=value ...] (`loom call memory.get`) |  |

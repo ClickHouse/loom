@@ -1,0 +1,684 @@
+"""`loom live`: connect a live source and run one of its named operations.
+
+  loom live source add --namespace analytics --name events host=ch.example.com \\
+      login=loom_reader 'objects:=["logs.events"]' --credential-env LIVE_PASSWORD
+  loom live source set-spec --namespace analytics --name events --spec-file spec.json
+  loom live source approve --namespace analytics --name events --digest <digest>
+  loom live source list --namespace analytics
+  loom live query analytics/events/errors_by_service start=now-1h service=checkout
+
+Signs in with the `loom login` session (pip install clickhouse-loom). `loom live source`
+registers, checks, rotates and removes a live source and stores and approves its spec, as
+a namespace admin; its `list` and `loom live query` need a reader of the namespace. A
+credential is read from a file, standard input or an environment variable, never from an
+argument. Each command prints the server's own words for a refusal and the fix it names.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, Final, TextIO
+
+from loom import cli_fields, cli_output
+from loom.cli_curator import _line, _session_options
+from loom.cli_docs import CLI_TEXT, docs_session
+from loom.cli_output import THEN_RETRY, utc_minute
+from loom.cli_proposals import _age
+from loom.cli_secrets import add_secret_options, hint, read_secret, secret_given
+from loom.errors import LoomError, NotAppliedError, NotFound
+
+# The op each `loom live source` subcommand calls.
+OPS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "add": "live.source.add",
+        "set-spec": "live.source.set_spec",
+        "approve": "live.source.approve",
+        "check": "live.source.check",
+        "list": "live.source.list",
+        "rotate": "live.source.rotate",
+        "remove": "live.source.remove",
+    }
+)
+QUERY_OP: Final = "live.query"
+# The wire names the commands send and read; a test holds each to the generated ops.
+NAME_FIELD, ENGINE_FIELD, CREDENTIAL_FIELD = "name", "engine", "credential"
+SPEC_FIELD, DIGEST_FIELD, CALLS_FIELD, ROWS_FIELD = "spec", "digest", "calls", "sources"
+APPLY_FIELD, REMOVED_FIELD, DRY_RUN_FIELD, SUMMARY_FIELD = "apply", "removed", "dry_run", "summary"
+STATE_FIELD, SERVING_FIELD, CHECKS_FIELD, SENTENCE_FIELD = (
+    "check_state",
+    "serving",
+    "checks",
+    "sentence",
+)
+HOST_FIELD, LOGIN_FIELD, HOSTS_FIELD, MAX_AGE_FIELD = "host", "login", "hosts_added", "max_age_s"
+# The `reason` of the refusal that carries the failed checks, and of one that asks for
+# the credential.
+CHECKLIST_REASON: Final = "checklist"
+CREDENTIAL_REQUIRED: Final = "credential_required"
+# An operation's address, as a catalogue hit shows it.
+ADDRESS: Final = re.compile(r"[^/\s]+/(?:composite/[^/\s]+|[^/\s]+/[^/\s]+)")
+_ADDRESS_FORM: Final = (
+    "name the operation as <namespace>/<live source>/<operation> or "
+    "<namespace>/composite/<name>, as catalogue hits show it"
+)
+PARAM_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+# The statuses of a call that answered rows, all or some of them.
+SERVED: Final = frozenset({"ok", "partial", "cut_off"})
+EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
+
+_RAW = argparse.RawDescriptionHelpFormatter
+_EXITS: Final = """\
+Exit 0 when the server answered; 1 when it refused, did not answer, or did not apply a
+field the command sent; 2, before any request, for flags that do not go together or a
+field token the command cannot send."""
+
+_SOURCE_HELP: Final = f"""\
+A live source is a database Loom reads at query time through the operations of its
+approved spec. Each subcommand calls one operation, named in its help. Fields that have no
+flag are field tokens, typed by the operation: `name=text`, `name:=json`.
+
+{_EXITS}
+"""
+_ADD_HELP: Final = f"""\
+Register a live source, or re-add one to change it (live.source.add). Loom runs its
+checklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,
+what failed and the statement that fixes it, and nothing is stored. The connection is
+field tokens: host=…, login=…, port:=8443, 'objects:=["logs.events"]',
+'limits:={{"max_execution_s": 20}}'. The credential is read from --credential-file PATH
+(- reads standard input) or --credential-env NAME; --credential, a credential=… token or a
+stray value exits 2 with nothing sent, the value shown nowhere. A re-add that keeps the
+host and the login may leave the credential out. Needs a namespace admin.
+
+  loom live source add --namespace analytics --name events host=ch.example.com \\
+      login=loom_reader 'objects:=["logs.events"]' --credential-file -
+
+{_EXITS} A credential given as an argument also exits 2.
+"""
+_SET_SPEC_HELP: Final = f"""\
+Store a live source's spec, its named operations, for approval
+(live.source.set_spec). It prints the spec's digest, what approving it adds, changes and
+removes, the hosts approving it lets the live broker reach, and the command that approves
+it. Nothing serves until a namespace admin approves that digest. Needs a namespace admin.
+
+  loom live source set-spec --namespace analytics --name events --spec-file spec.json
+
+{_EXITS} A --spec-file that is not a JSON object also exits 2.
+"""
+_APPROVE_HELP: Final = f"""\
+Approve a live source's pending spec by the digest set-spec printed
+(live.source.approve). Loom runs each operation with its golden parameters first; the
+spec serves once they pass. Needs a namespace admin.
+
+{_EXITS}
+"""
+_CHECK_HELP: Final = f"""\
+Run a live source's checklist again (live.source.check) and print its state and each
+failed check with the statement that fixes it. Needs a namespace admin.
+
+{_EXITS} A check that failed also exits 1.
+"""
+_LIST_HELP: Final = f"""\
+List the namespace's live sources (live.source.list): each with its engine, whether it
+serves and when it was last checked, its host and login to a namespace admin, and each
+operation you may call with its probe state.
+
+{_EXITS}
+"""
+_ROTATE_HELP: Final = f"""\
+Replace a live source's credential (live.source.rotate). Loom runs the checklist with the
+new credential before it stores it; a failing check keeps the old one. The credential is
+read from --credential-file PATH (- reads standard input) or --credential-env NAME, never
+from an argument. Needs a namespace admin.
+
+{_EXITS} A credential given as an argument, or none, also exits 2.
+"""
+_REMOVE_HELP: Final = f"""\
+Remove a live source and its stored credential (live.source.remove). Without --confirm it
+prints what would be removed and the command that removes it, and changes nothing; with
+--confirm and the source's name again it removes it. Needs a namespace admin.
+
+{_EXITS} A source that is not there also exits 1, and a --confirm that is not the name
+exits 2.
+"""
+_QUERY_HELP: Final = """\
+Run one named operation of a live source (live.query) and print its estimate and rows.
+Name it as <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source
+list` shows it, with its parameters as `name=text` or `name:=json` for a typed value
+(`limit:=100`, 'services:=["checkout"]'). The server checks the parameters: a refusal
+prints its status, its reason and the fix it names. --estimate-only asks for the estimate
+alone and reads no rows. --calls-json PATH (- reads standard input) sends a JSON array of
+calls as written, each with its `op` and `params` and any other call field, in one request.
+
+  loom live query analytics/events/errors_by_service start=now-1h service=checkout
+  loom live query --calls-json calls.json --json
+
+Exit 0 when every call answered rows; 1 when a call or the request was refused, the server
+did not answer, or it did not apply --max-age-s; 2, before any request, for an address
+that is not one, a parameter that is not a token, or flags that do not go together.
+"""
+
+
+# ---------------------------------------------------------------- the parser
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "live",
+        help="connect a live source and run its named operations",
+        description=__doc__,
+        formatter_class=_RAW,
+    )
+    cmds = p.add_subparsers(dest="live_cmd", required=True)
+    source = cmds.add_parser(
+        "source",
+        help="register, approve, check, list, rotate and remove a live source",
+        description=_SOURCE_HELP,
+        formatter_class=_RAW,
+    )
+    verbs = source.add_subparsers(dest="source_cmd", required=True)
+    add = _verb(verbs, "add", "register or change a live source", _ADD_HELP)
+    add.add_argument("--engine", metavar="NAME", help="the database engine (default: the server's)")
+    add_secret_options(add, what=CREDENTIAL_FIELD)
+    spec = _verb(verbs, "set-spec", "store a spec for approval", _SET_SPEC_HELP)
+    spec.add_argument(
+        "--spec-file",
+        required=True,
+        metavar="PATH",
+        help="the spec as JSON; - reads standard input",
+    )
+    approve = _verb(verbs, "approve", "approve the pending spec by its digest", _APPROVE_HELP)
+    approve.add_argument("--digest", required=True, help="the digest set-spec printed")
+    _verb(verbs, "check", "run the checklist again", _CHECK_HELP)
+    _verb(verbs, "list", "list the namespace's live sources", _LIST_HELP)
+    rotate = _verb(verbs, "rotate", "replace the credential", _ROTATE_HELP)
+    add_secret_options(rotate, what=CREDENTIAL_FIELD)
+    remove = _verb(verbs, "remove", "remove a live source", _REMOVE_HELP)
+    remove.add_argument("--confirm", metavar="NAME", help="the source's name again, to remove it")
+    _add_query(cmds)
+
+
+def _verb(verbs: Any, verb: str, help_text: str, description: str) -> argparse.ArgumentParser:
+    """One `loom live source` subcommand with the options every one takes. A command that
+    reads a credential takes no abbreviated option, whose refusal would print the
+    argument whole, and takes field tokens, as `add`, `set-spec` and `list` do."""
+    secret = verb in ("add", "rotate")
+    p: argparse.ArgumentParser = verbs.add_parser(
+        verb, help=help_text, description=description, formatter_class=_RAW, allow_abbrev=not secret
+    )
+    if verb != "list":
+        p.add_argument("--name", required=True, help="the live source's name")
+    p.add_argument("--namespace", help="its namespace (default: the token's)")
+    p.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(p)
+    p.set_defaults(command=f"loom live source {verb}")
+    if verb in ("add", "rotate", "set-spec", "list"):
+        p.set_defaults(tokens_op=OPS[verb])
+    return p
+
+
+def _seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = -1.0
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("a number of seconds, 0 or more")
+    return seconds
+
+
+def _add_query(cmds: Any) -> None:
+    q = cmds.add_parser(
+        "query",
+        help="run one named operation of a live source",
+        description=_QUERY_HELP,
+        formatter_class=_RAW,
+    )
+    q.add_argument(
+        "address", nargs="?", help="<namespace>/<live source>/<operation>, as a catalogue hit"
+    )
+    q.add_argument(
+        "params", nargs="*", metavar="PARAM", help="name=text, or name:=json for a typed value"
+    )
+    q.add_argument(
+        "--calls-json",
+        metavar="PATH",
+        help="a JSON array of calls, sent as written, in place of the address; - reads "
+        "standard input",
+    )
+    q.add_argument(
+        "--estimate-only", action="store_true", help="answer the estimate alone; read no rows"
+    )
+    q.add_argument(
+        "--max-age-s",
+        type=_seconds,
+        metavar="S",
+        help="the oldest cached answer to take, in seconds; 0 reads the source",
+    )
+    q.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(q)
+    q.set_defaults(command="loom live query", namespace=None)
+
+
+# ---------------------------------------------------------------- the request
+
+
+def _say(out: TextIO, lines: Sequence[str]) -> None:
+    if lines:
+        print("\n".join(lines), file=out)
+
+
+def _usage(command: str, message: str) -> int:
+    print(f"{command}: {_line(message)}", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def _json_file(option: str, path: str) -> Any:
+    """The JSON value a file, or standard input for `-`, holds. Raises ValueError naming
+    the option and the path for one that cannot be read or holds no JSON."""
+    try:
+        if path == "-":
+            text = sys.stdin.read()
+        else:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+    except OSError as e:
+        raise ValueError(f"{option} {path}: {e.strerror or type(e).__name__}") from None
+    except UnicodeDecodeError:
+        raise ValueError(f"{option} {path}: not UTF-8 text") from None
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"{option} {path}: not JSON ({e})") from None
+
+
+def parse_params(tokens: Sequence[str]) -> dict[str, Any]:
+    """An operation's parameters from `name=text` and `name:=json` tokens. Raises
+    `FieldError` for a token of another form, a name given twice or JSON that is not."""
+    params: dict[str, Any] = {}
+    for token in tokens:
+        name, equals, raw = token.partition("=")
+        as_json = name.endswith(":")
+        name = name.removesuffix(":")
+        if not equals or not PARAM_NAME.fullmatch(name):
+            raise cli_fields.FieldError(f"expected name=text or name:=json, got {token!r}")
+        if name in params:
+            raise cli_fields.FieldError(f"{name} was given twice")
+        if not as_json:
+            params[name] = raw
+            continue
+        try:
+            params[name] = json.loads(raw)
+        except ValueError:
+            raise cli_fields.FieldError(f"{name}: not JSON: {raw!r}") from None
+    return params
+
+
+def _source_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The body a `loom live source` subcommand sends: its flags, the credential where it
+    takes one, then its field tokens. Raises ValueError (a `SecretError` among them) or
+    `FieldError` for what it cannot send."""
+    verb = args.source_cmd
+    flags: dict[str, Any] = {} if verb == "list" else {NAME_FIELD: args.name}
+    if verb == "add" and args.engine:
+        flags[ENGINE_FIELD] = args.engine
+    elif verb == "approve":
+        flags[DIGEST_FIELD] = args.digest
+    elif verb == "set-spec":
+        spec = _json_file("--spec-file", args.spec_file)
+        if not isinstance(spec, dict):
+            raise ValueError(f"--spec-file {args.spec_file}: not a JSON object")
+        flags[SPEC_FIELD] = spec
+    elif verb == "remove" and args.confirm is not None:
+        # The typed name is the confirmation; a remove without it is the server's dry run.
+        if args.confirm != args.name:
+            raise ValueError(f"confirm with --confirm {args.name}")
+        flags[APPLY_FIELD] = True
+    # A re-add that keeps where and as whom the source connects keeps its credential.
+    if verb == "rotate" or (verb == "add" and secret_given(args, what=CREDENTIAL_FIELD)):
+        flags[CREDENTIAL_FIELD] = read_secret(args, what=CREDENTIAL_FIELD)
+    return cli_fields.with_flags(flags, getattr(args, "token_fields", None) or {})
+
+
+def _query_request(args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The calls `loom live query` sends and the request's other fields. Raises ValueError
+    or `FieldError` for what it cannot send."""
+    top = {} if args.max_age_s is None else {MAX_AGE_FIELD: args.max_age_s}
+    if args.calls_json is None:
+        if args.address is None:
+            raise ValueError("name the operation, or give --calls-json")
+        if not ADDRESS.fullmatch(args.address):
+            raise ValueError(_ADDRESS_FORM)
+        call: dict[str, Any] = {"op": args.address, "params": parse_params(args.params)}
+        if args.estimate_only:
+            call["estimate_only"] = True
+        return [call], top
+    if args.address is not None:
+        raise ValueError("--calls-json goes in place of the address and its parameters")
+    if args.estimate_only:
+        raise ValueError("--estimate-only goes with an address; a call sets estimate_only")
+    calls = _json_file("--calls-json", args.calls_json)
+    if not (isinstance(calls, list) and calls and all(isinstance(c, dict) for c in calls)):
+        raise ValueError(f"--calls-json {args.calls_json}: not a non-empty JSON array of calls")
+    return calls, top
+
+
+# ---------------------------------------------------------------- words
+
+
+def check_lines(answer: Mapping[str, Any]) -> list[str]:
+    """Whether the source serves, then each failed check: its number and sentence, what
+    failed, and the statement that fixes it. A checklist refusal carries no state, and an
+    answer to a caller below namespace admin no checks."""
+    name = _line(answer.get(NAME_FIELD, ""))
+    lines = []
+    if state := answer.get(SERVING_FIELD) or answer.get(STATE_FIELD):
+        line = f"{name}: {_line(state)}"
+        if state == "stale":
+            line += f"; check expired at {utc_minute(answer.get('check_expires_at'))}"
+        lines.append(line)
+    for item in answer.get(CHECKS_FIELD) or []:
+        if not isinstance(item, Mapping) or item.get("ok"):
+            continue
+        lines.append(f"  failed: {_line(item.get('item', ''))}: {_line(item.get(SENTENCE_FIELD))}")
+        if subject := item.get("subject"):
+            lines.append(f"    {_line(subject)}")
+        if statement := item.get("statement"):
+            lines.append(f"    run: {_line(statement)}")
+    return lines
+
+
+def check_failed(answer: Mapping[str, Any]) -> bool:
+    """Whether the checklist refused the source or any check failed."""
+    checks = answer.get(CHECKS_FIELD) or []
+    failed = any(isinstance(c, Mapping) and not c.get("ok") for c in checks)
+    return failed or answer.get(STATE_FIELD) == "refused"
+
+
+def set_spec_lines(
+    args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]
+) -> list[str]:
+    """The stored spec's digest, what approving it changes, the hosts it lets the live
+    broker reach, and the command that approves it."""
+    name, digest = _line(answer.get(NAME_FIELD) or args.name), str(answer.get(DIGEST_FIELD, ""))
+    pending = answer.get("state") != "unchanged"
+    if pending:
+        lines = [f"spec stored for {name}, waiting for approval; digest {_line(digest)}"]
+    else:
+        lines = [f"{name}: this spec is already active; digest {_line(digest)}"]
+    widens = {
+        c.get("id")
+        for c in answer.get("changes") or []
+        if isinstance(c, Mapping) and c.get("widens_audience")
+    }
+    for key in ("added", "changed", "removed"):
+        if ids := answer.get(key):
+            shown = [_line(i) + (" (widens its audience)" if i in widens else "") for i in ids]
+            lines.append(f"  {key}: {', '.join(shown)}")
+    if hosts := answer.get(HOSTS_FIELD):
+        reached = ", ".join(map(_line, hosts))
+        lines.append(f"Approving this spec lets the live broker reach: {reached}")
+    if pending:
+        words = ["loom", "live", "source", "approve", "--namespace", namespace, "--name", args.name]
+        approve = cli_output.printed_command(
+            [*words, "--digest", digest], cli_output.session_words(args)
+        )
+        lines.append(f"approve it with `{approve}`")
+    return lines
+
+
+def list_lines(answer: Mapping[str, Any]) -> list[str]:
+    """One line per live source, then its host and login when the answer shows them, and
+    one line per operation with its probe state."""
+    lines = []
+    for row in answer.get(ROWS_FIELD) or []:
+        state = row.get(SERVING_FIELD) or row.get(STATE_FIELD)
+        checked = row.get("checked_at")
+        when = f"checked {_age(checked)} ago" if checked else "never checked"
+        lines.append(f"{_line(row.get(NAME_FIELD))}  {_line(row.get('engine'))}  {_line(state)}")
+        lines[-1] += f"  {when}"
+        if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):
+            where = (_line(row.get(field) or "-") for field in (HOST_FIELD, LOGIN_FIELD))
+            lines.append(f"  {'  '.join(where)}")
+        for op in row.get("operations") or []:
+            lines.append(f"  {_line(op.get('address'))}  probe {_line(op.get('probe_state'))}")
+    return lines or ["No live sources."]
+
+
+def remove_lines(
+    args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]
+) -> tuple[list[str], int]:
+    """The server's sentence of what a remove would remove or removed, with the command
+    that confirms a dry run; exit 1 for a source that is not there."""
+    summary = _line(answer.get(SUMMARY_FIELD) or "")
+    if not answer.get(REMOVED_FIELD):
+        return [summary or f"{_line(args.name)}: not found, nothing removed"], EXIT_REFUSED
+    if answer.get(DRY_RUN_FIELD) is False:
+        return [summary or f"{_line(args.name)}: removed"], EXIT_OK
+    words = ["loom", "live", "source", "remove", "--namespace", namespace, "--name", args.name]
+    confirm = cli_output.printed_command(
+        [*words, "--confirm", args.name], cli_output.session_words(args)
+    )
+    return [summary, f"confirm with `{confirm}`"], EXIT_OK
+
+
+def estimate_line(call: Mapping[str, Any]) -> str:
+    """What the call would read, as the source estimated it, and the estimate above which
+    the call is refused; `-` for a figure the answer does not give."""
+    est = call.get("estimate") or {}
+    if est.get("counts_withheld"):
+        read = "counts withheld (table not attested)"
+    elif not est.get("estimable"):
+        read = "no estimate for this source"
+    else:
+        counts = ((est.get(k), k) for k in ("rows", "marks", "parts"))
+        read = ", ".join(f"{'-' if n is None else n} {k}" for n, k in counts)
+    return f"estimate: {read}; refused above {est.get('ceiling', '-')} estimated rows"
+
+
+def refusal_lines(command: str, call: Mapping[str, Any]) -> list[str]:
+    """A call that answered no rows: its status and reason, the server's fix (its `text`,
+    else the whole rewrite as JSON) and when to retry."""
+    status, reason = _line(call.get("status")), call.get("reason")
+    lines = [f"{command}: {status}" + (f" ({_line(reason)})" if reason else "")]
+    if rewrite := call.get("rewrite"):
+        text = rewrite.get("text") if isinstance(rewrite, Mapping) else None
+        if not isinstance(text, str):
+            text = json.dumps(rewrite, separators=(",", ":"), ensure_ascii=False, default=str)
+        lines.append(_line(text))
+    if (after := call.get("retry_after_s")) is not None:
+        lines.append(f"retry after {_line(after)} s")
+    return lines
+
+
+def _cell(value: object) -> str:
+    if isinstance(value, str):
+        return _line(value)
+    return _line(json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str))
+
+
+def _column(column: object) -> str:
+    if isinstance(column, Mapping):
+        return _line(column.get("name", ""))
+    if isinstance(column, list | tuple) and column:
+        return _line(column[0])
+    return _line(column)
+
+
+def table_lines(call: Mapping[str, Any]) -> list[str]:
+    """The call's rows under its column names, each cell on one line, the columns aligned.
+    A row is an object by column name or an array in column order."""
+    names = [_column(c) for c in call.get("columns") or []]
+    rows = [
+        [_cell(row.get(n)) for n in names] if isinstance(row, Mapping) else list(map(_cell, row))
+        for row in call.get("rows") or []
+    ]
+    widths = [max([len(n), *(len(r[i]) for r in rows if i < len(r))]) for i, n in enumerate(names)]
+
+    def joined(cells: Sequence[str]) -> str:
+        return "  ".join(c.ljust(w) for c, w in zip(cells, widths, strict=False)).rstrip()
+
+    return [joined(names), *map(joined, rows)]
+
+
+def cut_line(call: Mapping[str, Any]) -> str:
+    """For a call whose reading stopped short of every row: the rows read, the least
+    there are in all when known, and why; "" for a call that read every row."""
+    status = call.get("status")
+    if status not in ("partial", "cut_off") and not call.get("truncated"):
+        return ""
+    line = f"cut: {_line(call.get('row_count', 0))} rows read"
+    if (total := call.get("rows_total_at_least")) is not None:
+        line += f", at least {_line(total)} in all"
+    if status != "ok":
+        line += f" ({_line(status)}" + (
+            f": {_line(call['reason'])})" if call.get("reason") else ")"
+        )
+    return line
+
+
+# ---------------------------------------------------------------- the calls
+
+
+def _settled(code: int, answer: Mapping[str, Any], sent: Sequence[str], *, stands: bool) -> int:
+    """`code`, or 1 with the not-applied line when the server ignored a field the command
+    sent; then the notes of the answer, the fields it ignored that were not sent."""
+    missed = cli_output.unapplied(answer, sent)
+    if missed:
+        then = cli_output.stored_without(missed) if stands else THEN_RETRY
+        # A script reads standard output alone, and reads it whole before this line.
+        sys.stdout.flush()
+        print(cli_output.not_applied_line(missed, then), file=sys.stderr)
+        ignored = [f for f in answer.get("ignored_args") or [] if f not in missed]
+        answer, code = {**answer, "ignored_args": ignored}, EXIT_REFUSED
+    cli_output.print_notes(answer)
+    return code
+
+
+def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: LoomError) -> int:
+    """A refused request, exit 1: the server's words on standard error, and for a failed
+    checklist the checks that failed; with --json its code and detail on standard output."""
+    command = args.command
+    if isinstance(e, NotFound) and not e.detail.get("code"):  # a server that lacks the op
+        what = "read" if op in (QUERY_OP, OPS["list"]) else "changed"
+        not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)
+        print(f"{command}: {not_served}", file=sys.stderr)
+        return EXIT_REFUSED
+    if args.json:
+        print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+    reason, checks = e.detail.get("reason"), e.detail.get(CHECKS_FIELD)
+    if reason == CHECKLIST_REASON and isinstance(checks, list) and not args.json:
+        _say(sys.stdout, check_lines({NAME_FIELD: getattr(args, "name", ""), CHECKS_FIELD: checks}))
+        sys.stdout.flush()
+    print(f"{command}: {_line(e.code)}: {_line(e.detail.get('message') or e)}", file=sys.stderr)
+    if reason == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
+        print(f"{command}: {hint(CREDENTIAL_FIELD)}", file=sys.stderr)
+    return EXIT_REFUSED
+
+
+async def _source(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> int:
+    verb = args.source_cmd
+    async with docs_session(args, base_url) as agent:
+        namespace = str(agent.namespace)
+        try:
+            answer = await agent.call(OPS[verb], body)
+        except NotAppliedError:
+            raise
+        except LoomError as e:
+            return _refused(args, OPS[verb], body, e)
+    code = EXIT_OK
+    if verb == "set-spec":
+        lines = set_spec_lines(args, namespace, answer)
+    elif verb == "list":
+        lines = list_lines(answer)
+    elif verb == "remove":
+        lines, code = remove_lines(args, namespace, answer)
+    else:
+        lines = check_lines(answer)
+        code = EXIT_REFUSED if verb == "check" and check_failed(answer) else EXIT_OK
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        _say(sys.stdout, lines)
+    stands = verb in ("add", "rotate", "set-spec", "approve") or APPLY_FIELD in body
+    return _settled(code, answer, list(body), stands=stands)
+
+
+def _print_call(command: str, call: Mapping[str, Any], *, titled: bool, text: bool) -> int:
+    """One call's answer: its estimate when it has one to show, and its rows on standard
+    output (with --json, none: the answer holds them); the refusal or the cut on standard
+    error. Exit 1 for a call that answered no rows."""
+    served = call.get("status") in SERVED
+    estimate = call.get("estimate")
+    if text:
+        lines = [f"{_line(call.get('id', ''))}:"] if titled else []
+        shown = isinstance(estimate, Mapping) and (
+            estimate.get("estimable")
+            or estimate.get("counts_withheld")
+            or call.get("columns") is None
+        )
+        if shown:
+            lines.append(estimate_line(call))
+        if served and call.get("columns") is not None:
+            lines += table_lines(call)
+        if call.get("hint"):
+            lines.append(_line(call["hint"]))
+        _say(sys.stdout, lines)
+    if not served:
+        sys.stdout.flush()
+        named = f"{command}: {_line(call.get('id', ''))}" if titled else command
+        _say(sys.stderr, refusal_lines(named, call))
+        return EXIT_REFUSED
+    if cut := cut_line(call):
+        sys.stdout.flush()
+        print(cut, file=sys.stderr)
+    return EXIT_OK
+
+
+async def _query(
+    args: argparse.Namespace, base_url: str | None, calls: list[dict[str, Any]], top: dict[str, Any]
+) -> int:
+    async with docs_session(args, base_url) as agent:
+        try:
+            answer = await agent.call(QUERY_OP, {CALLS_FIELD: calls, **top})
+        except NotAppliedError:
+            raise
+        except LoomError as e:
+            return _refused(args, QUERY_OP, {}, e)
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    code = EXIT_OK
+    for call in answer.get(CALLS_FIELD) or []:
+        if isinstance(call, Mapping):
+            titled = args.calls_json is not None
+            code |= _print_call(args.command, call, titled=titled, text=not args.json)
+    return _settled(code, answer, list(top), stands=False)
+
+
+def _run_query(args: argparse.Namespace, base_url: str | None) -> int:
+    try:
+        calls, top = _query_request(args)
+    except (ValueError, cli_fields.FieldError) as e:
+        return _usage(args.command, str(e))
+    # The calls' namespace is the session's, so no default namespace is looked up.
+    op = calls[0].get("op")
+    if isinstance(op, str) and "/" in op:
+        args.namespace = op.split("/", 1)[0]
+    return asyncio.run(_query(args, base_url, calls, top))
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom live`."""
+    if args.live_cmd == "query":
+        return _run_query(args, base_url)
+    try:
+        body = _source_body(args)
+    except (ValueError, cli_fields.FieldError) as e:
+        return _usage(args.command, str(e))
+    return asyncio.run(_source(args, base_url, body))

@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
+erasure | sources | live | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
 git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
@@ -63,6 +63,14 @@ with `--kind` one kind's rows, then how many join requests wait for you
 namespace's sources and what an erasure would change, and changes nothing in the sources;
 `loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
 status` and `list` follow the erasures (`loom erasure --help`).
+
+`loom sources catalog` prints each source's catalogue card in a namespace, and with
+`--lint` the findings on its texts (`loom sources --help`).
+
+`loom live source add` connects a live source, reading its credential from a file,
+standard input or an environment variable, never an argument; `set-spec` and `approve`
+store and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and
+change it, and `loom live query` runs one of its named operations (`loom live --help`).
 
 `loom memory apply` previews one change over a set of memories, with the pinned and
 verified rows counted, saves the rows that would change as a plan file with `--out`, and
@@ -234,6 +242,7 @@ from loom import (
     cli_holds,
     cli_instructions,
     cli_learnings,
+    cli_live,
     cli_lookup,
     cli_memory,
     cli_namespace,
@@ -248,6 +257,7 @@ from loom import (
     cli_reports,
     cli_review,
     cli_runs,
+    cli_secrets,
     cli_skill,
     cli_sources,
     cli_stewardship,
@@ -292,6 +302,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("audit", cli_audit),
     ("erasure", cli_erasure),
     ("sources", cli_sources),
+    ("live", cli_live),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
     ("instructions", cli_instructions),
@@ -380,7 +391,12 @@ def _take_tokens(
     its tokens belong to (`set_defaults(tokens_op=...)`); anything else left over is a
     mistake. Sets `args.body` for `call` and `args.token_fields` for such a command.
     `loom call` with `--help` or `--list` sends no body: no token is typed and no file or
-    standard input is read."""
+    standard input is read. A command that reads a secret (`secret_fields`) refuses a
+    leftover that may be the secret, or a token that names it, and prints none of them."""
+    # Before anything else that prints a leftover argument: one may be a secret.
+    secret = getattr(args, "secret_fields", ())
+    if secret and extra and cli_secrets.may_hold_secret(extra, secret):
+        parser.exit(2, cli_secrets.refusal(args.command, secret[0]) + "\n")
     tokens_op = getattr(args, "tokens_op", None)
     takes = args.cmd == "call" or tokens_op is not None
     if extra and (not takes or any(x.startswith("-") for x in extra)):

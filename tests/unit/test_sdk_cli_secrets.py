@@ -1,0 +1,231 @@
+"""A live source's credential reaches `loom live source add` and `rotate` only from a file,
+standard input or a named variable: written as an argument in any form it exits 2 with
+nothing sent and the value in no output or log line, and a credential that cannot be read
+is refused naming its option, never the value."""
+
+from __future__ import annotations
+
+import io
+import logging
+from pathlib import Path
+from typing import Any
+
+import pytest
+from loom import cli, cli_secrets
+
+from tests.unit.docs_cli import ScriptedServer, Wire, wiring
+
+CANARY = "s3cret-canary-7f3a"
+ADD, ROTATE = "live.source.add", "live.source.rotate"
+CHECKS = [
+    {"item": 1, "code": "host", "ok": True, "sentence": "The host answers."},
+    {
+        "item": 5,
+        "code": "readonly",
+        "ok": False,
+        "sentence": "The user can write.",
+        "statement": "REVOKE INSERT ON logs.* FROM loom_reader",
+        "subject": "logs.events",
+    },
+]
+
+
+@pytest.fixture
+def wired(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> Wire:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.delenv("LIVE_PW", raising=False)
+    return wiring(monkeypatch, tmp_path)
+
+
+def _row(**over: Any) -> dict[str, Any]:
+    return {
+        "name": "ev",
+        "source_id": "src_1",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 1,
+        "check_state": "ready",
+        "serving": "ready",
+        **over,
+    }
+
+
+def _server(*replies: Any) -> ScriptedServer:
+    return ScriptedServer(live_source_add=list(replies), live_source_rotate=list(replies))
+
+
+def _live(capsys: pytest.CaptureFixture[str], verb: str, *args: str) -> tuple[int, str, str]:
+    """Run `loom live source <verb>` for source `ev`; its exit code, output and error,
+    whether the parser or the command ended it."""
+    words = ["live", "source", verb, "--namespace", "analytics", "--org", "acme", "--name", "ev"]
+    try:
+        code = cli.main([*words, *args])
+    except SystemExit as e:
+        code = int(e.code or 0)
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _stdin(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+
+
+def _shown_nowhere(out: str, err: str, caplog: pytest.LogCaptureFixture) -> bool:
+    return CANARY not in out and CANARY not in err and CANARY not in caplog.text
+
+
+ON_THE_COMMAND_LINE = [
+    ["--engine", "clickhouse", "--credential", CANARY],
+    [f"--credential={CANARY}"],
+    [f"credential={CANARY}"],
+    [f'credential:="{CANARY}"'],
+    [f"credential=@/tmp/{CANARY}"],
+    [CANARY],
+    ["--credntial", CANARY],
+    [f"--cred={CANARY}"],
+    ["--credential"],
+]
+
+
+@pytest.mark.parametrize("verb", ["add", "rotate"])
+@pytest.mark.parametrize("given", ON_THE_COMMAND_LINE, ids=lambda g: " ".join(g))
+def test_a_credential_on_the_command_line_exits_2_and_sends_nothing(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    verb: str,
+    given: list[str],
+) -> None:
+    server = wired(_server(_row()))
+    code, out, err = _live(capsys, verb, *given)
+    assert code == 2
+    assert "--credential-file" in err and "--credential-env" in err
+    assert "nothing was sent" in err
+    assert _shown_nowhere(out, err, caplog)
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize("verb", ["add", "rotate"])
+def test_the_credential_is_read_from_stdin_a_file_or_a_variable(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    verb: str,
+) -> None:
+    op = ADD if verb == "add" else ROTATE
+    server = wired(_server(_row(), _row(), _row()))
+    _stdin(monkeypatch, f"{CANARY}\n".encode())
+    assert _live(capsys, verb, "--credential-file", "-")[0] == 0
+    held = tmp_path / "credential"
+    held.write_bytes(f"{CANARY}\r\n".encode())
+    assert _live(capsys, verb, "--credential-file", str(held))[0] == 0
+    monkeypatch.setenv("LIVE_PW", CANARY)
+    code, out, err = _live(capsys, verb, "--credential-env", "LIVE_PW")
+    assert code == 0 and out == "ev: ready\n"
+    assert [body["credential"] for body in server.sent(op)] == [CANARY] * 3
+    assert _shown_nowhere(out, err, caplog)
+
+
+UNREADABLE = {
+    "an empty file": (["--credential-file", "{tmp}/empty"], "the credential is empty"),
+    "a blank file": (["--credential-file", "{tmp}/blank"], "the credential is empty"),
+    "a missing file": (["--credential-file", "{tmp}/missing"], "--credential-file {tmp}/missing"),
+    "an unset variable": (["--credential-env", "LIVE_PW"], "--credential-env LIVE_PW"),
+    "an empty variable": (["--credential-env", "LIVE_EMPTY"], "--credential-env LIVE_EMPTY"),
+    "a long file": (["--credential-file", "{tmp}/long"], "longer than 65536 bytes"),
+    "bytes that are not text": (["--credential-file", "{tmp}/binary"], "not UTF-8 text"),
+    "both options": (
+        ["--credential-file", "{tmp}/empty", "--credential-env", "LIVE_PW"],
+        "not allowed with",
+    ),
+}
+
+
+@pytest.mark.parametrize("verb", ["add", "rotate"])
+@pytest.mark.parametrize("case", UNREADABLE, ids=str)
+def test_an_unreadable_credential_exits_2_naming_its_option(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    verb: str,
+    case: str,
+) -> None:
+    (tmp_path / "empty").write_bytes(b"")
+    (tmp_path / "blank").write_bytes(b" \n")
+    (tmp_path / "long").write_bytes(CANARY.encode() * 4000)
+    (tmp_path / "binary").write_bytes(CANARY.encode() + b"\xff\xfe")
+    monkeypatch.setenv("LIVE_EMPTY", "")
+    server = wired(_server(_row()))
+    given, named = UNREADABLE[case]
+    code, out, err = _live(capsys, verb, *(g.replace("{tmp}", str(tmp_path)) for g in given))
+    assert code == 2
+    assert named.replace("{tmp}", str(tmp_path)) in err
+    assert _shown_nowhere(out, err, caplog)
+    assert server.bodies == {}
+
+
+def test_rotate_without_a_credential_exits_2_naming_both_options(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(_server(_row()))
+    code, _, err = _live(capsys, "rotate")
+    assert code == 2
+    assert cli_secrets.hint("credential") in err
+    assert server.bodies == {}
+
+
+def test_an_add_that_names_no_credential_sends_none_and_says_how_to_give_one(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A re-add that keeps where the source connects keeps its credential; a first add
+    is refused by the server, and the command adds the two options to its words."""
+    required = {"code": "VALIDATION_ERROR", "message": "credential: required on a first add"}
+    server = wired(
+        _server(_row(), (422, {"detail": {**required, "reason": "credential_required"}}))
+    )
+    assert _live(capsys, "add", "limits:={}")[0] == 0
+    code, _, err = _live(capsys, "add")
+    assert code == 1
+    assert "credential: required on a first add" in err
+    assert cli_secrets.hint("credential") in err
+    assert all("credential" not in body for body in server.sent(ADD))
+
+
+def test_a_failed_checklist_prints_each_failed_check_and_the_servers_words(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    detail = {
+        "code": "VALIDATION_ERROR",
+        "message": "The user can write; nothing was stored.",
+        "reason": "checklist",
+        "checks": CHECKS,
+    }
+    wired(_server((422, {"detail": detail})))
+    monkeypatch.setenv("LIVE_PW", CANARY)
+    code, out, err = _live(capsys, "add", "host=ch.example.com", "--credential-env", "LIVE_PW")
+    assert code == 1
+    assert out.splitlines() == [
+        "  failed: 5: The user can write.",
+        "    logs.events",
+        "    run: REVOKE INSERT ON logs.* FROM loom_reader",
+    ]
+    assert "The user can write; nothing was stored." in err
+    assert _shown_nowhere(out, err, caplog)
+
+
+def test_a_leftover_argument_may_hold_a_secret_unless_it_is_another_fields_token() -> None:
+    assert not cli_secrets.may_hold_secret(
+        ["host=ch.example.com", "limits.max_execution_s:=20", "required_filters.a.b=ts"],
+        ["credential"],
+    )
+    for token in ("credential=x", "credential.x=1", "x", "--x", "=x", "-c", "1a=b"):
+        assert cli_secrets.may_hold_secret([token], ["credential"]), token
