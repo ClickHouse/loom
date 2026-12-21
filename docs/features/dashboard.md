@@ -3943,8 +3943,8 @@ routes serve the dashboard; they are not an integration surface.
   user: the default's, and each one `namespace.register` or `code.repo_add` made. A
   namespace that holds data but has no registry row (an SDK write to a name never
   registered) is not listed. A pick stays in this browser: on a `single-user` server, a
-  call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`. The picker offers no joining and no invites, and
-  connected accounts need sign-in on.
+  call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`.
+  The picker offers no joining and no invites, and connected accounts need sign-in on.
 - With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded

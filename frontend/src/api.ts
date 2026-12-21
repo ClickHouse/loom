@@ -49,7 +49,8 @@ export function forgetSavedNamespace(): void {
 }
 
 // Auth-disabled mode: when LOOM_AUTH_REQUIRED=false or LOOM_IDENTITY_PROVIDER=single-user,
-// the server accepts a call without a token. The SPA skips the TokenGate and acts as the server's single user, naming its org.
+// the server accepts a call without a token. The SPA skips the TokenGate and acts as the
+// server's single user, naming its org.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
