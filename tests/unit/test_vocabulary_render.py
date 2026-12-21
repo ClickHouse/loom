@@ -382,6 +382,15 @@ def test_the_manifest_ships_lines_keys_and_readable_paths() -> None:
     }
 
 
+def test_a_term_whose_refs_the_reader_cannot_read_ships_as_one_without_refs() -> None:
+    v = _vocabulary(_row("ledger", usage_notes="x", code_refs=[f"{OTHER}:s.py"]))
+    (ledger,) = render.manifest(v, READER).entries
+    assert (ledger.has_refs, ledger.line, ledger.file_line) == (False, "ledger. Notes: x.", "")
+    assert render.readable_refs(v.entries[0], READER) == []
+    both = render.ReaderView(frozenset({REPO, OTHER}), admin=False)
+    assert render.manifest(v, both).entries[0].has_refs
+
+
 def test_the_manifest_is_cut_past_each_byte_bound() -> None:
     v = _vocabulary(
         *(

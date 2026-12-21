@@ -24,7 +24,8 @@ class VocabularyKey(BaseModel):
 class VocabularyManifestEntry(BaseModel):
     # '<kind>/<name>'.
     id: str
-    # The term has code refs: a governed definition of the same term does not replace it.
+    # The term has code refs you can read: a governed definition of the same term does not
+    # replace it.
     has_refs: bool
     # The line a prompt that names the term delivers, for this reader; "" past
     # `lines_complete`.

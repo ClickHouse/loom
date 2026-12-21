@@ -349,8 +349,9 @@ class VocabularyPlan:
     # The prompt's block with nothing shadowed (task modes), which the section prints
     # less the entries a governed definition replaced.
     block: render.Block | None
-    # key_text of the entries with refs the block serves or the session holds: a
-    # governed definition of one of them is left out of the memories (R3.8)
+    # key_text of the entries the block serves or the session holds whose line shows
+    # this reader code refs: a governed definition of one of them is left out of the
+    # memories (R3.8)
     shadow: frozenset[str]
     seen: frozenset[str]
     tokens: int  # the section budget
@@ -386,7 +387,9 @@ async def plan(
         matches = await find_matches(v, text, limit=render.PROMPT_ENTRIES + len(held))
         block = render.prompt_block(v, matches, view, tokens=tokens, seen=held)
     with_refs = [
-        e for i in (*(block.served if block else ()), *held) if (e := v.by_id.get(i)) and e.refs
+        e
+        for i in (*(block.served if block else ()), *held)
+        if (e := v.by_id.get(i)) and render.readable_refs(e, view)
     ]
     return VocabularyPlan(
         compiled=v,

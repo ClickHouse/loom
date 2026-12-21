@@ -181,7 +181,7 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     full = render.line(entry, reader, code="full")
     text = full
     code: render.CodeForm = "none"
-    if any(r.repo_id in view.readable and r.repo_name for r in entry.refs):
+    if render.readable_refs(entry, reader):
         code = "full"
         if budget and render.shown_tokens(render.joined([full])) > budget:
             text, code = render.line(entry, reader, code="count"), "count"

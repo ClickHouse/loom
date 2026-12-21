@@ -122,6 +122,12 @@ def stale_phrase(ref: VocabRef) -> str:
     return f"{name} changed since {when}"
 
 
+def readable_refs(e: VocabEntry, view: ReaderView) -> list[VocabRef]:
+    """The entry's refs its line shows this reader: those in repositories the reader may
+    read, under a repository name."""
+    return [r for r in e.refs if r.repo_id in view.readable and r.repo_name]
+
+
 def line(e: VocabEntry, view: ReaderView, *, code: CodeForm) -> str:
     """The entry as an agent reads it: `{name}[ (relation[, transitive])][ — {description}]`
     `{stop}[ Notes: {notes}{stop}][ Code: ...][ {marker}]`, as one line.
@@ -138,7 +144,7 @@ def line(e: VocabEntry, view: ReaderView, *, code: CodeForm) -> str:
     notes = " ".join(e.usage_notes.split())
     if notes:
         text += f" Notes: {_stopped(notes)}"
-    readable = [r for r in e.refs if r.repo_id in view.readable and r.repo_name]
+    readable = readable_refs(e, view)
     if readable and code == "full":
         shown = [shown_ref(r.repo_name, r.path, r.symbol) for r in readable[:CODE_REFS_SHOWN]]
         more = len(readable) - len(shown)
@@ -322,7 +328,7 @@ def manifest(
         entries.append(
             ManifestEntry(
                 id=e.id,
-                has_refs=bool(e.refs),
+                has_refs=bool(readable_refs(e, view)),
                 line=text,
                 file_line=file_line,
                 tokens=shown_tokens(text),

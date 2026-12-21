@@ -1341,6 +1341,19 @@ def test_try_says_each_outcome_in_one_line_first(
         ) in out.splitlines()
 
 
+def test_try_prints_a_skip_reason_it_does_not_know_as_the_server_wrote_it(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    newer = {"id": "entity_type/order", "name": "order", "reason": "governed_definition"}
+    server.tried = (200, TRIED | {"skipped": [newer]})
+    code, out, err = _run(capsys, "try", "an order")
+    assert (code, err) == (0, "")
+    lines = out.splitlines()
+    assert lines[0].endswith("; 1 left out: order (governed_definition).")
+    assert lines[lines.index("Left out:") + 1] == "  order: governed_definition"
+
+
 def test_try_needs_a_prompt_or_a_file_and_a_server_that_can(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:

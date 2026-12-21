@@ -1142,7 +1142,7 @@ def _try_summary(answer: Mapping[str, Any], prompted: bool, path: str) -> list[s
     files = answer.get("file_matched") or []
     lines = []
     if prompted:
-        left = ", ".join(f"{_line(s.get('name'))} ({_LEFT_OUT[s['reason']]})" for s in skipped)
+        left = ", ".join(f"{_line(s.get('name'))} ({_left_out(s)})" for s in skipped)
         if matched:
             verb = "matches" if len(matched) == 1 else "match"
             line = f"{_terms_word(len(matched))} {verb}: {_names(matched)} "
@@ -1163,14 +1163,24 @@ def _try_summary(answer: Mapping[str, Any], prompted: bool, path: str) -> list[s
     return lines
 
 
+def _left_out(skip: Mapping[str, Any]) -> str:
+    """Why a skipped term is left out, in a few words; a reason this client does not know
+    (a newer server's) as the server wrote it."""
+    reason = str(skip.get("reason") or "")
+    return _LEFT_OUT.get(reason) or _line(reason)
+
+
 def _skip_line(skip: Mapping[str, Any], budget: int, remedy: Callable[[str, str], str]) -> str:
     """A term the prompt names but does not deliver, with why in words; a common word's
     names the key the guard held and, when no other name matches prose, the remedy."""
     name = _line(skip.get("name"))
-    if skip["reason"] == "over_budget":
+    reason = skip.get("reason")
+    if reason == "over_budget":
         return f"{name}: over the {budget}-token budget of a prompt"
-    if skip["reason"] == "entry_cap":
+    if reason == "entry_cap":
         return f"{name}: past the 5-term limit of a prompt"
+    if reason != "common_word_guard":
+        return f"{name}: {_left_out(skip)}"
     why = str(skip.get("why") or "name")
     key = name if why == "name" else _line(why.removeprefix("alias:"))
     said = f"{key} is a common word: it matches only written as code {_code_forms(key)}"

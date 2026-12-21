@@ -651,12 +651,9 @@ async def _vocabulary_plan(st: _PackState, tokens: int) -> VocabularyPlan | None
 
 def _governed_names(hit: Any) -> frozenset[str]:
     """The names of a governed definition hit in the vocabulary's space (`key_text`): its
-    term and aliases as written, or the name its key holds."""
-    try:
-        value = json.loads(hit.content_excerpt or "")
-    except ValueError:
-        value = None
-    names = written_names(value) or [str(hit.memory_key).removeprefix("definition/")]
+    term and aliases as written, or the name its key holds when its excerpt is cut short
+    of its value."""
+    names = written_names(_stored_value(hit)) or [str(hit.memory_key).removeprefix("definition/")]
     return frozenset(key_text(n) for n in names)
 
 
@@ -1429,15 +1426,21 @@ def _line_text(hit: Any) -> str:
     return text.removesuffix(f" (#{key})") if label_part(key) == key else text
 
 
-def _stored_text(hit: Any) -> str | None:
-    """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
-    it: the excerpt without the key it ends with, read as the JSON string it is. None for
-    an excerpt cut short of its value, and for a value that is no string."""
+def _stored_value(hit: Any) -> Any:
+    """A hit's stored value decoded when its excerpt (`build_excerpt`) holds all of it:
+    the excerpt without the key it ends with, read as JSON. None for an excerpt cut short
+    of its value."""
     text = str(hit.content_excerpt or "").removesuffix(f" (#{hit.memory_key})")
     try:
-        decoded = json.loads(text)
+        return json.loads(text)
     except ValueError:
         return None
+
+
+def _stored_text(hit: Any) -> str | None:
+    """The text of a hit's stored value when its excerpt holds all of it (`_stored_value`);
+    None for a value that is no string."""
+    decoded = _stored_value(hit)
     return decoded if isinstance(decoded, str) else None
 
 
@@ -2637,10 +2640,11 @@ def _put_optional(
 def _put_vocabulary(st: _PackState) -> None:
     """The vocabulary section: at startup the index, else the lines of the entries the
     prompt names, less those a printed governed definition of the same term replaces
-    (an entry without code refs, R3.8). The meta is written whenever the plan ran, the
-    body empty or not; without a plan, only a request that asked for vocabulary gets one
-    (`dropped` when it could not be decided, `none` when nothing is delivered here), so
-    the pack of a namespace without vocabulary is unchanged."""
+    (an entry whose line shows the reader no code refs, R3.8). The meta is written
+    whenever the plan ran, the body empty or not; without a plan, only a request that
+    asked for vocabulary gets one (`dropped` when it could not be decided, `none` when
+    nothing is delivered here), so the pack of a namespace without vocabulary is
+    unchanged."""
     plan = st.vocabulary
     input = st.input
     if plan is None:
@@ -2669,7 +2673,7 @@ def _put_vocabulary(st: _PackState) -> None:
             by = next(
                 (st.governed_served[k] for k in sorted(e.keys_text) if k in st.governed_served), ""
             )
-            if by and not e.refs:
+            if by and not vocabulary_render.readable_refs(e, plan.view):
                 shadowed.append({"id": e.id, "by": by, "line": escape_data(line_of[e.id])})
         gone = {s["id"] for s in shadowed}
         served = tuple(i for i in plan.block.served if i not in gone)

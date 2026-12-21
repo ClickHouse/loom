@@ -19,6 +19,7 @@ from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.app import context_pack
 from server.memory.app.context_pack import handle_context_pack
 from server.memory.domain.context_layout import escape_data
+from server.memory.domain.excerpt import build_excerpt
 from server.settings import settings
 from tests.unit.test_context_pack_decisions import _FACT, _dead_other_sections, _search_stub
 
@@ -54,8 +55,9 @@ ROWS = [
 
 
 class Vocabulary:
-    """The vocabulary cache's two reads; `present` None fails the presence read, and
-    `delay` holds the presence answer that many seconds."""
+    """The vocabulary cache's two reads and the caller's readable repositories; `present`
+    None fails the presence read, and `delay` holds the presence answer that many
+    seconds."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.present: bool | None = True
@@ -67,8 +69,9 @@ class Vocabulary:
         monkeypatch.setattr(voc, "repositories_by_id", lambda org: {REPO: NS(name="acme/billing")})
 
         async def readable(org: str, ids: Any) -> frozenset[str]:
-            return frozenset(ids)
+            return frozenset(ids) & self.readable
 
+        self.readable = frozenset({REPO})  # the repositories the caller may read
         monkeypatch.setattr(voc, "readable_repo_ids", readable)
 
     async def _any(self, org: str, namespace: str) -> bool:
@@ -100,13 +103,18 @@ def _pack(**fields: Any) -> ContextPackOutput:
     return asyncio.run(handle_context_pack(ContextPackInput(**(body | fields))))
 
 
-def _governed(term: str, rank: float = 5.0, **fields: Any) -> Any:
-    value = json.dumps({"term": term, "definition": f"{term} as the team defines it"})
+def _governed(term: str, rank: float = 5.0, aliases: tuple[str, ...] = (), **fields: Any) -> Any:
+    """A governed definition hit as the pack's search serves it: its excerpt ends in its
+    key (`build_excerpt`)."""
+    key = f"definition/{term}"
+    value = json.dumps(
+        {"term": term, "aliases": list(aliases), "definition": f"{term} as the team defines it"}
+    )
     return NS(
         **{
             **vars(_FACT),
-            "memory_key": f"definition/{term}",
-            "content_excerpt": value,
+            "memory_key": key,
+            "content_excerpt": build_excerpt(value, memory_key=key),
             "rank_score": rank,
             "memory_type": "definition",
             "governed": True,
@@ -291,6 +299,24 @@ def test_a_governed_definition_of_a_term_served_with_its_refs_is_left_out(
     assert "vocabulary" not in held.sections
 
 
+def test_a_governed_definition_meets_a_term_by_any_name_it_holds(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a term with refs leaves out a definition that names it by an alias
+    _searching(monkeypatch, _governed("bill", aliases=("invoice",)))
+    out = _pack()
+    assert out.section_meta["vocabulary"]["served_ids"] == ["entity_type/invoice"]
+    assert "definition/bill" not in out.sections["memories"]
+    # a term without refs gives way to a printed definition that names it by an alias
+    _searching(monkeypatch, _governed("patron", aliases=("customer",)))
+    out = _pack(query="which customer pays")
+    assert "definition/patron" in out.sections["memories"]
+    assert "vocabulary" not in out.sections
+    assert out.section_meta["vocabulary"]["shadowed"] == [
+        {"id": "entity_type/customer", "by": "memory:ns/definition/patron", "line": CUSTOMER_LINE}
+    ]
+
+
 def test_a_term_without_refs_gives_way_to_its_printed_governed_definition(
     vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -312,6 +338,23 @@ def test_a_term_without_refs_gives_way_to_its_printed_governed_definition(
     }
 
 
+def test_a_term_whose_refs_the_reader_cannot_read_gives_way_to_its_governed_definition(
+    vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vocab.readable = frozenset()
+    _searching(monkeypatch, _governed("invoice"))
+    out = _pack()
+    assert "definition/invoice" in out.sections["memories"]
+    assert "vocabulary" not in out.sections
+    assert out.section_meta["vocabulary"]["shadowed"] == [
+        {
+            "id": "entity_type/invoice",
+            "by": "memory:ns/definition/invoice",
+            "line": escape_data(INVOICE),
+        }
+    ]
+
+
 def test_a_governed_definition_the_budget_cuts_gives_its_line_back(
     vocab: Vocabulary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -319,7 +362,13 @@ def test_a_governed_definition_the_budget_cuts_gives_its_line_back(
     that shadowed `customer`: the line comes back, and the budget grows by exactly it."""
     long = json.dumps({"term": "account", "definition": "word " * 200})
     _searching(
-        monkeypatch, _governed("account", rank=6.0, content_excerpt=long), _governed("customer")
+        monkeypatch,
+        _governed(
+            "account",
+            rank=6.0,
+            content_excerpt=build_excerpt(long, memory_key="definition/account"),
+        ),
+        _governed("customer"),
     )
     whole = _pack(query="which customer pays")
     assert whole.section_meta["vocabulary"]["shadowed"]

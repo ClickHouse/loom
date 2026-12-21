@@ -119,8 +119,8 @@ A name or alias that is one common English or programming word (`order`, `status
 
 A governed definition is a memory (`definition/<term>`) that a namespace's admins approved. When a pack's memories print a governed definition of a term the vocabulary section serves:
 
-- a term with code refs wins: its line, which points at the code, is served, and the definition is left out of the memories;
-- a term without code refs gives way: the definition is printed, and the term is listed in `shadowed` with the citation that replaced it (`by`) and its line. When the pack's budget then cuts that definition out of the text, the line is put back.
+- a term with code refs the reader can read wins: its line, which points at the code, is served, and the definition is left out of the memories;
+- a term without such refs gives way: the definition is printed, and the term is listed in `shadowed` with the citation that replaced it (`by`) and its line. When the pack's budget then cuts that definition out of the text, the line is put back.
 
 Names are compared in the fold space, so a definition of `SalesOrder` meets the term "sales order".
 

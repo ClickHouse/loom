@@ -1,15 +1,18 @@
 """Team vocabulary delivered over HTTP against the real table: a register's term reaches
 the next pack's `vocabulary` section, the startup index and manifest, and
 namespace.try_ontology at once; a namespace with no term an agent is told gets the pack
-it got before; and a token narrowed to one user reads the same lines."""
+it got before; a token narrowed to one user reads the same lines; and a promoted
+definition that names a term by an alias replaces its line."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
 import httpx
 
+from tests.integration._eventually import term_leg_joined
 from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
 
@@ -139,3 +142,36 @@ def test_a_token_narrowed_to_one_user_reads_the_same_lines(
     assert [m["line"] for m in tried["matched"]] == [f"invoice. Notes: {NOTES}"]
     pack = space.pack(narrowed, query="the invoice", user_id="u-1")
     assert pack["section_meta"]["vocabulary"]["served_ids"] == ["entity_type/invoice"]
+
+
+def test_a_governed_definition_that_names_a_term_by_an_alias_replaces_its_line(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A term without code refs gives way to the promoted definition the pack prints, met
+    through the alias the definition holds: the pack prints one of them."""
+    space = _Namespace(control_plane_url, mint_test_token)
+    space.ok(
+        "namespace.register_ontology",
+        kind="entity_type",
+        name="invoice",
+        description="A bill sent to a customer.",
+        usage_notes=NOTES,
+    )
+    body = "A request for payment, net of tax."
+    row = {"agent": "-", "memory_key": "definition/bill"}
+    value = {"term": "bill", "aliases": ["invoice"], "body": body}
+    space.ok("memory.set", **row, value=value, memory_type="definition")
+    sha = space.ok("memory.get", **row)["content_sha256"]
+    space.ok("memory.promote", **row, approved_sha256=sha)
+
+    async def pack() -> dict[str, Any]:
+        return space.pack(query="why is the invoice total off")
+
+    out = asyncio.run(term_leg_joined(pack))
+    assert body in out["sections"]["memories"]
+    assert "vocabulary" not in out["sections"] and LINE not in out["rendered"]
+    meta = out["section_meta"]["vocabulary"]
+    assert (meta["served_ids"], meta["matched"]) == ([], 1)
+    assert meta["shadowed"] == [
+        {"id": "entity_type/invoice", "by": f"memory:{space.ns}/definition/bill", "line": LINE}
+    ]
