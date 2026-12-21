@@ -357,7 +357,6 @@ class VocabularyPlan:
     # this reader code refs: a governed definition of one of them is left out of the
     # memories (R3.8)
     shadow: frozenset[str]
-    seen: frozenset[str]
     tokens: int  # the section budget
     stale_count: int  # admins only, else 0
     manifest: VocabularyManifest | None
@@ -399,7 +398,6 @@ async def plan(
         matches=tuple(matches),
         block=block,
         shadow=frozenset(k for e in with_refs for k in e.keys_text),
-        seen=held,
         tokens=tokens,
         stale_count=v.stale_count if view.admin else 0,
         manifest=wire,

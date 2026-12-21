@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from typing import Any
+from typing import Any, Final
 
+from server.core.ch import query_step_tag
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import ValidationError
@@ -42,6 +43,9 @@ from server.memory.store.fact_graph import _traverse_hop_sql
 NEEDS_ONE_RELATION = (
     "closure follows exactly one relation: send relations=[<name>] and labeled=false"
 )
+# The name a closure's hop statements carry in `system.query_log.log_comment`, after the
+# request's tag: a plain walk's hops carry the request's tag alone
+TAG: Final = "memory.facts_closure"
 
 
 async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutput:
@@ -61,13 +65,14 @@ async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutpu
     roots = Side(root=setup.seeds[0], spellings=tuple(setup.seeds[1:]))
     walk = ClosureWalk(roots, max_hops=walk_hops(input), max_nodes=int(input.max_nodes))
     seed = setup.seeds[0]
-    while not walk.done():
-        rows, seen = await _hop(walk, sql, setup, ch)
-        if walk.hop == 0:
-            # The first of the seed's names with an edge, as a walk names the seed.
-            with_edges = {str(r["src"]) for r in rows}
-            seed = next((s for s in setup.seeds if s in with_edges), seed)
-        walk.take(rows, seen)
+    with query_step_tag(TAG):
+        while not walk.done():
+            rows, seen = await _hop(walk, sql, setup, ch)
+            if walk.hop == 0:
+                # The first of the seed's names with an edge, as a walk names the seed.
+                with_edges = {str(r["src"]) for r in rows}
+                seed = next((s for s in setup.seeds if s in with_edges), seed)
+            walk.take(rows, seen)
     nodes = sorted((_node(walk, n) for n in walk.nodes.values()), key=lambda n: (n.hop, n.entity))
     seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
@@ -173,8 +178,7 @@ def not_transitive_text(
         text += f"an admin marks it with {mark(accepted.name)} "
         return text + "(namespace.register_ontology transitive=true)", accepted.name
     if pending is not None:
-        # the relation exists, so "no relation" would be false; one register accepts and
-        # marks it
+        # one register accepts and marks it
         text = f"relation {pending.name} is pending in namespace {namespace}; an admin "
         text += f"accepts and marks it with {mark(pending.name, accept=True)} "
         text += "(namespace.register_ontology status=accepted transitive=true)"

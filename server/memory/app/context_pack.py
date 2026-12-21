@@ -2694,8 +2694,7 @@ def _put_vocabulary(st: _PackState) -> None:
         body = vocabulary_render.joined([line_of[i] for i in served])
         # every named term the session does not hold has its line in the block: none past
         # the five a prompt delivers, none over the budget
-        unseen = sum(plan.compiled.entries[m.entry].id not in plan.seen for m in plan.matches)
-        complete = len(plan.block.served) == unseen
+        complete = not plan.block.past_cap and not plan.block.left_out
     meta: dict[str, Any] = {
         "served_ids": list(served),
         "shadowed": shadowed,

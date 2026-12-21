@@ -12,13 +12,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from contextlib import AbstractContextManager
 from itertools import batched
 from typing import Any, Final
 
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import USE_COUNT_IDS_MAX
-from server.core.ch import current_query_tag, query_tag
+from server.core.ch import query_step_tag
 
 # not a setting: the candidates one repository contributes, which bounds the use-count
 # statements a draft from code sends (25 a repository) and the memory it holds
@@ -28,13 +27,6 @@ _USE_READS: Final = 4
 # The name the drafter's statements carry in `system.query_log.log_comment`, after the
 # request's tag
 TAG: Final = "code.domain_types"
-
-
-def _tagged() -> AbstractContextManager[None]:
-    """The request's query tag with `TAG` after it: the drafter's reads are told apart
-    from the rest of `namespace.tune`, and still count as the request's, whose operation
-    and id lead the tag."""
-    return query_tag(f"{current_query_tag()} {TAG}".lstrip())
 
 
 async def candidates(
@@ -52,7 +44,7 @@ async def candidates(
     Past the cut the schema types are kept first, then the records
     (`CodeRepo.type_candidates`)."""
     repo = CodeRepo()
-    with _tagged():
+    with query_step_tag(TAG):
         rows = await repo.type_candidates(
             org,
             cns,
@@ -83,6 +75,6 @@ async def confirmed(
     keys of `keys` still live (`CodeRepo.type_rows_by_key`)."""
     if not keys:
         return {}
-    with _tagged():
+    with query_step_tag(TAG):
         rows = await CodeRepo().type_rows_by_key(org, cns, keys)
     return {(str(r["qualified_name"]), str(r["symbol_id"])): r for r in rows}

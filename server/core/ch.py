@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -130,6 +130,13 @@ def query_tag(tag: str) -> Iterator[None]:
         yield
     finally:
         query_tag_var.reset(token)
+
+
+def query_step_tag(step: str) -> AbstractContextManager[None]:
+    """`query_tag` with `step` after the current tag, for the block only: the query log
+    tells a step's statements from the rest of its request, and the operation and the
+    request id stay first, where `insights.store.usage_measures` reads them."""
+    return query_tag(f"{current_query_tag()} {step}".lstrip())
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified

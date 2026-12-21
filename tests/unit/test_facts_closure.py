@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import current_query_tag, query_tag
 from server.core.errors import ValidationError
 from server.identity.app import namespace_ontology
 from server.identity.domain.relations import RelationDef, RelationIndex
@@ -50,10 +51,12 @@ class ClosureCH:
     def __init__(self, edges: dict[str, list[tuple[str, int]]]) -> None:
         self.edges = edges
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.tags: list[str] = []  # the query tag of each of `calls`
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         p = params or {}
         self.calls.append((sql, p))
+        self.tags.append(current_query_tag())
         if "frontier" not in p:
             return []
         if "subject IN {frontier" in sql:
@@ -301,6 +304,24 @@ async def test_under_the_support_test_each_chunk_is_one_statement(
     reads = [sql for sql, p in ch.calls if "frontier" in p]
     assert len(reads) == 2
     assert all("loom.entity_triple_rows" in sql and "LIMIT 1 BY dst" in sql for sql in reads)
+
+
+@pytest.mark.asyncio
+async def test_the_hop_reads_carry_the_requests_tag_and_memory_facts_closure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a hop read goes out under the request's tag alone, which the query log
+    # cannot tell from a plain walk's, or under its own tag alone, which no longer names
+    # the request; the walk's other reads keep the request's tag.
+    ch = ClosureCH(GRAPH)
+    with query_tag("facts.traverse r1"):
+        await _closure(monkeypatch, ch)
+        assert current_query_tag() == "facts.traverse r1"
+    tags = {("frontier" in p, tag) for (_, p), tag in zip(ch.calls, ch.tags, strict=True)}
+    assert tags == {
+        (True, "facts.traverse r1 memory.facts_closure"),
+        (False, "facts.traverse r1"),
+    }
 
 
 @pytest.mark.asyncio
