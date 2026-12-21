@@ -441,24 +441,25 @@ instead of replacing:
 - **Which Postgres tables.** Every Postgres org table has one class, checked against the
   erasure's list: carried, each sealed value sealed again under this deployment's root
   (the registry's columns, and those of the repository and document-source registries,
-  whose heads hold them in Postgres), a crawl approval cleared and a bot landed as in the
-  ClickHouse copy; a queue to the source's ClickHouse, which must be empty (`OWED`: a
-  delivery there would name a ClickHouse whose copy is here already, a re-sent task event
-  would land twice, and a security mirror the ClickHouse copy brings would stay behind its
-  head; a records commit's unsent `record.publish` job refuses it too, while a finished
-  one is carried); left behind (the source's sends, claims, enrolled workers, replays,
-  cache counters, sign-in state, upstream budgets, read-your-writes marks, the
-  governance outbox and the grants to SQL users, as in the ClickHouse copy); or derived
-  (`task_counts`, and each org's mark in `code_repos_changes`, taken from this
-  deployment's sequence so that every process reads the copied repositories). The copy
-  needs the journal's hourly partitions for the rows' hours: its session holds the
-  journal's partition lock, adds them with the partition worker's statements, and keeps
-  the drops off until it commits. Each sequence is raised to the source's value, never
-  lowered. The security mirror's deliveries hold the last pass back whatever org they
-  name. A source of this shape is absorbed whole: off a cell it keeps no org directory, so
-  it could not refuse the orgs it gave away. A ClickHouse-only source moves up to this
-  shape first: building an org's Postgres rows from ClickHouse is the authority switch's
-  work, not the absorb's.
+  whose heads hold them in Postgres), a crawl approval cleared, a bot landed as in the
+  ClickHouse copy, and the content keys (`content_keys`) with the memory and document
+  rows sealed under them, so those rows open here; a queue to the source's ClickHouse,
+  which must be empty (`OWED`: a delivery there would name a ClickHouse whose copy
+  is here already, a re-sent task event would land twice, and a security mirror
+  the ClickHouse copy brings would stay behind its head; a records commit's unsent
+  `record.publish` job refuses it too, while a finished one is carried); left behind
+  (the source's sends, claims, enrolled workers, replays, cache counters, sign-in state,
+  upstream budgets, read-your-writes marks, the governance outbox and the grants to
+  SQL users, as in the ClickHouse copy); or derived (`task_counts`, and each org's mark
+  in `code_repos_changes`, taken from this deployment's sequence so that every process
+  reads the copied repositories). The copy needs the journal's hourly partitions for
+  the rows' hours: its session holds the journal's partition lock, adds them with the
+  partition worker's statements, and keeps the drops off until it commits. Each sequence
+  is raised to the source's value, never lowered. The security mirror's deliveries hold
+  the last pass back whatever org they name. A source of this shape is absorbed whole:
+  off a cell it keeps no org directory, so it could not refuse the orgs it gave away. A
+  ClickHouse-only source moves up to this shape first: building an org's Postgres rows
+  from ClickHouse is the authority switch's work, not the absorb's.
 - **The caches.** The landing ends as a write of the orgs' grants does
   (`grant_cache.changed` for each kind, and under the Postgres authority a bump of the
   orgs' cache generations with its notices), so this deployment's processes serve the
