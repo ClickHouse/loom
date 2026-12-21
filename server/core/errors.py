@@ -1507,7 +1507,11 @@ class OverloadedError(LoomServerError):
     "repository_busy"`, `retry_after_s` 10, `repo` when the caller reads the repository;
     nothing was written); a page read of a `live.query` handle while the caller's access
     to a page's namespace or its operation's audience cannot be verified (`reason:
-    "reach_unverified"`, `retry_after_s` 5).
+    "reach_unverified"`, `retry_after_s` 5); a `code.paths_ingest` part 0 while its
+    namespace holds `WAITING_BATCHES_MAX` batches that wait to be applied, or a part that
+    would take the stored parts of its org's waiting batches past
+    `code_paths_org_waiting_max_bytes` (`retry_after_s` 60; nothing was stored), or one
+    whose start or part lease another upload holds (`retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

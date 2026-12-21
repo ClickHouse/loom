@@ -38,6 +38,7 @@ import pydantic
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from server.code.domain.index.remote import repo_key
+from server.code.domain.index.repos import RepoConfig
 from server.core.input_bounds import ClosedModel
 from server.settings import settings
 
@@ -53,8 +54,6 @@ MIN_PART_CHARS = 64
 MAX_PARTS = 16384
 # not a setting: what one stored part may inflate to in the apply's memory
 MAX_DECODED_PART_BYTES = 64 * 1024 * 1024
-# not a setting: one path's rows, which the apply holds as one line
-MAX_RECORD_BYTES = 32 * 1024 * 1024
 # not a setting: `history_bound.CHAIN_COMMITS`, the commits the bound is resolved from
 CHAIN_MAX = 200
 # How many paths one `live_paths` line lists.
@@ -185,7 +184,7 @@ def row_settings() -> dict[str, str]:
     return {key: _canonical(value) for key, value in held.items()}
 
 
-def shape_of(cfg: Any) -> dict[str, str]:
+def shape_of(cfg: RepoConfig) -> dict[str, str]:
     """The entry an index's rows were built for: the repository they are built from, its
     namespace (a chunk's id holds it), its branch and its scope. Each value is canonical
     JSON, so two maps compare as text and a refusal can show both sides.
@@ -217,7 +216,7 @@ def _shown(value: Any) -> str:
     return text if len(text) <= _SHOWN_CHARS else text[: _SHOWN_CHARS - 1] + "…"
 
 
-def _pairs(header: PathsHeader, cfg: Any) -> Iterator[tuple[str, Any, Any]]:
+def _pairs(header: PathsHeader, cfg: RepoConfig) -> Iterator[tuple[str, Any, Any]]:
     """(name, the indexer's value, this deployment's) of everything a header must share
     with this deployment, in the order a mismatch is reported: the format version, then
     each key of the entry's shape. Both depend on the header and the entry alone, so two
@@ -228,7 +227,7 @@ def _pairs(header: PathsHeader, cfg: Any) -> Iterator[tuple[str, Any, Any]]:
         yield f"shape.{key}", header.shape.get(key), ours_shape.get(key)
 
 
-def mismatch(header: PathsHeader, cfg: Any) -> str:
+def mismatch(header: PathsHeader, cfg: RepoConfig) -> str:
     """Why this deployment must not take a shipment with `header` for the entry `cfg`:
     the first thing the indexer and this deployment differ in, with both values; '' when
     the header fits. A body in a format this build does not read cannot be applied, and

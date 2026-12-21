@@ -1,14 +1,14 @@
 """The staging store of a shipped index (`loom.code_paths_batches`,
-`loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a
-batch row reads back as written, a namespace's newest batch and the batches that wait
-to be applied are found, an org's waiting parts are counted in bytes, and a part is
-found by number with its hash."""
+`loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a batch
+row reads back as written, a namespace's newest batch and the batches that wait to be
+applied are found, a batch its sender left waits no longer, an org's waiting parts are
+counted in bytes, and a part is found by number with its hash."""
 
 from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,12 @@ async def _part(repo: CodeRepo, batch_id: str, seq: int, *, ns: str = NS) -> str
     digest = hashlib.sha256(payload.encode()).hexdigest()
     await repo.insert_paths_part(ORG, ns, batch_id, seq, payload, digest)
     return digest
+
+
+def _window(started_after: datetime, touched_after: datetime | None = None) -> dict[str, Any]:
+    """The bounds' window: a batch started after `started_after`, complete or started or
+    given a part after `touched_after` (by default, the same time)."""
+    return {"started_after": started_after, "touched_after": touched_after or started_after}
 
 
 async def test_a_batch_row_reads_back_as_written(repo: CodeRepo) -> None:
@@ -129,18 +135,52 @@ async def test_a_batch_waits_while_it_is_pending_and_not_taken(repo: CodeRepo) -
     await _settle(repo, NS, ids[1], status="applied")
     await _settle(repo, NS, ids[2], status="failed", error="VALIDATION_FAILED: why")
     await _settle(repo, NS, ids[3], cursor="0:0:" + "0" * 64)
-    before = T0 - timedelta(seconds=1)
-    assert await repo.waiting_paths_batches(ORG, NS, before, 9) == [ids[0], ids[4]]
-    assert await repo.waiting_paths_batches(ORG, NS, before, 1) == [ids[0]]
-    assert await repo.waiting_paths_batches(ORG, NS, T0 + timedelta(seconds=1), 9) == [ids[4]]
-    assert await repo.waiting_paths_batches(ORG, "code-z", before, 9) == []
-    assert await repo.waiting_paths_batches("other", NS, before, 9) == []
+    before = _window(T0 - timedelta(seconds=1))
+    assert await repo.waiting_paths_batches(ORG, NS, 9, **before) == [ids[0], ids[4]]
+    assert await repo.waiting_paths_batches(ORG, NS, 1, **before) == [ids[0]]
+    later = _window(T0 + timedelta(seconds=1))
+    assert await repo.waiting_paths_batches(ORG, NS, 9, **later) == [ids[4]]
+    assert await repo.waiting_paths_batches(ORG, "code-z", 9, **before) == []
+    assert await repo.waiting_paths_batches("other", NS, 9, **before) == []
+
+
+async def test_a_batch_waits_while_it_is_complete_or_its_sender_still_uploads_it(
+    repo: CodeRepo,
+) -> None:
+    """Asked an hour on, a batch that lacks a part and took none since was left by its
+    sender and waits no longer, in either read. A complete batch still waits for the apply,
+    and so does one started, or given a part, within the hour."""
+    hour = T0 + timedelta(hours=1)
+    left = await _batch(repo, 1, parts=2)
+    complete = await _batch(repo, 2, at=1)
+    given = await _batch(repo, 3, parts=2, at=2)
+    started = await _batch(repo, 4, parts=2, at=7200)
+    await _part(repo, left, 0)
+    await _part(repo, complete, 0)
+    row = {"org": ORG, "namespace": NS, "batch_id": given, "seq": 0, "payload": "p" * 5}
+    landed = hour + timedelta(minutes=1)
+    await repo._ch.insert(
+        "loom.code_paths_parts", [{**row, "payload_bytes": 5, "created_at": landed}]
+    )
+    window = _window(T0 - timedelta(seconds=1), hour)
+    assert await repo.waiting_paths_batches(ORG, NS, 9, **window) == [complete, given, started]
+    assert await repo.waiting_paths_bytes(ORG, **window) == len("payload-0") + 5
+    # asked before the hour has passed, the left batch still waits
+    window = _window(T0 - timedelta(seconds=1))
+    assert await repo.waiting_paths_batches(ORG, NS, 9, **window) == [
+        left,
+        complete,
+        given,
+        started,
+    ]
+    assert await repo.waiting_paths_bytes(ORG, **window) == 2 * len("payload-0") + 5
 
 
 async def test_an_org_s_waiting_parts_are_counted_in_bytes(repo: CodeRepo) -> None:
     """The bytes of every stored part of the org's waiting batches, across its
     namespaces: a part of a batch the apply took, or of another org, does not count."""
-    assert await repo.waiting_paths_bytes(ORG) == 0
+    before = _window(T0 - timedelta(seconds=1))
+    assert await repo.waiting_paths_bytes(ORG, **before) == 0
     mine = await _batch(repo, 1, parts=2)
     elsewhere = await _batch(repo, 2, ns="code-y")
     taken = await _batch(repo, 3, ns="code-w")
@@ -149,10 +189,12 @@ async def test_an_org_s_waiting_parts_are_counted_in_bytes(repo: CodeRepo) -> No
     await _part(repo, taken, 0, ns="code-w")
     await _settle(repo, "code-w", taken, cursor="0:0:" + "0" * 64)
     await repo.insert_paths_part("other", NS, mine, 0, "payload-x" * 9, "0" * 64)
-    assert await repo.waiting_paths_bytes(ORG) == 3 * len("payload-0")
-    assert await repo.waiting_paths_bytes("other") == 0  # no batch row there
+    assert await repo.waiting_paths_bytes(ORG, **before) == 3 * len("payload-0")
+    assert await repo.waiting_paths_bytes("other", **before) == 0  # no batch row there
     await _settle(repo, NS, mine, status="applied")
-    assert await repo.waiting_paths_bytes(ORG) == len("payload-0")
+    assert await repo.waiting_paths_bytes(ORG, **before) == len("payload-0")
+    # nor do the parts of a batch started before the window
+    assert await repo.waiting_paths_bytes(ORG, **_window(T0 + timedelta(seconds=1))) == 0
 
 
 async def test_a_purge_reads_which_namespaces_hold_a_state_row_or_a_batch(

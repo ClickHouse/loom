@@ -5,7 +5,7 @@ deployment does not index itself.
 
 from __future__ import annotations
 
-import uuid
+import re
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -16,11 +16,21 @@ from server.code.domain.index.path_snapshot import PathsHeader
 # code.paths_ingest / code.paths_status (an index another instance ships)
 # ============================================================
 
+# The two spellings of a UUID that ClickHouse parses: 8-4-4-4-12 hex digits, or 32. The
+# staging tables key on a UUID column, so any other id is refused here, not by a read or an
+# insert.
+_BATCH_ID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}")
+
+
+def _checked_batch_id(v: str) -> str:
+    if not _BATCH_ID.fullmatch(v):
+        raise ValueError("must be a UUID: 36 characters with dashes, or 32 hex digits")
+    return v
+
 
 class CodePathsIngestInput(_CodeIdentity):
-    # The UUID every part of one shipment is uploaded under. Dashed and bare-hex spellings
-    # both pass.
-    batch_id: str = Field(min_length=8, max_length=64, json_schema_extra={"format": "uuid"})
+    # The UUID every part of one shipment is uploaded under, dashed or as 32 hex digits.
+    batch_id: str = Field(min_length=32, max_length=36, json_schema_extra={"format": "uuid"})
     # This part's position in the batch, 0-based (`0 <= seq < header.total_parts`).
     seq: int = Field(ge=0)
     # What the shipment is: required on part 0, which starts the batch, and refused on every
@@ -30,16 +40,10 @@ class CodePathsIngestInput(_CodeIdentity):
     # characters.
     payload: str = Field(min_length=1)
 
-    # The staging tables key on a UUID column: a malformed id is refused here, not by the
-    # insert.
     @field_validator("batch_id")
     @classmethod
     def _batch_uuid(cls, v: str) -> str:
-        try:
-            uuid.UUID(v)
-        except ValueError:
-            raise ValueError("must be a UUID") from None
-        return v
+        return _checked_batch_id(v)
 
 
 class CodePathsIngestOutput(BaseModel):
@@ -49,13 +53,18 @@ class CodePathsIngestOutput(BaseModel):
     parts_received: int
     # The batch's part count, from its header.
     total_parts: int
-    # True once every part is stored; the apply worker then picks the batch up.
+    # True once every part is stored.
     complete: bool
 
 
 class CodePathsStatusInput(_CodeIdentity):
     # The UUID the parts were uploaded under; '' asks for the entry and its newest batch.
     batch_id: str = ""
+
+    @field_validator("batch_id")
+    @classmethod
+    def _batch_uuid(cls, v: str) -> str:
+        return v and _checked_batch_id(v)
 
 
 class CodePathsStatusOutput(BaseModel):
@@ -86,7 +95,9 @@ class CodePathsStatusOutput(BaseModel):
     # The entry a shipment must be built for (a header's `shape`), each value as canonical
     # JSON; {} when the namespace has no entry indexed elsewhere.
     shape: dict[str, str] = Field(default_factory=dict)
-    # The extractor stamps the entry's rows were recorded at; '' where none is.
+    # The extractor stamp the entry's rows were recorded at; '' when none is.
     extractor_stamp: str = ""
+    # The stamp recorded per ingest stage (chunk, symbol, edge, guard); '' where none is.
     stage_stamps: dict[str, str] = Field(default_factory=dict)
+    # The stamp recorded per language family; '' where none is.
     language_stamps: dict[str, str] = Field(default_factory=dict)

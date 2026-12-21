@@ -12,7 +12,9 @@ a lease of its own, so two uploads of one part end as one stored part.
 
 What an org stages is bounded: a namespace holds at most `WAITING_BATCHES_MAX` batches
 that wait to be applied, and the parts of an org's waiting batches hold at most
-`code_paths_org_waiting_max_bytes`.
+`code_paths_org_waiting_max_bytes`. A batch waits while every part of it is stored or its
+sender still uploads it (`_waiting_window`): one its sender left counts against neither
+bound once `UPLOAD_IDLE` has passed.
 
 The org and the namespace of every row written here are the ones the transport
 authorized the caller as a writer on. Nothing reads either from the header or a payload.
@@ -37,14 +39,14 @@ from server.code.api.models_paths import (
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index import erasing, tier_health
-from server.code.app.ingest import _require_uuid, _shown_batch_error
+from server.code.app.ingest import shown_batch_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.domain.index.state import IndexState
 from server.code.store.index import CodeRepo
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import errors, leases
@@ -73,8 +75,13 @@ PART_LEASE_TTL_S = 60  # not a setting: the lease protocol between replicas
 PARTS_WINDOW_DAYS = 6  # not a setting: it follows from the staging tables' two TTLs
 # How many waiting batches a namespace holds before a start is refused. A sender keeps one
 # batch in flight and waits until it is applied; the second is room for a batch it
-# abandoned, which stops counting once its parts window has passed.
+# abandoned, which stops counting once `UPLOAD_IDLE` has passed.
 WAITING_BATCHES_MAX = 2  # not a setting: what one sender needs, and no more
+# How long a batch that lacks a part waits for its sender. A sender uploads a batch's parts
+# one after another, each in seconds; a batch that took no part for this long was left (its
+# sender lost the parts it cut) and counts against neither bound. Its sender can still
+# finish it inside the parts window, and it counts again from its next part.
+UPLOAD_IDLE = timedelta(hours=1)  # not a setting: far longer than a part's upload
 # How long a refused start or part waits before its retry: a waiting batch takes about an
 # apply pass to leave the count.
 _WAITING_RETRY_S = 60
@@ -210,18 +217,29 @@ async def _created_at(repo: CodeRepo, org: str, ns: str) -> datetime:
     return now if newest is None else max(now, newest + timedelta(seconds=1))
 
 
+def _waiting_window() -> dict[str, datetime]:
+    """What makes a batch wait, as of now, for both bounds (`paths_staging._WAITING`):
+    started inside the parts window, and either complete or given a part (or started) within
+    `UPLOAD_IDLE`."""
+    now = naive_utc_now()
+    return {
+        "started_after": now - timedelta(days=PARTS_WINDOW_DAYS),
+        "touched_after": now - UPLOAD_IDLE,
+    }
+
+
 async def _require_room_to_start(repo: CodeRepo, org: str, ns: str) -> None:
     """Refuse a new batch while the namespace holds `WAITING_BATCHES_MAX` batches that
-    wait to be applied and still take parts. Asked under the start lease, so two starts
-    cannot both pass it."""
-    since = naive_utc_now() - timedelta(days=PARTS_WINDOW_DAYS)
+    wait to be applied. Asked under the start lease, so two starts cannot both pass it."""
     with sequential_reads():
-        waiting = await repo.waiting_paths_batches(org, ns, since, WAITING_BATCHES_MAX)
+        waiting = await repo.waiting_paths_batches(
+            org, ns, WAITING_BATCHES_MAX, **_waiting_window()
+        )
     if len(waiting) >= WAITING_BATCHES_MAX:
         raise OverloadedError(
             f"{quoted_scope(org, ns)} holds {len(waiting)} shipments not applied yet "
             f"({', '.join(waiting)}); finish one of them, or start this one once one is "
-            "applied",
+            "applied, or an hour after the last part of one you cannot finish",
             retry_after_s=_WAITING_RETRY_S,
         )
 
@@ -349,13 +367,13 @@ async def _require_taking_parts(repo: CodeRepo, org: str, ns: str, batch_id: str
 
 async def _require_org_room(repo: CodeRepo, org: str, size: int) -> None:
     """Refuse a part that would take the parts of the org's waiting batches past
-    `code_paths_org_waiting_max_bytes`. The bytes leave the count as the apply takes
-    their batches. Parts of other namespaces stored at the same moment are stored under
-    other leases, so the org can pass the bound by the parts in flight, a few megabytes
-    each."""
+    `code_paths_org_waiting_max_bytes`. The bytes leave the count as the apply takes their
+    batches, or once a batch's sender has left it. Parts of other namespaces stored at the
+    same moment are stored under other leases, so the org can pass the bound by the parts in
+    flight, a few megabytes each, and by a left batch its sender comes back to."""
     cap = settings.code_paths_org_waiting_max_bytes
     with sequential_reads():
-        held = await repo.waiting_paths_bytes(org)
+        held = await repo.waiting_paths_bytes(org, **_waiting_window())
     if held + size > cap:
         raise OverloadedError(
             f"this org's shipments that wait to be applied hold {held} bytes, and this part "
@@ -427,10 +445,6 @@ def _header_paths(batch: PathsBatch) -> int:
         return 0
 
 
-def _stamp(state: IndexState, key: str) -> str:
-    return str((state.get(key) or {}).get("value") or "")
-
-
 async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStatusOutput:
     """Report a shipped index: a batch's parts and how far it is applied, and, asked
     with no batch id, the entry it ships to and its newest batch."""
@@ -439,7 +453,6 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     repo = CodeRepo()
     cfg = repo_for_namespace(org, ns)
     if input.batch_id:
-        _require_uuid(input.batch_id)
         batch = await repo.get_paths_batch(org, ns, input.batch_id)
         if batch is None:
             raise NotFoundError(f"paths batch not found: {input.batch_id}")
@@ -450,10 +463,12 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     out = CodePathsStatusOutput(
         format_version=path_snapshot.FORMAT_VERSION,
         shape=path_snapshot.shape_of(cfg) if cfg is not None and externally_indexed(cfg) else {},
-        git_head=_stamp(state, "git_head"),
-        extractor_stamp=_stamp(state, "extractor_stamp"),
-        stage_stamps={s: _stamp(state, f"extractor_stamp_{s}") for s in STAGES},
-        language_stamps={f: _stamp(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES},
+        git_head=state_value(state, "git_head"),
+        extractor_stamp=state_value(state, "extractor_stamp"),
+        stage_stamps={s: state_value(state, f"extractor_stamp_{s}") for s in STAGES},
+        language_stamps={
+            f: state_value(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES
+        },
     )
     if batch is None:
         set_code_span_attributes(route="none", results=0)
@@ -473,7 +488,7 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
             "paths": _header_paths(batch),
             "paths_applied": int(batch["paths_applied"]),
             # A stored error may hold driver text (a statement, an address): the kind.
-            "error": _shown_batch_error(str(batch["error"] or "")),
+            "error": shown_batch_error(str(batch["error"] or "")),
             "commit_sha": sha_text(batch["commit_sha"]),
             "applied_at": str(batch["applied_at"] or ""),
         }

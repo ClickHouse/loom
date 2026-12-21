@@ -36,9 +36,19 @@ BATCH_COLS: tuple[str, ...] = (
     "created_at",
     "version",
 )
-# A batch waits while it is pending and the apply has not taken it: its row has no cursor,
-# which the apply writes before it reads a part.
-_WAITING = "status = 'pending' AND cursor = ''"
+# A batch waits while it is pending, the apply has not taken it (its row has no cursor,
+# which the apply writes before it reads a part), it was started after `started_after`, and
+# either every part of it is stored, so the apply will take it, or it was started or took a
+# part after `touched_after`, so its sender is still uploading it. A batch that lacks a part
+# and took none since then was left by its sender. `b` is the batch row and `p` its stored
+# parts: how many distinct ones, and when the newest landed.
+_WAITING = """
+    b.status = 'pending' AND b.cursor = '' AND b.created_at > {started_after:DateTime}
+    AND (
+        p.received >= b.total_parts
+        OR greatest(b.created_at, p.touched) > {touched_after:DateTime}
+    )
+"""
 
 
 class PathsBatch(TypedDict):
@@ -138,34 +148,55 @@ class PathsStagingMixin(CodeRepoBase):
         return cast(datetime, row["at"]) if row and int(row["n"]) else None
 
     async def waiting_paths_batches(
-        self, org: str, ns: str, since: datetime, limit: int
+        self, org: str, ns: str, limit: int, *, started_after: datetime, touched_after: datetime
     ) -> list[str]:
-        """The ids of the first `limit` of the namespace's batches started after `since`
-        that wait: pending, and not taken by the apply."""
+        """The ids of the namespace's first `limit` batches that wait (`_WAITING`), the
+        oldest first."""
         rows = await self._ch.query_all(
             f"""
-            SELECT batch_id FROM loom.code_paths_batches FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND created_at > {{since:DateTime}} AND {_WAITING}
-            ORDER BY created_at
+            SELECT b.batch_id AS batch_id
+            FROM loom.code_paths_batches AS b FINAL
+            LEFT JOIN (
+                SELECT batch_id, toUInt32(countDistinct(seq)) AS received,
+                       max(created_at) AS touched
+                FROM loom.code_paths_parts
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                GROUP BY batch_id
+            ) AS p ON p.batch_id = b.batch_id
+            WHERE b.org = {{org:String}} AND b.namespace = {{ns:String}} AND {_WAITING}
+            ORDER BY b.created_at
             LIMIT {{limit:UInt32}}
+            SETTINGS join_use_nulls = 0
             """,
-            {"org": org, "ns": ns, "since": since, "limit": limit},
+            {
+                "org": org,
+                "ns": ns,
+                "limit": limit,
+                "started_after": started_after,
+                "touched_after": touched_after,
+            },
         )
         return [str(r["batch_id"]) for r in rows]
 
-    async def waiting_paths_bytes(self, org: str) -> int:
-        """The payload bytes of the stored parts of the org's waiting batches."""
+    async def waiting_paths_bytes(
+        self, org: str, *, started_after: datetime, touched_after: datetime
+    ) -> int:
+        """The payload bytes of the stored parts of the org's batches that wait
+        (`_WAITING`)."""
         row = await self._ch.query_one(
             f"""
-            SELECT sum(payload_bytes) AS held FROM loom.code_paths_parts
-            WHERE org = {{org:String}}
-              AND (namespace, batch_id) IN (
-                  SELECT namespace, batch_id FROM loom.code_paths_batches FINAL
-                  WHERE org = {{org:String}} AND {_WAITING}
-              )
+            SELECT sum(p.bytes) AS held
+            FROM loom.code_paths_batches AS b FINAL
+            INNER JOIN (
+                SELECT namespace, batch_id, sum(payload_bytes) AS bytes,
+                       toUInt32(countDistinct(seq)) AS received, max(created_at) AS touched
+                FROM loom.code_paths_parts
+                WHERE org = {{org:String}}
+                GROUP BY namespace, batch_id
+            ) AS p ON p.namespace = b.namespace AND p.batch_id = b.batch_id
+            WHERE b.org = {{org:String}} AND {_WAITING}
             """,
-            {"org": org},
+            {"org": org, "started_after": started_after, "touched_after": touched_after},
         )
         return int(row["held"] or 0) if row else 0
 

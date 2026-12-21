@@ -76,6 +76,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def has_live_holder(name: str, **_: Any) -> bool:
         return name in world.held
 
+    async def any_live(names: list[str], **_: Any) -> str | None:
+        return next((n for n in names if n in world.held), None)
+
     async def latest_rows(**kw: Any) -> list[dict[str, Any]]:
         if world.unreadable:
             if kw.get("strict"):
@@ -91,6 +94,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return 7
 
     monkeypatch.setattr(leases, "has_live_holder", has_live_holder)
+    monkeypatch.setattr(leases, "any_live", any_live)
     monkeypatch.setattr(status_store, "latest_rows", latest_rows)
     monkeypatch.setattr(registry, "enabled_workers", enabled_workers)
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(world.enabled))

@@ -361,7 +361,9 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 - **What an org stages is bounded.** A namespace holds at most two batches that wait to be
   applied; a third part 0 answers 503 with `retry_after_s: 60`. The stored parts of an org's
   waiting batches hold at most `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each
-  call); a part past it answers the same.
+  call); a part past it answers the same. A batch waits while every part of it is stored, or
+  while its uploader still sends parts: one that lacks a part and has taken none for an hour
+  counts against neither bound until its uploader sends the next.
 - **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
   days in `code_paths_parts`, by their TTLs. A namespace's erasure purges both, and refuses
   a part while it runs (`ERASURE_RUNNING`).

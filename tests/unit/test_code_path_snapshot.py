@@ -13,9 +13,11 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
 import pydantic
 import pytest
@@ -24,6 +26,7 @@ from server.code.app.index import history_bound
 from server.code.domain.index import path_snapshot as fmt
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
+from tests.unit import schema_ddl
 
 
 def _text(value: Any) -> Any:
@@ -84,6 +87,83 @@ def test_a_record_round_trips_the_store_rows() -> None:
             "path",
         } & set(sent[field][0]), field
     assert "org" not in sent["file"] and "path" not in sent["file"]
+
+
+# The index table each record model ships a row of.
+_TABLE_RECORDS = {
+    "code_files": fmt.FileRecord,
+    "code_chunks": fmt.ChunkRecord,
+    "code_symbols": fmt.SymbolRecord,
+    "code_edges": fmt.EdgeRecord,
+    "code_call_sites_unresolved": fmt.MissRecord,
+    "code_caller_guards": fmt.GuardRecord,
+    "code_test_facets": fmt.FacetRecord,
+    "code_contract_facets": fmt.FacetRecord,
+}
+# The columns the receiver sets, which no record carries: a row's address (the record holds
+# the path once), tier, version, time and tombstone, the vector the apply embeds with its
+# attempts, and the columns only the SCIP tier writes.
+_RECEIVER_SET = frozenset(
+    {
+        "org",
+        "namespace",
+        "path",
+        "tier",
+        "version",
+        "created_at",
+        "tombstoned_at",
+        "embedding_model",
+        "embedding",
+        "embedding_dim",
+        "embed_attempts",
+        "embed_last_error",
+        "embed_failed_at",
+        "decl_paths",
+        "scip_symbol",
+    }
+)
+_ENUM_VALUE = re.compile(r"'([^']*)' = -?\d+")
+
+
+def _census_problems(columns_of: Callable[[str], dict[str, str]]) -> list[str]:
+    """What keeps the record models from matching the index tables of `columns_of`."""
+    problems = []
+    for table, model in _TABLE_RECORDS.items():
+        columns, fields = columns_of(table), model.model_fields
+        for name in sorted(set(columns) - set(fields) - _RECEIVER_SET):
+            problems.append(f"{table}.{name} is neither shipped nor set by the receiver")
+        for name in sorted(set(fields) - set(columns)):
+            problems.append(f"{model.__name__}.{name} is no column of {table}")
+        for name, field in fields.items():
+            column = columns.get(name, "")
+            if not column.startswith("Enum8("):
+                continue
+            literal = get_origin(field.annotation) is Literal
+            if not literal or set(get_args(field.annotation)) != set(_ENUM_VALUE.findall(column)):
+                problems.append(f"{model.__name__}.{name} does not hold {table}.{name}'s values")
+    return problems
+
+
+def test_every_index_column_is_shipped_or_set_by_the_receiver() -> None:
+    """A column added to an index table without a format change would land at its default on
+    every shipped entry, and a value added to one of its enums would refuse the sender's
+    records: each column of the eight tables is a record field or one the receiver sets, and
+    each enum column takes its field's values."""
+    assert _census_problems(schema_ddl.columns) == []
+
+
+def test_the_census_finds_a_new_column_and_a_new_enum_value() -> None:
+    def planted(table: str) -> dict[str, str]:
+        columns = schema_ddl.columns(table)
+        if table != "code_chunks":
+            return columns
+        kind = columns["kind"].replace("'other' = 5", "'other' = 5, 'planted' = 6")
+        return {**columns, "kind": kind, "planted": "String DEFAULT ''"}
+
+    assert _census_problems(planted) == [
+        "code_chunks.planted is neither shipped nor set by the receiver",
+        "ChunkRecord.kind does not hold code_chunks.kind's values",
+    ]
 
 
 def test_a_deleted_path_and_the_live_paths_are_lines_of_their_own() -> None:

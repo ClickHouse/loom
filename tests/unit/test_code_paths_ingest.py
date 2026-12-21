@@ -46,6 +46,7 @@ class _Repo:
     def __init__(self) -> None:
         self.batches: dict[Key, dict[str, Any]] = {}
         self.parts: dict[Key, dict[int, tuple[str, str]]] = {}
+        self.touched: dict[Key, datetime] = {}  # when the batch's newest part landed
         self.batch_inserts = 0
         self.part_inserts = 0
         self.state: dict[tuple[str, str, str], tuple[str, str]] = {}
@@ -57,20 +58,23 @@ class _Repo:
         mine = [(b["created_at"], k[2]) for k, b in self.batches.items() if k[:2] == (org, ns)]
         return self.batches[(org, ns, max(mine)[1])] if mine else None
 
-    def _waiting(self, row: dict[str, Any]) -> bool:
-        return row.get("status") == "pending" and not row.get("cursor")
+    def _waiting(self, key: Key, started_after: datetime, touched_after: datetime) -> bool:
+        row = self.batches[key]
+        if row.get("status") != "pending" or row.get("cursor"):
+            return False
+        touched = max(row["created_at"], self.touched.get(key, row["created_at"]))
+        complete = len(self.parts.get(key, {})) >= row["total_parts"]
+        return row["created_at"] > started_after and (complete or touched > touched_after)
 
     async def waiting_paths_batches(
-        self, org: str, ns: str, since: datetime, limit: int
+        self, org: str, ns: str, limit: int, **window: Any
     ) -> list[str]:
         return [
-            k[2]
-            for k, b in sorted(self.batches.items())
-            if k[:2] == (org, ns) and self._waiting(b) and b["created_at"] > since
+            k[2] for k in sorted(self.batches) if k[:2] == (org, ns) and self._waiting(k, **window)
         ][:limit]
 
-    async def waiting_paths_bytes(self, org: str) -> int:
-        waiting = {k for k, b in self.batches.items() if k[0] == org and self._waiting(b)}
+    async def waiting_paths_bytes(self, org: str, **window: Any) -> int:
+        waiting = {k for k in self.batches if k[0] == org and self._waiting(k, **window)}
         return sum(
             len(payload.encode())
             for k, parts in self.parts.items()
@@ -95,6 +99,7 @@ class _Repo:
     ) -> None:
         self.part_inserts += 1
         self.parts.setdefault((org, ns, batch_id), {})[seq] = (payload, payload_hash)
+        self.touched[(org, ns, batch_id)] = h.naive_utc_now()
 
     async def paths_parts_received(self, org: str, ns: str, batch_id: str) -> list[int]:
         return sorted(self.parts.get((org, ns, batch_id), {}))
@@ -585,9 +590,9 @@ def test_a_batch_takes_parts_only_in_its_first_six_days(
 def test_a_namespace_holds_at_most_two_batches_that_wait(
     repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A sender keeps one batch in flight; the second is room for one it abandoned. A
-    third start waits until one of them is applied, is being applied, or is past the
-    days in which it takes parts. The batches it waits on still take their parts."""
+    """A sender keeps one batch in flight; the second is room for one it abandoned. A third
+    start waits until one of them is applied, is being applied, or is past the days in which
+    it takes parts (or was left, below). The batches it waits on still take their parts."""
     assert h.WAITING_BATCHES_MAX == 2
     first, last = _payloads()
     ids = [str(uuid.UUID(int=n)) for n in (1, 2, 3)]
@@ -598,7 +603,8 @@ def test_a_namespace_holds_at_most_two_batches_that_wait(
     assert full.value.status_code == 503 and full.value.extra == {"retry_after_s": 60}
     assert full.value.message == (
         f"'acme/code-x' holds 2 shipments not applied yet ({ids[0]}, {ids[1]}); finish one "
-        "of them, or start this one once one is applied"
+        "of them, or start this one once one is applied, or an hour after the last part of "
+        "one you cannot finish"
     )
     assert (ORG, NS, ids[2]) not in repo.batches
     # a waiting batch takes its parts, and a replay of part 0 is no start
@@ -619,6 +625,39 @@ def test_a_namespace_holds_at_most_two_batches_that_wait(
         repo.batches[(ORG, NS, ids[0])].update(
             status="pending", cursor="", created_at=repo.batches[(ORG, NS, ids[1])]["created_at"]
         )
+
+
+def test_a_batch_its_sender_left_counts_against_neither_bound(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch that lacks a part and took none for `UPLOAD_IDLE` was left by its sender (one
+    that lost the parts it cut cannot finish it): it holds neither the namespace's room nor
+    the org's bytes. A complete batch waits for the apply however long ago its last part
+    landed, and a left batch its sender comes back to counts again."""
+    first, last = _payloads()
+    left, done, third, fourth = (str(uuid.UUID(int=n)) for n in (1, 2, 3, 4))
+    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)
+    _ingest(0, first, batch_id=left)
+    _ingest(0, first, batch_id=done)
+    assert _ingest(1, last, batch_id=done).complete
+    cap = len(first) + len(first) + len(last)
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
+    other = kit.header(_cfg(ORG, "code-y"), total_parts=2)
+
+    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW + h.UPLOAD_IDLE - timedelta(seconds=1))
+    with pytest.raises(OverloadedError, match="holds 2 shipments not applied yet"):
+        _ingest(0, first, batch_id=third)
+    with pytest.raises(OverloadedError, match=f"hold {cap} bytes"):
+        _ingest(0, first, namespace="code-y", header=other)
+
+    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW + h.UPLOAD_IDLE + timedelta(seconds=1))
+    assert _ingest(0, first, namespace="code-y", header=other).parts_received == 1
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", 10 * cap)
+    assert _ingest(0, first, batch_id=third).parts_received == 1
+    # the sender comes back to the left batch: it is finished, and counts again
+    assert _ingest(1, last, batch_id=left).complete
+    with pytest.raises(OverloadedError, match=f"holds 2 shipments not applied yet \\({left}"):
+        _ingest(0, first, batch_id=fourth)
 
 
 def test_the_parts_an_org_s_waiting_batches_hold_are_bounded(
@@ -671,7 +710,7 @@ def test_a_part_over_the_cap_or_not_gzip_is_refused(
 def test_status_lists_the_missing_parts_and_the_indexed_commit(repo: _Repo) -> None:
     with pytest.raises(NotFoundError, match="paths batch not found"):
         _status()
-    with pytest.raises(ValidationError, match="batch_id is not a UUID"):
+    with pytest.raises(InputValidationError, match="must be a UUID"):
         _status(batch_id="not-a-uuid")
 
     payloads = _payloads(5)
@@ -767,10 +806,28 @@ def test_the_stored_rows_carry_the_calls_org_and_namespace(repo: _Repo) -> None:
         assert [e["loc"] for e in extra.value.errors()] == [("header", field)]
 
 
-@pytest.mark.parametrize("batch_id", ["not-a-uuid-at-all", "g" * 32, "12345678"])
-def test_a_batch_id_that_is_not_a_uuid_is_refused_at_the_input(batch_id: str) -> None:
+@pytest.mark.parametrize(
+    "batch_id",
+    [
+        "not-a-uuid-at-all",
+        "g" * 32,
+        "12345678",
+        # Python's uuid reads these, and ClickHouse's UUID parameter does not
+        "urn:uuid:12345678-1234-5678-1234-567812345678",
+        "{12345678-1234-5678-1234-567812345678}",
+        "123456781234-5678-1234-5678-12345678",
+    ],
+)
+def test_a_batch_id_clickhouse_cannot_read_is_refused_at_the_input(batch_id: str) -> None:
+    for model, args in (
+        (CodePathsIngestInput, {"seq": 0, "payload": "H4sI"}),
+        (CodePathsStatusInput, {}),
+    ):
+        with pytest.raises(InputValidationError) as refused:
+            model(batch_id=batch_id, **args)
+        assert [e["loc"] for e in refused.value.errors()] == [("batch_id",)]
     with pytest.raises(InputValidationError, match="must be a UUID"):
-        CodePathsIngestInput(batch_id=batch_id, seq=0, payload="H4sI")
+        CodePathsStatusInput(batch_id=batch_id)
     assert CodePathsIngestInput.model_json_schema()["properties"]["batch_id"]["format"] == "uuid"
 
 

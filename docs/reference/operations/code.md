@@ -1456,7 +1456,7 @@ Accept one part of an index that another Loom instance built and ships for an en
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `batch_id` | `str` | required | The UUID every part of one shipment is uploaded under. |
+| `batch_id` | `str` | required | The UUID every part of one shipment is uploaded under, dashed or as 32 hex digits. |
 | `seq` | `int` | required | This part's position in the batch, 0-based (`0 <= seq < header.total_parts`). |
 | `header` | `PathsHeader \| None` | `None` | What the shipment is: required on part 0, which starts the batch, and refused on every other part. |
 | `payload` | `str` | required | Base64 of one gzip member: a slice of the batch's JSON Lines body, at most 4,194,304 characters. |
@@ -1466,7 +1466,7 @@ Accept one part of an index that another Loom instance built and ships for an en
 | `batch_id` | `str` | The batch this part was stored under, as sent. |
 | `parts_received` | `int` | Distinct parts of the batch stored so far. |
 | `total_parts` | `int` | The batch's part count, from its header. |
-| `complete` | `bool` | True once every part is stored; the apply worker then picks the batch up. |
+| `complete` | `bool` | True once every part is stored. |
 
 ## `code.paths_status`
 
@@ -1498,9 +1498,9 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |
 | `format_version` | `int` | The shipment format version this deployment reads. |
 | `shape` | `dict[str, str]` | The entry a shipment must be built for (a header's `shape`), each value as canonical JSON; {} when the namespace has no entry indexed elsewhere. |
-| `extractor_stamp` | `str` | The extractor stamps the entry's rows were recorded at; '' where none is. |
-| `stage_stamps` | `dict[str, str]` |  |
-| `language_stamps` | `dict[str, str]` |  |
+| `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
+| `stage_stamps` | `dict[str, str]` | The stamp recorded per ingest stage (chunk, symbol, edge, guard); '' where none is. |
+| `language_stamps` | `dict[str, str]` | The stamp recorded per language family; '' where none is. |
 
 ## `code.pr_check`
 

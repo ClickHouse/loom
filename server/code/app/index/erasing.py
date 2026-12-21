@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import leases
+from server.core.ch_params import chunks
 from server.core.errors import OverloadedError
 from server.settings import settings
 
@@ -206,9 +207,10 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     indexed, shipped = await _written(org, namespaces)
-    for ns in sorted(set(namespaces)):
-        if await leases.has_live_holder(start_lease_name(org, ns)):
-            return f"a shipment upload is starting a batch of {ns!r}"
+    starts = {start_lease_name(org, ns): ns for ns in sorted(set(namespaces))}
+    for page in chunks(list(starts)):
+        if held := await leases.any_live(page):
+            return f"a shipment upload is starting a batch of {starts[held]!r}"
     for ns in sorted(indexed):
         if await leases.has_live_holder(entry_lease_name(org, ns)):
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
