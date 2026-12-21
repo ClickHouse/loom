@@ -165,6 +165,8 @@ class _Run:
     edges: dict[str, int] = field(default_factory=edge_counters)
     # Whether this process read the head's ignore file and `.gitattributes` into `denylist`
     rules_read: bool = True
+    # `abandoned_slice` as the run opened: while set, `batch` reads sequentially
+    abandoned: str = ""
 
     @classmethod
     async def open(
@@ -180,8 +182,12 @@ class _Run:
     ) -> _Run:
         from server.code.app.index import gitrepo
         from server.code.app.index.denylist import load_denylist
+        from server.code.app.index.pass_stream import ABANDONED_KEY
+        from server.core.ch import own_write_reads
         from server.embedding.embedder import get_embedder
 
+        with own_write_reads():  # an ingest pass may have just written the row
+            abandoned = str(await repo.get_state(org, ns, ABANDONED_KEY) or "")
         rules_read = True
         try:
             denylist = await load_denylist(cfg, head, gitrepo.file_at, strict=True)
@@ -205,6 +211,7 @@ class _Run:
             denylist=denylist,
             sem=asyncio.Semaphore(max(1, args.concurrency)),
             rules_read=rules_read,
+            abandoned=abandoned,
         )
 
     async def source(self, path: str) -> tuple[str, bytes | None]:
@@ -271,11 +278,18 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, or a write of it failed."""
+        run: the org's switch held it, or a write of it failed. While a commit that left the
+        branch waits to be settled its reads are sequential: an ingest replaces only the
+        rows it reads as live, and a lagging replica hides that commit's."""
+        from server.core.ch import own_write_reads
+
         repair = _is_repair(self.args)
         if not self.rules_read:
             self.counters[RULES_UNREAD] = 1
-        with capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired:
+        with (
+            capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired,
+            own_write_reads() if self.abandoned else contextlib.nullcontext(),
+        ):
             held = await _held_batch(
                 self.repo,
                 self.org,
@@ -717,16 +731,21 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     (`tombstone_file`); each is counted as `retired`. A file outside the entry's path
     prefixes that the commit still has is kept. A file whose tombstones fail is named
     on stderr and counted in `errors`, and the next full run retires it. Until a run
-    retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`)."""
+    retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`). The listing and
+    each file's rows are read sequentially: a lagging replica would hide a file an ingest
+    pass wrote a moment ago, and the run would leave it live."""
     from server.code.app.index.ingest import tombstone_file
+    from server.core.ch import own_write_reads
 
-    live = await run.repo.file_identities(run.org, run.ns)
+    with own_write_reads():
+        live = await run.repo.file_identities(run.org, run.ns)
     gone = sorted({path for path, _commit, _blob in live}.difference(tree))
     for path in gone:
         try:
-            await tombstone_file(
-                run.repo, run.org, run.ns, path=path, embedding_model=run.model_name
-            )
+            with own_write_reads():
+                await tombstone_file(
+                    run.repo, run.org, run.ns, path=path, embedding_model=run.model_name
+                )
         except Exception as e:  # noqa: BLE001 — per-file, keep going
             counters["errors"] += 1
             print(f"  ! retire {path}: {type(e).__name__}: {e}", file=sys.stderr)

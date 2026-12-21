@@ -639,3 +639,60 @@ def test_each_batch_of_a_process_without_the_head_s_rules_says_so(
     asyncio.run(go())
     assert run.counters["rules_unread"] == 1
     assert run.edges["rules_unread"] == 1
+
+
+def test_a_full_backfill_retires_a_file_a_lagging_replica_hides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The abandoned commit wrote new.py, which the head lacks, and a replica behind it does
+    not list new.py. The run retires it before it clears `abandoned_slice`, and reads the
+    rows to retire sequentially too."""
+    from server.code.app.index import ingest
+    from server.core.ch import sequential_reads_active
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    live = ["a.py", "new.py"]
+
+    async def file_identities(_org: str, _ns: str) -> list[tuple[str, str, str]]:
+        return [(p, "", "") for p in live if p != "new.py" or sequential_reads_active()]
+
+    async def tombstone(*_a: Any, path: str, **_k: Any) -> None:
+        if sequential_reads_active():
+            live.remove(path)
+
+    store.file_identities = file_identities
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone)
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": _ABANDONED})
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill() == 0
+    assert live == ["a.py"]
+    assert store.state["abandoned_slice"] == ""
+
+
+@pytest.mark.parametrize("abandoned", [_ABANDONED, ""], ids=["abandoned-commit", "none"])
+def test_a_backfill_s_batches_read_sequentially_while_a_commit_waits_to_be_settled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, abandoned: str
+) -> None:
+    """An ingest retires only the rows it reads as live. A replica behind the abandoned
+    commit hides that commit's rows, and may not show `abandoned_slice` itself yet."""
+    from server.core.ch import sequential_reads_active
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    read, fresh = store.get_state, []
+
+    async def get_state(org: str, ns: str, key: str) -> str:
+        if key == "abandoned_slice" and not sequential_reads_active():
+            return ""
+        return str(await read(org, ns, key))
+
+    async def batch(*_a: Any, **_k: Any) -> str:
+        fresh.append(sequential_reads_active())
+        return ""
+
+    store.get_state = get_state
+    monkeypatch.setattr(code_backfill, "_held_batch", batch)
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": abandoned})
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill() == 0
+    assert fresh == [bool(abandoned)]
+    assert store.state["abandoned_slice"] == ""
