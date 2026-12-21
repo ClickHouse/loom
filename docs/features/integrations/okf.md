@@ -341,7 +341,8 @@ restricted one it holds no grant on; else the namespaces the caller holds an act
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
 exports its granted namespaces). For an org admin that includes every member's private
 namespaces, so check who can read the repository first. Without a token, on a single-user
-server such as Loom Lite, the listing is the server's own. The listing reads the namespace
+server such as Loom Lite, the listing is every namespace the single user holds a role on.
+The listing reads the namespace
 registry, where a namespace's first write registers it, a write without a token included
 on a single-user server. A namespace not listed (under a `*` claim, one whose rows were
 written before a write registered it, or one written without a token on a server with
@@ -350,8 +351,8 @@ sign-in off and another identity provider, which registers none) exports with
 reads; a run without a token prints that line. A listing that says it left namespaces out
 (a restricted namespace whose gate could not be read, a token's inherited namespaces) ends
 the export with exit 1 before any folder is written. Only namespaces of kind `memory` are
-exported; code-index, collection, tracker and benchmark namespaces are left out. The export refuses a folder that holds a single
-namespace's export (a root `index.md`), the export of one namespace refuses a folder of
+exported; code-index, collection, tracker and benchmark namespaces are left out. The
+export refuses a folder that holds a single namespace's export (a root `index.md`), the export of one namespace refuses a folder of
 namespace folders, and the import refuses a folder that holds both, so start from an
 empty directory. A private git repository can then hold the memory of every listed
 namespace:

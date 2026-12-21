@@ -390,7 +390,7 @@ List namespaces the caller is a member of (own + granted).
 | --- | --- | --- |
 | `rows` | `list[_MineEntry]` | The caller's grant rows (newest first), then namespaces named only by the token (role `jwt`), then those a client token reads through its creator. |
 | `token_roles_read` | `bool` | True when the gate answered `token_role` on each row it is asked on (a `jwt` row, and every row but a pending one of a token scoped per namespace or delegated): a null there is no role. |
-| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a first write grants nothing. |
+| `completes_registration` | `list[_CompletableEntry]` | The namespaces whose registration the caller may complete as the owner a first write named (`namespace.owner_completes`), whether or not it holds a role there: a token's first write grants nothing. |
 
 ## `namespace.list_ontology`
 

@@ -13,7 +13,7 @@ creator's grant already puts the name in use) or a minted token pinned to one en
 rows (`--read-user-id`), or it is of another org (a platform admin's); the description
 names the token that wrote;
 `kind = 'bench'` when the name is under one of `namespace_bench_prefixes` (else `memory`);
-`retention_days = 0`. The row is the only write: no TTL clause is touched (a
+`retention_days = 0`. With a token the row is the only write: no TTL clause is touched (a
 per-namespace retention is a clause in eight tables' TTL expressions, and setting one
 re-issues `MODIFY TTL` on all of them), no ALTER is issued, and a token is granted nothing. An
 owner row is not elevation: the register op's admin grant for its caller would have made a
@@ -33,7 +33,8 @@ that user (`single_user.single_user_subject`, "you") as owner, or nobody where o
 reach the server, and grants that user admin, as `namespace.register` does for a name it
 creates. The gate there already admits every call without a token, so the grant elevates
 nobody; it lets the user restore into the namespace and change its settings, and adds it
-to the user's `all_mine` searches.
+to the user's `all_mine` searches. Such a row is never `bench`, whatever its prefix: the
+namespace gc erases an idle bench namespace, which the user's write never asked for.
 A new name of another alphabet than the rule's (`naming.fits_rule`) is registered only
 where rows are already stored under it; otherwise the write is refused
 (`refuse_new_name`), and the refusal is kept for a short while. With auth off and another
@@ -243,7 +244,8 @@ async def ensure_registered(
     """Insert the registry row for (org, namespace) if none exists. Returns
     True when a row was inserted. The row names the token `auth` as its first writer and
     `row_owner(org, auth)` as its owner; with no token (a single-user server's call), the
-    single user as both, or nobody as owner where others reach the server. Raises
+    single user as both, or nobody as owner where others reach the server, and the single
+    user's admin grant is written first (a row that then fails leaves the grant). Raises
     NewNameRefused for a new name of another alphabet than the rule's with no rows stored
     under it (`refuse_new_name`); nothing else: a failed read or write registers nothing
     and leaves the write to go on."""
@@ -287,6 +289,9 @@ async def ensure_registered(
             # write to retry both.
             await insert_admin_grant(ch, org, namespace, resolve_subject())
         kind = classify_kind(namespace)
+        unbenched = auth is None and kind == "bench"
+        if unbenched:
+            kind = "memory"
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         row = registry_row(
             NamespaceRegisterInput(
@@ -294,7 +299,7 @@ async def ensure_registered(
                 namespace=namespace,
                 owner_email=owner,
                 description=f"Auto-registered on first write ({op_name}) by {writer}.",
-                kind=None,  # classified by name (`classify_kind`), as `kind` above
+                kind="memory" if unbenched else None,  # else by name (`classify_kind`)
                 tags=[AUTO_REGISTER_TAG] + (["bench"] if kind == "bench" else []),
                 retention_days=0,
             ),
