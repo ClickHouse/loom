@@ -2677,6 +2677,56 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
     assert started == [] and _registered(plane) == []
 
 
+_ROW_CANNOT_HOLD = (
+    "'code-team' takes no branch: the remote of this entry is one code.repo.add does not "
+    "take, which a branch would copy; remove the entry and add it by a remote code.repo.add "
+    "takes"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_a_registry_row_whose_remote_the_parser_refuses_is_refused_in_its_own_words(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registry row can hold a remote `code.repo.add` does not take: one stored by a
+    build whose parser took a square bracket in a path. A branch of that row is refused
+    before any job, as a branch of an operator's entry is, and in a sentence for the
+    row's admin: the operator holds no such entry, so it names none and says what the
+    admin does. It shows nothing of the remote."""
+    from server.code.app.index import sandbox
+
+    remote = "git@git.example:acme/[team].git"
+    stored = _row(
+        namespace="code-team", repo="git.example/acme/[team]", git_remote=remote, row_kind="page"
+    )
+    plane.ch.inserted.append(("loom.code_repos", [stored]))
+    plane.ch.heads["code-team"] = "c" * 40  # its first index is built
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # no ssh refusal of the row, on any host
+    started: list[list[str]] = []
+
+    async def _run(argv: Any, **_options: Any) -> Any:
+        started.append(list(argv))
+        return sandbox.JobResult(0, f"{'b' * 40}\t{argv[-1]}\n".encode(), b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _run)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
+    # no add takes the remote, so what the sentence says of it holds
+    with pytest.raises(ValidationError) as add:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote, branch="main"))
+    assert add.value.to_detail()["code"] == "BAD_REPO"
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-team", branch="release/1.2")
+        )
+    # the entry asked of is the row, read with its remote as stored
+    entry = repos.repo_for_namespace(ORG, "code-team")
+    assert entry is not None and (entry.source, entry.git_remote) == ("registry", remote)
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    assert ei.value.to_detail()["message"] == _ROW_CANNOT_HOLD
+    assert "operator" not in _ROW_CANNOT_HOLD and "[team]" not in _ROW_CANNOT_HOLD
+    assert started == [] and _registered(plane) == [stored]
+
+
 @pytest.mark.asyncio
 async def test_a_full_org_is_refused_before_the_entry_s_remote_is_checked(
     plane, monkeypatch: pytest.MonkeyPatch

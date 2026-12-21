@@ -163,8 +163,10 @@ Rules:
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
-  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
-  ask the operator and shows nothing of the remote. User info that can be a credential
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and shows
+  nothing of the remote: for an operator's entry it says to ask the operator, and for an
+  entry added with `code.repo.add` or `code.repo.add_branch` to remove the entry and add
+  it by a remote `code.repo.add` takes. User info that can be a credential
   has a sentence of its own: a user name under `https`, a password under `https` or
   `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
   `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with

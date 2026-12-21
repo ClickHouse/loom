@@ -162,14 +162,15 @@ def _require_reachable(git_remote: str) -> None:
         raise ValidationError(refusal, code="REMOTE_REFUSED")
 
 
-def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
+def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry: bool) -> None:
     """The last check before the remote job: a branch's row and its answer would copy
     the remote of the entry it is added from as written, so it is one the registry can
     hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
     `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
-    names the entry, whose admin named no URL, says whom to ask and shows nothing of the
-    URL or of the parse's words; user info that can be a credential has its own
-    sentence."""
+    names the entry, whose admin named no URL, says what that admin does and shows
+    nothing of the URL or of the parse's words: for the operator's entry, whom to ask;
+    for a row of the registry (`of_registry`), which the operator does not hold, to add
+    it again. User info that can be a credential has its own sentence."""
     from server.code.app.index.gitrepo import is_local_remote
 
     try:
@@ -186,6 +187,13 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
             code="REMOTE_REFUSED",
         ) from None
     except ValueError:
+        if of_registry:
+            raise ValidationError(
+                f"{quoted_name(namespace)} takes no branch: the remote of this entry is one "
+                "code.repo.add does not take, which a branch would copy; remove the entry and "
+                "add it by a remote code.repo.add takes",
+                code="REMOTE_REFUSED",
+            ) from None
         raise ValidationError(
             f"{quoted_name(namespace)} takes no branch: the remote of the operator's entry "
             "is one code.repo.add does not take, which a branch would copy; ask the operator "
@@ -1202,7 +1210,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             code="REPO_EXISTS",
         )
     await _require_repo_room(input.org)
-    _require_remote_a_row_holds(input.namespace, remote)
+    _require_remote_a_row_holds(input.namespace, remote, of_registry=src.source == "registry")
     try:
         head = await reg.remote_has_branch(
             src.repo,
