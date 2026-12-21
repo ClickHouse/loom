@@ -39,11 +39,21 @@ def _run(
     report: KnowledgeSourceWorkerQualification,
     at: datetime,
     *,
+    claimed: datetime | None = None,
     probe: WordResult | None = None,
     reason: str = "nightly",
 ) -> dict[str, Any]:
+    """`detail` with `report` stored by the last commit at `at` of a turn claimed at
+    `claimed` (`at` by default)."""
     after, status = conformance.recorded(
-        detail, report, profile_digest=DIGEST, done=True, now=at, probe=probe, reason=reason
+        detail,
+        report,
+        profile_digest=DIGEST,
+        done=True,
+        now=at,
+        claimed_at=claimed or at,
+        probe=probe,
+        reason=reason,
     )
     assert status == "stored"
     return after
@@ -77,6 +87,22 @@ def test_a_request_comes_before_every_other_rule_until_a_turn_reports_after_it()
     assert conformance.qualify_due(answered, DIGEST, now=NOW + timedelta(hours=2)) is None
     # A request for a spec no turn reported on waits too.
     assert conformance.requested(asked, OTHER) == NOW + timedelta(minutes=5)
+
+
+def test_a_request_made_while_a_turn_runs_waits_for_the_next_turn() -> None:
+    """Fails when a turn claimed before a request answers it with the report it lands
+    after the request, or when the rule read at that turn's claim names the request."""
+    stored = _run({}, _report(**_BOTH), NOW)
+    claimed = NOW + DAY
+    asked = {**stored, conformance.REQUESTED_KEY: (claimed + timedelta(minutes=5)).isoformat()}
+    assert conformance.qualify_due(asked, DIGEST, now=claimed) == "nightly"
+    ran = _run(asked, _report(**_BOTH), claimed + timedelta(minutes=10), claimed=claimed)
+    assert conformance.requested(ran, DIGEST) == claimed + timedelta(minutes=5)
+    assert conformance.qualify_due(ran, DIGEST, now=claimed + timedelta(minutes=11)) == "request"
+    # A record of a try that names no claim, as a build before this one writes it,
+    # answers no request.
+    unnamed = {**ran, conformance.TRIED_KEY: {"digest": DIGEST, "at": (NOW + 2 * DAY).isoformat()}}
+    assert conformance.requested(unnamed, DIGEST) == claimed + timedelta(minutes=5)
 
 
 def test_only_a_stored_live_report_runs_nightly() -> None:
@@ -149,6 +175,22 @@ def test_a_probe_that_fails_after_one_that_proved_owes_the_word() -> None:
     leaked = WordResult("document_permissions", "failed", "leak_probe:stale_served", "")
     after = _run(proven, passed, NOW + DAY, probe=leaked)
     assert conformance.requalify_of(after, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
+
+
+def test_a_probe_that_read_nothing_owes_no_word_and_keeps_one_owed() -> None:
+    """Fails when a probe whose own reads bound no source or failed is stored as proven,
+    or sets `requalify` for a word an earlier probe proved, or clears a word a probe
+    that read the copy failed."""
+    passed = _report(document_permissions=("proven", ""))
+    proven = _run({}, passed, NOW, probe=PROVEN)
+    unread = WordResult("document_permissions", "failed", conformance.PROBE_UNREAD, "")
+    after = _run(proven, passed, NOW + DAY, probe=unread)
+    assert _words(after)["document_permissions"] == ("failed", conformance.PROBE_UNREAD)
+    assert conformance.REQUALIFY_KEY not in after
+    leaked = WordResult("document_permissions", "failed", "leak_probe:non_member", "")
+    owed = _run(proven, passed, NOW + DAY, probe=leaked)
+    still = _run(owed, passed, NOW + 2 * DAY, probe=unread)
+    assert conformance.requalify_of(still, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
 
 
 def test_an_offline_first_run_and_another_digests_requalify_owe_nothing() -> None:

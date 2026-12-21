@@ -686,7 +686,7 @@ async def probe_plan(src: KnowledgeSource, reader: ReaderIdentity) -> ReadPlan:
     registration in its namespace, as `prepare` starts from the registrations of the
     namespaces it is asked, and `_prepare` maps it to the mirror. The calling request's
     auth is the plan's: a worker's commit, whose writer role on the namespace admits the
-    source as a reader there is admitted."""
+    source as it admits a reader there."""
     plan = ReadPlan(src.org)
     plan._auth = current_auth()
     plan._fixed_reader = reader

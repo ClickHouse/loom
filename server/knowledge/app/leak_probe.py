@@ -17,8 +17,8 @@ from __future__ import annotations
 import logging
 import secrets
 from collections.abc import Mapping
-from datetime import datetime, timedelta
-from typing import Final
+from datetime import timedelta
+from typing import Final, NamedTuple
 
 from server.auth.reader_identity import ReaderIdentity
 from server.core.ch import query_tag, sequential_reads
@@ -26,11 +26,11 @@ from server.core.logging_config import log_value
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCanary
 from server.knowledge.app import source_access
 from server.knowledge.app.conformance import PERMISSIONS
+from server.knowledge.domain import access_list
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import WordResult
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -61,22 +61,22 @@ def failed(case: str) -> WordResult:
     return WordResult(PERMISSIONS, "failed", f"leak_probe:{case}", "")
 
 
-def _cases(canary: Mapping[str, str]) -> tuple[tuple[str, ReaderIdentity, bool], ...]:
-    """(case, reader, served): a reader on no list, of the member's own domain, so a list
-    widened to that domain admits it; one whose name is the probe's group; and the member,
-    the one the probe's list admits."""
+def _readers(
+    canary: Mapping[str, str],
+) -> tuple[tuple[tuple[str, ReaderIdentity], ...], ReaderIdentity]:
+    """The readers the probe's list must keep out, each with its case: one on no list, of
+    the member's own domain, so a list widened to that domain admits it, and one whose
+    name is the probe's group; then the member, the one reader the list admits."""
     nonce = canary["document_id"].removeprefix(_PREFIX)
     other = f"other-{nonce}"
-    domain = frozenset({_DOMAIN})
-    return (
-        ("non_member", ReaderIdentity(other, frozenset({f"{other}@{_DOMAIN}"}), domain), False),
-        ("unmapped", ReaderIdentity(canary["group"], frozenset(), frozenset()), False),
+    refused = (
         (
-            "member",
-            ReaderIdentity(f"canary-{nonce}", frozenset({canary["member"]}), frozenset()),
-            True,
+            "non_member",
+            ReaderIdentity(other, frozenset({f"{other}@{_DOMAIN}"}), frozenset({_DOMAIN})),
         ),
+        ("unmapped", ReaderIdentity(canary["group"], frozenset(), frozenset())),
     )
+    return refused, ReaderIdentity(f"canary-{nonce}", frozenset({canary["member"]}), frozenset())
 
 
 async def probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> WordResult:
@@ -84,9 +84,15 @@ async def probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> Wo
     `canary` names of `src` (with the mirror it lives in): proven when only its member
     reads it, and not past the source's bound; otherwise failed, `leak_probe:<case>`. A
     probe outside a mirror proves nothing (`namespace_wide`), nor one the source does not
-    hold (`not_stored`), nor a read that bound no source or failed (`unread`)."""
+    hold (`not_stored`), nor a read that bound no source, held no bound or failed
+    (`unread`)."""
+    # The block restores the caller's tag, which each `check` replaces with its own.
     with query_tag(ROUTE):
-        result = await _probe(src, uri, canary)
+        try:
+            result = await _probe(src, uri, canary)
+        except Exception as e:  # noqa: BLE001 — an unreadable probe fails the word, never the commit
+            log.warning("source leak probe read failed: %s", type(e).__name__)
+            result = failed("unread")
     if result.outcome != "proven":
         log.warning(
             "source leak probe failed org=%s namespace=%s source=%s case=%s",
@@ -108,24 +114,51 @@ async def _probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> W
     with sequential_reads():
         if await documents.get_one(src.org, home, uri, own_write=True) is None:
             return failed("not_stored")
-    plan: source_access.ReadPlan | None = None
-    admitted: list[source_access.Admitted] = []
-    for case, reader, served in _cases(canary):
-        plan = await source_access.probe_plan(src, reader)
-        admitted = await plan.check([candidate_of(home, uri)])
-        # A plan that bound no source, or whose read failed, admits nothing to anyone: a
-        # refusal it answers proves nothing.
-        if plan.failed or plan.unread or not plan.sources:
+    candidate = candidate_of(home, uri)
+    refused, member = _readers(canary)
+    for case, reader in refused:
+        read = await _read_as(src, reader, candidate)
+        if read is None:
             return failed("unread")
-        if bool(admitted) is not served:
+        if read.admitted:
             return failed(case)
-    assert plan is not None  # the member's, the last case
-    evidence = source_access.AccessEvidence.from_admitted(admitted[0])
-    bound = plan.document_bounds.get(
-        (evidence.namespace, evidence.source_id), settings.knowledge_source_acl_stale_seconds
-    )
-    # Served implies a list read at a time: a copy without one is never current.
-    stale_at = datetime.fromisoformat(evidence.access.checked_at) + timedelta(seconds=bound + 1)
-    if plan.current_evidence(evidence, at=stale_at):
+    read = await _read_as(src, member, candidate)
+    if read is None:
+        return failed("unread")
+    if not read.admitted:
+        return failed("member")
+    return _past_bound(read.plan, read.admitted[0])
+
+
+class _Read(NamedTuple):
+    plan: source_access.ReadPlan
+    admitted: list[source_access.Admitted]
+
+
+async def _read_as(
+    src: KnowledgeSource, reader: ReaderIdentity, candidate: dict[str, str]
+) -> _Read | None:
+    """The plan a search binds for `src` read as `reader`, and what its check serves of
+    `candidate`; None for a plan that bound no source or whose read failed, which admits
+    nothing to anyone, so a refusal it answers proves nothing."""
+    with query_tag(ROUTE):  # the check before this one set its own tag
+        plan = await source_access.probe_plan(src, reader)
+    admitted = await plan.check([candidate])
+    if plan.failed or plan.unread or not plan.sources:
+        return None
+    return _Read(plan, admitted)
+
+
+def _past_bound(plan: source_access.ReadPlan, admitted: source_access.Admitted) -> WordResult:
+    """Proven unless the plan still serves the member's copy `admitted` one second past
+    its source's bound on a list's age (`stale_served`); `unread` for a source the plan
+    holds no bound for, or a copy with no list time, which a served copy of an assigned
+    source never is."""
+    evidence = source_access.AccessEvidence.from_admitted(admitted)
+    bound = plan.document_bounds.get((evidence.namespace, evidence.source_id))
+    checked = access_list.checked_time(evidence.access)
+    if bound is None or checked is None:
+        return failed("unread")
+    if plan.current_evidence(evidence, at=checked + timedelta(seconds=bound + 1)):
         return failed("stale_served")
     return WordResult(PERMISSIONS, "proven", "", "")

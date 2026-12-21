@@ -391,13 +391,28 @@ Causes and remedies:
 - **The upstream changed.** A live check now fails, such as a removal the upstream no
   longer reports. Fix the upstream or the reader's profile; a changed profile is another
   spec and starts its own proof.
-- **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`: the read
-  path served the access probe to a reader its list does not admit, or served it past
-  the source's bound on a list's age. Every copy stays read through its own access list;
-  report it as a defect with the case.
+- **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`. Every copy
+  stays read through its own access list whatever the case:
+  - `non_member` or `unmapped`: the read path served the access probe to a reader its
+    list does not admit, as a reader of the member's domain or one named like its group;
+    `stale_served`: it served the probe past the source's bound on a list's age. Report
+    it as a defect with the case.
+  - `member`: the read path refused the one reader the list admits. A worker whose clock
+    is off by more than the source's bound puts a list the server reads as too old or
+    from the future: check the worker host's clock, then report it as a defect if it
+    holds.
+  - `not_stored`: the server found no probe copy, so the source's mirror is gone or the
+    copy was removed before the commit; read the worker's log for `source access probe
+    not stored`.
+  - `namespace_wide`: the source keeps its copies in the namespace, not in a mirror, so
+    no per-document list holds; assign it with mirrored access to prove the word.
 - **The worker stopped putting the access probe.** `document_permissions` reads
   `leak_probe_pending` or `leak_probe:not_put`: upgrade the worker, or find why its put
   was not stored.
+
+A probe that read nothing (`leak_probe:unread`: its registry, lease or copy read failed)
+stores the word unproven and owes nothing, so it raises no incident of its own; the next
+run reads again. Each failure logs `source leak probe failed` with its case.
 
 Once fixed, run the qualification again with `knowledge.source.sync_now` and
 `qualify: true`. A run that proves every lost word clears the incident at the

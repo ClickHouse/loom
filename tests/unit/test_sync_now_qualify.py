@@ -70,6 +70,33 @@ def test_a_request_waits_until_the_turn_it_starts_reports(world: _World) -> None
     assert contract_view.view(src, after, CardContract(), admin=True).qualify_requested_at is None
 
 
+def test_a_request_made_while_a_turn_runs_waits_for_the_next_turn(world: _World) -> None:
+    """Fails when the report of a turn claimed before a request answers that request,
+    when a word that turn lost names the request as why it ran, or when the next claim
+    does not run the request."""
+    src = world.assign()
+    digest = conformance.spec_digest(src)
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(86_400)
+    nightly = _claim()
+    assert nightly.source.qualify is not None and nightly.source.qualify.reason == "nightly"
+    world.tick(60)
+    _ask(qualify=True)
+    asked = world.now
+    world.tick(60)
+    lost = _qualification()
+    lost["results"][0] = {"word": "listing", "outcome": "failed", "reason": "live:listing"}
+    assert _done(nightly.claim, qualification=lost).qualification == "stored"
+    after = world.detail()
+    assert conformance.requested(after, digest) == asked
+    owed = conformance.requalify_of(after, digest)
+    assert owed is not None and owed["reason"] == "nightly"
+    assert contract_view.view(src, after, CardContract(), admin=True).qualify_requested_at == asked
+    world.tick(3600)
+    again = _claim()
+    assert again.source.qualify is not None and again.source.qualify.reason == "request"
+
+
 def test_a_second_request_keeps_the_sync_request_that_waits(world: _World) -> None:
     """Fails when a qualification request replaces a sync request that already waits, so
     a turn that started with that one could not tell it from this one."""
@@ -99,16 +126,28 @@ def test_only_a_namespace_admin_asks_and_only_alone(world: _World) -> None:
 
 
 def test_a_source_no_qualification_turn_reaches_is_refused(world: _World) -> None:
-    """Fails when a native source, whose release proves its words, or a paused assigned
-    source takes a request."""
+    """Fails when a native source, whose release proves its words, a worker's source that
+    no worker subject is assigned, whose request would go to the worker's refresh and
+    never reach a claim, or a paused assigned source takes a request."""
     world.write(
         KnowledgeSource(org=ORG, namespace=HOME, name="drive", kind="gdrive", source_id="s-9")
     )
-    assert _refusal(lambda: _ask(name="drive", qualify=True)) == (
-        422,
-        "BAD_CONFIG",
-        "qualify_not_applicable",
+    world.write(
+        KnowledgeSource(
+            org=ORG,
+            namespace=HOME,
+            name="setup",
+            kind="mcp",
+            source_id="s-8",
+            credential_mode="worker",
+        )
     )
+    for name in ("drive", "setup"):
+        assert _refusal(lambda name=name: _ask(name=name, qualify=True)) == (
+            422,
+            "BAD_CONFIG",
+            "qualify_not_applicable",
+        )
     world.assign(paused=True)
     status, code, _reason = _refusal(lambda: _ask(qualify=True))
     assert (status, code) == (409, "SOURCE_PAUSED")

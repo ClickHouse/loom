@@ -3833,9 +3833,9 @@ async def _request_qualification(
 ) -> KnowledgeSourceSyncNowOutput:
     """Record a namespace admin's request that the worker's next turn of `src`, a source
     assigned to a worker subject, qualify its spec (`conformance.REQUESTED_KEY`): it
-    waits until a turn reports on the assigned digest after it. A plain sync request is
-    recorded beside it when none waits, so the worker's next claim starts that turn. A
-    resend records the qualification again. Refused for anyone but a namespace admin,
+    waits until a turn claimed after it reports on the assigned digest. A plain sync
+    request is recorded beside it when none waits, so the worker's next claim starts that
+    turn. A resend records the qualification again. Refused for anyone but a namespace admin,
     for any other source, which no qualification turn reaches, beside `full` or
     `accept_absent`, and for a paused source, which no turn reaches."""
     await _require_source_admin(

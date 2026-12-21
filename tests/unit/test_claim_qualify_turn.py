@@ -21,10 +21,13 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import source_contract
 from server.knowledge.domain.assigned_source import copy_uri
 from server.knowledge.domain.source_contract import WordResult
+from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.transport import arg_check
 from tests.unit import test_source_worker_ops as ops
-from tests.unit.test_source_worker_mirrored import _mirrored
+from tests.unit.source_claims_fake import claims as claims  # the fixture
+from tests.unit.test_source_worker_mirrored import _list, _mirrored
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
+from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 CANARY = ["qualify_canary"]
@@ -170,6 +173,34 @@ def test_a_probe_runs_only_on_a_put_probe_and_a_passing_report(
         assert conformance.REPORT_KEY not in world.detail()
     else:
         assert _permissions(world) == stored
+
+
+@pytest.mark.parametrize("held", [2, 1])
+def test_the_access_probe_takes_none_of_the_sources_room(
+    world: ops._World,
+    library: ops._Library,
+    mirror: Any,
+    claims: Any,
+    probe: _Probe,
+    held: int,
+) -> None:
+    """Fails when the access probe of a mirrored source at its cap is refused, so the
+    probe could never prove the word, or when the probe takes the room of one of the
+    turn's documents below the cap; the documents themselves stay within it."""
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200, max_documents=2)
+    for n in range(1, held + 1):
+        library.seed(src.source_id, f"page-{n}")
+    answer = ops._claim(features=CANARY)
+    canary = answer.source.qualify.canary  # type: ignore[union-attr]
+    listed = _list(emails=[canary.member], groups=[canary.group])
+    put = ops._put(answer.claim, ops._upload(canary.document_id, access=listed))
+    assert put.status == "stored"
+    for n in range(held + 1, 4):
+        upload = ops._upload(f"page-{n}", access=_list())
+        assert ops._put(answer.claim, upload).status == ("stored" if n <= 2 else "over_cap")
+    ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert probe.probed == [(src.name, put.source_uri, canary.model_dump())]
+    assert _permissions(world) == ("proven", "")
 
 
 def test_a_probe_failure_is_stored_and_owes_a_word_an_earlier_probe_proved(

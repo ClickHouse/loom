@@ -84,7 +84,7 @@ _LIVE = {
 
 def _stored(report: KnowledgeSourceWorkerQualification, digest: str = DIGEST) -> dict[str, Any]:
     detail, status = conformance.recorded(
-        {"status": "ok"}, report, profile_digest=digest, done=True, now=NOW
+        {"status": "ok"}, report, profile_digest=digest, done=True, now=NOW, claimed_at=NOW
     )
     assert status == "stored"
     return detail
@@ -92,12 +92,17 @@ def _stored(report: KnowledgeSourceWorkerQualification, digest: str = DIGEST) ->
 
 def test_a_last_commit_stores_the_report_of_the_assigned_digest() -> None:
     before = {"status": "ok", "kept": 1}
+    claimed = NOW - timedelta(minutes=5)
     after, status = conformance.recorded(
-        before, _report(**_LIVE), profile_digest=DIGEST, done=True, now=NOW
+        before, _report(**_LIVE), profile_digest=DIGEST, done=True, now=NOW, claimed_at=claimed
     )
     assert status == "stored"
     assert after["kept"] == 1
-    assert after[conformance.TRIED_KEY] == {"digest": DIGEST, "at": NOW.isoformat()}
+    assert after[conformance.TRIED_KEY] == {
+        "digest": DIGEST,
+        "at": NOW.isoformat(),
+        "claimed_at": claimed.isoformat(),
+    }
     stored = after[conformance.REPORT_KEY]
     assert (stored["spec_digest"], stored["stage"], stored["stored_at"]) == (
         DIGEST,
@@ -113,7 +118,12 @@ def test_a_last_commit_stores_the_report_of_the_assigned_digest() -> None:
 
 def test_another_digests_report_is_not_stored_but_counts_as_the_try() -> None:
     after, status = conformance.recorded(
-        {"status": "ok"}, _report(OTHER, **_LIVE), profile_digest=DIGEST, done=True, now=NOW
+        {"status": "ok"},
+        _report(OTHER, **_LIVE),
+        profile_digest=DIGEST,
+        done=True,
+        now=NOW,
+        claimed_at=NOW,
     )
     assert status == "other_digest"
     assert conformance.REPORT_KEY not in after
@@ -123,7 +133,7 @@ def test_another_digests_report_is_not_stored_but_counts_as_the_try() -> None:
 def test_a_report_on_a_commit_that_does_not_end_the_turn_changes_nothing() -> None:
     before = {"status": "ok"}
     after, status = conformance.recorded(
-        before, _report(**_LIVE), profile_digest=DIGEST, done=False, now=NOW
+        before, _report(**_LIVE), profile_digest=DIGEST, done=False, now=NOW, claimed_at=NOW
     )
     assert (after, status) == (before, "not_last_commit")
 
@@ -294,7 +304,9 @@ def test_a_stored_report_that_failed_on_what_a_later_run_may_not_meet_asks_again
 def _tried(
     detail: dict[str, Any], report: KnowledgeSourceWorkerQualification, at: datetime
 ) -> dict[str, Any]:
-    after, status = conformance.recorded(detail, report, profile_digest=DIGEST, done=True, now=at)
+    after, status = conformance.recorded(
+        detail, report, profile_digest=DIGEST, done=True, now=at, claimed_at=at
+    )
     assert status == "stored"
     return after
 

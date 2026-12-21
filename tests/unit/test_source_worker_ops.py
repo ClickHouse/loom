@@ -244,7 +244,9 @@ class _World:
             del self.leases[lease_name]
 
     # No document is stored unless the test has a `library`.
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
         return 0
 
     async def assigned_copies(
@@ -1867,8 +1869,10 @@ class _Library:
 
     # -- the sources store's reads of the documents ------------------------------------
 
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
-        return len(self.copies(source_id))
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
+        return sum(uri != besides for uri in self.copies(source_id))
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int

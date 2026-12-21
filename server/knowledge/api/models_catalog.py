@@ -367,9 +367,9 @@ class ContractView(BaseModel):
     # The stored qualification report of the assigned spec, to a namespace admin; null for
     # anyone else, a native kind, and before a report is stored.
     qualification: QualificationView | None = None
-    # When a namespace admin asked for a qualification that no turn has reported on since:
-    # it runs at the worker's next turn. Null when none waits, and for anyone but a
-    # namespace admin.
+    # When a namespace admin asked for a qualification that no turn claimed since has
+    # reported on: it runs at the worker's next turn. Null when none waits, and for anyone
+    # but a namespace admin.
     qualify_requested_at: datetime | None = None
 
 

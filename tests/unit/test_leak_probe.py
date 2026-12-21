@@ -7,15 +7,14 @@ are the fakes of `test_assigned_mirror_read_plan.py`."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import logging
-from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from server.core.ch import current_query_tag, set_query_tag
 from server.knowledge.app import leak_probe
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList
@@ -57,8 +56,12 @@ def _list(**fields: Any) -> AccessList:
     return AccessList(**{**named, "checked_at": _MINUTE_AGO, **fields})
 
 
+def _homed() -> KnowledgeSource:
+    return dataclasses.replace(_source(), mirror=MIRROR)
+
+
 def _probe(src: KnowledgeSource | None = None) -> tuple[str, str]:
-    homed = src or dataclasses.replace(_source(), mirror=MIRROR)
+    homed = src or _homed()
 
     async def run() -> Any:
         with acting_as(principal("writer", subject="sa:fleet:scout", namespaces=(NS,))):
@@ -73,18 +76,34 @@ def test_a_copy_only_its_member_reads_proves_the_word(
     world: _World, stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a copy whose list names the member and the group alone is not proven,
-    or when the probe's reads leave its query tag off."""
-    tags: list[str] = []
+    when one of the probe's own reads runs under another query tag than the probe's, as
+    one after a `check` would under the check's, or when the commit's tag is not its
+    own again once the probe ends."""
+    tags: list[tuple[str, str]] = []
+    registry, copy_row = world.active_sources, leak_probe.documents.get_one
 
-    @contextlib.contextmanager
-    def tagged(tag: str) -> Iterator[None]:
-        tags.append(tag)
-        yield
+    async def active_sources(*args: Any, **kwargs: Any) -> Any:
+        tags.append(("registry", current_query_tag()))
+        return await registry(*args, **kwargs)
 
-    monkeypatch.setattr(leak_probe, "query_tag", tagged)
+    async def get_one(*args: Any, **kwargs: Any) -> Any:
+        tags.append(("copy", current_query_tag()))
+        return await copy_row(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "active_sources", active_sources)
+    monkeypatch.setattr(leak_probe.documents, "get_one", get_one)
     world.access = _list()
-    assert _probe() == ("proven", "")
-    assert tags == ["source_leak_probe"]
+
+    async def run() -> tuple[str, str]:
+        set_query_tag("knowledge.source.worker.commit")
+        with acting_as(principal("writer", subject="sa:fleet:scout", namespaces=(NS,))):
+            result = await leak_probe.probe(_homed(), URI, CANARY)
+        return result.outcome, current_query_tag()
+
+    assert asyncio.run(run()) == ("proven", "knowledge.source.worker.commit")
+    # Each plan's own refresh in its check keeps the check's tag.
+    planned = [("registry", leak_probe.ROUTE), ("registry", "knowledge.mirror.check")]
+    assert tags == [("copy", leak_probe.ROUTE), *planned * 3]
     # The member is read as a mirror reader reads, with no listing.
     assert world.listing_reads == [[]] * len(world.listing_reads)
 
@@ -163,6 +182,50 @@ def test_a_plan_that_binds_no_source_proves_nothing(
     assert caplog.messages == [
         "source leak probe failed org=acme namespace=docs source=notes case=unread"
     ]
+
+
+@pytest.mark.parametrize("failing", ["registry", "copy"])
+def test_a_read_of_the_probe_that_raises_fails_the_word_and_not_the_commit(
+    world: _World,
+    stored: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failing: str,
+) -> None:
+    """Fails when a read of the probe's own that raises, outside the check that catches
+    its own, reaches the commit, or is read as anything but `unread`."""
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise OSError("ClickHouse did not answer")
+
+    world.access = _list()
+    if failing == "registry":
+        monkeypatch.setattr(app.store, "active_sources", refused)
+    else:
+        monkeypatch.setattr(leak_probe.documents, "get_one", refused)
+    with caplog.at_level(logging.WARNING, logger=leak_probe.__name__):
+        assert _probe() == ("failed", "leak_probe:unread")
+    assert caplog.messages == [
+        "source leak probe read failed: OSError",
+        "source leak probe failed org=acme namespace=docs source=notes case=unread",
+    ]
+
+
+def test_a_member_served_by_a_source_with_no_bound_proves_nothing(
+    world: _World, stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the member's copy is judged against any bound but its own source's: a
+    plan that holds none for it cannot say the copy stops being served."""
+    world.access = _list()
+    check = app.ReadPlan.check
+
+    async def unbound(self: app.ReadPlan, candidates: Any, **kwargs: Any) -> Any:
+        admitted = await check(self, candidates, **kwargs)
+        self.document_bounds.clear()
+        return admitted
+
+    monkeypatch.setattr(app.ReadPlan, "check", unbound)
+    assert _probe() == ("failed", "leak_probe:unread")
 
 
 def test_each_probe_is_new_and_no_reader_can_hold_it() -> None:

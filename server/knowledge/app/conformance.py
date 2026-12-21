@@ -72,8 +72,9 @@ REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
 # {digest, contract}: the contract the last done commit declared, and the digest it was
 # stored for.
 CONTRACT_KEY: Final = "declared_contract"
-# {digest, at, timed_out}: the last report a turn sent, and with `timed_out` how many of
-# the digest's stored reports in a row ran out of time.
+# {digest, at, claimed_at, timed_out}: the last report a turn sent, when its commit landed
+# and when its turn was claimed, and with `timed_out` how many of the digest's stored
+# reports in a row ran out of time.
 TRIED_KEY: Final = "qualify_tried"
 # not a setting: the most a stored report takes as JSON, which the commit model's bounds
 # keep every report under (a unit test holds it), so the state row stays small.
@@ -98,8 +99,10 @@ TIMED_OUT_RUNS: Final = 2
 # The rule a `document_permissions` pass is held on until the server's leak probe confirms
 # it: the worker alone never proves the word.
 LEAK_PROBE_PENDING: Final = "leak_probe_pending"
+# The leak probe's failure when its own reads bound no source or failed.
+PROBE_UNREAD: Final = "leak_probe:unread"
 # When a namespace admin asked for a qualification (`knowledge.source.sync_now` with
-# `qualify`): it waits until a turn reports on the assigned digest after it.
+# `qualify`): it waits until a turn claimed after it reports on the assigned digest.
 REQUESTED_KEY: Final = "qualify_requested_at"
 # {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
 # turn's last commit or the source's next claim, which retires the canary it names.
@@ -144,24 +147,26 @@ def _timed_out_runs(tried: Mapping[str, Any]) -> int:
 
 
 def requested(detail: Mapping[str, Any], profile_digest: str) -> datetime | None:
-    """When a namespace admin asked for a qualification that no turn has reported on
-    under `profile_digest` since; None when none waits."""
+    """When a namespace admin asked for a qualification that no turn claimed since has
+    reported on under `profile_digest`; None when none waits. A turn claimed before the
+    request started without it, so its report answers none."""
     at = parsed_time(detail.get(REQUESTED_KEY))
     if at is None:
         return None
-    tried = parsed_time(_tried(detail, profile_digest).get("at"))
-    return at if tried is None or at > tried else None
+    claimed = parsed_time(_tried(detail, profile_digest).get("claimed_at"))
+    return at if claimed is None or at > claimed else None
 
 
 def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime) -> Reason | None:
-    """Why a turn of the source on `profile_digest` should qualify its spec: `request`
-    while a namespace admin's request waits (`requested`), whatever else holds; `first`
-    while no report is stored for the digest; `retry` while the stored one failed a word
-    on what a later run may not meet; `nightly` while the stored one ran live, once
-    REQUALIFY_INTERVAL_S passed since a turn reported on the digest. None otherwise,
-    within RETRY_AFTER_S of that turn, and for `first` and `retry` once TIMED_OUT_RUNS
-    of its reports in a row ran out of time."""
-    if requested(detail, profile_digest) is not None:
+    """Why a turn of the source on `profile_digest` claimed at `now` should qualify its
+    spec: `request` while a namespace admin's request made by `now` waits (`requested`),
+    whatever else holds; `first` while no report is stored for the digest; `retry` while
+    the stored one failed a word on what a later run may not meet; `nightly` while the
+    stored one ran live, once REQUALIFY_INTERVAL_S passed since a turn reported on the
+    digest. None otherwise, within RETRY_AFTER_S of that turn, and for `first` and `retry`
+    once TIMED_OUT_RUNS of its reports in a row ran out of time."""
+    asked = requested(detail, profile_digest)
+    if asked is not None and asked <= now:  # one made since is the next turn's
         return "request"
     report = parse_report(detail.get(REPORT_KEY))
     if report is not None and report.spec_digest != profile_digest:
@@ -227,6 +232,12 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
     return None
 
 
+def _unread(stored: Mapping[str, Any]) -> frozenset[str]:
+    """The words of a stored report the leak probe could not read: it says nothing of
+    the upstream, so they are stored unproven and owe nothing."""
+    return frozenset(r["word"] for r in stored["results"] if r["reason"] == PROBE_UNREAD)
+
+
 def _requalified(
     before: Mapping[str, Any],
     after: dict[str, Any],
@@ -236,12 +247,12 @@ def _requalified(
     reason: str,
 ) -> None:
     """Set `after`'s `requalify` to the words the new report does not prove that the
-    report it replaced proved, or that a `requalify` of the digest still owed; drop it
-    once the new report proves them all. A `requalify` that still owes a word keeps when
-    it was set and why."""
+    report it replaced proved, but for one the leak probe could not read, or that a
+    `requalify` of the digest still owed; drop it once the new report proves them all. A
+    `requalify` that still owes a word keeps when it was set and why."""
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
-    owed |= proven_words(before.get(REPORT_KEY), profile_digest)
+    owed |= proven_words(before.get(REPORT_KEY), profile_digest) - _unread(after[REPORT_KEY])
     owed -= proven_words(after[REPORT_KEY], profile_digest)
     if not owed:
         after.pop(REQUALIFY_KEY, None)
@@ -259,20 +270,26 @@ def recorded(
     profile_digest: str,
     done: bool,
     now: datetime,
+    claimed_at: datetime,
     probe: WordResult | None = None,
     reason: str = "",
 ) -> tuple[dict[str, Any], Status]:
-    """The sync detail with the report a commit carried applied, and the commit answer's
-    status: stored for the assigned digest on the turn's last commit, its
-    `document_permissions` pass the leak probe's outcome `probe`; another digest's is not
-    stored. Either counts as the turn's try, so the next turn does not ask again before
-    RETRY_AFTER_S, and answers a request made before it. A stored report whose run ran
-    out of time extends the digest's run of such reports; any other report ends it. A
-    stored report also sets or clears `requalify`, naming the qualification's `reason`."""
+    """The sync detail with the report a commit of the turn claimed at `claimed_at`
+    carried applied, and the commit answer's status: stored for the assigned digest on
+    the turn's last commit, its `document_permissions` pass the leak probe's outcome
+    `probe`; another digest's is not stored. Either counts as the turn's try, so the next
+    turn does not ask again before RETRY_AFTER_S, and answers a request made by the
+    claim. A stored report whose run ran out of time extends the digest's run of such
+    reports; any other report ends it. A stored report also sets or clears `requalify`,
+    naming the qualification's `reason`."""
     if not done:
         return detail, "not_last_commit"
     stored = report.spec_digest == profile_digest
-    tried: dict[str, Any] = {"digest": profile_digest, "at": now.replace(microsecond=0).isoformat()}
+    tried: dict[str, Any] = {
+        "digest": profile_digest,
+        "at": now.replace(microsecond=0).isoformat(),
+        "claimed_at": claimed_at.isoformat(),
+    }
     if stored and _timed_out(report):
         tried["timed_out"] = _timed_out_runs(_tried(detail, profile_digest)) + 1
     after = {**detail, TRIED_KEY: tried}
