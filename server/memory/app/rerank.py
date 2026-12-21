@@ -470,7 +470,9 @@ async def _rerank_with_builtin_local(
     deadline = called + (timeout if left_s is None else min(timeout, left_s))
     budget, spent = _budget_cut_and_spent(called, timeout, left_s, deadline, budget_cut)
     if deadline <= loop.time():
-        return _none_started(candidates, budget, spent)
+        # no provider was waited on: a kept order, not a failed call
+        _note_cut(budget, _NONE_SCORED, "input_order_kept", spent)
+        return candidates
     try:
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
@@ -491,7 +493,8 @@ async def _rerank_with_builtin_local(
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
                 return candidates
             except local_rerank.Spent:
-                return _none_started(candidates, budget, spent)
+                _note_cut(budget, _NONE_SCORED, "input_order_kept", spent)
+                return candidates
             except TimeoutError as cut:
                 if not own_deadline:
                     raise
@@ -505,7 +508,8 @@ async def _rerank_with_builtin_local(
     provider_health.record_success("rerank:local")
     scored = len(scores)
     if scored < len(head):
-        _note_short_head(f"first {scored} of {len(head)} scored", budget)
+        what = f"first {scored} of {len(head)} scored"
+        _note_cut(budget, what, "partly_reranked", what)
     order = sorted(range(scored), key=lambda i: -scores[i])  # stable: ties keep order
     ranked = [_scored(head[i], float(scores[i])) for i in order]
     return ranked + head[scored:] + tail
@@ -532,28 +536,17 @@ def _budget_cut_and_spent(
     return budget, spent
 
 
-def _none_started(
-    candidates: list[RerankCandidate], budget: Callable[[str], None] | None, spent: str
-) -> list[RerankCandidate]:
-    """The kept order of a builtin:local rerank that started no inference for want of time:
-    the budget's cut (`_budget_cut_and_spent`), or a note of what the checks spent. No
-    provider was waited on: a kept order, not a failed call."""
+def _note_cut(
+    budget: Callable[[str], None] | None, budget_text: str, effect: str, reason: str
+) -> None:
+    """A builtin:local rerank its time cut short, a head shorter than the candidates it read
+    or none started: the budget's cut (`_budget_cut_and_spent`) hears `budget_text`, kept
+    out of caches, or `degraded` notes `effect` with `reason`, with no provider failure."""
     if budget is not None:
         _degradations.unkeepable()
-        budget(_NONE_SCORED)
+        budget(budget_text)
     else:
-        _degradations.partial("rerank:local", "input_order_kept", spent)
-    return candidates
-
-
-def _note_short_head(what: str, budget: Callable[[str], None] | None) -> None:
-    """A builtin:local head shorter than the candidates it read: the budget's cut
-    (`_budget_cut_and_spent`), kept out of caches, or `partly_reranked` in `degraded`."""
-    if budget is not None:
-        _degradations.unkeepable()
-        budget(what)
-    else:
-        _degradations.partial("rerank:local", "partly_reranked", what)
+        _degradations.partial("rerank:local", effect, reason)
 
 
 def _note_unready(alias: str, cause: BaseException | None) -> None:
