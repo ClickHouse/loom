@@ -485,15 +485,24 @@ async def test_a_change_keeps_the_baseline_it_printed_again_under_this_builds_ru
     assert _baseline_prints(changed) == expected
 
 
+@pytest.mark.parametrize("rules", ["current", "older"])
 async def test_an_edit_after_an_exact_rename_is_read_against_the_renamed_text(
-    table: RefsTable, repo: _Repo
+    table: RefsTable, repo: _Repo, rules: str
 ) -> None:
     c0 = repo.commit({"a.py": ACCOUNT})
-    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    baselined = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    if rules == "older":
+        # printed under older rules, which had no members print: the rename takes this
+        # build's prints from the renamed text, and the row is no longer owed
+        table.put(ref_row(baselined, prints_version=0, members_sig_hash=""))
     renamed = ACCOUNT.replace("class Account:", "class Ledger:")
     c1 = repo.commit({"a.py": renamed})
     row, _ = await _followed(table, c0, c1)
-    assert (row["shown_state"], row["baseline_commit"]) == ("renamed", c1)
+    assert (row["shown_state"], row["baseline_commit"], row["prints_version"]) == (
+        "renamed",
+        c1,
+        PRINTS_VERSION,
+    )
     # the baseline is the renamed text, its prints with it: what a re-hash prints there
     expected = await _printed_at(c1, "a.py", row["qualified_name"], "container")
     assert _baseline_prints(row) == expected

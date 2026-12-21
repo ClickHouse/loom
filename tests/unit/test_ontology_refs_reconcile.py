@@ -338,6 +338,38 @@ async def test_a_busy_or_unanswered_lease_leaves_the_repository_to_the_next_run(
     assert (result.busy, result.namespaces, result.errors, table.inserted) == (1, 1, [], [])
 
 
+async def test_a_code_namespace_that_fails_leaves_the_others_of_its_namespace_to_the_pass(
+    plane: dict[str, Any],
+    table: RefsTable,
+    entries: Entries,
+    leases: Leases,
+    resolved: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass takes a namespace's code namespaces in order: the one that fails first,
+    every hour, would keep every one after it."""
+    failing = "code-audit"  # sorted before CNS
+    table.put(row(B, code_namespace=failing))
+    plane["configured"] = {failing, CNS}
+    entries.put([A])
+
+    async def being_erased(_org: str, cns: str) -> bool:
+        if cns == failing:
+            raise ConnectionError("the erasure read did not answer")
+        return False
+
+    monkeypatch.setattr(refs.erasing, "being_erased", being_erased)
+    result = refs.RefsReconcileResult()
+    await refs.reconcile(result, until=time.monotonic() + 60)
+    assert leases.taken == [refs.lease_name(ORG, failing), refs.lease_name(ORG, CNS)]
+    assert result.errors == [f"{ORG}/{NS}/{failing}: ConnectionError"]
+    assert sorted((r["code_namespace"], r["declared"]) for r in table.live()) == [
+        (failing, B),
+        (CNS, A),
+    ]
+    assert (result.namespaces, result.inserted) == (1, 1)
+
+
 async def test_a_kept_row_of_a_ref_no_longer_stored_loses_its_keep_where_no_other_row_is(
     plane: dict[str, Any],
     table: RefsTable,

@@ -498,9 +498,10 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
 
 async def _reconcile_namespace(org: str, ns: str, result: RefsReconcileResult) -> None:
     """One namespace's rows, a configured code namespace at a time under its lease: those
-    its stored refs, its live rows and its kept rows are in. A kept row of a ref no longer
-    stored may be the only row of its code namespace (an earlier build's register left
-    it), and it loses its keep there."""
+    its stored refs, its live rows and its kept rows are in. One that fails is named in
+    `result.errors`, and the next is taken. A kept row of a ref no longer stored may be
+    the only row of its code namespace (an earlier build's register left it), and it
+    loses its keep there."""
     with sequential_reads():
         stored = await ontology_store.stored_refs(org, ns)
         rows = await store.for_namespace(org, ns)
@@ -519,6 +520,11 @@ async def _reconcile_namespace(org: str, ns: str, result: RefsReconcileResult) -
                 await _reconcile_code_namespace(org, ns, cns, result)
         except (leases.LeaseBusy, leases.LeaseUnavailable):
             result.busy += 1
+        except Exception as e:  # noqa: BLE001 — one code namespace's failure never stops its namespace
+            log.warning(
+                "ontology refs reconcile: %s/%s/%s failed: %s", org, ns, cns, type(e).__name__
+            )
+            result.errors.append(f"{org}/{ns}/{cns}: {type(e).__name__}")
 
 
 async def _reconcile_code_namespace(

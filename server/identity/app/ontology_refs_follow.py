@@ -238,8 +238,9 @@ class OntologyRefs:
         return out
 
     async def _at(self, commit: str, path: str, name: str) -> tuple[code.FileAt, Definition] | None:
-        """The file at `commit` and the definition of `name` in it; None when the mirror no
-        longer holds `commit` (a history rewrite took it), where a read would raise."""
+        """The file at `commit` and the definition of `name` in it; None when the file or
+        the definition is not there, or when the mirror no longer holds `commit` (a
+        history rewrite took it), where a read would raise."""
         if not (commit and path) or not await self.files.has(commit):
             return None
         file = await self.files.at(commit, path)
