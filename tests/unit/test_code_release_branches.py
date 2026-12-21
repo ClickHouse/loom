@@ -102,6 +102,7 @@ class _ReuseRepo:
     from server.code.store.index import CodeRepo
 
     embeddings_for_texts = CodeRepo.embeddings_for_texts
+    chunk_query_all = CodeRepo.chunk_query_all
 
 
 @pytest.mark.asyncio
