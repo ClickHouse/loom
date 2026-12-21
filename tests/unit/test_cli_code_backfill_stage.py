@@ -10,6 +10,7 @@ same rule; an entry in any other stage keeps the stage its writer set.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -535,3 +536,106 @@ def test_a_full_backfill_keeps_the_abandoned_commits_while_a_listed_blob_is_miss
     blob.write_bytes(kept)
     assert _backfill() == 0
     assert store.state["abandoned_slice"] == ""
+
+
+@pytest.mark.parametrize("how", ["timeout", "missing"])
+def test_a_full_backfill_keeps_the_abandoned_commits_until_it_reads_the_head_s_rules(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    """The entry indexes src/ and the root ignore file refuses src/x.py. A run that cannot
+    read that file indexes src/x.py, so it keeps `abandoned_slice`. The rerun that reads it
+    clears the row."""
+    from server.code.app.index import gitrepo
+
+    files: dict[str, str | None] = {
+        "src/x.py": "x = 1\n",
+        "src/y.py": "y = 1\n",
+        ".loomignore": "src/x.py\n",
+    }
+    store, work = _checkout(monkeypatch, tmp_path, files, path_prefixes=("src/",))
+    failing = [how == "timeout"]
+    show_file = gitrepo.show_file
+
+    async def flaky(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
+        if failing[0] and path == ".loomignore":
+            raise gitrepo.GitTimedOut(f"git cat-file {path} timed out")
+        return await show_file(git_dir, sha, path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(gitrepo, "show_file", flaky)
+    blob = _object(work, "src/x.py\n")
+    kept = blob.read_bytes()
+    if how == "missing":
+        blob.unlink()
+    assert _backfill() == 0
+    assert store.state["abandoned_slice"] == _ABANDONED
+    assert "a process could not read the ignore file" in capsys.readouterr().err
+    failing[0] = False
+    if how == "missing":
+        blob.write_bytes(kept)
+    assert _backfill() == 0
+    assert store.state["abandoned_slice"] == ""
+
+
+@pytest.mark.parametrize("phase", ["index", "edges"])
+def test_a_worker_process_without_the_head_s_rules_keeps_the_abandoned_commits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, phase: str
+) -> None:
+    """Each `--workers` process reads the rules itself and says in its batches' counters
+    when it could not: in either pass such a process can write a row the rules refuse."""
+    store, _plan = _harness(monkeypatch, tmp_path, [f"f{i}.py" for i in range(100)])
+    unread = {"rules_unread": 1}
+
+    def counted(counters: dict[str, int], of: str) -> dict[str, int]:
+        return counters | (unread if of == phase else {})
+
+    class _Workers:
+        async def index_batches(self, batches: list[tuple[int, list[str]]]) -> Any:
+            for b, paths in batches:
+                yield b, paths, counted(code_backfill.index_counters(), "index"), ""
+
+    async def edges(*_a: Any, **_k: Any) -> dict[str, int]:
+        return counted(code_backfill.edge_counters(), "edges")
+
+    monkeypatch.setattr(
+        code_backfill, "_workers_for", lambda *_a: contextlib.nullcontext(_Workers())
+    )
+    monkeypatch.setattr(code_backfill, "_second_edge_pass", edges)
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": _ABANDONED})
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill(workers=2) == 0
+    assert store.state["abandoned_slice"] == _ABANDONED
+    unread.clear()
+    assert _backfill(workers=2) == 0
+    assert store.state["abandoned_slice"] == ""
+
+
+def test_each_batch_of_a_process_without_the_head_s_rules_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    async def rounds(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_backfill, "_backfill_batch_rounds", rounds)
+    cfg = SimpleNamespace(git_dir="repo.git", embed_reuse_from="")
+    parts: tuple[Any, ...] = (
+        object(),
+        cfg,
+        SimpleNamespace(),
+        "o",
+        "ns",
+        "a" * 40,
+        "m",
+        None,
+        None,
+    )
+    run = code_backfill._Run(*parts, asyncio.Semaphore(1), rules_read=False)
+
+    async def go() -> None:
+        assert await run.batch(["a.py"]) == ""
+        assert await run.edge_batch(["a.py"]) == ""
+
+    asyncio.run(go())
+    assert run.counters["rules_unread"] == 1
+    assert run.edges["rules_unread"] == 1

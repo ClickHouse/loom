@@ -136,6 +136,8 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
 # Counter key: files the head lists whose blob the mirror lacks. Apart from `errors`, which
 # the exit code reads, and from an oversize file, which its record counts.
 NO_SOURCE = "no_source"
+# Counter key: batches a process indexed without the head's ignore file or `.gitattributes`.
+RULES_UNREAD = "rules_unread"
 
 
 def write_failed(counters: dict[str, int]) -> str:
@@ -161,6 +163,8 @@ class _Run:
     sem: asyncio.Semaphore
     counters: dict[str, int] = field(default_factory=index_counters)
     edges: dict[str, int] = field(default_factory=edge_counters)
+    # Whether this process read the head's ignore file and `.gitattributes` into `denylist`
+    rules_read: bool = True
 
     @classmethod
     async def open(
@@ -178,6 +182,16 @@ class _Run:
         from server.code.app.index.denylist import load_denylist
         from server.embedding.embedder import get_embedder
 
+        rules_read = True
+        try:
+            denylist = await load_denylist(cfg, head, gitrepo.file_at, strict=True)
+        except Exception as e:  # noqa: BLE001 — a repo-local file never fails the run
+            print(
+                f"ignore file or .gitattributes not read at {head[:12]}: {type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+            rules_read = False
+            denylist = await load_denylist(cfg, head, gitrepo.show_file)
         return cls(
             repo=repo,
             cfg=cfg,
@@ -188,8 +202,9 @@ class _Run:
             model_name=get_embedder().model_name
             + str(getattr(args, "embedding_model_suffix", "") or ""),
             embedder=embedder,
-            denylist=await load_denylist(cfg, head, gitrepo.show_file),
+            denylist=denylist,
             sem=asyncio.Semaphore(max(1, args.concurrency)),
+            rules_read=rules_read,
         )
 
     async def source(self, path: str) -> tuple[str, bytes | None]:
@@ -258,6 +273,8 @@ class _Run:
         """One cursor batch of the index phase: "" once written, else why it stops the
         run: the org's switch held it, or a write of it failed."""
         repair = _is_repair(self.args)
+        if not self.rules_read:
+            self.counters[RULES_UNREAD] = 1
         with capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired:
             held = await _held_batch(
                 self.repo,
@@ -304,6 +321,8 @@ class _Run:
 
     async def edge_batch(self, paths: list[str]) -> str:
         """One batch of the edge pass: "" once written, else why it stops the run."""
+        if not self.rules_read:
+            self.edges[RULES_UNREAD] = 1
         await _backfill_batch_rounds(
             self.repo,
             self.org,
@@ -625,7 +644,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         if not sample:
-            await _clear_abandoned(repo, org, ns, head, unread)
+            why = unread or _rules_unread(second or {})
+            await _clear_abandoned(repo, org, ns, head, why)
         await record_backfill_stamps(repo, org, ns)
         if embedding:
             await settle_embedding_stage(repo, org, ns)
@@ -722,13 +742,21 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
 def _unread(start: int, counters: dict[str, int]) -> str:
     """Why a full run cannot vouch that it read every file at its head and retired every
     gone one, from its index phase's `counters`: it resumed past files an earlier run read,
-    files failed, or the mirror lacks a listed file's blob. '' when it can."""
+    files failed, the mirror lacks a listed file's blob, or a process indexed without the
+    head's rules. '' when it can."""
     if start:
         return f"the run resumed at file {start}"
     if errors := counters["errors"]:
         return f"{errors} files failed to read or retire"
     if missing := counters.get(NO_SOURCE, 0):
         return f"the mirror has no blob for {missing} listed files"
+    return _rules_unread(counters)
+
+
+def _rules_unread(counters: dict[str, int]) -> str:
+    """Why a pass's rows may hold a file the head's own rules refuse, '' when they cannot."""
+    if counters.get(RULES_UNREAD):
+        return "a process could not read the ignore file or .gitattributes"
     return ""
 
 
