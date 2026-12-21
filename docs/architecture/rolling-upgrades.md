@@ -13027,12 +13027,14 @@ in ClickHouse as before.
      when the session holds a match file. A server that predates entry 590 names them in
      `ignored_args` and answers no manifest and no vocabulary meta: the session start
      writes no file, so no prompt or file read is matched and no later request carries
-     the fields, and a subagent's or a stub's `namespace.try_ontology` answers 404, on
-     which the plugin removes the session's files. While N-1 and N serve side by side,
-     a start that N answers keeps its manifest, and a prompt whose recall N-1 answers is
-     matched from it on the machine. The session files and the terms told are the
-     plugin's own state (`lib/vocabulary.mjs`), so a rollback of either side leaves
-     nothing behind. `integrations/claude-code-plugin/tests/vocabulary.test.mjs` and
+     the fields. Its `namespace.try_ontology` answers 404, which removes a stub match
+     file (a start that got no answer), never one built from a manifest. While N-1 and
+     N serve side by side, a start that N answers keeps its manifest: a prompt whose
+     recall N-1 answers is matched from it on the machine, and N-1's 404 to a
+     subagent's or a cut manifest's `namespace.try_ontology` counts as no answer. The
+     session files and the terms told are the plugin's own state (`lib/vocabulary.mjs`),
+     so a rollback of either side leaves nothing behind.
+     `integrations/claude-code-plugin/tests/vocabulary.test.mjs` and
      `vocabulary-hooks.test.mjs` check the plugin's side; the mixed-version gate does
      not check this rule.
 

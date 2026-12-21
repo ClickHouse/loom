@@ -12,16 +12,24 @@
 // tests/fixtures/vocabulary-match.json. Where the prompt's recall runs, the server's own
 // decision wins, since only it knows the governed definitions it printed (a term whose
 // line shows no code ref gives way to one, `shadowed`); a shadowed line comes back when
-// this session never got the definition that won. `namespace.try_ontology` answers a
-// prompt the manifest cannot: one cut at its byte bounds, or a start that could not read
-// the vocabulary at all (a stub match file).
+// this session never got the whole definition that won. `namespace.try_ontology`
+// answers a prompt the manifest cannot: one cut at its byte bounds, or a start that
+// could not read the vocabulary at all (a stub match file).
 
 import fs from "node:fs";
 import path from "node:path";
 
 import { postBoundedResult, resolveServerUrl } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
-import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
+import {
+  readJsonFile,
+  readSessionState,
+  removeFile,
+  sessionStatePath,
+  touchPrivateFile,
+  writeJsonFile,
+  writeSessionState,
+} from "./tmp-state.mjs";
 import { isLetter, isUpper, singular, subtokens } from "./vocabulary-fold.mjs";
 
 // The block's first two lines, as the server writes them (vocabulary_render.LABEL, LEAD).
@@ -240,23 +248,33 @@ export function vocabularyContext(text) {
 /** The key a hook payload's agent context is held under: a subagent's id, or the main thread's. */
 export const agentKeyOf = (payload) => (typeof payload?.agent_id === "string" && payload.agent_id.trim()) || "main";
 
-const filePath = (kind, sessionId) => sessionStatePath(kind, sessionId);
+/** Keep both of the session's files from the sweep of state untouched for a day
+ *  (sweepStaleStateFiles) while a hook reads either: a start writes them once, and a
+ *  session can stay open longer than that. */
+function keepVocabulary(sessionId) {
+  touchPrivateFile(sessionStatePath(MATCH_FILE, sessionId));
+  touchPrivateFile(sessionStatePath(PATHS_FILE, sessionId));
+}
 
 /** The session's match file, or null when it has none. */
 export function readVocabularyMatch(sessionId) {
-  const m = readJsonFile(filePath(MATCH_FILE, sessionId), null);
-  return m && typeof m.first === "object" && m.first && Array.isArray(m.entries) ? m : null;
+  const m = readJsonFile(sessionStatePath(MATCH_FILE, sessionId), null);
+  if (!m || typeof m.first !== "object" || !m.first || !Array.isArray(m.entries)) return null;
+  keepVocabulary(sessionId);
+  return m;
 }
 
 /** Whether the session holds a match file, a manifest's or a stub, read without parsing it. */
 export function hasVocabularyMatch(sessionId) {
-  return fs.existsSync(filePath(MATCH_FILE, sessionId));
+  return fs.existsSync(sessionStatePath(MATCH_FILE, sessionId));
 }
 
 /** The session's paths file, or null when it has none. */
 export function readVocabularyPaths(sessionId) {
-  const p = readJsonFile(filePath(PATHS_FILE, sessionId), null);
-  return p && typeof p.paths === "object" && p.paths && typeof p.entries === "object" && p.entries ? p : null;
+  const p = readJsonFile(sessionStatePath(PATHS_FILE, sessionId), null);
+  if (!p || typeof p.paths !== "object" || !p.paths || typeof p.entries !== "object" || !p.entries) return null;
+  keepVocabulary(sessionId);
+  return p;
 }
 
 /** Split a version-1 manifest into the session's two files (0600, writeJsonFile): the
@@ -265,7 +283,7 @@ export function readVocabularyPaths(sessionId) {
  *  path writes no paths file. */
 export function writeVocabulary(sessionId, manifest) {
   const { label, lead, first, entries, paths = {} } = manifest;
-  writeJsonFile(filePath(MATCH_FILE, sessionId), {
+  writeJsonFile(sessionStatePath(MATCH_FILE, sessionId), {
     label,
     lead,
     first,
@@ -277,43 +295,46 @@ export function writeVocabulary(sessionId, manifest) {
   const named = Object.fromEntries(
     [...new Set(Object.values(paths).flat())].map((i) => [i, { id: entries[i]?.id, file_line: entries[i]?.file_line }]),
   );
-  if (!Object.keys(named).length) removeFile(filePath(PATHS_FILE, sessionId));
-  else writeJsonFile(filePath(PATHS_FILE, sessionId), { label, lead, paths, entries: named });
+  if (!Object.keys(named).length) removeFile(sessionStatePath(PATHS_FILE, sessionId));
+  else writeJsonFile(sessionStatePath(PATHS_FILE, sessionId), { label, lead, paths, entries: named });
 }
 
 /** A match file with no term that says it is not complete, and no paths file: a start
  *  that could not tell whether the namespace delivers terms leaves each prompt to the
  *  server. */
 export function writeVocabularyStub(sessionId) {
-  writeJsonFile(filePath(MATCH_FILE, sessionId), { stub: true, first: {}, entries: [], complete: false });
-  removeFile(filePath(PATHS_FILE, sessionId));
+  writeJsonFile(sessionStatePath(MATCH_FILE, sessionId), { stub: true, first: {}, entries: [], complete: false });
+  removeFile(sessionStatePath(PATHS_FILE, sessionId));
 }
 
 /** Remove both files: the namespace delivers no term to this session. */
 export function forgetVocabulary(sessionId) {
-  removeFile(filePath(MATCH_FILE, sessionId));
-  removeFile(filePath(PATHS_FILE, sessionId));
+  removeFile(sessionStatePath(MATCH_FILE, sessionId));
+  removeFile(sessionStatePath(PATHS_FILE, sessionId));
+}
+
+/** The ids `agentKey` holds in the seen file's object `all`. */
+function seenIn(all, agentKey) {
+  const ids = Object.hasOwn(all, agentKey) ? all[agentKey] : [];
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
 }
 
 /** The ids of the terms the agent context `agentKey` was told in this session. */
 export function readSeen(sessionId, agentKey) {
-  const all = readJsonFile(filePath(SEEN_FILE, sessionId), {});
-  const ids = all && Object.hasOwn(all, agentKey) ? all[agentKey] : [];
-  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+  return seenIn(readSessionState(SEEN_FILE, sessionId), agentKey);
 }
 
 /** Add `ids` to what `agentKey` holds, the last SEEN_MAX kept. */
 export function addSeen(sessionId, agentKey, ids) {
   if (!ids.length) return;
-  const file = filePath(SEEN_FILE, sessionId);
-  const all = readJsonFile(file, {});
-  const held = [...new Set([...readSeen(sessionId, agentKey), ...ids])];
-  writeJsonFile(file, { ...(all && typeof all === "object" ? all : {}), [agentKey]: held.slice(-SEEN_MAX) });
+  const all = readSessionState(SEEN_FILE, sessionId);
+  const held = [...new Set([...seenIn(all, agentKey), ...ids])];
+  writeSessionState(SEEN_FILE, sessionId, { ...all, [agentKey]: held.slice(-SEEN_MAX) });
 }
 
 /** Forget what every agent context was told: a compaction drops it from the context. */
 export function forgetSeen(sessionId) {
-  removeFile(filePath(SEEN_FILE, sessionId));
+  removeFile(sessionStatePath(SEEN_FILE, sessionId));
 }
 
 /** What a session start leaves for the session's hooks from its pack's answer `res`
@@ -420,11 +441,12 @@ export function serverVocabulary(res) {
   };
 }
 
-/** The server's decision against the citations the session holds (`held`, a Set): a
- *  shadowed term stays out when the session was given the definition that replaced it,
- *  on this prompt or before; any other one's line comes back after the server's lines,
- *  since the recall left that definition out (memory abstained, a confidence under the
- *  bar, a cut). {text, served, withheld}. */
+/** The server's decision against the citations of the definitions the session was given
+ *  (`held`, a Set): a shadowed term stays out when the session was given the definition
+ *  that replaced it, on this prompt or before; any other one's line comes back after the
+ *  server's lines, since the recall left that definition out or gave only its key
+ *  (memory abstained, a confidence under the bar, a cut, a record left to the file
+ *  hook). {text, served, withheld}. */
 export function reconcileShadowed(decided, held) {
   const back = decided.shadowed.filter((s) => !held.has(s.by));
   const lines = back.map((s) => `- ${s.line}`);
@@ -437,14 +459,16 @@ export function reconcileShadowed(decided, held) {
 }
 
 /** The vocabulary of one prompt or one subagent's task. `res`: the pack the recall got
- *  (undefined when it did not run), `held`: the citations the session holds after it,
- *  `local`: localVocabulary's answer, `ask`: the try request, for a caller that may make
- *  one. The server's decision first; else, where `local` says so (or there is no
+ *  (undefined when it did not run), `held`: the citations of the definitions the session
+ *  was given, `local`: localVocabulary's answer, `ask`: the try request, for a caller
+ *  that may make one, `isStub()`: whether the session's match file is a stub, asked on
+ *  a 404 alone. The server's decision first; else, where `local` says so (or there is no
  *  `local`), `ask()`; else the local block. {block: {text, served} | null, seenIds,
  *  asked, forget}: `seenIds` are the terms the agent context now holds (the served ones
  *  and the shadowed ones it holds the definition of), `forget` that the namespace
- *  delivers nothing (`none`, `entries: 0` or a 404). */
-export async function promptVocabulary({ local = null, res, held = new Set(), ask = null } = {}) {
+ *  delivers nothing (`none`, `entries: 0`, or a 404 to a stub). A 404 beside a manifest
+ *  is no answer: an older replica gave it, and a newer one answered the start. */
+export async function promptVocabulary({ local = null, res, held = new Set(), ask = null, isStub = () => false } = {}) {
   const decided = serverVocabulary(res);
   if (decided?.none) return { block: null, seenIds: [], asked: false, forget: true };
   if (decided) {
@@ -453,8 +477,8 @@ export async function promptVocabulary({ local = null, res, held = new Set(), as
   }
   const asked = Boolean(ask && (!local || local.ask));
   const answer = asked ? await ask() : null;
-  if (answer?.gone || answer?.entries === 0) return { block: null, seenIds: [], asked, forget: true };
-  const block = answer ?? local;
+  if (answer?.entries === 0 || (answer?.gone && isStub())) return { block: null, seenIds: [], asked, forget: true };
+  const block = answer && !answer.gone ? answer : local;
   return {
     block: block?.text ? { text: block.text, served: block.served } : null,
     seenIds: block?.text ? block.served : [],

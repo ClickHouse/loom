@@ -4,10 +4,12 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { vocabularyMode } from "../lib/loom-client.mjs";
 import { recallBody, sentQuery } from "../lib/prompt-recall.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { STALE_STATE_MS, sessionStatePath, sweepStaleStateFiles } from "../lib/tmp-state.mjs";
 import {
   LABEL,
   LEAD,
@@ -30,6 +32,7 @@ import {
   startVocabulary,
   vocabularyContext,
 } from "../lib/vocabulary.mjs";
+import { withTmpdir } from "./host-env.mjs";
 import { CUSTOMER, MANIFEST, REPO } from "./vocabulary-manifest.mjs";
 
 const FIXTURE = JSON.parse(fs.readFileSync(new URL("./fixtures/vocabulary-match.json", import.meta.url), "utf8"));
@@ -266,14 +269,24 @@ test("with no decision the local block stands, and the server is asked only wher
   });
   // No answer: the local block; nothing delivered here: the files go.
   assert.deepEqual((await promptVocabulary({ local: cut, ask: ask(null) })).block.text, LOCAL.text);
-  for (const answer of [{ gone: true }, { text: "", served: [], entries: 0 }]) {
-    assert.deepEqual(await promptVocabulary({ local: cut, ask: ask(answer) }), {
+  for (const [answer, isStub] of [
+    [{ gone: true }, () => true],
+    [{ text: "", served: [], entries: 0 }, () => false],
+  ]) {
+    assert.deepEqual(await promptVocabulary({ local: cut, ask: ask(answer), isStub }), {
       block: null,
       seenIds: [],
       asked: true,
       forget: true,
     });
   }
+  // A 404 beside a manifest is an older replica's: no answer, the local block, the files kept.
+  assert.deepEqual(await promptVocabulary({ local: cut, ask: ask({ gone: true }) }), {
+    block: { text: LOCAL.text, served: LOCAL.served },
+    seenIds: LOCAL.served,
+    asked: true,
+    forget: false,
+  });
   // No local match file (a subagent): the server or nothing.
   assert.deepEqual((await promptVocabulary({ res: DECIDED({ dropped: true }) })).block, null);
 });
@@ -322,6 +335,29 @@ test("the terms told are kept per agent context, the last 200, and forgotten tog
   assert.deepEqual([held[0], held.at(-1)], ["x0", `x${SEEN_MAX - 1}`]);
   forgetSeen(id);
   assert.deepEqual([readSeen(id, "main"), readSeen(id, "agent-1")], [[], []]);
+});
+
+test("a hook's read keeps both of the session's files from the sweep of day-old state", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-vocabulary-sweep-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const sessions = ["prompted", "read", "idle"];
+  const files = (id) => ["vocabulary-match", "vocabulary-paths"].map((kind) => sessionStatePath(kind, id, { tmp }));
+  const dayOld = new Date(Date.now() - STALE_STATE_MS - 60_000);
+  withTmpdir(tmp, () => {
+    for (const id of sessions) startVocabulary(id, { vocabulary_manifest: MANIFEST });
+    for (const file of sessions.flatMap(files)) fs.utimesSync(file, dayOld, dayOld);
+    assert.notEqual(readVocabularyMatch("prompted"), null);
+    assert.notEqual(readVocabularyPaths("read"), null);
+  });
+  sweepStaleStateFiles({ tmp });
+  assert.deepEqual(
+    sessions.map((id) => files(id).map((file) => fs.existsSync(file))),
+    [
+      [true, true],
+      [true, true],
+      [false, false],
+    ],
+  );
 });
 
 test("vocabulary is on unless its option, its variable, its config key or prompt_context says off", () => {
@@ -382,7 +418,8 @@ test("a hook parses and matches a manifest at its bounds within a few millisecon
     assert.equal(mayName(index, abs), true);
     fileVocabularyBlock(index, [REPO], ["src/pkg2599/mod.py"], []);
   });
-  // The design's figures are 10 and 4 ms on Node 20: a bound of five times that.
+  // Matching takes about 10 ms and a file lookup about 4 ms on Node 20; the bound is five
+  // times that.
   assert.ok(promptMs < 50, `prompt: ${promptMs} ms`);
   assert.ok(fileMs < 20, `file: ${fileMs} ms`);
   t.diagnostic(`prompt ${promptMs.toFixed(1)} ms, file ${fileMs.toFixed(1)} ms`);

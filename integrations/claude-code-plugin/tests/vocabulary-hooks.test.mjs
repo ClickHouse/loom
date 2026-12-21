@@ -12,6 +12,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { repoIdentity } from "../lib/loom-client.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { LABEL, LEAD, readSeen, startVocabulary } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
@@ -28,6 +29,9 @@ const SILENT = { code: 0, out: "", err: "" };
 const STATUS = Symbol("status");
 /** An answer with an HTTP status other than 200. */
 const reply = (status, body = {}) => ({ [STATUS]: status, body });
+/** The governed definition of `customer` as a pack prints a memory: its citation, then
+ *  its text as a JSON string. */
+const definition = (text) => `- [${BY}] ${JSON.stringify(text)}`;
 
 /** A recall pack: `memories` its memory section's meta, `lines` its rows (each cited
  *  by `cites`), and `vocabulary` the vocabulary meta, with `block` its text. */
@@ -63,6 +67,7 @@ async function fixture(t, respond = () => ({}), env = {}) {
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
   t.after(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -72,7 +77,7 @@ async function fixture(t, respond = () => ({}), env = {}) {
     PATH: process.env.PATH,
     HOME: tmp,
     TMPDIR: tmp,
-    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_BASE_URL: url,
     LOOM_API_KEY: "test-token",
     LOOM_ORG: "o",
     LOOM_NAMESPACE: "n",
@@ -93,6 +98,7 @@ async function fixture(t, respond = () => ({}), env = {}) {
   const inTmp = (fn) => withTmpdir(tmp, fn);
   return {
     tmp,
+    url,
     requests,
     start,
     prompt: (prompt) => start(PROMPT_HOOK, ["UserPromptSubmit"], { prompt }),
@@ -167,7 +173,7 @@ test("a shadowed term is withheld when its definition is printed, now or before"
   const box = await fixture(t, (url, body) =>
     body.vocabulary_seen
       ? pack({ vocabulary })
-      : pack({ vocabulary, lines: ["- customer: a paying account (definition)"], cites: [BY] }),
+      : pack({ vocabulary, lines: [definition("customer: a paying account (definition)")], cites: [BY] }),
   );
   box.started({ vocabulary_manifest: MANIFEST });
   const text = context(await box.prompt("why is the customer count off?"));
@@ -205,6 +211,48 @@ for (const [name, memories, env, lines] of [
     box.started({ vocabulary_manifest: MANIFEST });
     const text = context(await box.prompt("why is the customer count off?"));
     assert.ok(text.includes(`${HEAD}\n- customer — A paying account.\n`), text);
+    assert.deepEqual(box.seen(), [CUSTOMER_ID]);
+  });
+}
+
+/** A checkout of a repository this Loom indexes under the code namespace `code-app`,
+ *  in the fixture's folder, with the file `src/accounts.py`. */
+function indexedCheckout(box) {
+  execFileSync("git", ["init", "-q"], { cwd: box.tmp });
+  execFileSync("git", ["remote", "add", "origin", "https://git.example/acme/app.git"], { cwd: box.tmp });
+  fs.mkdirSync(path.join(box.tmp, "src"));
+  fs.writeFileSync(path.join(box.tmp, "src/accounts.py"), "class Account: ...\n");
+  const entry = { ts: Date.now(), indexed: true, org: "o", namespace: "code-app-1", primaryNamespace: "code-app" };
+  fs.writeFileSync(cachePathFor(box.tmp, box.tmp, { serverUrl: box.url, token: "test-token" }), JSON.stringify(entry));
+}
+
+for (const [name, setup, text] of [
+  [
+    "left to the file hook",
+    indexedCheckout,
+    "customer: a paying account, billed each month, with one owner and any number of seats in its workspaces.",
+  ],
+  ["cut to the recall's characters", () => {}, `customer: ${"a paying account. ".repeat(120)}`],
+]) {
+  test(`a shadowed term's line is told when its definition was ${name}`, async (t) => {
+    const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+    const linked = {
+      [BY]: [{ path: "src/accounts.py", name: "billing.accounts::Account", code_namespace: "code-app" }],
+    };
+    const box = await fixture(t, () =>
+      pack({
+        memories: { abstain: false, retrieval_confidence: 0.8, code_places: linked },
+        lines: [definition(text)],
+        cites: [BY],
+        vocabulary: { served_ids: [], shadowed, matched: 1, complete: true },
+      }),
+    );
+    setup(box);
+    box.started({ vocabulary_manifest: MANIFEST });
+    const told = context(await box.prompt("why is the customer count off?"));
+    assert.ok(told.includes(`[${BY}]`), "the recall gave the definition's key");
+    assert.ok(!told.includes(definition(text)), "and not its whole text");
+    assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
     assert.deepEqual(box.seen(), [CUSTOMER_ID]);
   });
 }
@@ -365,6 +413,40 @@ test("a subagent with the recall off asks namespace.try_ontology, and only where
       body: { org: "o", namespace: "n", prompt: "Fix the customer export", seen: [] },
     },
   ]);
+});
+
+test("a subagent is told a shadowed term's line when its recall cut the definition", async (t) => {
+  const text = `customer: ${"a paying account. ".repeat(120)}`;
+  const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+  const box = await fixture(t, () =>
+    pack({
+      lines: [definition(text)],
+      cites: [BY],
+      vocabulary: { served_ids: [], shadowed, matched: 1, complete: true },
+    }),
+  );
+  box.started({ vocabulary_manifest: MANIFEST });
+  const told = context(await subagent(box));
+  assert.ok(told.includes(`[${BY}]`) && !told.includes(definition(text)), told);
+  assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
+  assert.deepEqual(box.seen("a1"), [CUSTOMER_ID]);
+});
+
+test("a 404 to the try op removes a stub's files, and beside a manifest is no answer", async (t) => {
+  const box = await fixture(t, () => reply(404, { error: "not found" }), { LOOM_PROMPT_RECALL: "off" });
+  box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+  assert.deepEqual(await subagent(box), SILENT);
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+  // The cut manifest asks too, and is told what it matched on the machine.
+  assert.ok(context(await box.prompt("why is the customer count off?")).includes(`- ${CUSTOMER}\n`));
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+  assert.deepEqual(
+    box.requests.map((r) => r.url),
+    ["/v1/namespace.try_ontology", "/v1/namespace.try_ontology"],
+  );
+  box.started(null);
+  assert.deepEqual(await subagent(box), SILENT);
+  assert.equal(box.has("vocabulary-match"), false);
 });
 
 test("a subagent of a session without terms sends its recall as before", async (t) => {

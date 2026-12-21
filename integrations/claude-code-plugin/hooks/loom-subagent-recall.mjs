@@ -51,10 +51,12 @@ import {
   forgetVocabulary,
   hasVocabularyMatch,
   promptVocabulary,
+  readVocabularyMatch,
   vocabularyContext,
 } from "../lib/vocabulary.mjs";
 
-/** The subagent's recall: {res, held, text}, as the prompt hook's. */
+/** The subagent's recall: {res, held, text}, as the prompt hook's, `held` the records
+ *  it gives whole. */
 async function packRecall(scope, payload, query, token, bound, vocabulary) {
   const { minConf, topK, budget, maxChars } = recallSettings();
   const res = await postBounded(
@@ -71,10 +73,11 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
   if (!accepted.size) return { res, held: new Set(), text: "" };
   const cwd = payload.cwd || process.cwd();
   const held = await heldCommits(res, cwd);
-  const { text, seen, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
+  const { text, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
   if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
     holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
-  return { res, held: new Set(seen), text };
+  // A cut definition gave its key, not its text: its term's vocabulary line still comes.
+  return { res, held: new Set(whole), text };
 }
 
 async function recall() {
@@ -100,6 +103,7 @@ async function recall() {
         res: ran?.res,
         held: ran?.held,
         ask: ran ? null : () => askVocabulary(scope, query, [], token, bound),
+        isStub: () => readVocabularyMatch(payload.session_id)?.stub === true,
       })
     : null;
   if (vocab?.forget) forgetVocabulary(payload.session_id);

@@ -420,6 +420,7 @@ const printsAny = (answer) => Boolean(answer.rendered || answer.documentsRendere
  *  names (checkoutRepoIds, the ids memory.for_file receives), less the terms the context
  *  was told. `checkout`: hookCheckout's, asked only when a ref may point at a file. */
 function fileVocabulary(payload, files, checkout) {
+  if (!files.length) return null;
   const index = readVocabularyPaths(payload.session_id);
   const named = index ? files.filter((abs) => mayName(index, abs)) : [];
   const root = named.length ? checkout.root() : "";

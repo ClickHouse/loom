@@ -1671,24 +1671,30 @@ in.
   recall runs, its pack carries `include_vocabulary`, `vocabulary_seen` and,
   on a history pass, the prompt as `vocabulary_query`, and a vocabulary meta
   that does not say `dropped` decides instead: its block, then the line of
-  each `shadowed` term unless the session holds the citation of the governed
-  definition that replaced it (`by`, in the recall's seen list after this
-  prompt). `none` prints nothing and removes the files. With no decision (no
+  each `shadowed` term unless the session was given the governed definition
+  that replaced it (`by`: in the recall's seen list before this prompt, or a
+  record this prompt gives whole, not one it cuts or leaves to the file
+  hook). `none` prints nothing and removes the files. With no decision (no
   answer, no meta, `dropped`) the local block is printed, or, for a stub, a
   cut manifest (`complete: false`) or a matched term without its line, one
   `namespace.try_ontology` with the same text and seen ids is asked within
   the recall's bound; not after a recall the server did not answer. Its
-  `entries: 0` or a 404 removes the files. The block comes before the
+  `entries: 0` removes the files, and a 404 a stub's; beside a manifest a
+  404 is an older replica's, and the local block is printed. Each read of
+  the match file touches both files, as the file hook's read of the paths
+  file does, so the start's sweep of state untouched for 24 hours leaves an
+  open session's vocabulary in place. The block comes before the
   recall, in its own recalled-data block with `<` and `>` escaped, and the
   ids served, and the shadowed ones withheld, join the agent context's seen
   list (`vocabulary-seen`, the last 200). An answer the launcher no longer
   waits for marks none told.
 - **loom-subagent-recall, team vocabulary.** Where the session holds a match
-  file (checked, never read), the subagent's recall pack carries
+  file (checked, and read only after a 404), the subagent's recall pack carries
   `include_vocabulary`, with no seen ids, and its decision is printed as
-  above, a shadowed line back unless this recall printed its definition; with
-  the recall off, `namespace.try_ontology` matches the task. With no answer
-  the subagent gets no term. The ids join the subagent's own seen list.
+  above, a shadowed line back unless this recall printed its definition
+  whole; with the recall off, `namespace.try_ontology` matches the task, and
+  its 404 removes a stub's files only. With no answer the subagent gets no
+  term. The ids join the subagent's own seen list.
 - **loom-prompt-pack.** `LOOM_PROMPT_PACK`, else the install option
   `prompt_pack`, says `auto` (the default), `on` or `off`, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) keeps it off
