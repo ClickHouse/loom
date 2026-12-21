@@ -306,8 +306,9 @@ class _Turns:
         the finished inference keeps the rate current: a model slower than the time from
         the call to `deadline` fails as such, and a caller whose earlier stages or own cut
         left the time to that end short of the first pair (code.search's stage,
-        `deadline_ms`, a fan-out's deadline) cuts the inference itself, with no provider
-        failure. The slot is held on return.
+        `deadline_ms`, a fan-out's own timeout) stops waiting for it with no provider
+        failure, while the inference runs on and holds the slot until it ends
+        (`LocalReranker.scores`). The slot is held on return.
 
         Raises Spent, holding nothing, when the slot is free, no pair fits the time left,
         and `alias`'s last finished inference here, at its rate, says the first pair alone,

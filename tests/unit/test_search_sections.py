@@ -174,8 +174,8 @@ async def test_a_section_s_cut_is_declared_as_one_that_moves(
 ) -> None:
     """A section and a section's last step run under a cut that moves out while another
     call is a provider wait (`BudgetDeadline`), declared as one (`cut_deadline.cut_by`), so
-    it bounds the local reranker's wait for its slot but not the inference it waits for:
-    fails when either declares a fixed cut (`cut_deadline.fixed_at`)."""
+    it bounds the local reranker's wait for its slot but not the inference it would run
+    after the wait: fails when either declares a fixed cut (`cut_deadline.fixed_at`)."""
 
     async def fixed() -> float:
         return cut_deadline.fixed_at()
