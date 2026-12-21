@@ -43,10 +43,10 @@ from server.memory.domain.trust import fold_principal
 
 # schemas/migrations/317_item_links.sql: the tables.
 LINK_STORE_MIGRATION: Final = 317
-# schemas/migrations/318_item_link_writers.sql: every link, alias and derivation-record
+# schemas/migrations/324_item_link_writers.sql: every link, alias and derivation-record
 # write waits until every live replica runs it, so no replica that cannot alias or
 # retract what it stores still serves.
-LINK_WRITE_MIGRATION: Final = 318
+LINK_WRITE_MIGRATION: Final = 324
 # The rows and estimated bytes of one link or alias insert, far under the server's
 # min_insert_block_size_rows and _bytes, so one statement is one part and one block of
 # its view: an item's new versions and tombstones land together or not at all.

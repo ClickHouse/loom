@@ -396,7 +396,7 @@ the earlier build writes the entry's relation fields back to their defaults
 
 Every row of these tables is derived from one item, its owner, and carries the identity
 tuple of its writer. Migration 317 creates them; the link writer stores rows once every
-live replica runs migration 318 ([rolling upgrade](#rolling-upgrade)).
+live replica runs migration 324 ([rolling upgrade](#rolling-upgrade)).
 
 | Table                  | One row per                                                                           | Written by                |
 | ---------------------- | ------------------------------------------------------------------------------------- | ------------------------- |
@@ -651,7 +651,7 @@ of the item they sample.
 ## Rolling upgrade
 
 A build that writes links must know that every live process can retract and alias what
-it stores, so link writes wait for migration 318 (`LINK_WRITE_MIGRATION`), which holds no
+it stores, so link writes wait for migration 324 (`LINK_WRITE_MIGRATION`), which holds no
 statement: every live replica reports it before the first row is written
 (`item_links_write.links_open`, whose answer each process keeps 30 seconds). Until then a
 derive writes nothing, and `assert_links` and `assert_aliases` refuse
@@ -661,9 +661,9 @@ they read the fleet again (`may_hold_rows`), and a replica whose answer lags the
 opening never leaves live a row another replica wrote. A build that has only migration
 317 reads no row and writes none; the census, the erasure steps and the purge already
 cover the tables, so a row a later build writes is erased by this one
-([rule 590](rolling-upgrades.md#the-rules)).
+([rule 602](rolling-upgrades.md#the-rules)).
 
-A rollback below migration 318 after rows were written leaves a gap. While any live
+A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
 move retracts nothing, and the earlier build retracts nothing either. The rows those
 owners held stay live after the roll-forward: a removed source's records still read
@@ -703,7 +703,7 @@ the set its writer owns, and a privacy purge of the address removes every row it
   `retract_late`, `behind`, `catch_up`, `carry_on_move`.
 - `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.
 - `schemas/migrations/317_item_links.sql`: the tables and their views.
-- `schemas/migrations/318_item_link_writers.sql`: the link writers' marker.
+- `schemas/migrations/324_item_link_writers.sql`: the link writers' marker.
 
 ## Invariants
 
