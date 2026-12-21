@@ -7,7 +7,7 @@ token, namespace, address and time. Phase 2 (retrieval) runs each query with
 to documents and compares Loom's first k with the baseline's. Each cell counts, by reason,
 the gaps the answers' coverage blocks named (a retention window, history not yet
 retained), so a document Loom lacks reads apart from one the server said it may have left
-out. Every request carries `known_as_of` (but under `op` `search.query`, below), the
+out. Every request of the default replay carries `known_as_of`, and every request the
 consumer `parity-replay` and a request id derived from the inputs, so a second run of the
 same inputs sends the same requests. At most `IN_FLIGHT` requests of a run are in flight.
 No clock is read and every result is gathered under a deterministic key, so the report's
@@ -16,7 +16,8 @@ bytes depend only on the inputs and the answers.
 With `op` `search.query`, phase 2 asks `search.query` for its knowledge section in place
 of `knowledge.search`, ranked by that op's own defaults, and neither phase sends
 `known_as_of`: both read at the present time, since a search at a past time runs none of
-the literal passes `search.query` runs by default.
+the literal passes `search.query` runs by default. A section that was not searched in
+full, or whose literal passes failed, stops the run.
 
 Exit codes of `run`: 0 every gate passed; 1 a gate failed, or the run was refused or not
 answered; 2 bad flags or input, an `--out` the report cannot be written to among them;
@@ -122,7 +123,11 @@ CORE_FIELDS: Final = (
     "known_as_of",
     "rerank",
     "sections",
+    "coverage",
 )
+# The keys of a `search.query` section that was not searched in full: it failed, was cut
+# off by the deadline or was skipped.
+UNSEARCHED: Final = ("error", "cut_off", "skipped")
 # Coverage states whose documents a search should rank as the baseline did.
 COMPARED: Final = frozenset({"present", "not_found", "not_readable"})
 # Coverage states of a document still upstream that the query's principal cannot read.
@@ -537,14 +542,16 @@ class _Run:
         }
         if self.options.op == "search.query":
             # Its knowledge section alone, ranked by the op's defaults: it takes no
-            # reranker, so it reranks as the deployment does.
-            return {**body, "sections": ["knowledge"]}
+            # reranker, so it reranks as the deployment does. The full coverage view keeps
+            # the knowledge leg's `literal`, which the summary view may cut.
+            return {**body, "sections": ["knowledge"], "coverage": "full"}
         return {**body, "known_as_of": as_of, "rerank": "none"}
 
     def _hits(self, answer: dict[str, Any], query_id: str) -> object:
         """The hits of a search answer: its own on `knowledge.search`, which must name no
         reranker, or its knowledge section's on `search.query`, which must have been
-        searched in full."""
+        searched in full with no literal pass failed (the knowledge leg's `literal` in
+        `coverage` reads `dropped`)."""
         if self.options.op == "knowledge.search":
             if answer.get("reranked_by"):
                 raise ReplayStopped(
@@ -552,10 +559,15 @@ class _Run:
                 )
             return answer.get("results")
         section = answer.get("knowledge")
-        if not isinstance(section, dict) or section.get("error") or section.get("cut_off"):
+        if not isinstance(section, dict) or any(map(section.get, UNSEARCHED)):
             raise ReplayStopped(
                 f"query {query_id}: search.query did not search the knowledge section in "
                 "full; try again later"
+            )
+        legs = (answer.get("coverage") or {}).get("legs") or ()
+        if any(leg.get("leg") == "knowledge" and leg.get("literal") == "dropped" for leg in legs):
+            raise ReplayStopped(
+                f"query {query_id}: search.query's literal passes failed; try again later"
             )
         return section.get("results")
 

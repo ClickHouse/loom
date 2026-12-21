@@ -1824,11 +1824,13 @@ in place of `knowledge.search`, sending no ranking knob, so the op's own default
 its literal passes and its reranker included. A search at a past time runs no literal
 passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
 document counts as present when Loom holds it now, and `--as-of` is refused. It still
-sends one search per namespace with `namespace_scope: "this"`. `search.query` takes no
+sends one search per namespace with `namespace_scope: "this"`, each with
+`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
 `source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and a knowledge section that failed or was cut off stops the run. The
-identifier classes of such a run measure the default ranking against the baseline's
-identifier hits.
+comparable. A knowledge section that failed, was cut off or was skipped stops the run, and
+so does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`),
+so no report scores a failed pass as the default's ranking. The identifier classes of such
+a run measure the default ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -1841,11 +1843,10 @@ of then, is not counted. Gaps change no measure and no gate.
 **What it never sends.** Every `knowledge.search` sends `rerank: "none"`, whatever the
 deployment's default reranker, and no search sends any of `narrow_spans`, `glossary`,
 `live_sources` or a synthesis option; a `knowledge.search` answer that names a reranker
-stops the run. A recorded filter outside the
-replay's list (`tags`, `tags_every`, `exclude_tags`, `since`, `until`, `uri_prefix`,
-`contains`, `contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one
-the server names in `ignored_args`, makes its query not comparable: the query is left out
-of the measures and counted.
+stops the run. A recorded filter outside the replay's list (`tags`, `tags_every`,
+`exclude_tags`, `since`, `until`, `uri_prefix`, `contains`, `contains_whole`, `match`,
+`source_classes`, `formats`, `block_types`), or one the server names in `ignored_args`,
+makes its query not comparable: the query is left out of the measures and counted.
 
 **Measures.** k is `--k` (default 10). E is the recording's first k documents, less those
 deleted upstream, unmapped, withheld by a map state or waived; L is Loom's first k
@@ -1869,17 +1870,18 @@ counted as found by link.
 The identifier classes are `identifier_only` and `identifier_with_meaning`; the literal
 classes add `all_words`. A cell that measured no query has no gate.
 
-**Report and exit codes.** `--out` (default `parity-report`) receives
-`parity-report.json` and `parity-report.md`, each readable by its owner alone. They hold
-addresses, baseline ids, counts and request ids; `--show-queries` adds the query text, and
-document text is never written. `--json` prints the JSON report in place of the summary;
-progress goes to standard error. The exit code is 0 when every gate passes; 1 when a gate
-fails, or when the run was refused or not answered, which writes no report; 2 for bad flags
-or input, an `--out` the report cannot be written to among them, which is checked before
-the first request; and 130 on an interrupt, which writes the report so far marked
-incomplete, with the phase it reached and the queries that phase finished, and no gate
-judged. `loom.parity.replay.run` treats a cancellation as an interrupt;
-`loom.parity.replay.replay` lets a cancellation propagate.
+**Report and exit codes.** `--out` (default `parity-report`) receives `parity-report.json`
+and `parity-report.md`, each readable by its owner alone. They hold addresses, baseline
+ids, counts and request ids; `--show-queries` adds the query text, and document text is
+never written. The summary names the op searched and the time both phases read at.
+`--json` prints the JSON report in place of the summary; progress goes to standard error.
+The exit code is 0 when every gate passes; 1 when a gate fails, or when the run was
+refused or not answered, which writes no report; 2 for bad flags or input, an `--out` the
+report cannot be written to among them, which is checked before the first request; and 130
+on an interrupt, which writes the report so far marked incomplete, with the phase it
+reached and the queries that phase finished, and no gate judged. `loom.parity.replay.run`
+treats a cancellation as an interrupt; `loom.parity.replay.replay` lets a cancellation
+propagate.
 
 **Determinism.** No clock is read. `--sample N --seed S` draws N queries per class with a
 generator seeded by S and the class. Each request's `X-Request-Id` is derived from the
@@ -1907,13 +1909,14 @@ python -m loom parity run --recording recording.jsonl --map idmap.csv \
 
 Where the server package is installed, `loom parity run` is the same command: its `loom`
 hands `loom parity` to the SDK. The command sends `GET /v1/whoami`, `knowledge.get` and
-`knowledge.search` (`search.query` under `--op search.query`), and nothing else. It goes only to the server that `--server` or
-`LOOM_BASE_URL` names, never to the one `loom login` signed in to. A query whose principal
-no `--principal-token` maps replays under the token `default=env:VAR` names, else the first
-of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, `token` in `~/.loom/config.json`
-and, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. That is the order of every other
-`loom` command less a bot's `LOOM_CLIENT_ID` and a stored sign-in, which is never read: it
-is a person's session, not a viewer token.
+`knowledge.search` (`search.query` under `--op search.query`), and nothing else. It goes
+only to the server that `--server` or `LOOM_BASE_URL` names, never to the one `loom login`
+signed in to. A query whose principal no `--principal-token` maps replays under the token
+`default=env:VAR` names, else the first of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE`
+names, `token` in `~/.loom/config.json` and, with `LOOM_API_KEY_FILE` unset,
+`~/.loom/token`. That is the order of every other `loom` command less a bot's
+`LOOM_CLIENT_ID` and a stored sign-in, which is never read: it is a person's session, not
+a viewer token.
 
 A missing server or default token is bad input: exit 2.
 

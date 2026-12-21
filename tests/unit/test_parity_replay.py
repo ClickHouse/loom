@@ -266,19 +266,25 @@ async def test_a_query_over_two_namespaces_searches_each(srv: ParityServer, tmp_
 async def test_a_search_query_replay_reads_at_the_present_time(
     srv: ParityServer, tmp_path: Path
 ) -> None:
-    """Fails when `--op search.query` sends a time, a reranker or a section other than
-    knowledge, or measures the same answers otherwise than a `knowledge.search` replay."""
+    """Fails when `--op search.query` sends a time, a reranker, a section other than
+    knowledge or the summary coverage view, measures the same answers otherwise than a
+    `knowledge.search` replay, or its summary does not name the op and the time."""
     assert await run(tmp_path) == 1
-    by_time = json.loads(written(tmp_path)[0])
+    report, markdown = written(tmp_path)
+    by_time = json.loads(report)
+    assert "; searched through knowledge.search at each query's recorded time;" in markdown
     srv.requests.clear()
     assert await run(tmp_path, "--op", "search.query") == 1
-    d = json.loads(written(tmp_path)[0])
+    report, markdown = written(tmp_path)
+    d = json.loads(report)
+    assert "; searched through search.query at the present time;" in markdown
     assert set(srv.paths()) == {WHOAMI, GET, QUERY}
     for body in srv.sent(QUERY):
-        assert (body["sections"], body["namespace_scope"], body["top_k"]) == (
+        assert (body["sections"], body["namespace_scope"], body["top_k"], body["coverage"]) == (
             ["knowledge"],
             "this",
             9,
+            "full",
         )
         assert not {"known_as_of", "rerank", "literal"} & set(body)
     assert not [b for b in srv.sent(GET) if "known_as_of" in b]
@@ -310,7 +316,14 @@ async def test_a_filter_search_query_does_not_take_is_not_comparable_unsent(
     assert f2["query"] not in {b["query"] for b in srv.sent(QUERY)}
 
 
-@pytest.mark.parametrize("section", [{"error": "timeout", "results": []}, {"cut_off": "deadline"}])
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"error": "timeout", "results": []},
+        {"cut_off": "deadline"},
+        {"results": [], "skipped": "sections"},
+    ],
+)
 async def test_a_knowledge_section_not_searched_in_full_stops_the_run(
     srv: ParityServer,
     tmp_path: Path,
@@ -330,6 +343,26 @@ async def test_a_knowledge_section_not_searched_in_full_stops_the_run(
         "parity: query s1: search.query did not search the knowledge section in full"
         in capsys.readouterr().err
     )
+    assert not (tmp_path / "out").exists()
+
+
+async def test_a_knowledge_section_whose_literal_passes_failed_stops_the_run(
+    srv: ParityServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `search.query` replay scores the hits of a section whose literal passes
+    failed as the default's ranking."""
+    text = next(q["query"] for q in queries() if q["query_id"] == "s1")
+
+    def dropped(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
+        if path != QUERY or body["query"] != text:
+            return None
+        answer = srv.answer(path, body, token).json()
+        legs = [{"leg": "knowledge", "state": "ok", "literal": "dropped"}]
+        return httpx.Response(200, json={**answer, "coverage": {**COVERAGE, "legs": legs}})
+
+    srv.override = dropped
+    assert await run(tmp_path, "--op", "search.query") == 1
+    assert "parity: query s1: search.query's literal passes failed" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 
