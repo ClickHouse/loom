@@ -2152,6 +2152,13 @@ and scores in the leg's order:
 - A namespace ranked from its postings still asks `chunks` which ranked keys the
   request's scope holds, by a read at the keys that selects no vector and no text.
 
+The vector and literal scans break distance ties by chunk key before fusion assigns
+ranks. The first read sorts by distance alone so it can use the codes. It asks for
+one extra row (two when counting withheld copies). If a tie crosses the limit, the
+scan reads the same scope again, this time at full precision with the chunk key as
+the second sort key and the original limit. Otherwise the service orders the returned
+rows and drops the extra rows before counting withheld copies.
+
 Fusion scores by rank and orders by `(score DESC, distance, key)`
 (`search.fuse_rrf`). A lexical hit that another leg returned takes that leg's row; one
 no other leg returned stays without a row. When the page's cut falls inside a group of

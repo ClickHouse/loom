@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from typing import Any, Protocol, TypedDict
 
 from server.core.ch import set_query_tag
@@ -374,9 +375,9 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     async def nearest_rows(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
         filters = where if counted is None else scope
         columns, rows = counted_columns(counted)
-        # A statement that counts its withheld copies reads twice the rows.
-        limit = q.top_k * (2 if rows else 1)
-        sql = f"""
+        factor = 2 if rows else 1
+        limit = q.top_k * factor
+        select = f"""
         SELECT
             namespace,
             source_uri,
@@ -386,11 +387,26 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance{columns}
         FROM loom.chunks
         WHERE {" AND ".join(filters)}
+        """
+        # Keep the bare distance sort for the codes scan. Look past the cut so a tie
+        # there cannot decide which chunk gets a rank in fusion.
+        sql = f"""{select}
         ORDER BY distance ASC
         LIMIT {{top_k:UInt32}}{rows}
-        {vector_search_settings(limit=limit, table="loom.chunks")}
-    """
-        return await ch.query_all(sql, params=params, **lexical.text_index_settings(filters))
+        {vector_search_settings(limit=limit + factor, table="loom.chunks")}
+        """
+        options = lexical.text_index_settings(filters)
+        page = await ch.query_all(sql, params=dict(params, top_k=q.top_k + 1), **options)
+        if limit and len(page) > limit and page[limit - 1]["distance"] == page[limit]["distance"]:
+            # The tie can extend past the returned rows. Only this read needs the
+            # exact scan with a second sort key. Keep the same scope and row bound.
+            exact = f"""{select}
+        ORDER BY distance ASC, namespace, source_uri, chunk_idx, doc_version
+        LIMIT {{top_k:UInt32}}{rows}
+        """
+            return await ch.query_all(exact, params=params, **options)
+        page.sort(key=itemgetter("distance", "namespace", "source_uri", "chunk_idx", "doc_version"))
+        return page[:limit]
 
     rows = await copy_freshness.counted_rows(held, params, int(q.top_k), nearest_rows)
     return [vector_hit(r, float(r["distance"])) for r in rows]
