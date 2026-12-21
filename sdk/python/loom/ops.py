@@ -8262,11 +8262,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {
+        "chars": "",
         "draft": "",
         "draft_id": "",
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "reply_offset": "",
         "turns_cursor": "",
     },
     "knowledge.citations.check": {"include_turns": ""},
@@ -16510,6 +16512,7 @@ class SpeakerMirrorLine(TypedDict, total=False):
 
     code: Required[str]
     sources: Required[list[str]]
+    retiring: NotRequired[list[str]]
     count: NotRequired[Optional[int]]
 
 
@@ -19550,6 +19553,9 @@ class KnowledgeGetInput(TypedDict, total=False):
     "Fetch a single document by source_uri."
 
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     source_uri: Required[str]
@@ -19557,6 +19563,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
+    chars: NotRequired[Optional["CharRange"]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -19571,10 +19578,20 @@ class LineRange(TypedDict, total=False):
     end: Required[int]
 
 
+class CharRange(TypedDict, total=False):
+    "A span of a document's text in characters, counted from 0, `end` exclusive."
+
+    start: Required[int]
+    end: NotRequired[Optional[int]]
+
+
 class KnowledgeGetBody(TypedDict, total=False):
     "Fetch a single document by source_uri."
 
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     source_uri: Required[str]
@@ -19582,6 +19599,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
+    chars: NotRequired[Optional["CharRange"]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -19590,12 +19608,17 @@ class KnowledgeGetBody(TypedDict, total=False):
 
 
 class KnowledgeGetOutput(TypedDict, total=False):
+    namespace: NotRequired[Optional[str]]
+    body_total: NotRequired[Optional[int]]
+    line_count: NotRequired[Optional[int]]
+    range: NotRequired[Optional["TextRange"]]
+    complete: NotRequired[Optional[bool]]
+    evidence: NotRequired[Optional[Literal["complete", "partial"]]]
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
     description: NotRequired[Optional[str]]
     content: NotRequired[Optional[str]]
-    line_count: NotRequired[Optional[int]]
     tags: NotRequired[Optional[list[str]]]
     metadata: NotRequired[Optional[dict[str, Any]]]
     ingested_at: NotRequired[Optional[str]]
@@ -19605,6 +19628,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
+    extraction: NotRequired[Optional[dict[str, Any]]]
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
@@ -19638,8 +19662,20 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
     bidi_controls: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    set_changed: NotRequired[Optional[bool]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+
+
+class TextRange(TypedDict, total=False):
+    "A span of the text `knowledge.get` serves of a document: where a hit's text sits,"
+
+    char_start: Required[int]
+    char_end: Required[int]
+    line_start: NotRequired[Optional[int]]
+    line_end: NotRequired[Optional[int]]
 
 
 class RestsOnOut(TypedDict, total=False):
@@ -21972,15 +22008,6 @@ class SearchHit(TypedDict, total=False):
     superseded_at: NotRequired[Optional[str]]
     restored_since: NotRequired[Optional[bool]]
     hidden: NotRequired[str]
-
-
-class TextRange(TypedDict, total=False):
-    "Where a hit's text sits in the text a default read serves of its document."
-
-    char_start: Required[int]
-    char_end: Required[int]
-    line_start: NotRequired[Optional[int]]
-    line_end: NotRequired[Optional[int]]
 
 
 class SyncedFrom(TypedDict, total=False):

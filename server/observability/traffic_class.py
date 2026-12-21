@@ -10,9 +10,9 @@ settings, LLM tier eligibility, the cost ledger — needs to tell them apart.
 request, in this order, and published on a request-scoped ContextVar:
 
     1. the verified token's `traffic_class` claim (the operator's override);
-    2. the namespace's registry row (every live namespace has one): a
-       `traffic_class:<value>` tag, else `kind = 'bench'` → bench, any other registered kind
-       → production;
+    2. for a call with a token, the namespace's registry row (every live namespace has
+       one): a `traffic_class:<value>` tag, else `kind = 'bench'` → bench, any other
+       registered kind → production;
     3. the request's own hint — a `traffic_class` field, a
        `traffic_class:<value>` tag, a bench-prefixed namespace (the class a
        token's first write registers it as), or a `consumer` that names a

@@ -530,7 +530,11 @@ async def speaker_preview(
     slack = await docs.resolve_slack_org(
         srcs, emails, names_wanted=bool(given.slack_user_ids), deadline=lookups_by
     )
-    searched, over = _within_request(input, searched, stored, slack)
+    # One whose copies in its mirror were not counted (`docs.MAX_MIRRORS_COUNTED`) is left
+    # unsearched too.
+    searched, over = _within_request(
+        input, [ns for ns in searched if ns not in srcs.uncounted], stored, slack
+    )
     in_search = frozenset(searched)
     searched_repositories = {ns: r for ns, r in repositories.items() if ns in in_search}
     # A login as the histories searched spell it: nothing of another namespace shows.
@@ -596,6 +600,7 @@ async def speaker_preview(
         {ns for ns, b in zip(searched, blocks, strict=True) if b is None}
         | set(past_cap)
         | cut
+        | srcs.uncounted
         | over
     )
     matched_any = any(b.documents or b.code_rows for b in answered)
@@ -1292,7 +1297,10 @@ async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Spea
             count = await docs.candidate_count(
                 ctx.input.org, code, person.speaker_keys(), deleted=False
             )
-        out.append(SpeakerMirrorLine(code=code, sources=list(names), count=count))
+        retiring = [name for name in names if (ns, name) in ctx.srcs.retiring]
+        out.append(
+            SpeakerMirrorLine(code=code, sources=list(names), retiring=retiring, count=count)
+        )
     return out
 
 

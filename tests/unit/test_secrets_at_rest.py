@@ -387,6 +387,15 @@ SHORT_LIVED: dict[str, str] = {
         "nothing is stored to reseal, and a cursor sealed under a root no longer configured "
         "is refused with VALIDATION_FAILED, so the list is started again"
     ),
+    "knowledge.held.cursor": (
+        "the position inside a knowledge.source.held list cursor, which only the caller "
+        "holds: nothing is stored to reseal, and a cursor sealed under a root no longer "
+        "configured is refused as invalid, so the list is started again"
+    ),
+    "alias-confirm": (
+        "the ticket that starts an email alias proof, which the dashboard posts at once and "
+        "which is refused after 120 seconds (TICKET_TTL_S): nothing is stored to reseal"
+    ),
 }
 
 

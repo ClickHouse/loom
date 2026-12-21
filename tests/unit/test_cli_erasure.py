@@ -218,9 +218,10 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     )
     # Every cause is named, and the way past each that previewing again at once does not change.
     assert (
-        "ran out of time, past the first 500 namespaces, when its chats store more than 100 "
-        "Slack member ids beside the emails, when more than 1,000 of its documents wait for "
-        "delivery to ClickHouse, or when the Slack member ids found" in lines[0]
+        "ran out of time, past the first 500 namespaces, past the first 200 mirrors whose "
+        "copies it counts, when its chats store more than 100 Slack member ids beside the "
+        "emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or "
+        "when the Slack member ids found" in lines[0]
     )
     assert "Documents waiting for delivery land in a moment: preview again then." in lines[0]
     assert lines[0].endswith(
@@ -627,6 +628,34 @@ def test_erase_warns_that_mirrors_and_change_history_rows_stay(
         "them. Removing the source or erasing the namespace removes them."
     )
     assert lines[1].startswith("5 change-history rows by the person's login (code-app) are listed")
+
+
+def test_a_mirror_line_says_a_switched_sources_copies_need_no_action() -> None:
+    """Fails when a source no longer mirrored, whose copies the switch is retiring, is told
+    to be removed, or a mirrored one beside it loses what an erasure leaves."""
+    from loom import cli_erasure_saga
+
+    code = "acl-0123456789abcdef0123abcd"
+    both = {"code": code, "sources": ["Notes", "Team Drive"], "retiring": ["Notes"], "count": 2}
+    alone = {"code": code, "sources": ["Notes", "Wiki"], "retiring": ["Notes", "Wiki"]}
+    block = _block(mirrors=[both, alone])
+    assert [cli_erasure._mirror_line(block, m) for m in (both, alone)] == [
+        f"eng: mirror {code} (2 documents of theirs) keeps per-item copies of Team Drive: a "
+        "person erasure leaves them; removing the source or erasing the namespace removes "
+        "them. It also holds copies of Notes, which is no longer mirrored: they are being "
+        "retired by the switch and need no action.",
+        f"eng: mirror {code} holds copies of Notes, Wiki, which are no longer mirrored: they "
+        "are being retired by the switch and need no action.",
+    ]
+    saved = {"answer": _answer(block)}
+    assert cli_erasure_saga.warning_lines(saved, "ana.json", session=[])[:3] == [
+        "Team Drive (eng) keeps per-item copies in a mirror: this erasure does not change "
+        "them. Removing the source or erasing the namespace removes them.",
+        "Notes (eng) is no longer mirrored: its copies in a mirror are being retired by the "
+        "switch and need no action.",
+        "Notes, Wiki (eng) are no longer mirrored: their copies in a mirror are being retired "
+        "by the switch and need no action.",
+    ]
 
 
 def test_a_preview_names_the_person_and_where_to_look(capsys: pytest.CaptureFixture[str]) -> None:

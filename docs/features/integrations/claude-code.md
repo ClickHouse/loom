@@ -63,7 +63,11 @@ end of this section are the exceptions. The plugin sends:
 - the repository's identity. The last two parts of each git remote's reduction to host
   and path go to `code.repos` to find its code index: the owner and the name, after the
   host for a remote on github.com, or the host and the name where the path has one
-  part. A remote that is a path on the machine, written with `/` or with `\`, sends
+  part. The scheme of a remote, whatever its name, and its port are no part of them,
+  and a `:` in an owner or a name stays in it. A repository whose owner holds a `:` is
+  not found by its two parts, which read as a host and a path: an operation takes its
+  `host/owner/name`, its `repo:<id>` or its code namespace. A remote that is a path on
+  the machine, written with `/` or with `\`, sends
   nothing: `LOOM_REPO_REMOTE` names the repository of such a checkout and the configured
   repository (`LOOM_CODE_REPO`, `code_repo`) its code index.
   [The MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server

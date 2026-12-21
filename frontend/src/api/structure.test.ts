@@ -6,83 +6,142 @@ vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof i
 import {
   RELATION_DEFAULTS,
   listOntology,
+  listOntologyNames,
   listRecordSchemas,
   queryRecords,
   recordConflicts,
+  refFiles,
+  refSymbols,
   registerOntologyTerm,
-  registerRelation,
 } from "./structure";
 import type { OntologyEntry } from "./structure";
+import { NotAppliedError } from "../lib/notApplied";
 
 const id = { org: "acme", namespace: "team" };
 
 afterEach(() => vi.clearAllMocks());
 
 describe("structure client", () => {
-  it("lists every ontology status in one call, pending first, keeping retired relations only", async () => {
+  it("lists every term at every status in the server's order, the fields an older server leaves out at their defaults", async () => {
     post.mockResolvedValueOnce({
       entries: [
         { kind: "entity_type", name: "Customer", status: "accepted", description: "", cardinality: "" },
         { kind: "relation_verb", name: "backport_of", status: "tombstoned", description: "", cardinality: "" },
         { kind: "relation_verb", name: "works_at", status: "pending", description: "", cardinality: "one" },
-        { kind: "entity_type", name: "Old", status: "tombstoned", description: "", cardinality: "" },
       ],
     });
     const entries = await listOntology(id);
     expect(post).toHaveBeenCalledWith("/v1/namespace.list_ontology", { ...id, status: null }, undefined);
-    // A retired relation stays listed, so a retired seed relation can be restored.
-    expect(entries.map((e) => e.name)).toEqual(["works_at", "Customer", "backport_of"]);
+    expect(entries.map((e) => [e.name, e.status])).toEqual([
+      ["Customer", "accepted"],
+      ["backport_of", "tombstoned"],
+      ["works_at", "pending"],
+    ]);
+    expect(entries[0]).toMatchObject({
+      usage_notes: "",
+      code_refs: [],
+      code_refs_hidden: 0,
+      transitive: false,
+      rejected: false,
+    });
   });
 
-  it("sends a relation with every field", async () => {
+  // Fails if a server that ignores `names` (which answers every term) is read as names held.
+  it("checks names with the server's fold and refuses an answer that ignored the names", async () => {
+    post.mockResolvedValueOnce({ entries: [{ kind: "entity_type", name: "Customer", status: "accepted" }] });
+    expect((await listOntologyNames(id, ["customers"])).map((e) => e.name)).toEqual(["Customer"]);
+    expect(post).toHaveBeenCalledWith(
+      "/v1/namespace.list_ontology",
+      { ...id, status: null, names: ["customers"] },
+      undefined,
+    );
+    post.mockResolvedValueOnce({ entries: [], ignored_args: ["names"] });
+    await expect(listOntologyNames(id, ["customers"])).rejects.toBeInstanceOf(NotAppliedError);
+  });
+
+  const listed: OntologyEntry = {
+    kind: "relation_verb",
+    name: "works_at",
+    description: "employer",
+    cardinality: "one",
+    status: "pending",
+    created_by: "agent",
+    updated_at: "2000-01-01 00:00:00",
+    usage_notes: "",
+    code_refs: [],
+    code_refs_declared: [],
+    code_refs_hidden: 0,
+    transitive: false,
+    rejected: false,
+  };
+
+  // Fails if a save sends no status (the server stores that as accepted) or sends the
+  // fields only the list returns.
+  it("sends a term's stored description, cardinality and status and only the fields that change", async () => {
+    post.mockResolvedValue({ registered: true });
+    await registerOntologyTerm(id, listed, { usage_notes: "Read the employer from HR." });
+    await registerOntologyTerm(id, listed, { status: "accepted" });
+    expect(post.mock.calls.map((c) => c[1])).toEqual([
+      {
+        ...id,
+        kind: "relation_verb",
+        name: "works_at",
+        description: "employer",
+        cardinality: "one",
+        status: "pending",
+        usage_notes: "Read the employer from HR.",
+      },
+      {
+        ...id,
+        kind: "relation_verb",
+        name: "works_at",
+        description: "employer",
+        cardinality: "one",
+        status: "accepted",
+      },
+    ]);
+  });
+
+  it("sends a relation's fields when they change", async () => {
     post.mockResolvedValueOnce({ registered: true });
-    await registerRelation(id, {
-      ...RELATION_DEFAULTS,
-      name: "fixes",
-      description: "",
-      cardinality: "",
-      status: "accepted",
-      inverse: "fixed_by",
-      direction: "item:change->item:issue",
-      aliases: ["closes"],
-    });
-    expect(post).toHaveBeenCalledWith("/v1/namespace.register_ontology", {
+    await registerOntologyTerm(id, { ...listed, name: "fixes" }, { ...RELATION_DEFAULTS, inverse: "fixed_by" });
+    expect(post.mock.calls[0][1]).toEqual({
       ...id,
       kind: "relation_verb",
       name: "fixes",
-      description: "",
-      cardinality: "",
-      status: "accepted",
-      inverse: "fixed_by",
-      direction: "item:change->item:issue",
-      authority_class: "",
-      from_types: [],
-      to_types: [],
-      attributes: [],
-      aliases: ["closes"],
-    });
-  });
-
-  it("sends a listed entry as accepted, without the fields only the list returns", async () => {
-    post.mockResolvedValueOnce({ registered: true });
-    const listed = {
-      kind: "relation_verb",
-      name: "works_at",
       description: "employer",
       cardinality: "one",
       status: "pending",
-      created_by: "agent",
-      updated_at: "2000-01-01 00:00:00",
-    } satisfies OntologyEntry;
-    await registerOntologyTerm(id, listed);
-    expect(post).toHaveBeenCalledWith("/v1/namespace.register_ontology", {
-      ...id,
-      kind: "relation_verb",
-      name: "works_at",
-      description: "employer",
-      cardinality: "one",
-      status: "accepted",
+      ...RELATION_DEFAULTS,
+      inverse: "fixed_by",
     });
+  });
+
+  // Fails if a server that stored the term without its usage notes and code refs is shown
+  // as a save.
+  it("names the fields a server ignored as not applied", async () => {
+    post.mockResolvedValueOnce({ registered: true, ignored_args: ["usage_notes", "code_refs"] });
+    await expect(registerOntologyTerm(id, listed, { usage_notes: "x", code_refs: ["repo:1:a.py"] })).rejects.toThrow(
+      "Not applied by this server: Usage notes and Code refs. Try again after the upgrade.",
+    );
+  });
+
+  it("reads code ref suggestions from the code index, each symbol once", async () => {
+    post.mockResolvedValueOnce({ files: [{ path: "src/a.py" }] });
+    // An overloaded method, or a property's getter and setter, is one outline row each.
+    post.mockResolvedValueOnce({
+      entries: [
+        { qualified_name: "Billing.run" },
+        { qualified_name: "Billing.total" },
+        { qualified_name: "Billing.run" },
+      ],
+    });
+    expect(await refFiles("acme", "code-ns", "src/")).toEqual(["src/a.py"]);
+    expect(await refSymbols("acme", "code-ns", "src/a.py")).toEqual(["Billing.run", "Billing.total"]);
+    expect(post.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      ["/v1/code.files", { org: "acme", namespace: "code-ns", path_prefix: "src/", limit: 20 }],
+      ["/v1/code.outline", { org: "acme", namespace: "code-ns", path: "src/a.py" }],
+    ]);
   });
 
   it("lists proposed schemas and bounds the record reads", async () => {

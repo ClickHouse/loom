@@ -9,6 +9,7 @@ cost.summary dimension, the token claim and the registry row.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -248,27 +249,12 @@ async def test_registry_cache_expires_and_note_registered_fills_it(
     now[0] += 11
     assert reg.cached_class("o", "n") is None
     assert await reg.registry_class("o", "n", ch=ch) == "production" and len(ch.calls) == 2
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: SimpleNamespace())
     reg.note_registered("o", "fresh", {"kind": "bench", "tags": ["auto-registered", "bench"]})
     assert reg.cached_class("o", "fresh") == "bench"
 
 
 @pytest.mark.asyncio
-async def test_a_registration_without_a_token_drops_the_class_and_caches_none(monkeypatch) -> None:
-    """Fails when a registration without a token, a first write's or a `namespace.register`,
-    caches its row's class: a call without a token reads only this cache and never fills it,
-    so its class would hold for the cache's lifetime and then fall back."""
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
-    ch = _RegistryCH({"kind": "memory", "tags": []})
-    assert await reg.registry_class("o", "n", ch=ch) == "production"
-    reg.note_registered("o", "n", {"kind": "bench", "tags": ["bench"]})
-    assert reg.cached_class("o", "n") is None
-
-
-@pytest.mark.asyncio
-async def test_a_registry_read_under_way_across_a_register_keeps_nothing(monkeypatch) -> None:
-    monkeypatch.setattr("server.auth.context.current_auth", lambda: SimpleNamespace())
-
+async def test_a_registry_read_under_way_across_a_register_keeps_nothing() -> None:
     class _Across(_RegistryCH):
         async def query_one(
             self, sql: str, params: dict[str, Any] | None = None
@@ -317,6 +303,57 @@ async def test_classify_cached_then_classify_read_after_authorization(monkeypatc
         "bench",
         tc.SOURCE_HINT,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_a_principal_takes_its_hint_whatever_the_cache_holds(
+    monkeypatch,
+) -> None:
+    """Fails when a call without a principal reads the class cache: a signed-in call, or an
+    answer's tool call, fills it with the row's class, and the tokenless calls after it
+    would run under that class until the entry expires."""
+    ch = _RegistryCH({"kind": "bench", "tags": []})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert reg.classify_cached(None, "o", "n", {}) == ("interactive", tc.SOURCE_DEFAULT)
+    signed_in = SimpleNamespace(traffic_class="")
+    assert await reg.classify(signed_in, "o", "n", {}) == ("bench", tc.SOURCE_NAMESPACE)
+    assert reg.cached_class("o", "n") == "bench"
+    assert reg.classify_cached(None, "o", "n", {}) == ("interactive", tc.SOURCE_DEFAULT)
+    assert reg.classify_cached(None, "o", "n", {"consumer": "membench"}) == (
+        "bench",
+        tc.SOURCE_HINT,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_assistants_auth_off_stand_in_classes_as_a_call_without_a_principal(
+    monkeypatch,
+) -> None:
+    from server.assistant.app import routes, runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    ch = _RegistryCH({"kind": "memory", "tags": []})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    you = runtime.caller(None, "o")
+    await routes._classify(you, "o", "n", {})
+    assert tc.current_traffic_class() == "interactive"
+    assert ch.calls == [] and reg.cached_class("o", "n") is None
+    # a signed-in call fills the cache; the stand-in's early charge still takes its hint
+    assert await reg.classify(SimpleNamespace(traffic_class=""), "o", "n", {}) == (
+        "production",
+        tc.SOURCE_NAMESPACE,
+    )
+    charged: list[str] = []
+
+    def charge_route(op: str, auth: object, *, traffic_class: str) -> SimpleNamespace:
+        charged.append(traffic_class)
+        return SimpleNamespace(settle=lambda: None)
+
+    monkeypatch.setattr("server.core.ratelimit.charge_route", charge_route)
+    with contextlib.ExitStack() as slots:
+        routes._charge(you, "n", {}, slots)
+    assert charged == ["interactive"]
 
 
 # ---------------------------------------------------------------- rate buckets

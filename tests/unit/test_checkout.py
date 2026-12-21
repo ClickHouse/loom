@@ -205,13 +205,59 @@ def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
     `#`, written or percent-encoded, or a `\\` in any part names none, an escape in a
     user info the reader cuts and an escaped `%` cost a reference nothing, the host
     part is read after its last `@`, an empty host names none, the remote-helper
-    prefixes a reference starts with are no part of the reduction, and a host written
-    in brackets is one part with the `:` it holds. The id is 10 hex of sha256 over that
-    text, and '' where there is none."""
+    prefixes a reference starts with and a scheme of any name are no part of the
+    reduction, a host written in brackets is one part with the `:` it holds, a `:`
+    after the first `/` that follows the host stays in its owner or its name, and a URL
+    that ends with its port names none. The id is 10 hex of sha256 over that text, and
+    '' where there is none."""
     assert _server_reduction(ref) == named == _checkout.canonical_remote(ref)
     tag = "repo:" + hashlib.sha256(named.encode()).hexdigest()[:10] if named else ""
     assert reference_tag(ref) == tag
     assert repo_id_of(ref) == tag.removeprefix("repo:")
+
+
+@pytest.mark.parametrize(
+    "parts_of", [identity_parts, _checkout._identity_parts], ids=["server", "sdk"]
+)
+@pytest.mark.parametrize("ref", [ref for ref, named in IDENTITIES if named])
+def test_the_host_and_path_a_reference_reduces_to_reduce_to_themselves(
+    parts_of: Callable[[str], list[str]], ref: str
+) -> None:
+    """Fails when the server or the SDK reads other parts in the host and path it
+    reduces a reference of the shared section to: a `:` after the host that splits an
+    owner or a name, or digits after one that are dropped as a port. A command sends
+    that text for a checkout and for a `--repo`, and the server derives from it the id
+    the checkout names."""
+    parts = parts_of(ref)
+    assert len(parts) >= 3
+    assert parts_of("/".join(parts)) == parts
+
+
+# Every value of the shared table: a reference as typed, as read, and each one of the
+# section of identities.
+TABLE_VALUES = list(
+    dict.fromkeys([value for row in TYPED for value in row] + [ref for ref, _ in IDENTITIES])
+)
+
+
+@pytest.mark.parametrize(
+    "parts_of", [identity_parts, _checkout._identity_parts], ids=["server", "sdk"]
+)
+def test_the_text_a_value_of_the_table_reduces_to_reads_as_itself(
+    parts_of: Callable[[str], list[str]],
+) -> None:
+    """Fails when the server or the SDK reads other parts in the text a value of the
+    shared table reduces to than the reduction gave: in its host and path, or in the
+    first three parts of it, the `host/owner/name`. A value with no identity reduces to
+    no text, which has no parts. A first part that holds a `:` outside a host in
+    brackets reads as a host and a port, or as a host and a path, so a value that
+    reduces to one has no identity: no host stands before the `:` that ends its host
+    part."""
+    assert len(TABLE_VALUES) > 150
+    for value in TABLE_VALUES:
+        parts = parts_of(value)
+        assert parts_of("/".join(parts)) == parts, ascii(value)
+        assert parts_of("/".join(parts[:3])) == parts[:3], ascii(value)
 
 
 @pytest.mark.parametrize("ref", UNNAMED)
@@ -240,8 +286,10 @@ def _offered(ref: str) -> bool:
     code namespace, an owner/name or a host/owner/name with no `@`, `?` or `#`, or a URL
     of a host, an owner and a name with none of the three after the host. A path on the
     machine is none of them, and neither is a value that holds one of the three
-    percent-encoded, which is that character in another spelling. A value with a `\\`
-    is counted as not offered by decision: the line does not name that character."""
+    percent-encoded, which is that character in another spelling. A URL whose
+    authority has a `:` and nothing before it, after its user info, has no host. A
+    value with a `\\` is counted as not offered by decision: the line does not name
+    that character."""
     if _path_or_backslash(ref) or _ESCAPED.search(ref):
         return False
     if not any(c in ref for c in ("://", "@", "?", "#")):
@@ -249,8 +297,10 @@ def _offered(ref: str) -> bool:
     _, scheme, rest = ref.partition("://")
     authority, _, path = rest.partition("/")
     host = authority.rpartition("@")[2]
+    # A host in brackets holds its `:`; any other ends at the first one.
+    hosted = host if host.startswith("[") else host.partition(":")[0]
     named = [part for part in path.split("/") if part]
-    return bool(scheme and host and len(named) >= 2) and not any(c in host + path for c in "@?#")
+    return bool(scheme and hosted and len(named) >= 2) and not any(c in host + path for c in "@?#")
 
 
 @pytest.mark.parametrize("ref", UNNAMED)
@@ -284,6 +334,110 @@ def test_each_form_the_refusal_offers_is_taken(ref: str, sent: str) -> None:
     what names the repository."""
     assert _offered(ref)
     assert _checkout.repo_reference(ref) == sent
+
+
+def parts_one_release_behind(value: str) -> list[str]:
+    """The parts a server replica one release behind reads in `value`, a value with no
+    scheme and no remote-helper prefix: after the login of `login@host:path` and a host
+    in brackets, it drops a `:` before a `/`, with the digits between them where the
+    value has no such login, and then splits at the first `:` left, wherever it stands.
+    The first part is read after its last `@`. The rolling-upgrade rule "A remote names
+    its host, owner and name whatever its scheme is called, and a `:` ends the host
+    only before the first `/`" states the two readings."""
+    login = re.match(r"[^@/]+@", value)
+    text = value[login.end() :] if login else value
+    host = re.match(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]", text)
+    at = host.end() if host else 0
+    port = r":/" if login and ":" not in login.group() else r":(\d+)?/"
+    rest = re.sub(port, "/", text[at:], count=1).replace(":", "/", 1)
+    reduced = re.sub(r"\.git$", "", (text[:at] + rest).rstrip("/"), flags=re.IGNORECASE)
+    parts = [part for part in reduced.rstrip("/").lower().split("/") if part]
+    if parts:
+        parts[0] = parts[0].rpartition("@")[2]
+    return parts
+
+
+def read_one_release_behind(value: str) -> str:
+    """The `host/owner/name` a server replica one release behind reads in `value`: the
+    first three of the parts it reads (`parts_one_release_behind`). '' for fewer than
+    three parts."""
+    parts = parts_one_release_behind(value)
+    return "/".join(parts[:3]) if len(parts) >= 3 else ""
+
+
+# A value a command is given for the server to resolve, and what the command sends for
+# it; None where it sends nothing. The first three are written `host:path` with a `:` in
+# the path: the two builds that serve during an upgrade read each alike as written, and
+# its host and path as two repositories. The last two have a name that ends in `.git`
+# twice: the server cuts one `.git` from a name, so it reads another owner/name in the
+# host and path of each than in the value.
+SENT: list[tuple[str, str | None]] = [
+    ("git.example:acme/api:team", "git.example:acme/api:team"),
+    ("git@git.example:acme/api:team", None),
+    ("git.example:acme:team/api", "git.example:acme:team/api"),
+    ("git@git.example:acme/api.git", "git.example/acme/api"),
+    ("git.example:acme/api", "git.example/acme/api"),
+    ("git.example/acme/api.git.git", "git.example/acme/api.git.git"),
+    ("git.example/corp/acme/api.git.git", "git.example/corp/acme/api.git.git"),
+]
+# The line a command ends with for a value it sends nothing for.
+NOT_SENT = (
+    "--repo names no repository: pass repo:<id>, a code namespace, an owner/name or "
+    "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
+    "@, ? or # after the host"
+)
+
+
+def reads_alike(typed: str, sent: str) -> bool:
+    """Whether this build and a server replica one release behind each read in `sent`
+    the `host/owner/name` both read in `typed`."""
+    named = _checkout.canonical_remote(typed)
+    return (
+        read_one_release_behind(typed) == named
+        and _checkout.canonical_remote(sent) == read_one_release_behind(sent) == named
+    )
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+def test_a_command_sends_a_text_both_builds_read_as_the_typed_repository(
+    typed: str, sent: str | None
+) -> None:
+    """Fails when a command sends, for the server to resolve, the host and path of a
+    value written `host:path` whose path holds a `:`: the two builds that serve during
+    an upgrade read that text as two repositories, and each reads the value as written
+    as the one it names. So such a value goes as read, and one that holds an `@` is sent
+    nowhere, with the line that names the option. A host and path that holds no `:`
+    after its host is read alike by both."""
+    if sent is None:
+        with pytest.raises(ValueError) as refused:
+            _checkout.repo_sent(typed)
+        assert str(refused.value) == NOT_SENT
+        return
+    assert _checkout.repo_sent(typed) == sent
+    assert reads_alike(typed, sent)
+    assert not reads_alike("git.example/acme/api:team", "git.example/acme/api:team")
+
+
+@pytest.mark.parametrize("typed", sorted({row[0] for row in (*TYPED, *IDENTITIES)}))
+def test_what_a_command_sends_for_a_reference_names_no_login_and_reads_alike_on_both_builds(
+    typed: str,
+) -> None:
+    """Fails when a command sends, for a reference of the table, a value that holds an
+    `@` or a part of a user info of the table, a value other than the reduction
+    (`repo_reference`) or the value read, or a reduction that holds a `:` after its
+    host, which a server replica one release behind reads as another repository than
+    this build does."""
+    read = _checkout.without_user_info(typed)
+    try:
+        sent = _checkout.repo_sent(read)
+    except ValueError:
+        return
+    assert "@" not in sent and "made" not in sent
+    if sent == read:
+        return
+    assert sent == _checkout.repo_reference(read)
+    assert ":" not in sent.partition("/")[2]
+    assert read_one_release_behind(sent) == _checkout.canonical_remote(sent)
 
 
 @pytest.mark.parametrize(
@@ -679,6 +833,91 @@ def test_a_repo_of_the_origins_url_reads_the_checkout(tmp_path: Path, origin: st
     found = _checkout.find(str(work))
     assert found is not None and found.remote == _checkout.repo_reference(origin)
     assert _checkout.reads_checkout(found, origin, None)
+
+
+@pytest.mark.parametrize(
+    ("origin", "tag", "reads"),
+    [
+        (
+            "git@git.example:acme/api:1234",
+            "repo:dbc5c6f4f7",
+            {
+                "git.example/acme/api:1234": True,
+                "acme/api:1234": True,
+                # The name split at its `:`, and the name without what follows it.
+                "api/1234": False,
+                "acme/api": False,
+            },
+        ),
+        (
+            "git@git.example:acme:1234/api",
+            "repo:fa7cd4d6e6",
+            {
+                "git.example/acme:1234/api": True,
+                # No host stands before the `:` of an owner written alone, so the value
+                # reads as a host and a port: the `owner/name` of another repository.
+                "acme:1234/api": False,
+                "acme/api": False,
+            },
+        ),
+    ],
+    ids=["a colon in the name", "a colon in the owner"],
+)
+def test_a_colon_after_the_host_stays_in_the_name_a_checkout_is_read_by(
+    tmp_path: Path, origin: str, tag: str, reads: dict[str, bool]
+) -> None:
+    """Fails when a `:` in the owner or the name of a checkout's origin splits a part of
+    the text the checkout is named by: the server then derives another id from that
+    text than from the origin, a `--repo` of the origin's host and path does not read
+    as the checkout, and one that names the parts around the `:` does. An `owner/name`
+    whose owner holds a `:` is the one name that does not read as the checkout: written
+    alone it is a host and a path, or a host and a port."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == next(iter(reads))
+    assert reference_tag(found.remote) == reference_tag(origin) == tag
+    assert {repo: _checkout.reads_checkout(found, repo, None) for repo in reads} == reads
+
+
+@pytest.mark.parametrize(("origin", "sent"), SENT)
+def test_a_checkout_is_sent_as_its_origin_is_by_the_rule_of_a_typed_repo(
+    tmp_path: Path, origin: str, sent: str | None
+) -> None:
+    """Fails when a command that reads the checkout sends, for an origin written
+    `host:path` whose path holds a `:`, the host and path the checkout is compared by
+    (`Checkout.remote`), which the two builds that serve during an upgrade read as two
+    repositories: the origin goes as read, and one that holds an `@` is sent nowhere,
+    with a line that offers the two names that are read as outside the checkout."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.origin == origin
+    if sent is None:
+        with pytest.raises(ValueError) as refused:
+            _checkout.checkout_sent(found)
+        assert str(refused.value) == (
+            "this checkout's origin names no repository: pass --repo with repo:<id> or a "
+            "code namespace"
+        )
+        return
+    assert _checkout.checkout_sent(found) == sent
+    assert reads_alike(origin, sent)
+
+
+def test_a_checkout_is_sent_without_its_origins_user_info_and_as_nothing_without_a_remote(
+    tmp_path: Path,
+) -> None:
+    """Fails when what a command sends for a checkout holds a part of its origin's user
+    info, or when a checkout whose origin names no host, owner and name sends a part of
+    that origin."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", WITH_USER_INFO[0][0])
+    found = _checkout.find(str(work))
+    assert found is not None and _checkout.checkout_sent(found) == "git.example/acme/api"
+    git(work, "remote", "set-url", "origin", "/srv/git/acme/api.git")
+    found = _checkout.find(str(work))
+    assert found is not None and _checkout.checkout_sent(found) == ""
 
 
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(

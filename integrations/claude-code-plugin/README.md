@@ -1233,9 +1233,11 @@ The project name is the **git toplevel basename** of the working directory
 The repository's **stable identity is its remote**: every
 capture, run and session memory also carries `repo:<id>`, where `id` is the
 first ten hex digits of `sha256` over a remote's normalised URL (remote-helper prefix,
-scheme, user, `.git`, the port of a URL, trailing slash and case dropped, and a host in
-brackets read as one part, so
-`git@github.com:Acme/App.git` and `https://github.com/acme/app` agree). The remote is the one the checkout's
+scheme, whatever its name, user, `.git`, the port of a URL, trailing slash and case
+dropped, a host in brackets read as one part, and a `:` after the host's first `/`
+kept in the owner or the name it stands in, so
+`git@github.com:Acme/App.git` and `https://github.com/acme/app` agree). A URL that ends
+with its port names a host alone, so no repository. The remote is the one the checkout's
 index matched, else `upstream`, else `origin`, else the first remote. Two clones
 of different repositories both called `app` do not share memory, and a renamed
 clone keeps its history. `LOOM_REPO_REMOTE` overrides the URL the hooks read; a checkout with
@@ -1263,7 +1265,10 @@ the `@`, its `host/name`.
 that has an identity tags the checkout by it, and for a checkout whose only remote is a
 path on the machine the configured repository (`LOOM_CODE_REPO`, `code_repo`) names its
 code index; a repository whose own path holds an `@` is named in an operation by its
-`repo:<id>`, its code namespace or its `owner/name`. A checkout is asked about at
+`repo:<id>`, its code namespace or its `owner/name`. A repository whose owner holds a
+`:` is not found in the code index by its `owner/name`, which reads as a host and a
+path: an operation takes its `host/owner/name`, its `repo:<id>` or its code namespace.
+A checkout is asked about at
 most eight repositories in the code index: `origin`, `upstream` and the configured one, then
 the other remotes in `git remote` order; name another with `code_repo`. Observations also record
 `repo_slug` (`owner/name`) and `rel_dir` (where under the root the agent was
