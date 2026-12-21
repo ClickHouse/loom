@@ -359,7 +359,9 @@ test("the rail's Document sources opens the Sources panel, whose tabs the arrow 
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
   await expect(page).toHaveURL(/sources_tab=live/);
+  // Radix moves the focus on a timer: a second press before it lands moves from the old tab.
   await page.keyboard.press("ArrowLeft");
+  await expect(catalogue).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(sources).toHaveAttribute("aria-selected", "true");
   await expect(page).not.toHaveURL(/sources_tab=/);
@@ -410,7 +412,8 @@ test("a source archived in its details labels its passages Archived", async ({ p
   const dialog = page.getByRole("dialog", { name, exact: true });
   await dialog.getByLabel("Archived on").fill("2026-01-31");
   await dialog.getByRole("button", { name: "Save archive", exact: true }).click();
-  await expect(dialog.getByRole("status")).toHaveText("Archive saved.");
+  // The Access section's explanation is a second live region in the same dialog.
+  await expect(dialog.getByRole("status").filter({ hasText: "Archive saved." })).toBeVisible();
   expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
   expect(sent[0]).not.toHaveProperty("preferred_sources");
   expect(await violations(page)).toEqual([]);

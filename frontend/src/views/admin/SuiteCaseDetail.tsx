@@ -81,10 +81,15 @@ export function Evidence({ pins }: { pins: SuiteCase["pins"] }) {
     <div>
       <div className="text-xs text-text-muted">{EVIDENCE}</div>
       {held.length === 0 ? (
-        // A div: the link draws block content, which a paragraph cannot hold.
+        // A div: the link draws block content, which a paragraph cannot hold. The link colour
+        // is under 3:1 against the muted text, so the underline tells the link from its words.
         <div className="text-xs text-text-muted">
           {NO_EVIDENCE}{" "}
-          <ExternalLink href={docsUrl("features/regression-suites.md", "what-a-suite-holds")} size="sm">
+          <ExternalLink
+            href={docsUrl("features/regression-suites.md", "what-a-suite-holds")}
+            size="sm"
+            className="underline"
+          >
             {EVIDENCE_DOCS}
           </ExternalLink>
           .
