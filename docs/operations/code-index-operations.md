@@ -2775,8 +2775,9 @@ another's edges. Loom reads no `go.work`, so it counts every module as one the w
 uses. A `go.mod`, `go.sum`, `go.work` or `go.work.sum` the checkout tracks as a link
 counts as changed where the window changes a path its read passes, a directory or a link
 on the way or the file it leads to (`a/go.mod` to `a/module.txt`, or `a/config`, on the way
-to `config/../module.txt`, turned from a link into a directory), or where its read leaves
-the checkout,
+to `config/../module.txt`, turned from a link into a directory), where the read passes a
+directory the window's base holds as no directory or a name that is no directory before
+another one, or where its read leaves the checkout,
 and the harness builds a module that reads such a link whole, as no diff of the link's
 own path shows a change of what it reads. A changed Go file with compiler rows
 that its module's build leaves out of the module's index (a build constraint excludes it

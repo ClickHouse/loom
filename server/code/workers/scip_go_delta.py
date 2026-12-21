@@ -368,62 +368,90 @@ async def _tracked_dirs(checkout: Path, name: str) -> list[str]:
 
 
 async def _linked_module_files(
-    checkout: Path, changed: Collection[str], dirs: list[str]
+    checkout: Path, changed: Collection[str], dirs: list[str], base: str
 ) -> list[str]:
     """The module and workspace files the builds of the checkout's modules `dirs` read
     (each module's `go.mod` and `go.sum`, and each `go.work` and `go.work.sum` in its
-    directory or above it) that are links `changed` leaves out and whose read can have
-    moved (`_read_moved`): `a/go.mod` linking to `a/module.txt` changes with an edit of
-    `module.txt` alone, which git reports as a change of that file only, and so does the
-    build that reads it. Each costs a look at the checkout, in a thread."""
+    directory or above it) that are links `changed`, the window from `base`, leaves out
+    and whose read it can have moved: it changes a name the read passes (`_link_reads`),
+    a directory, a link or the file it ends at, or the read passes a directory before
+    another name that `base` holds as no directory, or the read leaves the checkout, loops
+    or ends at no file, as no diff of the checkout shows what it reads. `a/go.mod` linking
+    to `a/module.txt` changes with an edit of `module.txt` alone, which git reports as a
+    change of that file only, and so does the build that reads it, as the harness's
+    `link_reads` reads it. A directory below which the read passes a link or ends at a
+    file the window leaves is one `base` holds too. Each costs a look at the checkout, in
+    a thread, and the other directories the reads pass one read of `base`'s tree
+    (`_trees_at`); a git failure raises."""
     if not changed:
         return []
     asked = set(changed)
 
-    def linked() -> list[str]:
+    def walked() -> dict[str, tuple[set[str], set[str]] | None]:
         read = {posixpath.join(m, name) for m in dirs for name in _MODULE_FILES}
         read |= {
             posixpath.join(d, name) for m in dirs for d in _dirs_up(m) for name in _WORKSPACE_FILES
         }
-        return [
-            p
-            for p in sorted(read - asked)
-            if os.path.islink(checkout / p) and _read_moved(checkout, p, asked)
-        ]
+        walks: dict[str, tuple[set[str], set[str]] | None] = {}
+        for p in sorted(read - asked):
+            if os.path.islink(checkout / p):
+                walks[p] = walk = _link_reads(checkout, p)
+                if walk:  # a link or the end the window left holds its directories at both ends
+                    names, passed = walk
+                    held = {d for n in names - passed for d in _dirs_up(n)[1:]}
+                    walks[p] = (names, passed - held)
+        return walks
 
-    return await asyncio.to_thread(linked)
+    walks = await asyncio.to_thread(walked)
+    trees = await _trees_at(checkout, base, {d for walk in walks.values() if walk for d in walk[1]})
+    return [
+        p
+        for p, walk in walks.items()
+        if walk is None or not walk[0].isdisjoint(asked) or not walk[1] <= trees
+    ]
 
 
-def _read_moved(checkout: Path, path: str, changed: set[str]) -> bool:
-    """Whether a window that changes `changed` can move what a read of the link `path`
-    leads to (`_link_reads`): it changes a name the read passes, a directory, a link or
-    the file it ends at, or a path at or below a directory the read enters and leaves by
-    `..`, which can be one the window adds or removes, as no name of the read shows; or
-    the read leaves the checkout, loops or ends at no file, as no diff of the checkout
-    shows what it reads."""
-    if (read := _link_reads(checkout, path)) is None:
-        return True
-    names, left = read
-    if not names.isdisjoint(changed):
-        return True
-    return bool(left) and any(d in left for p in changed for d in _dirs_up(p)[:-1])
+async def _trees_at(checkout: Path, commit: str, names: Collection[str]) -> set[str]:
+    """Those of `names` that `commit` holds as directories, by one `git cat-file
+    --batch-check` in the checkout; one no line can name (a newline) is none. A git
+    failure raises: read as no directory, each would build its module whole."""
+    asked = sorted(n for n in names if "\n" not in n)
+    if not asked:
+        return set()
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        "-C",
+        str(checkout),
+        "cat-file",
+        "--batch-check=%(objecttype)",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=auth_env(),
+    )
+    payload = b"".join(f"{commit}:{n}\n".encode() for n in asked)
+    out, _err = await communicate_or_kill(proc, payload, timeout_s=settings.code_git_timeout_s)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git cat-file exit {proc.returncode}")
+    return {n for n, kind in zip(asked, out.split(b"\n"), strict=False) if kind == b"tree"}
 
 
 def _link_reads(checkout: Path, path: str) -> tuple[set[str], set[str]] | None:
     """The checkout-relative names a read of `path` passes, each name on the way, a
-    directory, a link or the file it ends at, and the directories it enters and leaves by
-    `..`, walked a name at a time as the kernel walks them, a link's target read from the
-    directory that holds the link. A directory counts as a link does: `a/go.mod` leading
-    to `config/../module.txt` reads `v1/module.txt` while `a/config` links to
-    `../v1/dir`, and `a/module.txt` once a directory replaces that link, a window git
-    reports as changes of `a/config` and the files below it. None where the walk leaves
-    the checkout (an absolute target, a `..` past its root), passes more links than the
+    directory, a link or the file it ends at, and the directories among them it passes
+    before another name, walked a name at a time as the kernel walks them, a link's
+    target read from the directory that holds the link. A directory counts as a link
+    does: `a/go.mod` leading to `config/../module.txt` reads `v1/module.txt` while
+    `a/config` links to `../v1/dir`, and `a/module.txt` once a directory replaces that
+    link, a window git reports as changes of `a/config` and the files below it, and the
+    read stops working once `a/config` is no directory. None where the walk leaves the
+    checkout (an absolute target, a `..` past its root), passes more links than the
     kernel follows, passes a name that is no directory before another name, or ends at
     no file."""
     rest = path.split("/")
     at: list[str] = []  # the names walked so far, none of them a link
     names: set[str] = set()
-    left: set[str] = set()
+    passed: set[str] = set()
     hops = 0
     while rest:
         name = rest.pop(0)
@@ -432,7 +460,6 @@ def _link_reads(checkout: Path, path: str) -> tuple[set[str], set[str]] | None:
         if name == "..":
             if not at:
                 return None
-            left.add("/".join(at))
             at.pop()
             continue
         step = "/".join([*at, name])
@@ -443,12 +470,14 @@ def _link_reads(checkout: Path, path: str) -> tuple[set[str], set[str]] | None:
                 return None
             rest = [*target.split("/"), *rest]
             continue
-        if rest and not os.path.isdir(checkout / step):  # the kernel's ENOENT or ENOTDIR
-            return None
+        if rest:
+            if not os.path.isdir(checkout / step):  # the kernel's ENOENT or ENOTDIR
+                return None
+            passed.add(step)
         at.append(name)
     if not os.path.isfile(checkout / "/".join(at)):
         return None
-    return names, left
+    return names, passed
 
 
 async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
@@ -506,7 +535,7 @@ async def _answered(
     if not base:
         return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
     changed = await _changed_paths(checkout, base, target)
-    changed += await _linked_module_files(checkout, changed, dirs)
+    changed += await _linked_module_files(checkout, changed, dirs, base)
     return {*changed, *await _handed_on(checkout, changed, dirs)}
 
 
@@ -1013,7 +1042,7 @@ async def _runs(
     if target != scip_commit:
         async with _owing(repo, cfg, owing, scip_commit):
             changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
-            changed += await _linked_module_files(checkout, changed, dirs)
+            changed += await _linked_module_files(checkout, changed, dirs, scip_commit)
             handed = await _handed_on(checkout, changed, dirs)
             answers[scip_commit] = reached = {*changed, *handed}
             retry = await _rebuilt_whole(repo, cfg, checkout, dirs, window, retry, handed, answers)

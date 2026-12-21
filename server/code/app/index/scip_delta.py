@@ -881,8 +881,8 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     hold it differently, the window's change of it, which no build of the batch's commit
     built, counts as any other. Where the window between changes a file the tier's build
     reads beside its sources (`build_input`; one that is a link, a Go module or workspace
-    file or a TypeScript `package.json`, counts as changed where the file it leads to does,
-    `_changed_links`), or for the
+    file or a TypeScript `.json` file or lockfile, counts as changed where the file it
+    leads to does, `_changed_links`), or for the
     TypeScript tier adds or deletes a path or changes a link (`gitrepo.diff_moved`), which
     can move a package's export where the base holds a `package.json`, each file of the
     tier holding compiler rows that the batch does not list and that the change can reach
@@ -1103,8 +1103,8 @@ async def _late_unbuilt(
     or a link it changed (`gitrepo.diff_moved`) where `later` holds a `package.json`, can
     reach (`_reach`, with the Go module layout where a workspace file changed,
     `_workspace_layout`, and a build input that is a link, a Go module or workspace file
-    or a TypeScript `package.json`, counted as changed where the file it leads to did,
-    `_changed_links`) is marked with `WINDOW_MARK`
+    or a TypeScript `.json` file or lockfile, counted as changed where the file it leads
+    to did, `_changed_links`) is marked with `WINDOW_MARK`
     and that window, the mark the next
     batch from `later` gives a file the late batch wrote at the watermark's commit
     (`_window_reached`), so that batch keeps it, and the batch of
@@ -1205,9 +1205,9 @@ async def _tree_named(git_dir: str, commit: str, name: str, limit: int) -> list[
 async def input_links(git_dir: str, commit: str, tier: str) -> set[str]:
     """The build inputs of `tier` at `commit` (`build_input`) that are links, by the modes
     of a diff from the empty tree over their pathspecs (`build_input_specs`): a Go module
-    or workspace file, or a TypeScript `package.json`, tsconfig or lockfile, each of which
-    changes with what it leads to, with no change of its own path (`_changed_links`).
-    Empty for another tier."""
+    or workspace file, or a TypeScript `.json` file (a manifest or a tsconfig among them)
+    or lockfile, each of which changes with what it leads to, with no change of its own
+    path (`_changed_links`). Empty for another tier."""
     from server.code.app.index import gitrepo
 
     if not (specs := build_input_specs(tier)):

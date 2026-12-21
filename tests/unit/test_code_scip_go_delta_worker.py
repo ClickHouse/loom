@@ -206,7 +206,8 @@ async def test_a_window_that_changes_what_a_linked_module_file_reads_selects_its
     dirs = ["a", "b", "c", "d"]
 
     async def linked(changed: list[str]) -> list[str]:
-        return await w._linked_module_files(co, changed, dirs)
+        # each directory the reads pass holds a link or the end they reach: no base read
+        return await w._linked_module_files(co, changed, dirs, "f" * 40)
 
     assert await linked(["a/module.txt"]) == ["a/go.mod", "c/go.mod"]
     assert await linked(["b/x.go"]) == ["c/go.mod"]
@@ -219,6 +220,15 @@ async def test_a_window_that_changes_what_a_linked_module_file_reads_selects_its
     assert w.modules_for_window(changed, dirs) == ["a", "c"]
 
 
+def _commit_all(co: Path, message: str) -> str:
+    """Commit every file of the checkout `co`; the commit's sha."""
+    from tests.unit.git_repo import git
+
+    git(co, "add", "-A")
+    git(co, "commit", "-qm", message)
+    return git(co, "rev-parse", "HEAD").strip()
+
+
 @pytest.mark.asyncio
 async def test_a_window_that_turns_a_link_on_a_module_file_s_way_into_a_directory_selects_it(
     tmp_path: Path,
@@ -227,38 +237,59 @@ async def test_a_window_that_turns_a_link_on_a_module_file_s_way_into_a_director
     so the go command reads `v1/module.txt` for `a`. A window that replaces `a/config` with
     a directory holding `.keep`, which git reports as those two paths, makes it read
     `a/module.txt`, whose `replace` differs: the walk passes `a/config` as a directory now,
-    and the module file counts as changed, as the window selects `a`."""
+    and the module file counts as changed, as the window selects `a`. A window from there
+    that changes `v1/dir/.keep` leaves the read as it was."""
+    from tests.unit.git_repo import git
+
     co = tmp_path / "co"
-    for d in ("a/config", "v1/dir"):
+    for d in ("a", "v1/dir"):
         (co / d).mkdir(parents=True)
+    git(co, "init", "-q", "-b", "main")
+    (co / "v1" / "dir" / ".keep").write_text("")
     (co / "v1" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v1\n")
     (co / "a" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v2\n")
-    (co / "a" / "config" / ".keep").write_text("")
     (co / "a" / "go.mod").symlink_to("config/../module.txt")
+    (co / "a" / "config").symlink_to("../v1/dir")
+    base = _commit_all(co, "a go.mod read through a linked directory")
+    (co / "a" / "config").unlink()
+    (co / "a" / "config").mkdir()
+    (co / "a" / "config" / ".keep").write_text("")
+    head = _commit_all(co, "replace the link with a directory")
     changed = ["a/config", "a/config/.keep"]
-    assert await w._linked_module_files(co, changed, ["a"]) == ["a/go.mod"]
+    assert await w._linked_module_files(co, changed, ["a"], base) == ["a/go.mod"]
     assert w.modules_for_window([*changed, "a/go.mod"], ["a"]) == ["a"]
-    assert await w._linked_module_files(co, ["v1/dir/.keep"], ["a"]) == []
+    assert await w._linked_module_files(co, ["v1/dir/.keep"], ["a"], head) == []
 
 
 @pytest.mark.asyncio
-async def test_a_window_that_adds_or_removes_a_directory_a_link_s_read_leaves_selects_it(
+async def test_a_window_that_adds_or_removes_a_directory_a_link_s_read_passes_selects_it(
     tmp_path: Path,
 ) -> None:
     """`a/go.mod` leads to `config/../module.txt`, so the go command reads it only while
     `a/config` is a directory. A window that deletes `a/config/.keep`, its one file, takes
-    the directory away and the read ends at no file; one that adds it makes the read work.
-    Each selects `a`, as a change below a directory the read enters and leaves by `..`
-    counts; a change of another directory does not."""
+    the directory away and the read ends at no file; one that adds it makes the read work,
+    as the base held no directory there. Each selects `a`. An edit of a file in that
+    directory, or of another module's file, leaves the read as it was and selects none."""
+    from tests.unit.git_repo import git
+
     co = tmp_path / "co"
     (co / "a").mkdir(parents=True)
+    git(co, "init", "-q", "-b", "main")
     (co / "a" / "module.txt").write_text("module example.com/a\n")
+    (co / "a" / "x.go").write_text("package a\n")
     (co / "a" / "go.mod").symlink_to("config/../module.txt")
-    assert await w._linked_module_files(co, ["a/config/.keep"], ["a"]) == ["a/go.mod"]
+    without = _commit_all(co, "no directory on the way")
     (co / "a" / "config").mkdir()
     (co / "a" / "config" / ".keep").write_text("")
-    assert await w._linked_module_files(co, ["a/config/.keep"], ["a"]) == ["a/go.mod"]
-    assert await w._linked_module_files(co, ["a/other/.keep"], ["a"]) == []
+    with_dir = _commit_all(co, "the directory on the way")
+    assert await w._linked_module_files(co, ["a/config/.keep"], ["a"], without) == ["a/go.mod"]
+    (co / "a" / "config" / "note.txt").write_text("a note\n")
+    _commit_all(co, "a note in the directory")
+    assert await w._linked_module_files(co, ["a/config/note.txt"], ["a"], with_dir) == []
+    assert await w._linked_module_files(co, ["a/x.go"], ["a"], with_dir) == []
+    git(co, "rm", "-rq", "a/config")
+    _commit_all(co, "remove the directory")
+    assert await w._linked_module_files(co, ["a/config/.keep"], ["a"], with_dir) == ["a/go.mod"]
 
 
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
@@ -1784,6 +1815,42 @@ async def test_a_window_that_changes_only_the_file_a_linked_go_mod_leads_to_buil
     assert calls == [(a if run == "retry" else b, ["a"])]
     assert applies == [(c, ["a/x.go"], [], ["a/z.go"])]
     assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+async def test_a_go_edit_beside_a_go_mod_read_through_a_linked_directory_builds_only_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """`a/go.mod` leads to `config/../module.txt` and `a/config` to `../v1/dir`, a
+    directory the base holds: a window that changes only `a/x.go` leaves what the go
+    command reads for `a`, so the pass runs `a` for that file alone and skips nothing, and
+    `a/z.go` keeps its rows unmarked. Read as a change of `a/go.mod`, the window would
+    build `a` whole and mark every file of it the build's index leaves out."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    read: list[tuple[str, set[str]]] = []
+
+    async def trees(checkout: Path, commit: str, names: Any) -> set[str]:
+        read.append((commit, set(names)))
+        return set(names)  # each a directory at the base
+
+    monkeypatch.setattr(w, "_trees_at", trees)
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["a"],
+        changed=["a/x.go"],
+        tracked=["a/go.mod", "a/module.txt", "a/x.go", "a/z.go", "v1/module.txt"],
+        rows={"a/x.go", "a/z.go"},
+        outputs={"a": {"files": ["a/x.go"]}},
+        at_target=("a/module.txt", "v1/module.txt", "v1/dir/.keep"),
+        links={"a/go.mod": "config/../module.txt", "a/config": "../v1/dir"},
+    )
+    assert calls == [(b, ["a"])]
+    assert applies == [(c, ["a/x.go"], [], [])]
+    assert not state.get("scip_stale:go:a/z.go")
+    assert read == [(b, {"v1/dir"})]  # `a` and `v1` hold a link or the file read
 
 
 @pytest.mark.asyncio
