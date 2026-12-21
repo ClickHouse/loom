@@ -473,6 +473,48 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     assert emitter.rows == []
 
 
+async def test_a_delegation_token_that_no_longer_holds_is_the_callers_refusal(
+    reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delegation token whose bot, person or setting ended is counted as a
+    bad token or as the server's fault: it has its own reason, out of both terms."""
+    import time
+
+    from starlette.requests import Request
+
+    from server.settings import settings
+    from server.transport import http
+
+    monkeypatch.setattr(revocation, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+    cid, now = "e" * 32, int(time.time())
+    token = mint_token(
+        "ada",
+        "acme",
+        ["shop"],
+        [],
+        ns_roles={"shop": "viewer"},
+        is_service_account=False,
+        issued_at=now,
+        parents=[cid],
+        parent_subjects=["sa:helpdesk"],
+        parent_iats=[now],
+        creator="ada",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act="sa:helpdesk",
+        delegation_id=cid,
+    )
+    headers = [(b"authorization", f"Bearer {token}".encode())]
+    with pytest.raises(HTTPException) as e:
+        await http._extract_auth(Request({"type": "http", "headers": headers}))
+    assert (e.value.status_code, e.value.detail["reason"]) == (401, "delegation_inactive")
+    where = {"reason": "delegation_inactive", "loom.surface": "op"}
+    assert _total(reader, "loom.auth.refusals", where) == 1
+    assert _total(reader, "loom.auth.refusals", {"reason": "invalid"}) == 0
+    assert _total(reader, "loom.auth.refusals", {"reason": "unavailable"}) == 0
+
+
 def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(
     reader: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

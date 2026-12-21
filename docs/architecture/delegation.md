@@ -28,15 +28,15 @@ next access token (RFC 8693 token exchange).
 
 The access token:
 
-| Claim                                   | Value                                                                                  |
-| --------------------------------------- | -------------------------------------------------------------------------------------- |
-| `sub`, `creator`                        | the person                                                                             |
-| `reads_as_creator`                      | true: mirrored documents are read as the person                                        |
-| `act`                                   | `{"sub": "sa:<bot>"}`, the party that holds the token (RFC 8693)                       |
-| `delegation_id`                         | the consent                                                                            |
-| `parents`, `parent_subjects`            | the consent, and the bot's subject, so revoking either ends the token                  |
-| `ns_roles`, `ceiling_bound`             | the consent's namespaces at the bot's live role in each (viewer for a read-only bot)   |
-| `exp`                                   | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent |
+| Claim                        | Value                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- |
+| `sub`, `creator`             | the person                                                                                        |
+| `reads_as_creator`           | true: mirrored documents are read as the person                                                   |
+| `act`                        | `{"sub": "sa:<bot>"}`, the party that holds the token (RFC 8693)                                  |
+| `delegation_id`              | the consent                                                                                       |
+| `parents`, `parent_subjects` | the consent, and the bot's subject, so revoking either ends the token                             |
+| `ns_roles`, `ceiling_bound`  | the consent's namespaces at the bot's live role in each (viewer for a read-only bot)              |
+| `exp`                        | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent |
 
 The refresh grant and the code are artifacts signed by the keyring for audiences of their
 own (`jwt.sign_artifact`): `verify_token` refuses both as bearers, and neither has a row.

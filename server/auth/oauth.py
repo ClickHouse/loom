@@ -2707,7 +2707,7 @@ async def token(request: Request) -> JSONResponse:
     iss = issuer(request)
     # What a bot's key assertion is made for, so one made for another endpoint is refused.
     audiences = [f"{iss}/oauth/token", iss]
-    grants = {
+    grants: dict[str, Callable[[dict[str, str]], Coroutine[Any, Any, dict[str, Any]]]] = {
         # A bot proving its key redeems a person's delegation code.
         "authorization_code": lambda f: (
             _delegation_code_grant(f, audiences)

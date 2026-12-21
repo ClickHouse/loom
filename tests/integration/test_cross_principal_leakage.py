@@ -13528,6 +13528,74 @@ def test_a_narrowed_bot_reads_nothing_of_namespace_a(control_plane_url: str, see
             assert r.json()["detail"]["code"] == gone.json()["detail"]["code"], name
 
 
+def _delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
+    """A token that reads as `person` for bot `bot` under a consent, as the token exchange
+    mints it: the person's subject and creator, the bot as `act`, the consent its parent."""
+    from server.auth.jwt import mint_token
+
+    consent_id, now = uuid.uuid4().hex, int(time.time())
+    return mint_token(
+        person,
+        org,
+        list(ns_roles),
+        [],
+        ns_roles=ns_roles,
+        ttl_seconds=300,
+        is_service_account=False,
+        issued_at=now,
+        parents=[consent_id],
+        parent_subjects=[f"sa:{bot}"],
+        parent_iats=[now],
+        creator=person,
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act=f"sa:{bot}",
+        delegation_id=consent_id,
+    )
+
+
+def test_a_delegation_token_reads_nothing_past_its_persons_grants_or_its_org(
+    control_plane_url: str, seed, mint_test_token
+) -> None:
+    """A bot viewer on namespace A reading as a person with no grant there, and a token of
+    another org's consent naming A: neither reads A's canaries, and each refusal reads as
+    for a namespace that does not exist. Skipped where the server under test has
+    delegation off, which refuses every such token."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    bot = f"leak{uuid.uuid4().hex[:6]}x"
+    body = {"name": bot, "org": seed.org, "namespace_roles": [f"{seed.ns_a}=viewer"]}
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    person = f"p-{uuid.uuid4().hex[:6]}@example.com"
+    own = _delegation_token(seed.org, person, bot, {seed.ns_a: "viewer"})
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {own}"})
+    if who.json().get("act") != f"sa:{bot}":
+        pytest.skip("the server under test has delegation off")
+    other_org = _delegation_token(f"{seed.org}-other", person, bot, {seed.ns_a: "viewer"})
+    missing = f"nope-{uuid.uuid4().hex[:6]}"
+    for name, token in (("no grant", own), ("another org", other_org)):
+
+        def read(ns: str, op: str, token: str = token) -> httpx.Response:
+            body = {"org": seed.org, "namespace": ns, "query": seed.value_text, "top_k": 10}
+            sent = {"Authorization": f"Bearer {token}"}
+            with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+                return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=body, headers=sent))
+
+        for op in ("memory.search", "search.query"):
+            r = read(seed.ns_a, op)
+            assert not seed.leaked(r.text), f"{name} {op}: {seed.leaked(r.text)}"
+            gone = read(missing, op)
+            assert r.status_code == gone.status_code, f"{name} {op}: {r.text[:200]}"
+            assert r.json()["detail"]["code"] == gone.json()["detail"]["code"], name
+
+
 async def test_a_strict_bot_is_served_no_mirrored_copy_for_the_person(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
