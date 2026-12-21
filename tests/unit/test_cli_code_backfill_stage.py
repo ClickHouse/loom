@@ -10,12 +10,18 @@ same rule; an entry in any other stage keeps the stage its writer set.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.cli import code_backfill
 from server.code.domain.index.state import STAGE_KEY
 from tests.unit.test_cli_backfill_second_pass import _backfill, _harness
+
+# What `_harness` stubs and a run over a real commit (`_checkout`) puts back
+_BACKFILL_PATHS, _HELD_BATCH = code_backfill._backfill_paths, code_backfill._held_batch
+_ABANDONED = f"{'e' * 40}..{'d' * 40}:3"
 
 
 def _coverage(store: Any, embeddable: int, embedded: int) -> None:
@@ -467,4 +473,65 @@ def test_a_full_backfill_keeps_the_abandoned_commits_until_one_run_reads_and_ret
     failing[0] = False
     assert _backfill() == 0
     assert "new.py" not in store.live
+    assert store.state["abandoned_slice"] == ""
+
+
+def _checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: dict[str, str | None], **entry: Any
+) -> tuple[Any, Path]:
+    """`_harness` over a real commit of `files`: the run lists the commit's paths and reads
+    its rules and its blobs as the command does. The index holds an abandoned commit."""
+    from server.code.app.index import denylist, ingest
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.settings import settings
+    from tests.unit.code_fixtures import repo_config
+    from tests.unit.test_code_repo_indexing_knobs import _commit
+
+    load_denylist = denylist.load_denylist
+    store, _plan = _harness(monkeypatch, tmp_path, [])
+    work = tmp_path / "work"
+    work.mkdir()
+    head = _commit(work, files)
+    cfg = repo_config(org="acme", namespace="code-x", git_dir=str(work / ".git"), **entry)
+
+    async def at_head(*_a: Any) -> str:
+        return head
+
+    async def ingest_file(*_a: Any, path: str, denylist: Any, **_k: Any) -> FileIngestStats:
+        return FileIngestStats(path=path, excluded=denylist.reason(path))
+
+    monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _a: cfg)
+    monkeypatch.setattr(code_backfill, "_backfill_head", at_head)
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)
+    monkeypatch.setattr(code_backfill, "_held_batch", _HELD_BATCH)
+    monkeypatch.setattr(denylist, "load_denylist", load_denylist)
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": _ABANDONED})
+    _coverage(store, embeddable=0, embedded=0)
+    return store, work
+
+
+def _object(work: Path, text: str) -> Path:
+    from server.code.domain.git_blob import blob_sha
+
+    oid = blob_sha(text.encode())
+    return work / ".git" / "objects" / oid[:2] / oid[2:]
+
+
+def test_a_full_backfill_keeps_the_abandoned_commits_while_a_listed_blob_is_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The head's tree lists x.py and the mirror has no blob for it: the abandoned commit's
+    row of x.py can still be live, though no file failed. The rerun that reads x.py clears
+    `abandoned_slice`."""
+    store, work = _checkout(monkeypatch, tmp_path, {"x.py": "x = 1\n"})
+    blob = _object(work, "x = 1\n")
+    kept = blob.read_bytes()
+    blob.unlink()
+    assert _backfill() == 0
+    assert store.state["abandoned_slice"] == _ABANDONED
+    assert "the mirror has no blob for 1 listed files" in capsys.readouterr().err
+    blob.write_bytes(kept)
+    assert _backfill() == 0
     assert store.state["abandoned_slice"] == ""

@@ -133,6 +133,11 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
     }
 
 
+# Counter key: files the head lists whose blob the mirror lacks. Apart from `errors`, which
+# the exit code reads, and from an oversize file, which its record counts.
+NO_SOURCE = "no_source"
+
+
 def write_failed(counters: dict[str, int]) -> str:
     """The reason a batch stops its run when a failed write left rows out of it, else
     ""."""
@@ -205,6 +210,9 @@ class _Run:
             )
         if recorded is not None:
             _count_record(self.counters, recorded)
+        elif source is None and not _is_repair(self.args) and "\ufffd" not in path:
+            # `ls_tree` lists it as a blob. Not a name that is not UTF-8: no build reads one.
+            add_counters(self.counters, {NO_SOURCE: 1})
         return path, source
 
     async def one(self, reads: Any, path: str, source: bytes) -> None:
@@ -554,7 +562,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
     # Why this run cannot vouch that no row an abandoned commit left is live ('' when it can)
-    unread = _unread(start_idx, counters["errors"])
+    unread = _unread(start_idx, counters)
     if getattr(args, "contract_facets", False) and not held:
         await _retire_orphan_contracts(run, counters)
     if owed and not held:
@@ -711,12 +719,17 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
         )
 
 
-def _unread(start: int, errors: int) -> str:
+def _unread(start: int, counters: dict[str, int]) -> str:
     """Why a full run cannot vouch that it read every file at its head and retired every
-    gone one: it resumed past files an earlier run read, or files failed. '' when it can."""
+    gone one, from its index phase's `counters`: it resumed past files an earlier run read,
+    files failed, or the mirror lacks a listed file's blob. '' when it can."""
     if start:
         return f"the run resumed at file {start}"
-    return f"{errors} files failed to read or retire" if errors else ""
+    if errors := counters["errors"]:
+        return f"{errors} files failed to read or retire"
+    if missing := counters.get(NO_SOURCE, 0):
+        return f"the mirror has no blob for {missing} listed files"
+    return ""
 
 
 async def _clear_abandoned(repo: Any, org: str, ns: str, head: str, unread: str) -> None:
