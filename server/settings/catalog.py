@@ -3807,6 +3807,12 @@ class LiveSettings(BaseModel):
     # Most bytes of row JSON one organization's unexpired live handles hold; past it, a
     # cut call stores no handle and answers its cut with no next.
     live_handle_max_bytes_per_org: Annotated[int, LIVE] = Field(default=1024**3, ge=1024 * 1024)
+    # Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off,
+    # every ad hoc call reads refused: sql_disabled.
+    live_sql_enabled: Annotated[bool, LIVE] = False
+    # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
+    # Raised to org_admin, it turns off every switch a namespace admin turned on.
+    live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
     # Run the live_registration_check worker, which runs each live source's checklist again.
     # Off, no source is checked again, so each stops serving at its check's maximum age.
     live_registration_check_enabled: bool = True

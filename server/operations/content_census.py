@@ -1053,7 +1053,6 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.domain.text_owner:TextOwner.redraft": "server_text",
     "server.live.api.models:LiveCallResult.hint": "server_text",
     "server.live.api.models:LiveCallResult.op": "address",
-    "server.live.api.models:LiveCallResult.rewrite": "server_text",
     "server.live.api.models:LiveCallSource.engine": "enum",
     "server.live.api.models:LiveReceipt.digest": "hash",
     "server.live.api.models:LiveReceipt.op": "address",

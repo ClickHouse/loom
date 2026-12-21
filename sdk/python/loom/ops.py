@@ -25317,10 +25317,12 @@ class LiveQueryInput(TypedDict, total=False):
 
 
 class LiveCallIn(TypedDict, total=False):
-    "One call of an approved operation."
+    "One call: an approved operation, or one ad hoc statement on a live source."
 
     id: NotRequired[Optional[str]]
-    op: Required[str]
+    op: NotRequired[Optional[str]]
+    source: NotRequired[Optional[str]]
+    sql: NotRequired[Optional[str]]
     params: NotRequired[
         dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
     ]
@@ -25416,6 +25418,8 @@ class LiveCallResult(TypedDict, total=False):
     estimate: NotRequired[Optional["LiveCallEstimate"]]
     hint: NotRequired[Optional[str]]
     operation_digest: NotRequired[Optional[str]]
+    statement_digest: NotRequired[Optional[str]]
+    generated: NotRequired[bool]
     rewrite: NotRequired[Optional[dict[str, Any]]]
     receipt: NotRequired[Optional["LiveReceipt"]]
 
@@ -25492,6 +25496,7 @@ class LiveSourceAddInput(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    ad_hoc_sql: NotRequired[Optional[bool]]
 
 
 class LiveLimits(TypedDict, total=False):
@@ -25528,6 +25533,7 @@ class LiveSourceAddBody(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    ad_hoc_sql: NotRequired[Optional[bool]]
 
 
 class LiveSourceRow(TypedDict, total=False):
@@ -25546,6 +25552,7 @@ class LiveSourceRow(TypedDict, total=False):
     active_spec: NotRequired[str]
     pending_spec: NotRequired[str]
     operations: NotRequired[list["LiveOperationCard"]]
+    ad_hoc_sql: NotRequired[bool]
     checks: NotRequired[Optional[list["LiveCheckItem"]]]
     host: NotRequired[Optional[str]]
     login: NotRequired[Optional[str]]
@@ -25557,6 +25564,8 @@ class LiveSourceRow(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    ad_hoc_sql_stored: NotRequired[Optional[bool]]
+    ad_hoc_sql_off: NotRequired[Optional[Literal["deployment", "role"]]]
 
 
 class LiveOperationCard(TypedDict, total=False):
