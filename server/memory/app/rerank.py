@@ -195,11 +195,13 @@ async def rerank(
 
     Returns the candidates re-ordered by the reranker's response, each holding the score
     the response gave it (`rank_score`); entries missing from the response are appended
-    in input order. `timeout_s` bounds the provider call; past it the call fails like any
-    other, unless `own_deadline` says it is the caller's own deadline
-    (knowledge.search's): builtin:local, which that caller lets bound itself, then keeps
-    the order with no provider failure, as the caller's own cut of any other reranker
-    does.
+    in input order. `timeout_s` bounds the provider call; builtin:local counts it from its
+    call (`_rerank_with_builtin_local`), so its checks and its wait for the slot count
+    against it, and a timeout they spend keeps the order with no provider failure. Past
+    it, a provider call fails like any other, unless `own_deadline` says it is the
+    caller's own deadline (knowledge.search's): builtin:local, which that caller lets
+    bound itself, then keeps the order with no provider failure, as the caller's own cut
+    of any other reranker does.
 
     `org` is the org the search addresses: builtin:local takes its turn at the process's
     one inference as that org's (`_Turns`).

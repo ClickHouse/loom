@@ -1437,18 +1437,24 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
         turns.holder = "a"
         waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
         displacing: list[asyncio.Task[list[float]]] = []
+        won: list[list[bool]] = []
 
         def displace() -> None:
             search = reranker.scores("q", ["d 1"], 30, org="b")
             displacing.append(asyncio.eager_task_factory(loop, search))
             if release == "with the displacement":
                 turns.release()
+                # No public signal says which waiter a release woke (`locked()` is True
+                # whichever won): the waiter's acquire, first in the queue, has won, and
+                # the displacing one waits.
+                won.append([f.done() for f in turns.slot._waiters or ()])
             else:
                 loop.call_soon(turns.release)
 
         loop.call_soon(displace)
         with pytest.raises(local_rerank.Busy):
             await waiter
+        assert won == ([[True, False]] if release == "with the displacement" else [])
         assert await displacing[0] == [1.0]
         assert stub_model.calls == [("q", ["d 1"])]
         assert not turns.slot.locked() and turns.holder is None and turns.seat is None
