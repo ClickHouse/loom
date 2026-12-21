@@ -2903,11 +2903,13 @@ watermark holds, such as an upload of an older commit that arrives after a later
 late, and `code_scip_apply` logs it at info. It leaves each file whose compiler rows' newest
 versions a build wrote at a commit the batch's commit does not contain and the later commit
 does, a retired row included (a retirement holds the commit of the build that retired it),
-and so does a row a build that listed the file and found its rows unchanged writes again
-at its commit (one row a file, none where a row of the file holds that commit already),
-and the newest row of a symbol the file's document holds, at any path, as a
-symbol row's key holds no path and a later build may have moved the symbol to another
-file. A row of a commit off that line, as one a push replaced or no mirror here holds, is
+and so does a row a build that listed the file and found its rows unchanged, or
+unchanged but for symbols it retired, writes again at its commit (one row a file, none
+where a row of the file holds that commit already), and the newest row of a symbol the
+file's document holds, at any path, as a symbol row's key holds no path and a later build
+may have moved the symbol to another file. A symbol's retirement counts as no such row,
+as a merge keeps the moved symbol's row of the key in its place, and a round that moves a
+symbol from one of its files to another writes the moved row alone. A row of a commit off that line, as one a push replaced or no mirror here holds, is
 no build the later commit stands for, and the batch applies its file, as it applies one on
 which the two builds agree, whose rows it would leave as they are. A file whose bytes the
 two commits share so keeps the later build's answers, whose imports the older commit's
@@ -3084,7 +3086,8 @@ tier applies it. Until a claim or a batch marks them, and while an apply the key
 under way, its files read stale: each file of the tier with a compiler row written or
 removed, or a mark of the tier ended, since the key named that attempt of the apply,
 from a minute before. That is every file the apply listed, as one that finds a file's
-rows unchanged writes one of them again at its commit (above), so after a full run whose
+rows unchanged, or unchanged but for symbols it retires, writes one of them again at its
+commit (above), so after a full run whose
 move did not follow, the whole tier reads stale until a delta applies each file. A file
 another build wrote since is marked too, and every
 mark stands under a later move until a delta that applies the file ends it. A later batch

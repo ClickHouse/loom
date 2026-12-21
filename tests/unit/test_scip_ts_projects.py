@@ -3412,6 +3412,34 @@ def test_sources_moved_without_the_rewrite_counts_a_link_on_the_way_to_a_redirec
     assert _MOD.sources_moved(tmp_path, head, ["docs/current"], [], paths=False) is False
 
 
+def test_sources_moved_without_the_rewrite_counts_a_module_added_through_a_link_below_a_root(
+    tmp_path: Path,
+) -> None:
+    """With the rewrite off, `app` reaches `@x/lib` through `node_modules/@x/lib`, whose
+    `./*` export takes any module below `src`, and `src/shared` is a link to
+    `vendor/shared`: adding `vendor/shared/x.ts` gives `@x/lib/shared/x` a file, which
+    moves the import, though git lists a path outside the package. A module added beside
+    the link's target moves none."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    data = {"name": "@x/lib", "exports": {"./*": "./src/*.ts"}}
+    _write(lib, "package.json", json.dumps(data))
+    _write(lib, "src/index.ts", "export const b = 1;\n")
+    _write(tmp_path, "vendor/shared/a.ts", "export const a = 1;\n")
+    (lib / "src/shared").symlink_to("../../../vendor/shared")
+    _write(tmp_path, ".gitignore", "node_modules/\n")  # installed, as a checkout's is
+    base = _commit(tmp_path, "base")
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, "vendor/shared/x.ts", "export const x = 1;\n")
+    head = _commit(tmp_path, "through the link")
+    added = ["vendor/shared/x.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], paths=False) is True
+    _write(tmp_path, "vendor/other.ts", "export const o = 1;\n")
+    _commit(tmp_path, "beside it")
+    assert _MOD.sources_moved(tmp_path, head, ["vendor/other.ts"], [], paths=False) is False
+
+
 def test_sources_moved_reads_a_pattern_export_through_a_linked_source_root(
     tmp_path: Path,
 ) -> None:

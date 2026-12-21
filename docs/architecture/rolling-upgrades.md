@@ -12832,8 +12832,9 @@ in ClickHouse as before.
      a change since each of the two commits; after an N-1 move, whose detail names no
      base, both mark as for any other later build. N writes a retired compiler row at the
      commit of the build that retired it, where N-1 keeps the row's own commit, so a late N batch does not see an edge only an N-1
-     build retired and can restore it. N's apply of a file whose rows it finds unchanged
-     writes one of them again at its commit, which N-1 reads as the row it was, and an N late
+     build retired and can restore it. N's apply of a file whose rows it finds unchanged,
+     or unchanged but for symbols it retires, writes one of them again at its commit, which
+     N-1 reads as the row it was, and an N late
      batch also reads the newest row of each symbol key its files hold, at any path: a file
      only an N-1 build listed unchanged reads as that build's by its other rows alone, and
      the late batch can replace its answers. An N batch whose base is not the commit its

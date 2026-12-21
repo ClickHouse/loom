@@ -34,7 +34,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -256,7 +256,7 @@ def _redirected(target: str, data: dict[str, Any]) -> list[str]:
 
 
 def resolution_candidates(
-    pkg_dir: Path, data: dict[str, Any], ends: Sequence[Files] = (_ON_DISK,)
+    pkg_dir: Path, data: dict[str, Any], base: Files
 ) -> tuple[list[Path], list[Path]]:
     """The files the compiler can resolve an import of an entry of the package whose
     `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
@@ -265,8 +265,8 @@ def resolution_candidates(
     takes, each where `typesVersions` sends it too, the forms it can be emitted from
     (`_source_for`) with each extension the compiler tries, declarations among them, and
     an `index` below each form. Also the directory a pattern target's entries lie in: the
-    first of those forms a directory of one of `ends` holds (the trees `files` reads, such
-    as a window's base and head), as the rewrite expands the pattern there
+    first of those forms that is a directory of the checkout or of another tree of it
+    (`base`, such as a window's base), as the rewrite expands the pattern there
     (`_expand_pattern`), and the compiler can take any entry below it. A subpath import of
     a package with no `exports` names no entry."""
     named = [*_leaves(data.get("exports")), "index"]
@@ -275,6 +275,7 @@ def resolution_candidates(
     ]
     files: list[Path] = []
     roots: list[Path] = []
+    trees = (_ON_DISK, base)
     for rel in (r for target in named for r in _redirected(target, data)):
         head, star, _ = rel.partition("*")
         stem = head.rpartition("/")[0] if star else _MODULE_EXT.sub("", rel)
@@ -283,7 +284,7 @@ def resolution_candidates(
         if segs and segs[0] in _BUILD_DIRS:
             forms += ["/".join(["src", *segs[1:]]), "/".join(segs[1:])]
         if star:
-            held = [form for form in forms if any(end.is_dir(pkg_dir / form) for end in ends)]
+            held = [form for form in forms if any(t.is_dir(pkg_dir / form) for t in trees)]
             roots += [pkg_dir / held[0]] if held else []
             continue
         files.append(pkg_dir / rel)

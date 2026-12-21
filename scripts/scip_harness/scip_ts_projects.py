@@ -2243,7 +2243,7 @@ def _resolution_moved(
     files: list[Path] = []
     roots: list[Path] = []
     for _name, pkg_dir, data in packages:
-        got, below = rewrite.resolution_candidates(pkg_dir, data, (_ReadPaths(), at_base))
+        got, below = rewrite.resolution_candidates(pkg_dir, data, at_base)
         files += got
         roots += below
     if relinked and _reads_through(root, relinked, [*files, *roots]):
@@ -2251,8 +2251,29 @@ def _resolution_moved(
     if any(path.is_file() != at_base.is_file(path) for path in files):
         return True
     names = {name for path in roots for name in _reported_names(path, root, root)}
+    names |= _linked_below(root, roots)
     modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
     return any(p.startswith(f"{n}/") for p in modules for n in names)
+
+
+def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
+    """The `root`-relative names a directory link below one of `tops`, or below the
+    directory such a link leads to, resolves through (`_reported_names`), the directory
+    it leads to among them, outside node_modules and dot-directories: a module the window
+    adds there lies below the top as the compiler reads it."""
+    names: set[str] = set()
+    seen: set[Path] = set()
+    todo = [Path(os.path.realpath(top)) for top in tops]
+    while todo:
+        if (top := todo.pop()) in seen or not top.is_relative_to(root):
+            continue
+        seen.add(top)
+        for at, dirs, _files in os.walk(top):
+            dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
+            for link in (Path(at, d) for d in dirs if os.path.islink(os.path.join(at, d))):
+                names |= _reported_names(link, root, root)
+                todo.append(Path(os.path.realpath(link)))
+    return names
 
 
 def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
