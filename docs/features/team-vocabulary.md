@@ -5,7 +5,7 @@ seo:
 
 # Team vocabulary
 
-A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, the `loom ontology` command, the dashboard and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
+A namespace's team vocabulary is its ontology entries (entity types, relations and attributes) with what a team knows about each word: usage notes, the code that implements it, other spellings, and for a relation whether it is transitive. This page covers the fields, the code ref grammar, who sees which refs, the `loom ontology` command, the dashboard, following a transitive relation and the refusals. How the entries are stored and compared is in [team vocabulary internals](../architecture/team-vocabulary.md).
 
 ## Terms and fields
 
@@ -74,6 +74,27 @@ An admin adds a term with **Add term** and edits one from its name. One dialog s
 
 A pending row offers **Accept**, with **Reject** in its actions menu, an accepted one **Retire**, a retired one **Restore**, which brings it back accepted, and a rejected one **Restore as pending**. Retire and Reject act at once and offer **Undo**, which writes the earlier status back over the term as the list last read it, so an edit made since stays.
 
+## Following a transitive relation
+
+A relation marked transitive can be followed from an entity in one direction, through the facts recorded in memories (`facts.traverse` with `closure`, [entity graph](entity-graph.md#following-one-transitive-relation)). It walks facts, not code imports: for code dependencies use `code.impact` or `code.callers`.
+
+```bash
+loom ontology closure depends_on --from checkout --namespace billing
+loom ontology closure depends_on --from checkout --direction in --max-nodes 1000 --namespace billing
+```
+
+`--direction out`, the default, lists what the entity reaches, and `--direction in` what reaches it. The output is a tree by hop, each entity with the chain of facts behind it, written in the facts' own direction:
+
+```text
+What checkout reaches by depends_on (facts recorded in memories):
+  cart  via: checkout -depends_on-> cart
+    pricing  via: checkout -depends_on-> cart -depends_on-> pricing
+```
+
+A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. A relation not marked transitive is refused with the command that marks it, and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
+
+On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
+
 ## Refusals
 
 Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them as sent; the `names` and `candidates` a refusal lists unquoted stay, within the ledger's 200 characters. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`. `loom ontology set` sends the stored refs before the added ones, so it prints the ref the `index` names under the refusal. When the term's listing could not read every stored ref (`degraded`), it refuses `--add-code-ref` and `--remove-code-ref`, which send the stored refs back, rather than drop the ones it could not read.
@@ -95,6 +116,13 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 | `alias_taken`              | an alias sent, or a checked name (above), folds as another accepted term's name or alias; `other` and `other_kind` name it  |
 | `name_taken`               | a checked name (above) folds as another accepted term's name, of any kind; the message names the commands to edit or retire |
 | `description_too_long`     | a new or changed description over 4000 characters                                                                           |
+
+`facts.traverse` with `closure` refuses with 422 `VALIDATION_FAILED` too:
+
+| Reason                       | When                                                                                                                                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                             |
+| `relation_not_transitive`    | the relation is not an accepted relation marked transitive; `detail.relation` names it, and the message gives the cause and its command with `--namespace` |
 
 A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
 

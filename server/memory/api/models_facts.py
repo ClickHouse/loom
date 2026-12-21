@@ -199,7 +199,7 @@ class FactsTraverseInput(ReplyChars):
     # plurals), and walked from every spelling a stored node can have for it (`repo` and
     # `repos`).
     seed_entity: str
-    # How many hops out from the seed to walk (1–4).
+    # How many hops out from the seed to walk (1–4). A closure walks 4 unless sent.
     max_hops: int = Field(default=2, ge=1, le=4)
     # Neighbours each frontier entity keeps per hop, strongest first (1–100).
     top_k_per_hop: int = Field(default=20, ge=1, le=100)
@@ -248,6 +248,26 @@ class FactsTraverseInput(ReplyChars):
     # (via_co_occur / sqrt(degree)). None = the deployment default
     # `LOOM_FACTS_TRAVERSE_RANK_BY`.
     rank_by: Literal["co_occur", "specificity", "cosine"] | None = None
+    # Follow ONE transitive relation (relations=[name]) from the seed in one direction:
+    # "out" = what the seed reaches (everything it depends on), "in" = what reaches it
+    # (everything that depends on it). Up to max_hops (4 unless sent), cycle-safe, no
+    # top-K or hub trimming; each node carries the chain of stored facts behind it, and
+    # `truncated` says when max_nodes ended the walk. The relation must be marked
+    # transitive. Walks facts recorded in memories, not code imports: for code use
+    # code.impact or code.callers.
+    closure: Literal["out", "in"] | None = None
+
+
+class _PathEdge(BaseModel):
+    entity_a: str  # the end nearer `entity_a` of the request
+    entity_b: str  # the end nearer `entity_b`
+    relation: str = ""  # typed walk only
+    direction: str = ""  # typed walk only: "out" | "in" relative to entity_a
+    co_occur: int  # observations of this pair inside the validity window
+    # The span of the edge's observations' intervals; None for a bound any observation
+    # leaves open, as on _TraversalNode.
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
 
 
 class _TraversalNode(BaseModel):
@@ -286,6 +306,9 @@ class _TraversalNode(BaseModel):
     # may not be `seed`; hop == len(path) - 1. Lets a reader draw the walk as a tree
     # instead of a star, and lets an agent cite the route.
     path: list[str] = Field(default_factory=list)
+    # Closure only: the stored facts from the seed to this node, in order; entity_a is the
+    # end nearer the seed, direction "out" when entity_a is the subject.
+    chain: list[_PathEdge] = Field(default_factory=list)
 
 
 class FactsTraverseOutput(OmitsEmptyIdentity):
@@ -342,18 +365,6 @@ class FactsPathInput(ReplyChars):
     relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge (see `relations` above); False walks co-occurrence.
     labeled: bool = False
-
-
-class _PathEdge(BaseModel):
-    entity_a: str  # the end nearer `entity_a` of the request
-    entity_b: str  # the end nearer `entity_b`
-    relation: str = ""  # typed walk only
-    direction: str = ""  # typed walk only: "out" | "in" relative to entity_a
-    co_occur: int  # observations of this pair inside the validity window
-    # The span of the edge's observations' intervals; None for a bound any observation
-    # leaves open, as on _TraversalNode.
-    valid_from: datetime | None = None
-    valid_to: datetime | None = None
 
 
 class FactsPathOutput(OmitsEmptyIdentity):

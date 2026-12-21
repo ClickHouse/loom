@@ -516,3 +516,166 @@ def test_help_and_output_say_term_never_entry(capsys: pytest.CaptureFixture[str]
         text = capsys.readouterr().out
         assert "entry" not in text.replace("--kind", "")
         assert "register the term" in text or action != "set"
+
+
+TRAVERSE = "facts.traverse"
+
+
+class Walks:
+    """facts.traverse answering `answer`; `ignored` names the fields an older server did
+    not apply, `refusal` answers instead. Records each body sent."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        self.answer = answer
+        self.ignored: list[str] = []
+        self.refusal: dict[str, Any] | None = None
+        self.sent: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/v1/{TRAVERSE}"
+        self.sent.append(_sent(json.loads(request.content)))
+        if self.refusal is not None:
+            return httpx.Response(422, json={"detail": self.refusal})
+        return httpx.Response(200, json=self.answer | {"ignored_args": self.ignored})
+
+
+def _reached(entity: str, *path: str) -> dict[str, Any]:
+    return {"entity": entity, "hop": len(path) - 1, "path": list(path)}
+
+
+# What checkout reaches by depends_on, as the server lists it: by hop, then name.
+REACHED = {
+    "seed": "checkout",
+    "nodes": [
+        _reached("cart", "checkout", "cart"),
+        _reached("ledger", "checkout", "ledger"),
+        _reached("pricing", "checkout", "cart", "pricing"),
+        _reached("tax", "checkout", "cart", "pricing", "tax"),
+    ],
+    "truncated": False,
+}
+
+
+@pytest.fixture
+def walks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[..., Walks]:
+    def wire(answer: dict[str, Any]) -> Walks:
+        return _wired(monkeypatch, tmp_path, Walks(answer))
+
+    return wire
+
+
+def test_closure_prints_a_tree_with_the_facts_behind_each_entity(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = walks(REACHED)
+    code, out, err = _run(capsys, "closure", "depends_on", "--from", "checkout")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "What checkout reaches by depends_on (facts recorded in memories):",
+        "  cart  via: checkout -depends_on-> cart",
+        "    pricing  via: checkout -depends_on-> cart -depends_on-> pricing",
+        "      tax  via: checkout -depends_on-> cart -depends_on-> pricing -depends_on-> tax",
+        "  ledger  via: checkout -depends_on-> ledger",
+    ]
+    # No max_hops, max_nodes or as_of unless given: a closure's own defaults apply.
+    assert server.sent == [
+        {"seed_entity": "checkout", "relations": ["depends_on"], "closure": "out"}
+    ]
+    flags = ("--max-hops", "2", "--max-nodes", "50", "--as-of", "2026-01-01T00:00:00Z")
+    _run(capsys, "closure", "depends_on", "--from", "checkout", "--direction", "in", *flags)
+    assert server.sent[-1] == {
+        "seed_entity": "checkout",
+        "relations": ["depends_on"],
+        "closure": "in",
+        "max_hops": 2,
+        "max_nodes": 50,
+        "as_of": "2026-01-01T00:00:00Z",
+    }
+
+
+def test_closure_in_writes_each_chain_in_the_facts_direction(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    walks(
+        {
+            "seed": "checkout",
+            "nodes": [
+                _reached("tax", "checkout", "tax"),
+                _reached("pricing", "checkout", "tax", "pricing"),
+            ],
+            "truncated": True,
+        }
+    )
+    code, out, _ = _run(capsys, "closure", "depends_on", "--from", "checkout", "--direction", "in")
+    assert code == 0
+    assert out.splitlines() == [
+        "What reaches checkout by depends_on (facts recorded in memories):",
+        "  tax  via: tax -depends_on-> checkout",
+        "    pricing  via: pricing -depends_on-> tax -depends_on-> checkout",
+        "Stopped at 2 nodes; raise --max-nodes (up to 5000).",
+    ]
+
+
+@pytest.mark.parametrize(
+    "direction, line",
+    [
+        ("out", "checkout reaches nothing by depends_on."),
+        ("in", "Nothing reaches checkout by depends_on."),
+    ],
+)
+def test_closure_says_when_nothing_is_reached(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str], direction: str, line: str
+) -> None:
+    walks({"seed": "checkout", "nodes": [], "truncated": False})
+    argv = ("closure", "depends_on", "--from", "checkout", "--direction", direction)
+    assert _run(capsys, *argv) == (0, f"{line}\n", "")
+
+
+def test_closure_json_prints_the_answer(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    walks(REACHED)
+    code, out, _ = _run(capsys, "closure", "depends_on", "--from", "checkout", "--json")
+    assert code == 0 and json.loads(out)["nodes"] == REACHED["nodes"]
+
+
+def test_closure_on_an_older_server_or_a_refused_relation_exits_1(
+    walks: Callable[..., Walks], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Fails when an older server's plain walk, which ignored `closure`, prints as the
+    # closure.
+    server = walks(REACHED)
+    server.ignored = ["closure"]
+    code, out, err = _run(capsys, "closure", "depends_on", "--from", "checkout")
+    assert (code, out) == (1, "")
+    assert err == "loom ontology closure: this server cannot follow one relation yet\n"
+    server.ignored, server.refusal = (
+        [],
+        {
+            "code": "VALIDATION_FAILED",
+            "message": "relation calls is not marked transitive in namespace billing; ...",
+            "reason": "relation_not_transitive",
+        },
+    )
+    code, out, err = _run(capsys, "closure", "calls", "--from", "checkout")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology: [VALIDATION_FAILED] relation calls is not marked transitive in "
+        "namespace billing; ...\n  reason: relation_not_transitive\n"
+    )
+
+
+def test_closure_help_names_what_it_follows(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["ontology", "closure", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert (
+        "Follows one transitive relation through the facts recorded in memories, not code "
+        "imports: for code dependencies use code.impact or code.callers."
+    ) in text
+    # The direction is worded by what it lists, not by the edge words.
+    assert "out: what ENTITY reaches; in: what reaches ENTITY (default: out)" in text
+    for bad in (["--max-hops", "5"], ["--max-nodes", "5001"], ["--direction", "up"]):
+        with pytest.raises(SystemExit) as usage:
+            cli.main(["ontology", "closure", "depends_on", "--from", "checkout", *bad])
+        assert usage.value.code == 2

@@ -130,6 +130,19 @@ an entity to see its connections; the Inspector's Identity section shows which s
 names are that entity, and `/graph?seed=<name>&panel=identity` opens it. See
 [entity graph](entity-graph.md) and [correcting identity](entity-graph.md#correcting-identity).
 
+Under the Graph's header, **Follow one relation** follows a relation the namespace marks
+transitive from the walked seed, through the facts recorded in memories, not code imports.
+Pick the relation and the direction, **What {seed} reaches** or **What reaches {seed}**,
+then **Follow**: the closure replaces the walk in the picture and the outline, as a tree
+by hop. Each outline row names its chain (`via: a -r-> b -r-> c`), hovering a node in the
+picture names it too, and the Inspector lists the selected node's chain of facts in order.
+A line says what was reached ("checkout reaches 5 entities by depends_on, from facts
+recorded in memories."). A closure past the Graph's 200 nodes stops there and names the
+`loom ontology closure … --max-nodes N` command that reads more, up to 5000. With no
+relation marked transitive, the control says so and links to Structure, where a relation's
+Graph rules mark it. **Back to the walk** restores the walk, its selection and the focus
+([following one transitive relation](entity-graph.md#following-one-transitive-relation)).
+
 **Memories** lists and counts memories across the users and sessions your token can
 read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
 requires a user or session it does not name, enter the requested **User id** or

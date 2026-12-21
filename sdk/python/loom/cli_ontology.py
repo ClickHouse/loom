@@ -8,6 +8,7 @@ refs and, for a relation, whether it is transitive.
       --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
   loom ontology retire customer --namespace billing --apply
   loom ontology restore customer --namespace billing --apply
+  loom ontology closure depends_on --from checkout --namespace billing
 
 `list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
 pending, retired, or rejected for a retired term that was never accepted) and REFS, the
@@ -34,6 +35,10 @@ and --remove-... change the stored one, and --no-code-refs and --no-aliases clea
 and `restore` brings a rejected term back as pending and any other retired term back as
 accepted.
 
+`closure` follows one relation the namespace marks transitive from an entity, in one
+direction, through the facts recorded in memories, and prints each entity reached with
+the chain of facts behind it.
+
 `--json` prints the operation's answer: the term as listed for `show`, and for a run
 without --apply `{"register_ontology": <the body --apply sends>}`, with `preview` and
 `new` for `set`.
@@ -56,10 +61,11 @@ from typing import Any
 from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
-from loom.errors import ValidationError
+from loom.errors import NotAppliedError, ValidationError
 
 LIST_OP = "namespace.list_ontology"
 REGISTER_OP = "namespace.register_ontology"
+TRAVERSE_OP = "facts.traverse"
 KINDS = ("entity_type", "relation_verb", "attribute")
 # A kind as a person reads it, with its article.
 KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
@@ -75,6 +81,13 @@ _REFS_UNREAD = (
 )
 _OLDER_SERVER_ALIASES = (
     "this server cannot store an entity type's aliases yet; try again after the upgrade"
+)
+_OLDER_SERVER_CLOSURE = "this server cannot follow one relation yet"
+# facts.traverse's bound on max_nodes.
+_NODES_MAX = 5000
+_CLOSURE_HELP = (
+    "Follows one transitive relation through the facts recorded in memories, not code\n"
+    "imports: for code dependencies use code.impact or code.callers."
 )
 
 
@@ -122,6 +135,14 @@ def add_parser(sub: Any) -> None:
         action = _action(actions, verb, f"{help}; a dry run without --apply")
         _name_arguments(action, "the term")
         add_apply_flags(action, sends=sends)
+    _closure_arguments(
+        _action(
+            actions,
+            "closure",
+            "what one transitive relation reaches from an entity, with the facts behind each",
+            description=f"{_CLOSURE_HELP}\n\n{__doc__}",
+        )
+    )
 
 
 _KIND_HELP = "the term's kind as KIND prints it: entity_type, relation_verb or attribute"
@@ -131,9 +152,14 @@ _STATUS_HELP = (
 )
 
 
-def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
+def _action(
+    actions: Any, name: str, help: str, *, description: str | None = __doc__
+) -> argparse.ArgumentParser:
     p: argparse.ArgumentParser = actions.add_parser(
-        name, help=help, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        name,
+        help=help,
+        description=description,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", metavar="NS", help="the namespace (default: the session's)")
     p.add_argument("--json", action="store_true", help="print the operation's answer")
@@ -189,6 +215,36 @@ def _set_arguments(p: argparse.ArgumentParser) -> None:
         choices=tuple(_WIRE_STATUS),
         help=_STATUS_HELP + " (default: the stored status; accepted for a new term)",
     )
+
+
+def _nodes_max(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= _NODES_MAX:
+        raise argparse.ArgumentTypeError(f"between 1 and {_NODES_MAX}")
+    return value
+
+
+def _closure_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("relation", metavar="RELATION", help="a relation marked transitive")
+    p.add_argument(
+        "--from", dest="seed", metavar="ENTITY", required=True, help="the entity to start at"
+    )
+    p.add_argument(
+        "--direction",
+        choices=("out", "in"),
+        default="out",
+        help="out: what ENTITY reaches; in: what reaches ENTITY (default: out)",
+    )
+    p.add_argument(
+        "--max-hops", type=int, choices=range(1, 5), metavar="H", help="1 to 4 (default: 4)"
+    )
+    p.add_argument(
+        "--max-nodes",
+        type=_nodes_max,
+        metavar="N",
+        help=f"the most entities listed, up to {_NODES_MAX} (default: 400)",
+    )
+    p.add_argument("--as-of", metavar="TIME", help="follow only the facts valid at that time")
 
 
 def status_word(entry: Mapping[str, Any]) -> str:
@@ -580,12 +636,80 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     return 0
 
 
+def render_closure(answer: Mapping[str, Any], seed: str, relation: str, direction: str) -> str:
+    """What a closure reached, as a tree: each entity under the one it was reached from,
+    with the chain of facts behind it, written in the facts' own direction."""
+    seed, relation = _line(seed), _line(relation)
+    nodes = [n for n in answer.get("nodes") or () if isinstance(n, Mapping)]
+    if not nodes:
+        if direction == "out":
+            return f"{seed} reaches nothing by {relation}."
+        return f"Nothing reaches {seed} by {relation}."
+    head = f"What {seed} reaches" if direction == "out" else f"What reaches {seed}"
+    lines = [f"{head} by {relation} (facts recorded in memories):"]
+    arrow = f" -{relation}-> "
+    for node in _tree(nodes):
+        path = [_line(name) for name in node.get("path") or ()]
+        chain = arrow.join(path if direction == "out" else reversed(path))
+        lines.append(f"{'  ' * int(node.get('hop') or 1)}{_line(node.get('entity'))}  via: {chain}")
+    if answer.get("truncated"):
+        lines.append(f"Stopped at {len(nodes)} nodes; raise --max-nodes (up to {_NODES_MAX}).")
+    return "\n".join(lines)
+
+
+def _tree(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """`nodes` depth first: each after the node its path reaches it from (`path[-2]`), a
+    first hop after the seed."""
+    children: dict[str, list[Mapping[str, Any]]] = {}
+    for node in nodes:
+        path: Sequence[Any] = node.get("path") or ()
+        parent = str(path[-2]) if int(node.get("hop") or 1) > 1 and len(path) > 1 else ""
+        children.setdefault(parent, []).append(node)
+    ordered: list[Mapping[str, Any]] = []
+
+    def visit(parent: str) -> None:
+        for node in children.pop(parent, ()):
+            ordered.append(node)
+            visit(str(node.get("entity")))
+
+    visit("")
+    # A node whose parent is not listed still prints, after the tree.
+    return ordered + [n for rest in children.values() for n in rest]
+
+
+async def _closure(args: argparse.Namespace, agent: Any) -> int:
+    body: dict[str, Any] = {
+        "seed_entity": args.seed,
+        "relations": [args.relation],
+        "closure": args.direction,
+    }
+    # Sent only when given: a closure walks 4 hops and lists 400 nodes by default.
+    for field, value in (
+        ("max_hops", args.max_hops),
+        ("max_nodes", args.max_nodes),
+        ("as_of", args.as_of),
+    ):
+        if value is not None:
+            body[field] = value
+    try:
+        answer = await agent.call(TRAVERSE_OP, body)
+    except NotAppliedError as e:
+        raise _Stop(1, _OLDER_SERVER_CLOSURE) from e
+    if args.json:
+        print(_dump(answer))
+    else:
+        print(render_closure(answer, args.seed, args.relation, args.direction))
+    cli_output.print_notes(answer)
+    return 0
+
+
 _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]]] = {
     "list": _list,
     "show": _show,
     "set": _set,
     "retire": _retire_or_restore,
     "restore": _retire_or_restore,
+    "closure": _closure,
 }
 
 

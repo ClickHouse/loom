@@ -8197,6 +8197,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
+    "facts.traverse": {"closure": ""},
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -16977,6 +16978,7 @@ class FactsTraverseInput(TypedDict, total=False):
     hub_degree: NotRequired[Optional[int]]
     hub_share: NotRequired[Optional[float]]
     rank_by: NotRequired[Optional[Literal["co_occur", "specificity", "cosine"]]]
+    closure: NotRequired[Optional[Literal["out", "in"]]]
 
 
 class FactsTraverseBody(TypedDict, total=False):
@@ -16996,6 +16998,7 @@ class FactsTraverseBody(TypedDict, total=False):
     hub_degree: NotRequired[Optional[int]]
     hub_share: NotRequired[Optional[float]]
     rank_by: NotRequired[Optional[Literal["co_occur", "specificity", "cosine"]]]
+    closure: NotRequired[Optional[Literal["out", "in"]]]
 
 
 class FactsTraverseOutput(TypedDict, total=False):
@@ -17023,6 +17026,7 @@ class TraversalNode(TypedDict, total=False):
     valid_to: NotRequired[str]
     community_id: NotRequired[Optional[int]]
     path: NotRequired[list[str]]
+    chain: NotRequired[list["PathEdge"]]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
