@@ -675,6 +675,10 @@ async def _revoke_row(
             latest = await grants_repo.find_any_grant(input.org, input.namespace, subject)
             if latest is None or not _active_admin(latest):
                 done = await _write(latest)
+            elif may_take is not None:
+                # Made admin since the first read: checked before `_taking_admin` takes
+                # the admin off the repository's other branches.
+                may_take(latest)
     if done is None and latest is not None and _active_admin(latest):
         done = await _taking_admin(input, subject, _write)
     if done is None:

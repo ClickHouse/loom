@@ -10,9 +10,9 @@ server both read, carrying the claim a bot's row gives it:
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
   of a namespace that does not exist, its ledger row names the refusal, and it writes no
   read receipt; it grants and revokes for persons up to its maximum role, and every other
-  call is refused 403 `grants_only`;
+  call is refused 403 `grants_only`, which its ledger row names too;
 - a strict bot acting for a person reads only what that person may read, within its own
-  roles;
+  roles, a repository included;
 - `public` is no grant subject and no name self-signup gives, and a grant an older
   account of that handle holds stays its person's, through their verified email, until
   it is revoked.
@@ -212,6 +212,26 @@ def _written(base: str, org: str, ns: str) -> None:
     assert r.status_code == 200, r.text[:300]
 
 
+def _ledger(
+    ch_client: Any, subject: str, ops: tuple[str, ...], want: dict[tuple[str, bool, str], int]
+) -> dict[tuple[str, bool, str], int]:
+    """The ledger's HTTP rows of `subject` for `ops`, counted by (operation, success, the
+    refusal's own label), once they read `want` or 30 s have passed: a row lands after its
+    answer."""
+    sql = (
+        "SELECT operation, success, args['refusal'], count() FROM loom.agent_events"
+        " WHERE subject = {subject:String} AND transport = 'http'"
+        " AND operation IN {ops:Array(String)} GROUP BY 1, 2, 3"
+    )
+    deadline = time.monotonic() + 30
+    while True:
+        rows = ch_client.query(sql, parameters={"subject": subject, "ops": list(ops)})
+        got = {(str(op), bool(ok), str(label)): int(n) for op, ok, label, n in rows.result_rows}
+        if got == want or time.monotonic() > deadline:
+            return got
+        time.sleep(1)
+
+
 @pytest.mark.parametrize("flags", list(_PENDING.values()), ids=list(_PENDING))
 def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
     control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any, flags: BotFlags
@@ -399,6 +419,9 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     assert listed.status_code == 200, listed.text[:300]
     labels = {b["name"]: b["label"] for b in listed.json()["bots"] if b["org"] == org}
     assert labels == {names[0]: "grants only (max viewer)", names[1]: ""}
+    others = ("code.repo.set_access", "ops.capabilities")
+    want = {(op, False, "grants_only"): 1 for op in others}
+    assert _ledger(ch_client, machines.subject(names[0]), others, want) == want
 
 
 def test_a_grants_only_bot_grants_and_revokes_for_persons_up_to_its_maximum(
@@ -443,13 +466,18 @@ def test_a_grants_only_bot_grants_and_revokes_for_persons_up_to_its_maximum(
     assert {(g["subject"], g["role"]) for g in held if g["subject"] == owner} == {(owner, "admin")}
 
 
-def test_a_grants_only_bot_takes_no_part_in_the_person_erasure(control_plane_url: str) -> None:
-    """Fails when a grants-only bot previews, requests or exports a person's erasure, or is
-    refused in words that tell a namespace that exists from one that does not."""
+def test_a_grants_only_bot_takes_no_part_in_the_person_erasure(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when a grants-only bot previews, requests or exports a person's erasure, is
+    refused in words that tell a namespace that exists from one that does not, or is
+    refused past the bot-flag gate: each call leaves one refused ledger row labelled
+    `grants_only`, and none a served one."""
     org, ns = unique_org("bot-erasure"), f"team-{uuid.uuid4().hex[:6]}"
     missing = f"nope-{uuid.uuid4().hex[:6]}"
     _written(control_plane_url, org, ns)
-    granter = _token(org, ["*"], role="admin", flags={"grants_only": True})
+    subject = f"sa:granter-{uuid.uuid4().hex[:6]}"
+    granter = _token(org, ["*"], role="admin", flags={"grants_only": True}, subject=subject)
     admin = _token(org, [ns], role="admin", flags=None, subject="sa:bot-flags-admin")
     before = _post(control_plane_url, admin, "erasure.list", {"org": org})
     for name in (ns, missing):
@@ -487,6 +515,9 @@ def test_a_grants_only_bot_takes_no_part_in_the_person_erasure(control_plane_url
     assert after.status_code == before.status_code
     if after.status_code == 200:
         assert after.json() == before.json()
+    ops = ("erasure.speaker_preview", "erasure.request", "erasure.export")
+    want = {(op, False, "grants_only"): 2 for op in ops}
+    assert _ledger(ch_client, subject, ops, want) == want
 
 
 def test_a_strict_bot_reads_for_a_person_only_what_the_person_may_read(
@@ -543,6 +574,88 @@ def test_a_strict_bot_reads_for_a_person_only_what_the_person_may_read(
     while search(strict, a).status_code == 200 and time.monotonic() < deadline:
         time.sleep(2)  # until the person's grant read past its cache says it is gone
     assert search(strict, a).status_code == 403
+
+
+async def test_a_strict_bot_reads_a_repository_only_within_the_persons_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict bot acting for a person, its roles naming each repository below,
+    reads one that person may not, or is refused one in other words than a namespace that
+    does not exist: an org-readable repository is read with no grant; a standard one the
+    person has not joined, and a restricted one they hold no direct grant on, answer as
+    missing, with no hint about joining; a direct grant admits the restricted one; and an
+    org-readable one answers as missing once neither its entry nor
+    `LOOM_CODE_ORG_READABLE` makes it so. The gate runs in this process on the
+    deployment's grant store, with the repositories as the deployment's entries."""
+    from server.auth import gateway
+    from server.auth.authz import check_authorized
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from server.settings import settings
+    from tests.integration import _in_process
+
+    org, tag = unique_org("bot-strict-code"), uuid.uuid4().hex[:6]
+    readable, standard, restricted = (f"code-{kind}-{tag}" for kind in ("a", "b", "s"))
+    missing = f"code-nope-{tag}"
+    granted, ungranted, bot = f"pat-{tag}", f"lee-{tag}", f"sa:strict-{tag}"
+
+    def entries(org_readable: bool) -> str:
+        reach = (
+            (readable, {"org_readable": org_readable}),
+            (standard, {}),
+            (restricted, {"classification": "restricted"}),
+        )
+        return json.dumps(
+            [{"org": org, "namespace": ns, "repo": f"example/{ns}", **e} for ns, e in reach]
+        )
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(settings, "code_org_readable", False)
+    monkeypatch.setattr(settings, "code_repos_json", entries(True))
+    monkeypatch.setattr(settings, "trusted_callers", bot)
+    repositories = (readable, standard, restricted)
+    token = AuthInfo(
+        subject=bot,
+        org=org,
+        namespaces=repositories,
+        roles=(),
+        ns_roles=tuple((ns, "viewer") for ns in repositories),
+        is_service_account=True,
+        bot_flags=BotFlags(acting_for="strict"),
+    )
+
+    async def refusal(person: str, namespace: str) -> str | None:
+        """The gate's refusal of the bot's read for `person`, the namespace's name blanked;
+        None when it is admitted."""
+        acting = gateway.effective_auth(token, person)
+        try:
+            await check_authorized(acting, Role.VIEWER, org, namespace)
+        except PermissionError as e:
+            return str(e).replace(namespace, "<ns>")
+        return None
+
+    async with _in_process.stores() as ch:
+        now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+        direct = {
+            "org": org,
+            "namespace": restricted,
+            "subject": granted,
+            "role": "viewer",
+            "granted_at": now,
+            "granted_by": "ops",
+            "revoked_at": None,
+            "version": 1,
+            "status": "active",
+        }
+        await grant_rows(ch, [direct])
+        gone = await refusal(ungranted, missing)
+        assert gone is not None and "join" not in gone.lower(), gone
+        assert await refusal(ungranted, readable) is None
+        assert await refusal(ungranted, standard) == gone
+        assert await refusal(ungranted, restricted) == gone
+        assert await refusal(granted, restricted) is None
+        monkeypatch.setattr(settings, "code_repos_json", entries(False))
+        assert await refusal(ungranted, readable) == gone
 
 
 def test_the_fleet_reports_bot_flags_enforced(

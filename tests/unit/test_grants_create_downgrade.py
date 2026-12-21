@@ -540,3 +540,42 @@ async def test_a_grants_only_bot_revokes_no_wider_grant(monkeypatch: pytest.Monk
     finally:
         set_current_auth(None)
     assert inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_grants_only_revoke_of_a_grant_raised_to_admin_meanwhile_takes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a grants-only bot's revoke, which read a viewer grant before any claim,
+    finds it raised to admin under the grant's claim and goes on to take the admin off the
+    repository's other branches before the refusal."""
+    from server.auth.bot_flags import GrantsOnlyRefused
+    from server.auth.context import set_current_auth
+    from server.identity.api.models_grants import GrantsRevokeInput
+
+    reads = iter(["viewer", "admin"])
+    inserted: list[dict[str, Any]] = []
+    taken: list[str] = []
+
+    async def _find_any(org: str, ns: str, sub: str, **_: Any) -> GrantState | None:
+        return GrantState.from_row(_row(next(reads)))
+
+    async def _insert(row: dict[str, Any], **_: Any) -> None:
+        inserted.append(row)
+
+    async def _taking_admin(input: Any, subject: str, *_: Any, **__: Any) -> None:
+        taken.append(subject)  # would take the admin off the repository's other branches
+
+    monkeypatch.setattr(grants_repo, "find_any_grant", _find_any)
+    monkeypatch.setattr(grants_repo, "insert_row", _insert)
+    monkeypatch.setattr(grants_mod, "_taking_admin", _taking_admin)
+    set_current_auth(_grants_only())
+    try:
+        with pytest.raises(GrantsOnlyRefused, match="the grant is admin"):
+            await grants_mod.handle_grants_revoke(
+                GrantsRevokeInput(org="o", namespace="ns", subject="alice")
+            )
+    finally:
+        set_current_auth(None)
+    assert next(reads, None) is None  # the claimed read was the one refused
+    assert inserted == [] and taken == []

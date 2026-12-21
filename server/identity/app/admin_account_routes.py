@@ -263,8 +263,9 @@ class BotInput(_Input):
     # strict: acting for a person reads only what that person may read, within its roles.
     acting_for: Literal["attribution", "strict"] = "attribution"
     replace: bool = False
-    # With replace: drop the flags and attributes the saved bot carries that this body
-    # leaves out, which a replace otherwise refuses.
+    # Over a saved bot (replace, or a disabled one of the name): drop the flags and
+    # attributes it carries that this body leaves out, which a save over it otherwise
+    # refuses.
     clear_flags: bool = False
 
 

@@ -202,7 +202,8 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
         assert "delegation" not in body["flags"]
     assert body["flags"]["grants_only"] is True
     assert body["flags"]["grants_only_max_role"] == "writer"
-    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling"}
+    # A flat token carries no namespace roles: no `ceiling` that would read as unbounded.
+    assert set(body) == _WHOAMI_KEYS | {"flags"}
 
 
 @pytest.mark.parametrize(
