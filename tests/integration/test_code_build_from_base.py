@@ -1613,6 +1613,60 @@ async def test_a_build_stopped_at_its_end_follows_a_commit_that_deletes_a_file(
     await _assert_same_as_full(repo, seeded, full, commits=False)
 
 
+async def test_a_build_stopped_before_its_stage_is_finished_before_a_later_commit_is_taken(
+    env, monkeypatch
+) -> None:
+    """The build stops after its watermark, before the stage of the first index; a commit that
+    changes, adds and deletes a file lands. The pass that ends the build leaves the branch as
+    the build's commit, files and watermark alike; the next one takes the commit in."""
+    import importlib
+
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    main_sha = _commit(work, _BASE)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _BRANCH, gone=_GONE)
+    await _build_full(repo, base, main_sha)
+    await _build_full(repo, full, feat_sha)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    holder = importlib.import_module("server.code.app.index.bootstrap")
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(holder, "_write_embed_stage", killed)
+        with pytest.raises(_Killed):
+            await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+    later = _commit(
+        work,
+        {
+            "src/changed.py": b"def changed():\n    return 7\n",
+            "src/extra.py": b"def extra():\n    return 8\n",
+        },
+        gone=("src/c.py",),
+    )
+
+    ch = get_client()
+    await _a_pass_of_the_worker(monkeypatch, seeded)
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
+    assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/extra.py'") == []
+    assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/c.py'") != []
+    await _assert_same_as_full(repo, seeded, full, commits=False)
+
+    await _a_pass_of_the_worker(monkeypatch, seeded)
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == later
+    assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/extra.py'") != []
+    assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/c.py'") == []
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
+
+
 async def test_a_failed_drain_leaves_the_queue_to_the_reconcile_and_the_owed_record_to_the_build(
     env, monkeypatch
 ) -> None:

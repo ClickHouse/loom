@@ -626,9 +626,9 @@ async def _run_repo(
     if seeded.get("phase") in seed_state.RUNNING and watermark == seeded.get("head"):
         # A build from a base stopped after the watermark of its first index. Its end follows
         # the end of that index, which the stage says: until then the bootstrap leg finishes
-        # it again (`seed.build_step`), before any commit of the branch.
+        # it again (`seed.build_step`), before any commit of the branch and before the walk.
         if state.get(STAGE_KEY) not in ("ready", "embedding"):
-            plan.bootstrap = True
+            plan.bootstrap, plan.walk = True, False
             return plan
         await seed_state.complete(org, ns, built_from=str(seeded.get("base") or ""))
     if not watermark:
