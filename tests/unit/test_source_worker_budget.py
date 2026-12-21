@@ -115,7 +115,8 @@ def test_every_claim_answers_the_servers_features(world: _World) -> None:
     server serves: a worker would then send no budget field to a server that reads them."""
     none = _claim(budget_want_rps=1.0)
     assert none.status == "none"
-    assert none.server_features == list(WORKER_FEATURES) == ["budget_reservations"]
+    assert none.server_features == list(WORKER_FEATURES)
+    assert WORKER_FEATURES == ("budget_reservations", "contract_v2", "put_dates")
     world.assign()
     claimed = _claim()
     assert claimed.status == "claimed"
@@ -359,16 +360,18 @@ def test_two_turns_on_one_connection_split_one_share(
     assert sum(hold.rps for hold in holds.values()) <= settings.upstream_budget_unknown_rps
 
 
-def test_a_store_that_does_not_answer_grants_nothing_for_a_second(
+def test_a_store_that_does_not_answer_grants_nothing_for_a_lease(
     world: _World, upstream_budgets: FakeBudgets
 ) -> None:
     """Fails when an unanswered budget store refuses the exchange, which would end the
-    turn, or grants a share no store holds."""
+    turn, grants a share no store holds, or answers one shorter than a lease: the worker
+    renews at 60 to 80% of it, and every turn would renew faster while the store is down."""
     world.assign()
     claim = _claimed()
     upstream_budgets.down = True
     answer = _renew(claim)
-    assert (answer.budget.rps, answer.budget.ends_in_s) == (0.0, 1.0)
+    lease_s = settings.upstream_budget_lease_seconds
+    assert (answer.budget.rps, answer.budget.ends_in_s) == (0.0, lease_s)
     # The last commit still lands: the release is never raised.
     assert _done(claim, 1).status == "ok"
 

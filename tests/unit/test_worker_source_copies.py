@@ -999,7 +999,7 @@ _ROW = {
 async def test_the_owner_is_admitted_to_the_copies_and_pinned(gate) -> None:
     plan = _plan(gate)
     rows = [dict(_ROW, credential_mode="worker")]
-    eligible, _ = await source_access._eligible_sources(plan, rows)
+    eligible, _, _ = await source_access._eligible_sources(plan, rows)
     assert eligible == rows
     assert plan._worker_pins[("team", str(_SOURCE))] == gate.latest
 
@@ -1018,7 +1018,7 @@ async def test_a_readers_plan_reads_no_registry_row_of_a_source_it_does_not_own(
         dict(_ROW, credential_mode="worker"),
         dict(_ROW, name="other", source_id=str(UUID(int=6)), credential_mode="worker"),
     ]
-    eligible, _ = await source_access._eligible_sources(plan, rows)
+    eligible, _, _ = await source_access._eligible_sources(plan, rows)
     assert eligible == [] and gate.latest_reads == 0
     # The reader's own subject is read once for the plan, not once per row.
     assert gate.subject_reads == 1

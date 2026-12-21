@@ -38,7 +38,7 @@ from server.knowledge.api.models_citations import (
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
 from server.knowledge.app import copy_freshness, discussion_hits, hidden_reads
 from server.knowledge.app.document_reads import document_heads
-from server.knowledge.domain import citation_pointer, discussion
+from server.knowledge.domain import citation_pointer, discussion, media
 from server.knowledge.domain.citations import (
     compared_text,
     holds,
@@ -389,6 +389,7 @@ def _cited_span(
         return None
     span = answer._quote_doc_span
     link, item_time = discussion_hits.row_source(row)
+    meta = json_object(row.metadata)
     return CitedSpan(
         namespace=row.namespace,
         source_uri=row.source_uri,
@@ -402,7 +403,8 @@ def _cited_span(
         title=row.title,
         source_link=link,
         item_time=item_time,
-        link_source=discussion.link_source_of(row.namespace, json_object(row.metadata)),
+        link_source=discussion.link_source_of(row.namespace, meta),
+        transcribed_by=media.transcribed_by_of(row.format, meta),
     )
 
 

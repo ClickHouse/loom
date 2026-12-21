@@ -6,11 +6,20 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
+from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
-from server.core.read_envelope import UNREAD_REASONS, Coverage, finish_coverage
+from server.core.read_envelope import (
+    UNREAD_REASONS,
+    Coverage,
+    LegCoverage,
+    coverage_add_leg,
+    finish_coverage,
+)
 from server.core.request_work import mirror_marked
+from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time
@@ -21,12 +30,29 @@ from server.memory.app.loom_search.fanout import (
     search_sections,
 )
 from server.memory.app.loom_search.plan import build_plan
-from server.memory.app.loom_search.sections import BudgetDeadline
+from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
+from server.memory.app.search.output import page_expired_output
+from server.memory.app.search_pages import read_parked
 from server.observability import degradations, metrics
 
 # The kinds the search returns with no time field and not with one.
 _LEFT_OUT_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
+
+
+def _page_expired(input: SearchInput) -> SearchOutput:
+    """The answer to a `page` that is unknown or expired: empty, its memory section the
+    memory leg's own answer to that page (`page_expired`), and no leg run, so the caller
+    runs the search again rather than reading a later page's other sections as the whole
+    answer."""
+    cov = Coverage(complete=True, summary="")
+    coverage_add_leg(cov, LegCoverage(leg="memory", state="searched", hits=0))
+    return SearchOutput.model_validate(
+        {
+            "coverage": finish_coverage(cov, empty=True, view=input.coverage),
+            "memory": page_expired_output().model_dump(),
+        }
+    )
 
 
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
@@ -76,6 +102,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         raise ValidationError("reviewed_only cannot be combined with bodies")
     # Refused before any leg runs, so no section answers it as its own error.
     date_window.window(input)  # refuses `until` earlier than `since`
+    if input.match == "all":
+        check_every_token(knowledge_bm25.tokenize(input.query))
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(
@@ -90,16 +118,25 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "reviewed_only": input.reviewed_only,
             "since": input.since is not None,
             "until": input.until is not None,
+            # The memory section that answers there applies no literal filter.
+            "contains": input.contains is not None,
+            "match": input.match == "all",
+            "uri_prefix": bool(input.uri_prefix),
             # The memory section alone answers at another time.
             "sections": input.sections is not None and "memory" not in input.sections,
         },
     )
     if instants is not None:
         return await _search_at(input, instants)
-    plan = await build_plan(input)
+    parked = None
+    if input.page.strip():
+        parked = await read_parked(get_client(), input.org, input.namespace, input.page)
+        if parked is None:
+            return _page_expired(input)
+    plan = await build_plan(input, parked=parked)
     payload, cov = await search_sections(plan, BudgetDeadline())
     with private_work() if mirror_marked() else nullcontext():
-        _record_gap_miss(input, payload, cov, plan.repo_namespace)
+        _record_gap_miss(plan, payload, cov)
         served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
@@ -117,20 +154,19 @@ async def handle_search(input: SearchInput) -> SearchOutput:
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
-def _record_gap_miss(
-    input: SearchInput, payload: dict[str, Any], cov: Coverage, repo_namespace: str
-) -> None:
-    """A knowledge-gap miss: the memory section missed as `memory.search` does or had
-    every hit fall below the precision floor, every other section came back empty, and
-    nothing failed, led, narrowed the search or left archived hits out (`cov`, the
-    answer's legs and trims)."""
+def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -> None:
+    """A knowledge-gap miss of `plan`'s request: the memory section missed as
+    `memory.search` does or had every hit fall below the precision floor, every other
+    section came back empty, and nothing failed, led, narrowed the search or left archived
+    hits out (`cov`, the answer's legs and trims)."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings
 
     if not settings.knowledge_gaps_enabled:
         return
-    if input.reviewed_only or date_window.asked(input):
+    input, repo_namespace = plan.input, plan.repo_namespace
+    if input.reviewed_only or date_window.asked(input) or plan.filters:
         return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution

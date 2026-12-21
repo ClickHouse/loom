@@ -25,6 +25,8 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from server.code.domain.lesson import CodeLesson
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.symbol_documentation import symbol_description_preview
+from server.core.read_envelope import current_budget
+from server.settings import settings
 
 # Characters per token by content kind, measured with o200k_base over 300 randomly
 # sampled chunks per kind from a ClickHouse index (cl100k within 1%): cpp 4.33, h 4.38,
@@ -106,18 +108,25 @@ TOKENIZER_NOTE = (
     "2.8 for YAML), measured against o200k_base; current Claude models can count up to about "
     "35 % more tokens for the same text, and other tokenizers differ too."
 )
-# Claude Code saves an MCP text result over 50,000 characters to a file and hands the
-# model its path; 2,000 characters of margin cover the transport's own notes
-# (namespace_resolved, ignored_args).
-MCP_REPLY_MAX_CHARS = 48_000  # not a setting: it follows that client's 50,000 limit
-# not a setting: the `_meta["anthropic/maxResultSizeChars"]` value tools/list declares for
-# LARGE_REPLY_TOOLS; a margin over MCP_REPLY_MAX_CHARS, never a second budget.
-RESULT_SIZE_HINT_CHARS = 100_000
-# The MCP tools whose replies run to MCP_REPLY_MAX_CHARS (loom_op runs the ops no listing
+# The MCP tools whose replies run to `mcp_reply_max_chars` (loom_op runs the ops no listing
 # names): tools/list hints the listed ones, and every Codex setup gives each an output token
 # limit. A config.toml written before a tool joins gets its table only from a re-run of
 # `loom install --client codex` or a hand edit, which the tool's changelog entry asks for.
 LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_code_rename_plan", "loom_op")
+
+
+def reply_max_chars() -> int:
+    """The most characters a code reply may hold: the request's reply budget, else
+    `mcp_reply_max_chars`, which bounds a code reply on every transport. Read per call, so
+    a changed setting binds the next reply."""
+    return current_budget().chars or settings.mcp_reply_max_chars
+
+
+def result_size_hint_chars() -> int:
+    """The `_meta["anthropic/maxResultSizeChars"]` value tools/list declares for
+    LARGE_REPLY_TOOLS: a margin over `mcp_reply_max_chars` for the transport's own notes,
+    never a second budget (100,000 at the default)."""
+    return 2 * settings.mcp_reply_max_chars + 4_000
 
 
 def reply_chars(payload: Any) -> int:

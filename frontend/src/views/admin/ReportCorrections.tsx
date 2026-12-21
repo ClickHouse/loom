@@ -12,6 +12,7 @@ import {
   LIST_ALL,
   newestShown,
   NO_CORRECTION,
+  NONE_NEWEST,
   NO_CORRECTION_OF_MINE,
 } from "../../lib/reportWords";
 import { useOpReason } from "../../lib/useOpReason";
@@ -93,8 +94,9 @@ export interface ReportCorrectionsProps {
  * The Corrections section of an opened report: one line a correction, in the order served,
  * the link to it on the Corrections tab named by where it stands (`correctionLinkNames`), and
  * when it last changed. Every line is about the report the dialog shows. A list the server
- * cut says so beside the link to that tab filtered to the report. A failed read says so with
- * Retry and never reads as none; a caller below the list's role reads the role it takes.
+ * cut says so beside the link to that tab filtered to the report, also when the stretch of
+ * the list it read held none of the report's. A failed read says so with Retry and never
+ * reads as none; a caller below the list's role reads the role it takes.
  */
 export function ReportCorrections({ namespace, reportId, read, onRetry }: ReportCorrectionsProps) {
   const heading = useId();
@@ -126,28 +128,30 @@ export function ReportCorrections({ namespace, reportId, read, onRetry }: Report
             Retry
           </Button>
         </div>
-      ) : read.rows.length === 0 ? (
+      ) : read.rows.length === 0 && !read.more ? (
         <p className={MUTED}>{administers ? NO_CORRECTION : NO_CORRECTION_OF_MINE}</p>
       ) : (
         <>
-          <ul className="m-0 list-none space-y-1 p-0 text-sm">
-            {read.rows.map((row, i) => (
-              <li key={row.correction_id} className="flex flex-wrap items-baseline gap-x-2">
-                <PageLink
-                  mono={false}
-                  view="admin:review_queue"
-                  query={{ tab: "corrections", correction: row.correction_id }}
-                  namespace={namespace}
-                >
-                  {names[i]}
-                </PageLink>
-                <ListTime time={row.updated_at} />
-              </li>
-            ))}
-          </ul>
+          {read.rows.length > 0 && (
+            <ul className="m-0 list-none space-y-1 p-0 text-sm">
+              {read.rows.map((row, i) => (
+                <li key={row.correction_id} className="flex flex-wrap items-baseline gap-x-2">
+                  <PageLink
+                    mono={false}
+                    view="admin:review_queue"
+                    query={{ tab: "corrections", correction: row.correction_id }}
+                    namespace={namespace}
+                  >
+                    {names[i]}
+                  </PageLink>
+                  <ListTime time={row.updated_at} />
+                </li>
+              ))}
+            </ul>
+          )}
           {read.more && (
             <p className="m-0 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
-              <span>{newestShown(read.rows.length)}</span>
+              <span>{read.rows.length > 0 ? newestShown(read.rows.length) : NONE_NEWEST}</span>
               <PageLink
                 mono={false}
                 view="admin:review_queue"

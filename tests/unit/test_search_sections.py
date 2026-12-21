@@ -41,7 +41,7 @@ from server.memory.app.loom_search.sections import (
     run_sections,
 )
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, knowledge_plan, search_plan, section_plan
 
 ORG = "acme"
 HOME = "home"
@@ -122,27 +122,6 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     return register
 
 
-def _plan(*names: str, **fields: Any) -> SearchPlan:
-    input = SearchInput(org=ORG, namespace=HOME, query="deploy day", **fields)
-    return SearchPlan(
-        input=input,
-        org=ORG,
-        namespace=HOME,
-        agent="a",
-        query=input.query,
-        top_k=input.top_k,
-        namespace_scope="this",
-        namespaces=(HOME,),
-        namespaces_skipped=(),
-        repo_namespace="",
-        tracker=None,
-        sections=frozenset(names),
-        narrowed=False,
-        view="summary",
-        knowledge=None,
-    )
-
-
 def _states(results: list[SectionResult]) -> list[tuple[str, str, str | None]]:
     return [(r.leg.leg, r.leg.state, r.leg.reason) for r in results]
 
@@ -159,7 +138,7 @@ async def test_a_section_past_the_deadline_is_cut_off_and_its_peers_are_served(
         _Stub("profile", _serving({"results": []}, after_s=0.05)),
     )
     deadline = _At(0.5)
-    results = await run_sections(_plan("memory", "knowledge", "profile"), deadline)
+    results = await run_sections(section_plan("memory", "knowledge", "profile"), deadline)
     assert time.monotonic() < deadline.at + CUT_GRACE_S
     assert _states(results) == [
         ("memory", "searched", None),
@@ -183,10 +162,10 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
         return cut_deadline.left_s()
 
     registry(_Stub("memory", left))
-    results = await run_sections(_plan("memory"), _At(5.0))
+    results = await run_sections(section_plan("memory"), _At(5.0))
     assert 4.0 < results[0].value <= 5.0
     assert cut_deadline.left_s() == math.inf
-    results = await run_sections(_plan("memory"), NO_DEADLINE)
+    results = await run_sections(section_plan("memory"), NO_DEADLINE)
     assert results[0].value == NO_DEADLINE.left()
 
 
@@ -204,7 +183,7 @@ async def test_a_failed_section_is_unavailable_with_its_code(
         _Stub("conversations", _serving({"results": []})),
     )
     results = await run_sections(
-        _plan("memory", "knowledge", "profile", "conversations"), NO_DEADLINE
+        section_plan("memory", "knowledge", "profile", "conversations"), NO_DEADLINE
     )
     assert _states(results) == [
         ("memory", "unavailable", "BACKEND_UNAVAILABLE"),
@@ -230,7 +209,7 @@ async def test_an_unselected_section_is_neither_run_nor_listed(
     knowledge = _Stub("knowledge", _serving({"results": []}))
     profile = _Stub("profile", _serving({"results": []}), skip="filtered_out")
     registry(memory, knowledge, profile)
-    results = await run_sections(_plan("knowledge", "profile"), NO_DEADLINE)
+    results = await run_sections(section_plan("knowledge", "profile"), NO_DEADLINE)
     assert _states(results) == [
         ("knowledge", "searched", None),
         ("profile", "skipped", "filtered_out"),
@@ -245,7 +224,7 @@ async def test_no_deadline_waits_for_every_section(registry: Callable[..., None]
         _Stub("knowledge", _serving({"results": []}, after_s=0.3)),
     )
     assert NO_DEADLINE.left() == math.inf
-    results = await run_sections(_plan("memory", "knowledge"), NO_DEADLINE)
+    results = await run_sections(section_plan("memory", "knowledge"), NO_DEADLINE)
     assert _states(results) == [("memory", "searched", None), ("knowledge", "searched", None)]
 
 
@@ -259,7 +238,7 @@ async def test_a_caller_cancellation_cancels_every_section(
         _Stub("memory", _blocking(cancelled, "memory")),
         _Stub("knowledge", _blocking(cancelled, "knowledge")),
     )
-    call = asyncio.create_task(run_sections(_plan("memory", "knowledge"), NO_DEADLINE))
+    call = asyncio.create_task(run_sections(section_plan("memory", "knowledge"), NO_DEADLINE))
     await asyncio.sleep(0.05)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -314,7 +293,9 @@ async def test_a_provider_call_in_flight_extends_the_budget_deadline(
         _Stub("profile", _serving({"results": []}, after_s=0.05)),
     )
     search_budget_ms(700)  # 0.4 s left past the reserve, which the embedder outlasts
-    results = await run_sections(_plan("memory", "profile"), BudgetDeadline(min_window_s=0.0))
+    results = await run_sections(
+        section_plan("memory", "profile"), BudgetDeadline(min_window_s=0.0)
+    )
     assert _states(results) == [("memory", "searched", None), ("profile", "searched", None)]
     assert results[0].value == {"results": [{"memory_key": "a"}]}
 
@@ -333,7 +314,7 @@ async def test_a_spent_budget_still_gives_the_sections_their_window(
     search_budget_ms(100)
     await asyncio.sleep(0.15)  # the preparation spent the budget
     deadline = BudgetDeadline()
-    results = await run_sections(_plan("memory", "profile"), deadline)
+    results = await run_sections(section_plan("memory", "profile"), deadline)
     assert _states(results) == [("memory", "searched", None), ("profile", "cut_off", "deadline")]
     assert time.monotonic() < deadline.made + SECTION_MIN_WINDOW_S + CUT_GRACE_S
     assert cancelled == ["profile"]
@@ -557,7 +538,6 @@ async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     answered, so the text says the duplicate check found no likely duplicate when it
     never finished."""
     from server.memory.api.models_loom_search import SearchOutput
-    from server.transport.mcp_runs import caller_session
     from server.transport.mcp_tools import search_answer
 
     cancelled: list[str] = []
@@ -579,7 +559,7 @@ async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(
     payload.pop(fanout.SERVED_MEMORY_HITS)
     coverage = finish_coverage(cov, empty=True, view="summary")
     out = SearchOutput.model_validate({**payload, "coverage": coverage}).model_dump()
-    answer = search_answer(out, {"query": plan.query}, HOME, caller_session(None, ""))
+    answer = search_answer(out, {"query": plan.query}, HOME)
     text = str(answer["content"][0]["text"])
     assert "duplicate" not in text and "tracker record" not in text
     assert "issues and releases (cut off: ran out of time)" in text
@@ -803,7 +783,9 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
             raise BackendUnavailableError("the wider search failed")
         return wider
 
-    section, _, notes, *_ = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    section, _, notes, *_ = await fanout._filtered_knowledge(
+        first, widen, knowledge_plan("support-bot"), 2
+    )
     assert bool(asked) is drops_a_hit
     assert notes.recheck_unavailable == [served]
     assert "_coverage_notes" not in section
@@ -862,7 +844,7 @@ async def test_the_knowledge_section_hands_its_lifecycle_to_the_answer(
         raise AssertionError("no hit asks for a wider search")
 
     async def published(*_args: Any) -> Any:
-        return await fanout._filtered_knowledge(searched, unwidened, "a", 1)
+        return await fanout._filtered_knowledge(searched, unwidened, knowledge_plan(), 1)
 
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -910,7 +892,9 @@ async def test_the_knowledge_section_serves_the_notes_of_the_repository_search_t
         ),
         *(knowledge_search.CheckedSearch(out, None, unmarked, [], 0) for out in (base, repo)),
     )
-    result = await fanout._knowledge_result(merged, ReadPlan(ORG), "support-bot", [])
+    result = await fanout._knowledge_result(
+        merged, ReadPlan(ORG), knowledge_plan("support-bot"), []
+    )
     cov = finish_coverage(
         fanout._coverage([result], {"knowledge": result.value}, {}), empty=False, view="full"
     )
@@ -955,7 +939,9 @@ async def test_the_repository_search_applies_the_lifecycle_and_counts_what_it_le
         request,
         *(knowledge_search.CheckedSearch(out, None, unmarked, [], 0) for out in (base, repo)),
     )
-    result = await fanout._knowledge_result(merged, ReadPlan(ORG), "support-bot", [])
+    result = await fanout._knowledge_result(
+        merged, ReadPlan(ORG), knowledge_plan("support-bot"), []
+    )
     assert result.trimmed["archived"] == 3
     assert result.applied == [own, setting]
     assert (base._archived_trimmed, base.applied) == (1, [own])  # the base output unchanged

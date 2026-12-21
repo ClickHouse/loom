@@ -31,6 +31,7 @@ from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import MCP_HIDDEN, GrantRoleStr
+from server.operations.reply_shape import ReplyChars
 
 VisibilityStr = Literal["private", "public"]
 # What lives in the namespace. 'memory' is the agent-memory default; 'code'
@@ -421,7 +422,7 @@ class NamespaceListOutput(BaseModel):
     truncated: bool = False
 
 
-class NamespaceGetInput(BaseModel):
+class NamespaceGetInput(ReplyChars):
     org: str
     namespace: str
 
@@ -576,7 +577,7 @@ class NamespaceDeleteOutput(BaseModel):
     sources_retired: list[str] = Field(default_factory=list)
 
 
-class NamespaceBrowseInput(BaseModel):
+class NamespaceBrowseInput(ReplyChars):
     org: str
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
@@ -696,7 +697,7 @@ class NamespaceCancelRequestOutput(BaseModel):
     cancelled_at: datetime | None = None
 
 
-class NamespaceListMineInput(BaseModel):
+class NamespaceListMineInput(ReplyChars):
     org: str
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
@@ -771,10 +772,28 @@ class NamespaceListMineOutput(BaseModel):
     # names `token_roles_unread`).
     token_roles_read: bool = False
     # The namespaces whose registration the caller may complete as the owner a first write
-    # named (`namespace.owner_completes`), whether or not it holds a role there: a first
-    # write grants nothing. `namespace.register` updates them and `namespace.get` reads them
-    # without an admin grant, until someone else joins. Empty when the owners were not read.
+    # named (`namespace.owner_completes`), whether or not it holds a role there: a token's
+    # first write grants nothing. `namespace.register` updates them and `namespace.get` reads
+    # them without an admin grant, until someone else joins. Empty when the owners were not
+    # read, and with sign-in off.
     completes_registration: list[_CompletableEntry] = Field(default_factory=list)
+
+
+class NamespaceListAccessibleInput(BaseModel):
+    org: str
+
+
+class NamespaceAccessibleEntry(BaseModel):
+    namespace: str
+    # The highest role the current token holds in this namespace.
+    role: GrantRoleStr
+
+
+class NamespaceListAccessibleOutput(BaseModel):
+    rows: list[NamespaceAccessibleEntry]
+    # The default role on standard namespaces covered by the wildcard.
+    # Restricted namespaces and collections have separate access rules.
+    wildcard_role: GrantRoleStr | None = None
 
 
 class NamespaceMarkSeenInput(BaseModel):
@@ -1057,7 +1076,7 @@ class NamespaceRollbackOutput(BaseModel):
 # ------------------------------------------------------------------
 
 
-class NamespaceHistoryCoverageInput(BaseModel):
+class NamespaceHistoryCoverageInput(ReplyChars):
     """State what a read of a namespace at another time can answer for, without reading
     any content: from when memory history is retained, the retention window in force,
     whether the time is settled, and the level each kind of content is answered at.

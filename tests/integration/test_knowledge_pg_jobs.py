@@ -1,7 +1,8 @@
 """Knowledge ingestion jobs under the Postgres authority (`loom.knowledge_jobs`), on
 the stores a server run with LOOM_STORAGE_AUTHORITY=postgres uses: each save fenced by
 its run's token and projected into ClickHouse's loom.knowledge_ingestions, a cancel, the
-erasure step and the expiry. Skipped against a server of the ClickHouse authority. The
+erasure step, the count of open transcriptions a namespace erasure's receipt holds, and
+the expiry. Skipped against a server of the ClickHouse authority. The
 job leases and the queue are checked on a database of their own
 (`test_knowledge_job_leases_pg.py`).
 
@@ -299,3 +300,75 @@ async def test_a_take_skips_a_job_another_transaction_holds(stores: None) -> Non
     assert taken is not None  # free again
     await taken.release()
     await _end(row)
+
+
+async def _erase(base_url: str, token: str, org: str, namespace: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(base_url=base_url, timeout=300) as c:
+        r = await c.post(
+            "/v1/erasure.request",
+            json={
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": namespace,
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+async def test_a_namespace_erasure_counts_its_open_transcriptions_before_their_delete(
+    stores: None, control_plane_url: str, mint_test_token: Any
+) -> None:
+    """`media_jobs.cut` reads the jobs in Postgres before `pg_knowledge.delete` deletes
+    them: an audio job waiting for its transcription counts, one whose transcript is
+    stored holds no call and does not, and no job row is left."""
+    from server.knowledge.store import pg_jobs
+
+    org = unique_org("pgjobs-media-erase")
+    call = _job(org, source_uri="up://call", format="audio")
+    read = _job(org, source_uri="up://read", format="audio", transcript_sha256="b" * 64)
+    for row in (call, read):
+        await pg_jobs.insert(row)
+    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    out = await _erase(control_plane_url, token, org, "docs")
+    assert out["status"] == "completed", out
+    names = [s["step"] for s in out["steps"]]
+    cut = out["steps"][names.index("media_jobs.cut")]
+    assert cut["rows_affected"] == 1
+    assert names.index("media_jobs.cut") < names.index("pg_knowledge.delete")
+    assert out["census"]["pg:loom.knowledge_jobs"] == 0
+    for row in (call, read):
+        assert await pg_jobs.get(*_key(row)) is None
+
+
+async def test_a_mirrors_open_transcription_is_counted_and_erased(
+    stores: None, control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A job in the namespace's mirror is in the saga's scope: the step counts it and the
+    erasure deletes it; a platform admin reads the mirror-marked census at 0."""
+    from server.core.naming import new_mirror_name
+    from server.erasure.app import saga_steps
+    from server.knowledge.store import mirrors, pg_jobs
+
+    org, mirror = unique_org("pgjobs-media-mirror"), new_mirror_name()
+    await mirrors.add_mirror(org, "docs", mirror)
+    clip = _job(org, namespace=mirror, source_uri="up://clip", format="video")
+    await pg_jobs.insert(clip)
+    async with saga_steps.erased_scope(org, "namespace", "docs") as scope:
+        assert await saga_steps._step_count_media_jobs_by_ns(org, scope) == 1
+
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    out = await _erase(control_plane_url, admin, org, "docs")
+    assert out["status"] == "completed", out
+    assert await pg_jobs.get(*_key(clip)) is None
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        r = await c.post(
+            "/v1/erasure.status",
+            json={"org": org, "erasure_id": out["erasure_id"]},
+            headers={"Authorization": f"Bearer {platform}"},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["census"]["pg:loom.knowledge_jobs"] == 0

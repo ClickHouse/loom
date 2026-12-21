@@ -67,6 +67,7 @@ GOVERNANCE_SITES = {
         f"server/core/governance_journal.py::{name}": _INVENTORY
         for name in (
             "_check",
+            "_count",
             "_entered",
             "_named",
             "_pg_targets",
@@ -85,6 +86,8 @@ SITES = {
     **GOVERNANCE_SITES,
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
+    "server/auth/alias_rows.py::_accounts_in_clickhouse": "ch_only: pg_alias_rows.accounts joins the heads under Postgres",
+    "server/auth/pg_alias_rows.py::accounts": "pg: the heads joined",
     "server/auth/aliases.py::_account_held": "pg: the heads joined",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
@@ -118,6 +121,7 @@ SITES = {
     "server/auth/scim.py::_subjects": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
     "server/auth/scim_people.py::contacts": "ch_only: _PG_CONTACTS joins the heads under Postgres",
     "server/auth/scim_people.py::holder": "ch_only: _PG_HOLDER joins the heads under Postgres",
+    "server/auth/scim_people.py::linked_since": "ch_only: pg_sso_links.linked_since joins the heads under Postgres",
     "server/auth/scim_people.py::owner": "ch_only: _PG_OWNER joins the heads under Postgres",
     "server/auth/self_signup.py::_claim_checked": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::_provision_agent": "ch_only: the head's writer or reader under Postgres",
@@ -125,6 +129,7 @@ SITES = {
     "server/auth/self_signup.py::refuse_empowered": "ch_only: _HEADS_HELD reads the heads under Postgres, the other legs stay in ClickHouse",
     "server/auth/sso_links.py::_passwordless": "ch_only: the head's writer or reader under Postgres",
     "server/auth/sso_links.py::link_live": "ch_only: the head's writer or reader under Postgres",
+    "server/auth/pg_sso_links.py::linked_since": "pg: the heads joined",
     "server/auth/pg_sso_links.py::reached": "pg: the heads joined",
     "server/auth/pg_sso_links.py::reaching": "pg: the heads joined",
     "server/auth/pg_sso_links.py::reader_rows": "pg: the heads joined",
@@ -184,6 +189,8 @@ SITES = {
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
     "server/erasure/store/steps_principals.py::collections_created_by": "ch_only: the directory leg, skipped under Postgres, where it reads the tree alone",
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": "ch_only: the directory leg, skipped under Postgres, where it rewrites the tree alone",
+    "server/erasure/store/steps_principals.py::namespace_row": "ch_only: the head's writer or reader under Postgres",
+    "server/erasure/store/steps_principals.py::opt_out_lists": "ch_only: the head's writer or reader under Postgres",
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/account_admin.py::_verified_elsewhere": "ch_only: its Postgres branch joins the heads",
     "server/identity/app/account_admin.py::_account_naming": "ch_only: the head's writer or reader under Postgres",
@@ -224,6 +231,7 @@ SITES = {
     "server/identity/store/namespaces.py::labels": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::lifecycle_rows": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::login_emails": "ch_only: _PG_LOGIN_EMAILS joins the heads under Postgres",
+    "server/identity/store/namespaces.py::opt_out_lists": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::unclaimed_rows": "ch_only: agent_claim._proven reads the head under Postgres",
     "server/identity/store/namespaces.py::switch": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/retention.py::namespace_days": "ch_only: the head's writer or reader under Postgres",
@@ -238,6 +246,8 @@ SITES = {
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again; beside memory",
     "server/insights/store/pg_sql_access.py::restricted": "pg: the head",
     "server/insights/store/sql_access.py::restricted": "ch_only: pg_sql_access.restricted reads the head under Postgres",
+    "server/knowledge/store/attribution_optout.py::namespaces_with_lists": "ch_only: the head's writer or reader under Postgres",
+    "server/knowledge/store/attribution_optout.py::read_list": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/connected_accounts.py::_clickhouse_standing": "ch_only: _PG_STANDING joins the heads under Postgres",
     "server/knowledge/store/connected_accounts.py::account_active": "pg: the heads joined (_PG_STANDING)",
     "server/knowledge/store/conversations.py::namespace_logging_enabled": "ch_only: the head's writer or reader under Postgres",
@@ -509,6 +519,12 @@ SKIP_SITES = {
 # A `ch_only` function that does not branch itself, and every function that calls it, each
 # with a mode branch of its own or of the function `BRANCH_FROM` names for it.
 BRANCHED_BY: dict[str, tuple[str, ...]] = {
+    "server/auth/alias_rows.py::_accounts_in_clickhouse": (
+        "server/auth/alias_rows.py::_handles",
+        "server/auth/alias_rows.py::_read_for_check",
+        "server/auth/alias_rows.py::addresses_of",
+        "server/auth/alias_rows.py::admitted",
+    ),
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
     "server/auth/context.py::_granted_namespaces": (
         "server/auth/context.py::resolve_my_namespaces",

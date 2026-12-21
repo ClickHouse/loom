@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app import agent, citations, evidence, outcomes, service
+from server.assistant.app import agent, citation_rows, citations, evidence, outcomes, service
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.steps import steps_of
 from server.assistant.domain.support import UNCHECKED
@@ -58,6 +58,12 @@ from server.llm.customer import ModelCallsDisabled, switched_off
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
+from server.observability.traffic_class import (
+    BENCH,
+    INTERACTIVE,
+    PRODUCTION,
+    current_traffic_class,
+)
 from server.operations.base import Role
 from server.settings import settings
 
@@ -322,7 +328,7 @@ async def _afford(org: str, namespace: str) -> None:
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
     if await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {org!r}")
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
     share = float(settings.assistant_budget_share)
     try:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
@@ -348,8 +354,12 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
     with the caller's token, subject or sign-in session. The auth-off single user has no
     token to delegate from: its answer's token is minted with the same role, namespace
-    and lifetime (`_answer_claims`)."""
+    and lifetime (`_answer_claims`). Either token carries the answer's traffic class, so
+    its tool calls run in the class the answer was classed in; a worker's `background`
+    is never minted."""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
+    cls = current_traffic_class()
+    claimed = cls if cls in (PRODUCTION, INTERACTIVE, BENCH) else None
     if single_user(auth):
         claims = _answer_claims(auth, org, namespace)
         return mint_token(
@@ -363,6 +373,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
             consumer=ASSISTANT_CONSUMER,
             jti=jti,
             session_protection=protected_for(auth),
+            traffic_class=claimed,
         )
     delegated = await delegate(
         auth,
@@ -383,6 +394,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
         reads_as_creator=bool(reader and reader == delegated.creator),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
+        traffic_class=claimed,
     )
 
 
@@ -587,14 +599,19 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support and accumulated tool steps. Release the slot after these checks. A citation
-    whose source this answer did not read is marked with the reason, and leaves the answer
-    unsupported unless another citation verified; a name the build neither serves nor
-    documents is listed and makes it unsupported. Neither withholds its text."""
+    support and accumulated tool steps. Release the slot after these checks. A verified
+    citation carries the display fields of the item it matched, completed from its
+    document's live row (`citation_rows.fill`). A citation whose source this answer did
+    not read, or whose provider span quotes text its result does not hold, is marked with
+    the reason, and leaves the answer unsupported unless another citation verified; a name
+    the build neither serves nor documents is listed and makes it unsupported. Neither
+    withholds its text."""
     try:
         text = "".join(answer.text)
         receipts = answer.state.receipts if answer.state else []
-        answer.citations = evidence.verify(text, receipts)
+        spans = answer.state.spans if answer.state else []
+        answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
+        await citation_rows.fill(ticket.org, ticket.namespace, answer.citations)
         answer.unknown_names = await citations.unknown_names(text)
         answer.support = evidence.support(
             text, receipts, answer.citations, unknown_names=answer.unknown_names

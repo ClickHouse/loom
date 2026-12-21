@@ -239,9 +239,17 @@ too, and ignore every relation field.
 ### Fields
 
 `namespace.register_ontology` takes seven relation fields on a `relation_verb` entry; any
-of them on another kind is refused (`relation_fields_on_kind`). A field left out keeps
-its stored value, so a call that sets the status alone (accepting or retiring an entry)
-keeps the rest.
+of them on another kind is refused (`relation_fields_on_kind`), except an entity type's
+`aliases`, which are other names of the type
+([team vocabulary](../features/team-vocabulary.md)). A field left out keeps its stored
+value, so a call that sets the status alone (accepting or retiring an entry) keeps the
+rest.
+
+`transitive` is a memory verb's field like `cardinality`, outside the seven: setting it
+does not give an entry relation fields (`has_relation_fields`), so an entry of a seed
+name that sets only `transitive` still takes the seed's relation fields and keeps its
+own flag (`inherited`). The ontology cache reads it, and `load_transitive` answers the
+accepted transitive verbs as the triple writer stores them.
 
 | Field             | Holds                                                                                                                           |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |

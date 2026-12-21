@@ -121,12 +121,14 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     for entry in entries:
         if days := past.get(entry.source_uri, 0):
             entry.past_retention, entry.retention_days = True, days
-    return KnowledgeListOutput(
+    output = KnowledgeListOutput(
         rows=document_reads.projected(entries, input.fields),
         next_cursor=(
             _cursor(page[-1], org, ns, input.uri_prefix) if len(rows) > input.limit else None
         ),
     )
+    output._row_cursor = lambda i: _cursor(kept[i], org, ns, input.uri_prefix)
+    return output
 
 
 def _sources(row: Mapping[str, Any]) -> list[str]:

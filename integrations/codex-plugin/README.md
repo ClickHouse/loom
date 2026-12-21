@@ -151,6 +151,7 @@ Loom's answer; it does not change the block.
 | Edits go through `apply_patch` (the input is the patch text)                                                   | File context reads every target path out of the patch (`*** Update File:` / `*** Add File:`), up to three; blast radius reads the first.                                                                                                                                                                                                                                                                  |
 | `transcript_path` may be null, or point at a file in Codex's own shape                                         | The hooks keep a **turn journal**: `loom-run` records each prompt, `loom-conversation` records each reply from `last_assistant_message` at `Stop`; the working-memory note, the run's final text, the conversation plane and the session memory read it.                                                                                                                                                  |
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                                                                                                                                                                               |
+| No transcript in Claude Code's shape to read a subagent's task from                                            | `loom-subagent-recall` is not wired; a Codex subagent starts with no recall.                                                                                                                                                                                                                                                                                                                              |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                                                                                                                                                                    |
 | No launcher                                                                                                    | `loom-run` reports the run's live state (`run.progress`) from its hook at each prompt and at `Stop`, waiting at most 1.5 s, and at `PermissionRequest` and `Interrupt` (from Codex 0.150), waiting at most 700 ms; `loom-capture` reports after a tool call.                                                                                                                                              |
 | A shell call's result carries no exit status                                                                   | A check is reported only from a runner's summary line (pytest, unittest, vitest, ruff, mypy); a command known only by its exit status (`go test`, `cargo test`, `make lint`, a `LOOM_CHECK_COMMANDS` prefix) is not reported. `HEAD` is read back after every `git commit`, whether or not it made a commit, and sent only when it was made since the run began.                                          |
@@ -177,7 +178,7 @@ observations](../../docs/operations/monitoring.md#loom-call-observations).
 
 ## Skills
 
-`skills/` carries the same eleven skills as the Claude Code plugin:
+`skills/` carries the same twelve skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
 `loom-mentor` (which plane and op a hint points at), `loom-promote` (write the
@@ -188,7 +189,8 @@ block for the repository's `AGENTS.md`, or the one to remove where prompts get
 pointers; `--write` makes the change), `loom-status` (why Loom is quiet),
 `loom-switch` (relays a `loom:` switch, on request only), `loom-runs` (lists
 your active runs and the questions waiting for you, read only, on request
-only) and `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke
+only), `loom-source-spec` (drafts a read mapping from an API reference and checks
+it offline, writing no credential) and `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke
 one by name (`$loom-memory`) or let the description trigger it.
 
 A `loom:` switch typed as a prompt's first line steers one session:

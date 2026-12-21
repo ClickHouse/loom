@@ -31,6 +31,7 @@ from tests.analyzer.cases.workers import SOURCES_SCOPE, SOURCES_SCOPE_PARAMS
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.unit import test_knowledge_sources_ch_path as ch_path
+from tests.unit import test_source_access_bound as bound
 
 pytestmark = pytest.mark.asyncio
 
@@ -610,3 +611,40 @@ async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any
     assert found == 2 and [row.name for row in rows] == ["a", "d"]
     found, rows = await sources.sources_with_gap_above(70, limit=5, ch=ch)
     assert found == 0 and rows == []
+
+
+async def test_the_capped_count_takes_each_stored_bound_as_clickhouse_does(ch: Any) -> None:
+    """The count `loom doctor` reports, over the cases its ClickHouse statement is run on
+    (`test_source_access_bound.BOUND_CASES`), each added in turn, then over the rows it
+    leaves out: another org's assignment counts, and no other source does."""
+    org = unique_org("sources-pg")
+
+    async def assigned(n: int, config_json: str, *, in_org: str = org, **columns: Any) -> None:
+        src = _source(in_org, name=f"s{n}", source_id=_id(n), credential_enc="")
+        row = sources._row(src, sources._raw_columns(src)) | {
+            "config_json": config_json,
+            "access": "mirrored",
+            "credential_mode": "worker",
+            "worker_subject": "w",
+        }
+        await pg_sources.upsert(row | columns)
+
+    counted = 0
+    for n, (config_json, above) in enumerate(bound.BOUND_CASES, start=1):
+        await assigned(n, config_json)
+        counted += above
+        assert await sources.count_bound_above(21_600, ch=ch) == counted, config_json
+    above_cap = bound.BOUND_CASES[0][0]
+    await assigned(90, above_cap, in_org=unique_org("sources-pg"))
+    for n, changes in enumerate(
+        (
+            {"access": "namespace"},
+            {"active": False},
+            {"credential_mode": "shared"},
+            {"worker_subject": ""},
+        ),
+        start=91,
+    ):
+        await assigned(n, above_cap, **changes)
+    assert await sources.count_bound_above(21_600, ch=ch) == counted + 1
+    assert await sources.count_bound_above(43_200, ch=ch) == 0

@@ -402,6 +402,75 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Access lists on a worker's uploads
+
+Migration 306 marks the first release that stores the access list a source worker sends
+with each upload ([access lists on worker uploads](../architecture/access-lists.md)). A
+build without it would serve such a copy to nobody, and its rewrite of the copy would
+drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answers 503
+`rollout_incomplete` with `retry_after_s: 30` until every live replica runs migration
+306, and `ops.capabilities` reports `access_lists: pending` until then. A rollback keeps
+a mirrored source listed; the older build offers it no turn and serves its copies to
+nobody. Under the Postgres authority, Postgres migration 132 builds the index the walk
+of the assigned sources reads, concurrently; the index migration 102 built stays for the
+older build's walk.
+
+Upgrade the source workers before switching a source to mirrored. A worker that sends
+lists does so only to a server whose claim answer lists `access_lists` among its
+`server_features`, and only on a mirrored turn; against a server without the word it
+uploads no document that carries a list and counts it `withheld_n1`, so no copy every
+reader of the namespace reads is made of it. A worker release that sends no list stops
+a mirrored source's turn at its first upload, which the server answers
+`access_missing`, and stores nothing.
+
+## The permission bound's cap
+
+`LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored
+source assigned to a worker trusts a copy's access list, defaults to 21,600 seconds (6
+hours). A deployment that does not set it reads every source stored with a longer
+`permission_lag_bound_s` at 6 hours from the upgrade: a copy whose list is older admits
+nobody until the worker's next turn lists it again. Each source keeps its stored bound,
+so no migration runs and nothing is rewritten. `loom doctor` counts these sources
+(`sources_capped`), and inspect answers `access_rule.capped: true` for each. To keep the
+longer bounds, a platform admin raises the cap (`loom settings set
+knowledge_source_permission_lag_max_seconds <seconds>`, at most 604,800), which the
+governance journal records as a widening; the stored bounds apply again at once. The
+least bound an assignment may set is twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`:
+a deployment whose sync interval is above 10,800 seconds (3 hours) raises the cap to at
+least twice the interval, or every bound sent is refused and an access list can expire
+before the turn that reads it again. `sources_capped` warns while the cap is below that
+floor. During the rollout a replica of the previous build reads its own default until it
+is replaced.
+
+## Org-wide and link-shared copies leave search
+
+From the release with migration 309, search and `knowledge.list` show a mirrored copy
+shared with a whole domain or by link only to a reader its access list names by owner,
+email or group ([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
+This changes what existing sources show from the deploy on, without waiting for the
+rollout: a Drive source read with a connected account or a crawl keeps a domain share
+only when the file is discoverable in its domain, and such a copy is now left out of
+search and listing for a reader the domain alone admits. A link-shared copy a source
+worker uploads is left out the same way. `knowledge.get` of a copy's address is
+unchanged. An administrator of the namespace who wants a source's earlier behaviour
+turns it back on once every replica runs the release:
+
+```bash
+loom call knowledge.source.update --namespace <ns> name=<source> discover_org_wide:=true
+```
+
+Until every live replica runs migration 309 that call answers 503 `rollout_incomplete`
+with `retry_after_s: 30`, and a source worker's list is stored without its class, which
+the claim does not name in `server_features` until then. A replica of the previous build
+names the switch in `ignored_args` and finds no change in the call: it answers 422
+(`BAD_CONFIG` for most sources), or registers a crawl source again as it stands. Either
+way the switch stays off, so send the call again once every replica runs the release.
+
+Before a rollback below migration 309, turn the switch off on each crawl source that
+holds it, which `knowledge.source.list` answers as `discover_org_wide: true`: the older
+build reads that source's selectors as unavailable, and its crawl stops. A row the older
+build rewrites loses the switch, which hides the copies again.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -627,13 +696,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    new build out and start again once the holder has ended: `helm rollback` on the
    chart, or on the pair
    `docker stop -t 75 loom-<new colour> loom-<new colour>-workers`, since `redeploy.sh`
-   did not swap and the new colour's containers restart and retry until stopped. The
-   four `waited too long for a lock` lines before that error are retries: a boot whose
-   wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot waits until
-   Postgres has ended the stopped boot's session (its dead-client checks,
-   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left
-   and builds it again. The old pods keep serving meanwhile.
+   did not swap and the new colour's containers restart and retry until stopped. The four
+   `canceling statement due to lock timeout; trying again` lines before that error are
+   retries: a boot whose wait clears on a later try is a normal boot. A concurrent build
+   waits without a limit and logs nothing until the startup probe stops the pod; the next
+   boot waits until Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left and
+   builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
@@ -701,8 +770,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    `LOOM_DOCUMENT_OBJECT_STORE=s3`, since the previous build reads a bucket row's empty
    `data` and answers its download `410 BLOB_GONE` (rule 9); and
    `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs could write
-   the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
-   Models only then as well, when the previous build cannot read one: a process of that
+   the mirror's packs through a tier checkout (rule 64). Wait until then to save a local
+   embedder, a local LLM or an embedding-only configuration in Settings › Models & keys
+   if the previous build cannot read that choice. A process of that
    build refuses to start on one, and one already running stops applying model changes
    (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
@@ -1059,6 +1129,17 @@ Upgrading to the first release after 1.4 does not roll: it is
     namespace set to `brute_force`; `SELECT count() FROM loom.memory_vectors` then
     answers 0.
 
+27. Moving to a build that follows vocabulary code refs (`ontology_code_refs` and
+    `ontology_code_refs_reconcile`, on by default with `LOOM_ONTOLOGY_CODE_REFS_ENABLED`;
+    migration `316_ontology_code_refs.sql`): within an hour of the first replica serving
+    it, the reconcile pass resolves each code ref an accepted entry stores at its
+    repository's indexed head and writes its row, and the next slice of the follow takes
+    its baseline there. A change made to the code before the upgrade flags nothing; one
+    made after flags the entry as possibly stale in `loom ontology stale` and the
+    `stale_term` worklist kind. Until every live replica runs the migration, a register
+    that sends `code_refs` answers 503 `rollout_incomplete`
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
@@ -1222,14 +1303,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue, the conversation threads and the messages' saved state among them; a
-   boot would do both under the startup probe's budget, and refuses to copy more than
-   1,000,000 conversation thread rows or saved messages, naming `loom migrate`. No sync
-   state is read before their copy ends (rules 322 and 370 of
-   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states and the learnings queue). The copy of the working-memory blocks and
-   the conflict allowlist pairs takes about five minutes for a million live rows, and that
-   of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
+   learnings queue, the conversation threads, the messages' saved state, the knowledge
+   reports and the corrections among them; a boot would do both under the startup probe's
+   budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
+   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
+   give the queries that size the sync states, the learnings queue, the knowledge reports
+   and the corrections). The copy of the working-memory blocks and the conflict allowlist
+   pairs takes about five minutes for a million live rows, and that of the similarity
+   calibrations seconds; count the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
    the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an
@@ -1717,8 +1799,8 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
-Before rolling back to a build that
-cannot read a local embedder saved in Admin › Models, reset the model settings to the
+Before rolling back to a build that cannot read a saved local embedder, local LLM or
+embedding-only configuration, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
 reset. A failed one is retried (Retry rebuild in Admin › Models, or

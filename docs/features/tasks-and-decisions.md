@@ -653,6 +653,10 @@ read).
   attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
   ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
 
+A `search.query` memory hit of a mined decision carries the same facts without the quoted words, with the quoted
+document's title and the read of that document, and only for a caller who reads the document
+([unified search](./unified-search.md#searchquery-over-http-and-the-sdks)).
+
 In the dashboard, the memory drawer shows a decision's origin as a badge ("From a meeting transcript", "From Slack",
 "From a document", "Recorded"). Under the value it shows who said the outcome and when: "Said by Ben · 0:05 into
 recording 2 of 2 · Nov 3, 2026, 14:20 UTC", or for a quote with no turn "Said between 10:00 and 15:00 into the
@@ -1147,7 +1151,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   `source-kind:design_doc`, `constraint` for a ban or an invariant and `repo:<id>` under `--into source` for a document
   outside the repository's trunk. The row's `actor` is `process:cli:decisions`. Each `decision.record`, and each
   `memory.delete_version` that deletes a row, leaves the audit row the transport writes for that op, with the actor
-  `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP.
+  `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP. A decision whose
+  publication is pending under Postgres is committed with its record, so the run reports it as recorded, goes on, and
+  writes its audit row, which HTTP leaves out for a call that answers `PUBLICATION_PENDING`.
 - **Files**: each backticked or qualified name and each bare class name the document text holds is looked up with
   `code.symbol` in the document's namespace, or in the repository's trunk with `--repo`; exactly one defining file (a
   class preferred over its constructor) goes into `files`, several or none add nothing. A name only tests or Markdown
@@ -1858,7 +1864,7 @@ await agent.policy.set(
 verdict = await agent.policy.check(
     operation="memory.delete", agent="cleanup-bot", args={"memory_key": "notes/old"}
 )
-# verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
+# verdict: {judged, decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
@@ -1925,8 +1931,18 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
-namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
-for one of them refuses no call.
+namespace that holds the decision.
+
+`policy.check` says when no call to an operation is judged. For `policy.*` and `ops.*`, an op whose namespace the role
+gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
+`judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
+it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
+parsed first, so one that does not parse is refused whatever the operation.
+
+The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
+their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives
+`["org.*"]`, and a name no op has gives itself. The rule is stored and enforced with them.
 
 ### Modes
 

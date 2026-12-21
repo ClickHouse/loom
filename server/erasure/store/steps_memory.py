@@ -1798,6 +1798,24 @@ async def delete_code_links_by_namespace(
     return n
 
 
+async def delete_ontology_code_refs_by_namespace(
+    org: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the vocabulary refs anchored in the code namespaces, every version: they
+    copy the code's declaration heads and member lines. The caller holds their refs
+    leases (`ontology_refs.purge_leases`)."""
+    where = "org = {org:String} AND code_namespace = {ns:String}"
+    return await count_then_mutate(
+        "loom.ontology_code_refs",
+        count_where=where,
+        mutation="DELETE",
+        mutation_where=where,
+        params={"org": org, "ns": list(code_namespaces)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_code_links_by_user(
     org: str,
     user_id: str,
@@ -2445,15 +2463,17 @@ async def stamp_blobs_erased(
 
 # The ingestion tables (`loom.knowledge_uploads`, `loom.knowledge_ingestions`,
 # `loom.knowledge_ingest_cancels`): a file name, a title, a description and
-# metadata, and who asked, so they go with the documents of the scope; and the
+# metadata, and who asked, so they go with the documents of the scope; the
 # datasets an ingest typed from the file's tables (`loom.datasets`,
-# `loom.dataset_rows`), the file's cell values.
+# `loom.dataset_rows`), the file's cell values; and the values the secret screen held
+# out of the scope's documents (`loom.knowledge_held_items`), sealed, with previews.
 _INGESTION_TABLES = (
     "loom.knowledge_uploads",
     "loom.knowledge_ingestions",
     "loom.knowledge_ingest_cancels",
     "loom.datasets",
     "loom.dataset_rows",
+    "loom.knowledge_held_items",
 )
 
 

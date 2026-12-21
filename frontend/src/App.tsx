@@ -400,7 +400,7 @@ export default function App() {
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
-        // user, the subject and org every no-token call acts as (`authOffWhoami`). Its
+        // user, the subject and org the boot snippet names (`authOffWhoami`). Its
         // namespaces are the ones list_mine grants that user (the default's bootstrap
         // grant, and each namespace it registered or indexed): a link's or the saved pick
         // opens only when that list names it, so a stale pick (left by auth-on mode or an

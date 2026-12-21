@@ -612,14 +612,17 @@ class TableReader:
     ) -> Literal["gone", "present", "unknown"]:
         """Whether the table still serves the row to this source. `gone` needs a row
         the table marks deleted or private and a listing this reader read before it; a
-        row that is absent is `unknown`, as is every failure, and none is raised."""
+        row that is absent is `unknown`. The server's rate limit raises `rate_limited`,
+        which ends the turn as at any step; every other failure is `unknown`."""
         if not self._readable:
             return "unknown"
         try:
             found = await self._session.rows(
                 self._statements.marks, {"id": document_id, **self._item}, most=1, deadline=deadline
             )
-        except ReaderError:
+        except ReaderError as e:
+            if e.code == "rate_limited":
+                raise
             return "unknown"
         if not found:
             return "unknown"
@@ -636,7 +639,8 @@ class TableSource:
     name resolved with, and `pages_per_call` is the pages one call lists. The worker
     passes none, so every profile gets a transport that reads no proxy setting, the
     resolver its `allow_private_address` asks for and PAGES_PER_CALL; a test passes
-    its own."""
+    its own. `sleep` is taken as `ReaderClass` asks and never called: a statement
+    waits for no delay after the one before it."""
 
     def __init__(
         self,
@@ -644,6 +648,7 @@ class TableSource:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         pages_per_call: int = PAGES_PER_CALL,
     ) -> None:
         upstream = profile.upstream

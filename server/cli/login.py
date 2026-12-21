@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions | parity`:
+rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -47,10 +47,10 @@ SDK_COMMANDS = {
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted (`loom audit --help`).",
     "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
-    "person's words in a namespace's meetings and chats, with what could not be checked, "
-    "names they may appear under and titles that name them, and erase what the preview "
-    "answered; follow the erasures, and list or remove the words they keep out of later "
-    "syncs (`loom erasure --help`).",
+    "person's words and items across a namespace's sources, with the accounts matched, what "
+    "could not be checked, names they may appear under and titles that name them, and erase "
+    "what the preview answered; follow the erasures, and list or remove the words they keep "
+    "out of later syncs (`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
     "adding a source or its channels is the server CLI's `loom knowledge source`.",
@@ -81,6 +81,9 @@ SDK_COMMANDS = {
     "definitions": "List the names whose definitions in a namespace differ, and record by hash "
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",
+    "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
+    "refs, transitive verbs), follow a transitive relation, and confirm possibly stale terms "
+    "(`loom ontology --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "
     "and accept, reject or rewrite it, a curator's draft by the hash of the text read "
     "(`loom learnings --help`).",

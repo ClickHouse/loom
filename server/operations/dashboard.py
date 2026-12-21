@@ -71,12 +71,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.edit_context",
             "code.enclosing",
             "code.examples",
-            "code.files",
             "code.first_build",
             "code.grep",
             "code.history",
             "code.impact",
-            "code.outline",
             "code.path_guards",
             "code.pr_check",
             "code.read",
@@ -209,7 +207,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.recall",
             "observe.crystallize",
             "observe.record",
-            "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
@@ -303,6 +300,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
         ),
+        "namespace.list_accessible": (
+            f"{CLIENT_CALL}: an agent checks its token's effective namespace roles. "
+            "The dashboard reads memberships and token roles through namespace.list_mine"
+        ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
@@ -326,8 +327,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
-        "collection.settings_set": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → a collection's menu → Settings…"
+        "namespace.confirm_ontology": (
+            f"{NOT_YET_IN_DASHBOARD}: Settings → Structure, Still accurate on a possibly stale "
+            "term; `loom ontology confirm` calls it meanwhile"
         ),
         "knowledge.catalog": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
@@ -388,4 +390,5 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),
+    {"live.query": AGENT_READ},
 )

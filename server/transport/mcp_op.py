@@ -38,6 +38,7 @@ from server.core.listed_names import (
     bounded_json_string_size,
     names_fit,
     quoted_name,
+    quoted_names,
     shown_name,
 )
 from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
@@ -334,9 +335,12 @@ def _names_no_op(command: str) -> str:
     return command
 
 
-def person_decision(place: str, command: str) -> str:
+def person_decision(place: str, command: str = "") -> str:
     """The refusal of an op only a person decides: the dashboard place, then the command,
-    its dedicated one or "the CLI's `loom call` with this operation"."""
+    its dedicated one or "the CLI's `loom call` with this operation". No command for an op
+    only a page in the person's browser finishes."""
+    if not command:
+        return f"{PERSON_DECISION}: {place}. {_TELL_THE_USER}"
     return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
 
 
@@ -408,10 +412,20 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "knowledge.source.held": person_decision(
+        "on the dashboard's Document sources page, where a source's Held link lists each "
+        "held value masked",
+        "`loom sources held` with the source's namespace and name (the SDK CLI)",
+    ),
     "knowledge.source.import_archive": person_decision(
         "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
         "import or cancels one",
         "the CLI's `loom call` with this operation",
+    ),
+    # The proof is the person's sign-in with the alias, from a form their browser posts.
+    "person.alias_confirm": person_decision(
+        "the person presses Confirm under Your email aliases in the dashboard's Settings → "
+        "Connected accounts, then signs in with the alias"
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -547,8 +561,16 @@ _ATTRIBUTION_OPT_OUT = (
     "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
     f"or remove. {_NO_WORKAROUND}"
 )
+_SECRET_POLICY = (
+    "A namespace admin sets a source's secret policy and allow patterns, in the dashboard "
+    "(Documents → the source → Privacy and retention…) or with `loom call "
+    "knowledge.source.update org=<org> namespace=<ns> name=<source> secret_policy=hold` "
+    f"(the SDK CLI). Tell the user which policy or patterns to set. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "secret_policy": _SECRET_POLICY,
+    "secret_allow_patterns": _SECRET_POLICY,
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "confirm_channels": (
@@ -623,12 +645,15 @@ def hidden_refusal(
 
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
-    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
-    are named only when they can be listed (`names_fit`)."""
+    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. Its text
+    lists the keys together or names none (`quoted_names`), and `ignored_args` holds them
+    as sent when they can be listed (`names_fit`)."""
     body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
     if names_fit(keys):
-        named = ", ".join(repr(k) for k in keys)
-        return {"error": f"{reads}, not {named}; nothing ran", **body, "ignored_args": keys}
+        body["ignored_args"] = keys
+    named = quoted_names(keys)
+    if named is not None:
+        return {"error": f"{reads}, not {named}; nothing ran", **body}
     return {
         "error": f"{reads}; a key beside them is too large or invalid to name; nothing ran",
         **body,

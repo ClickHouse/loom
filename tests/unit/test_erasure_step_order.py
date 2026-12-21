@@ -329,6 +329,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (L, "loom.documents"),
         ),
     ),
@@ -445,6 +446,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("code_index.purge", ()),
+    (
+        # the vocabulary refs anchored in the code namespace, under its refs lease
+        "ontology_code_refs.purge",
+        (
+            ("OTHER", "INSERT"),  # the lease taken
+            (L, "loom.ontology_code_refs"),
+            (D, "loom._migration_lock"),  # and released
+        ),
+    ),
     ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
@@ -619,6 +629,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (U, "loom.documents"),
             (L, "loom.documents"),
             (U, "loom.documents"),  # the user's name on others' documents, as `<erased>`
@@ -628,6 +639,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
     _ARCHIVE_IMPORTS_USER,
+    # The user's email aliases, then their name off the aliases they entered for others,
+    # under the org's alias lease.
+    (
+        "person_aliases.delete",
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.person_aliases"),
+            (U, "loom.person_aliases"),
+            (D, "loom._migration_lock"),
+        ),
+    ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
@@ -793,6 +815,8 @@ async def test_namespace_saga_trace(
     want = [
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
+        # A count of the open audio and video jobs: it changes nothing.
+        ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
         _push_delete(1 if scope_type == "namespace" else 2),
         (

@@ -79,7 +79,7 @@ def okf_client_over(
     *,
     refuse_from: int = 0,
 ) -> list[dict[str, Any]]:
-    """Make the client of `export-okf` and `import-okf` the real one over a transport that
+    """Make the client of `loom export` and `loom import` the real one over a transport that
     answers each op from `stand_in.post`, with `keys` beside the answer's fields, and
     answers a 500 from request number `refuse_from` on. Returns the list each answer
     given is added to."""
@@ -99,9 +99,9 @@ def okf_client_over(
         answered.append(body)
         return httpx.Response(200, json=body)
 
-    def client(base_url: str, token: str) -> Any:
-        made = real(base_url, token)
-        made._c = httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(answer))
+    def client(args: Any, token: str) -> Any:
+        made = real(args, token)
+        made._c = httpx.AsyncClient(base_url=args.server_url, transport=httpx.MockTransport(answer))
         return made
 
     monkeypatch.setattr(okf, "_Client", client)

@@ -109,6 +109,9 @@ OPEN_ENUMS = frozenset(
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
+        "KnowledgeSearchHitAuthority",
+        "KnowledgeSearchHitEvidence",
+        "KnowledgeSearchHitMatchedByItem",
         "KnowledgeSourceRateState",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
@@ -186,6 +189,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
+        ("NamespaceTuneInput", "sources"): ["memories"],
     }
 
 

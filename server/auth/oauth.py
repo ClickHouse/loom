@@ -65,6 +65,7 @@ from server.core.errors import (
     OrgNotFoundError,
     OrgSuspendedError,
 )
+from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
@@ -655,7 +656,7 @@ async def start_oidc_login(
     its code only at the IdP the sign-in started at. On an org host with no connection the
     round trip runs on the cell host and its answer is handed back
     (`platform_signin.start_hand_off`).
-    `prompt`: the IdP's `prompt` parameter, if any."""
+    `prompt`: the IdP's `prompt` parameter, if any; a hand-off carries `login` on."""
     from server.auth import oidc
 
     if not await _starts_by_address.allow(address_key(address)):
@@ -669,7 +670,7 @@ async def start_oidc_login(
     if org_host.current() and connection is None:
         from server.auth import platform_signin
 
-        return platform_signin.start_hand_off(org_host.current(), kind, data)
+        return platform_signin.start_hand_off(org_host.current(), kind, data, prompt)
     oidc_state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
@@ -715,11 +716,12 @@ async def start_oidc_login(
 
 
 def refreshes(kind: str, data: dict[str, str]) -> bool:
-    """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's and an owner
-    claim's never refresh; a hand-off's round trip asks as its org host's sign-in does."""
+    """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's, an owner
+    claim's and an alias proof's never refresh; a hand-off's round trip asks as its org
+    host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
-    return kind not in ("dashboard", "org_claim")
+    return kind not in ("dashboard", "org_claim", "alias_confirm")
 
 
 _refused_logged_at: dict[str, float] = {}
@@ -847,8 +849,12 @@ def restart_url(pending: dict[str, Any]) -> str:
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
     if pending["kind"] == "org_claim":
         return "/org/claim"  # the claim is posted again, never put in a link
+    if pending["kind"] == "alias_confirm":
+        from server.auth import alias_proof
+
+        return alias_proof.PLACE  # where the person presses Confirm again
     if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
-        keys = ("org", "b", "offline")
+        keys = ("org", "b", "offline", *(("p",) if pending.get("p") else ()))
         return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
     return "/oauth/authorize?" + urlencode(
         {
@@ -1045,6 +1051,10 @@ async def _finish_oidc_login(request: Request) -> Response:
         from server.auth import org_claims
 
         return await org_claims.finish_oidc(pending, email, upstream)
+    if kind == "alias_confirm":
+        from server.auth import alias_proof
+
+        return await alias_proof.finish_oidc(pending, email, upstream)
     if kind == "org_host":
         return await platform_signin.hand_to_org_host(pending, email, id_claims, upstream)
     if email and platform_signin.routes(pending):
@@ -1736,7 +1746,7 @@ class OrgSuspendedGrantError(OAuthError):
     long as its refresh token and the IdP's are both still live."""
 
     def __init__(self, org: str) -> None:
-        super().__init__("access_denied", 403, description=f"org {org!r} is suspended")
+        super().__init__("access_denied", 403, description=f"org {quoted_name(org)} is suspended")
 
 
 async def _refuse_unadmitted_org(org: str) -> None:
@@ -1750,7 +1760,7 @@ async def _refuse_unadmitted_org(org: str) -> None:
     except OrgSuspendedError:
         raise OrgSuspendedGrantError(org) from None
     except OrgNotFoundError:
-        raise _invalid_grant(f"org {org!r} is not registered here") from None
+        raise _invalid_grant(f"org {quoted_name(org)} is not registered here") from None
 
 
 async def issue_tokens(
@@ -2730,7 +2740,7 @@ def _busy_response(request: Request, exc: Exception) -> JSONResponse:
 def attach(app: Any) -> None:
     """Mount sign-in wherever there is something to sign in to, and MCP
     connect (dynamic client registration, an opt-in surface) only when enabled."""
-    from server.auth import device, oidc, platform_signin
+    from server.auth import alias_proof, device, oidc, platform_signin
 
     if settings.auth_actually_required() or settings.oauth_enabled:
         oidc.validate_config()  # fail fast if provider=oidc but IdP config missing
@@ -2738,6 +2748,7 @@ def attach(app: Any) -> None:
         app.add_exception_handler(claims.Busy, _busy_response)
         app.include_router(router)
         app.include_router(platform_signin.router)
+        app.include_router(alias_proof.router)
         app.include_router(device.router)
     if settings.oauth_enabled:
         app.include_router(connect_router)

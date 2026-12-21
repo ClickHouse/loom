@@ -340,9 +340,9 @@ any terminal. They print the server's notes as served. A `loom docs` command tha
 the repository from the checkout reads the URL of the checkout's `origin` remote, and a
 URL given with `--repo`, by
 [one rule](code-index/repositories.md#how-loom-reads-a-repository-reference): it sends
-and prints no more than the host and path the URL names (a lookup asks `code.repos` by
-the `owner/name` alone), never the URL, and nothing of one that names no
-`host/owner/name`.
+and prints the host and path the URL names (a lookup asks `code.repos` by them), or
+the URL without its user info where that host and path holds a `:` after its host, and
+nothing of one that names no `host/owner/name`.
 
 ```bash
 loom docs stale                         # the repository of this checkout's origin remote
@@ -380,7 +380,7 @@ listing printed as text is saved, readable by you only, for `confirm --row`; `--
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read; with
 neither `--repo` nor `--namespace`, a checkout whose repository the server does not
-index, or indexes with no document address (its remote names no host, owner and name),
+index, or indexes with no document address (its entry names no host, owner and name),
 lists the session's namespace.
 
 `confirm` takes one of four forms, each with a `--note`:
@@ -1058,7 +1058,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Assigned to me** with `mine: true` (the documents the person stewards), alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
-  documents** where the repository's documents are off, its remote names a host, owner and
+  documents** where the repository's documents are off, its entry names a host, owner and
   name, and `code.repos` says the caller can turn them on (`can_enable`); it asks with the
   repository's `enable_effects` as served, and a server that serves none offers no Turn on.
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
@@ -1222,7 +1222,7 @@ another, naming no revision.
 With the documents off, it shows what turning them on does, the repository's
 `enable_effects` as served. A maintainer turns them on with **Turn on repository
 documents**, which asks with that sentence and keeps the stored paths and link template,
-and anyone else is told to ask an admin. A repository whose remote names no host, owner
+and anyone else is told to ask an admin. A repository whose entry names no host, owner
 and name cannot have them on and shows neither. A namespace's settings, and a collection's
 **Document rules…**, hold **Automatic anchors** and **Documents here describe repository**
 for its own documents, with the chosen repository's exclusions shown read-only.

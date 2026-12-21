@@ -200,6 +200,10 @@ class RepoSearch:
             )
             # A repository ranking that read a sample leaves the merged answer incomplete.
             output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # Both searches take the same literal fields: they differ only when one's
+            # literal leg failed.
+            if self.extra.output._literal == "dropped":
+                output._literal = "dropped"
             # The archived hits the repository leg's `lifecycle` left out count as the
             # base's do, and each option it served otherwise is named once.
             output._archived_trimmed += self.extra.output._archived_trimmed
@@ -235,10 +239,15 @@ async def resolve_repo_search(
                         namespace_scope="this",
                         # The repository's documents join a search whatever tags it asks
                         # for, but never one carrying a tag the caller left out, nor one
-                        # dated outside its window.
+                        # dated outside its window or its literal filters.
                         exclude_tags=list(input.exclude_tags),
                         since=input.since,
                         until=input.until,
+                        contains=input.contains,
+                        contains_whole=input.contains_whole,
+                        match=input.match,
+                        uri_prefix=list(input.uri_prefix),
+                        literal=input.literal,
                         # A model reranker would outlast this additive leg's deadline.
                         rerank="none",
                         lifecycle=input.lifecycle,
@@ -292,15 +301,16 @@ async def run_repo_search(request: RepoSearchRequest, plan: ReadPlan) -> RepoSea
 
 
 def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> list[_SearchHit]:
-    """One knowledge list: both legs' hits, one per (namespace, document,
-    chunk), by fused score, then similarity, the noise sections last (`noise_last`)."""
-    from server.knowledge.app.knowledge_search import noise_last
+    """One knowledge list: both legs' hits, one per (namespace, document, chunk), the
+    literal matches first, then by fused score, then similarity, the noise sections last
+    (`noise_last`) but never ahead of a literal match (`literal_first`)."""
+    from server.knowledge.app.knowledge_search import literal_first, noise_last
 
     seen: set[tuple[str, str, int]] = set()
     out: list[_SearchHit] = []
     for h in sorted(
         [*base, *extra],
-        key=lambda x: (x.score, x.similarity),
+        key=lambda x: ("literal" in x.matched_by, x.score, x.similarity),
         reverse=True,
     ):
         key = (h.namespace, h.source_uri, h.chunk_idx)
@@ -308,7 +318,7 @@ def merge_hits(base: list[_SearchHit], extra: list[_SearchHit], top_k: int) -> l
             continue
         seen.add(key)
         out.append(h)
-    return noise_last(out)[: max(1, int(top_k))]
+    return literal_first(noise_last(out))[: max(1, int(top_k))]
 
 
 async def knowledge_with_repo_docs(
@@ -330,7 +340,7 @@ async def knowledge_with_repo_docs(
 def _merge_output(
     base: KnowledgeSearchOutput, extra: list[_SearchHit], top_k: int
 ) -> KnowledgeSearchOutput:
-    from server.knowledge.app.knowledge_search import noise_last
+    from server.knowledge.app.knowledge_search import literal_first, noise_last
 
     if not extra:
         return base
@@ -339,7 +349,7 @@ def _merge_output(
         # Scores select repository hits; the base reranker's order stays intact.
         listed = {(h.namespace, h.source_uri, h.chunk_idx) for h in base.results}
         repo = [h for h in picked if (h.namespace, h.source_uri, h.chunk_idx) not in listed]
-        results = noise_last([*base.results[: top_k - len(repo)], *repo])
+        results = literal_first(noise_last([*base.results[: top_k - len(repo)], *repo]))
         return base.model_copy(update={"results": results})
     return base.model_copy(update={"results": picked})
 

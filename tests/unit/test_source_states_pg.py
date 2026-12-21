@@ -431,7 +431,9 @@ def test_every_write_of_a_sync_state_is_classed() -> None:
     calls = _calls()
     writers = {where for where, found in calls.items() if _calls_named(found, {"write_state"})}
     assert writers == _FRESH | _READ_MODIFY_WRITE, (
-        "class the new writer: a fresh detail, or a read with maps=True under the lease"
+        "class the new writer: a fresh detail, or a read with maps=True under the lease; a"
+        " store function that writes no source sync state takes another name"
+        " (write_backfill_state, write_leg_state)"
     )
 
 

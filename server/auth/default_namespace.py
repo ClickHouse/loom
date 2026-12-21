@@ -1,11 +1,12 @@
 """Auth-disabled default-namespace bootstrap.
 
 With auth off there is no JWT and no grant to derive a namespace from, so
-every caller shares one configured namespace (`LOOM_DEFAULT_NAMESPACE`,
-default `local`). This module provisions that namespace the same way
-self-signup would — a `loom.namespaces` row plus an admin grant for the
-single-user subject `"you"` (via `provision_account`, so the row shape
-can't drift from the real creation paths). The grant is what makes
+on a single-user server every call without a token that names no namespace
+shares one configured namespace (`LOOM_DEFAULT_NAMESPACE`, default `local`),
+and the dashboard opens it under any identity provider. This module provisions
+that namespace the same way self-signup would — a `loom.namespaces` row plus an
+admin grant for the single-user subject `"you"` (via `provision_account`, so the
+row shape can't drift from the real creation paths). The grant is what makes
 `namespace.list_mine` actually return the row, and what keeps the
 namespace administrable after auth is later enabled.
 
@@ -93,7 +94,8 @@ async def _warn_on_stranded_namespaces(ch: Any, org: str, namespace: str) -> Non
         shown += f", … (+{n - len(sample)} more)"
     log.warning(
         "auth is disabled and LOOM_DEFAULT_NAMESPACE=%s, but org %r has %d "
-        "other namespace(s): %s. A call that names no namespace lands in %s, and the "
+        "other namespace(s): %s. On a single-user server a call without a token that "
+        "names no namespace lands in %s, and the "
         "dashboard lists only the others the single user holds a grant on — data in "
         "the rest stays queryable via SDK/MCP, and a later auth-enabled migration "
         "sees it as ownerless. Point LOOM_DEFAULT_NAMESPACE at the one you meant.",

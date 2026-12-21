@@ -16,9 +16,10 @@ from server.memory.api.models_kinds import StatusSet
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryLineageInput(_Identity):
+class MemoryLineageInput(_Identity, ReplyChars):
     """Assemble the provenance chain for a SHARED memory.
 
     Walks back-pointers loom.shared → loom.audit_log (on promotion_event UUID)
@@ -232,7 +233,7 @@ class MemoryDedupCollapseOutput(BaseModel):
     sample: list[_DedupCollapsePair] = Field(default_factory=list)
 
 
-class MemoryRelatedInput(_Identity):
+class MemoryRelatedInput(_Identity, ReplyChars):
     """Find memories sharing entities with the source memory.
 
     Entity-overlap recall for the indirect-connection case vector similarity

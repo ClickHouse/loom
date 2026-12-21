@@ -35,6 +35,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "connected_accounts": ("builder", "test_connected_account_contracts.py"),
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
+    "person_aliases": ("builder", "test_alias_rows.py"),
     "scim_users": ("builder", "test_scim.py"),
     "delete_version_checks": ("builder", "test_delete_version_sql.py"),
     "memory_webhooks": ("builder", "test_memory_webhooks.py"),
@@ -86,6 +87,12 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "analysis_canary": (
         "insert_once",
         "one constant row (id 0) that every write inserts whole; the key collapses repeats",
+    ),
+    "knowledge_held_items": ("builder", "test_held_items.py"),
+    "knowledge_hold_key": (
+        "insert_once",
+        "one row (id 0) drawn by the first write that holds a value, under the key's lease; "
+        "a reseal re-inserts it whole at a higher version",
     ),
     "analysis_secrets": (
         "insert_once",
@@ -227,6 +234,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "namespace_grants": ("gap", "platform"),
     "namespace_invites": ("builder", "test_grants_invite.py"),
     "namespace_ontology": ("builder", "test_repository_column_sets_match_schema.py"),
+    "ontology_code_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_policies": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_types": ("gap", "platform"),
     "namespace_visits": ("gap", "platform"),

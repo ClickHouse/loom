@@ -23,9 +23,10 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
@@ -119,6 +120,15 @@ SLACK_BACKFILL_MIGRATION = 294
 # The migration whose build first reads a Slack source's `follow` item and its
 # `confirm_channels`: an older build's sync reads every item as a channel.
 SLACK_FOLLOW_MIGRATION = 299
+# The migration whose build first reads a source assigned to a worker with
+# `MIRRORED_ACCESS`, the claim answer's `access_lists` and a `checked_at` in a stored
+# access list: each is written only once every live process runs it.
+ACCESS_LISTS_MIGRATION = 306
+# The migration whose build first reads a source assigned to a worker whose `access` was
+# switched: it withholds the copies a switch to MIRRORED_ACCESS left in the namespace,
+# retires the entries a switch queues and starts no turn while either home holds one. A
+# source is switched only once every live process runs it.
+ACCESS_SWITCH_MIGRATION = 311
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -273,6 +283,11 @@ class KnowledgeSource:
     # none; stored only when set. A source assigned to a worker keeps its own in its sync
     # detail instead.
     rate_budget: dict[str, Any] = field(default_factory=dict)
+    # Whether search and listing show the source's org-wide and link-shared copies
+    # (`access_list.UNDISCOVERABLE_CLASSES`) to every reader their list admits, set by a
+    # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
+    # when on, by every kind and mode.
+    discover_org_wide: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -867,13 +882,38 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
 
 def is_assigned(src: KnowledgeSource) -> bool:
     """Whether `src` is a source an administrator assigned to a worker subject, whose
-    copies live in the namespace itself. A row a build without the column rewrote has
-    no subject and is not one."""
+    copies live in the namespace itself, or with `MIRRORED_ACCESS` in its mirror, each
+    read by the readers its upload's access list admits. A row a build without the column
+    rewrote has no subject and is not one."""
     return (
         src.credential_mode == "worker"
-        and src.access == NAMESPACE_ACCESS
+        and src.access in (NAMESPACE_ACCESS, MIRRORED_ACCESS)
         and src.worker_subject != ""
     )
+
+
+class AccessRefused(ValueError):
+    """A write's access list does not fit its source, for `reason`: `absent` (a mirrored
+    source's write with no list), `too_many_entries` and `checked_at` (a list it cannot
+    store), `namespace_source` (a list sent for a source every reader of its namespace
+    reads)."""
+
+    def __init__(
+        self, reason: Literal["absent", "too_many_entries", "checked_at", "namespace_source"]
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def write_home(src: KnowledgeSource, access: AccessList | None) -> tuple[str, str]:
+    """Where a write of `src` carrying the list `access` lands, and the tag that makes it
+    the source's (`home`). A namespace source refuses a list and a mirrored source a write
+    without one, before its mirror is read, which the caller sets."""
+    if src.access == NAMESPACE_ACCESS and access is not None:
+        raise AccessRefused("namespace_source")
+    if src.access == MIRRORED_ACCESS and access is None:
+        raise AccessRefused("absent")
+    return home(src)
 
 
 def served(src: KnowledgeSource) -> bool:
@@ -975,13 +1015,23 @@ def access_rule(
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
     sign-in; `mirrors_on`: it serves connected and crawl sources and a worker source's
     live reads; `team_reads_on` and `copies_on`: it serves a worker source's team reads
-    and keeps its copies. An assigned source has one policy: the namespace reads the
-    copy it always keeps. A source worker's registration states `worker_access_rule`. A
+    and keeps its copies. An assigned source has one policy for each `access`: the
+    namespace reads the copy it always keeps, or a mirrored one's copy is read through its
+    upload's list. A source worker's registration states `worker_access_rule`. A
     worker row this build cannot read as one, and an `access` or mode this build does
     not write, state no rule, never `collection_wide`; a switch that stops every read
     answers `unavailable`."""
     if is_assigned(src):
-        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        if src.access == NAMESPACE_ACCESS:
+            return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        if not auth_on:
+            return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+        # No group membership is read for an assigned source: a group admits nobody.
+        return AccessRule(
+            POLICY_SOURCE_PERMISSION_CHECKED,
+            stores_copy=True,
+            limits=(LIMIT_GROUPS_NOT_EXPANDED,),
+        )
     if is_worker_source(src):
         # That module imports this one.
         from server.knowledge.domain.mcp_worker_source import (
@@ -1053,6 +1103,18 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The key of a source's stored options (`options_json`) that turns `discover_org_wide`
+# on; written only as true, and only once every live process reads it
+# (`access_list.DISCOVERABILITY_MIGRATION`).
+DISCOVER_ORG_WIDE = "discover_org_wide"
+
+
+def discovers_org_wide(options_json: str) -> bool:
+    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
+    row an older build rewrote, or one that does not read, hides what it would hide."""
+    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
@@ -1120,6 +1182,10 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # What the secret screen did over the last turn's writes.
+    "secrets_masked": int,
+    "secrets_held": int,
+    "documents_refused": int,
 }
 
 
@@ -1270,6 +1336,8 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "ACCESS_LISTS_MIGRATION",
+    "ACCESS_SWITCH_MIGRATION",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
@@ -1283,6 +1351,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
@@ -1331,6 +1400,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
     "WorkerSourceHistory",
@@ -1339,6 +1409,7 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "discovers_org_wide",
     "fits_id_list",
     "governed",
     "has_home",
@@ -1387,4 +1458,5 @@ __all__ = [
     "unread_file_note",
     "valid_name",
     "worker_source_marker",
+    "write_home",
 ]

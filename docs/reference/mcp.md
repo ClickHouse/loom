@@ -25,10 +25,15 @@ and others) with `loom install` or by hand is in
 
 The card holds the registry name, title, description, links and icon, this build's `version` and one `streamable-http` remote. The remote's `url` is this host's `/mcp`: `LOOM_PUBLIC_BASE_URL`, an org host's own address, or the request's Host when no public URL is set. It names the optional `Authorization` header and the protocol versions the server serves. The answer is `application/mcp-server-card+json` with `Access-Control-Allow-Origin: *`.
 
-Query parameters on the URL select what `tools/list` shows for that connection:
+Query parameters on the URL select what `tools/list` shows for that connection, and one
+bounds its replies:
 
 - `?toolset=` picks the roster that is listed ([Toolsets](#toolsets)). Default:
   `LOOM_MCP_TOOLSET` (`core`).
+- `?reply_chars=` caps every reply of the connection at that many characters, a whole
+  number from 1 to 1,000,000; a call's own `reply_chars` can lower it, never raise it
+  ([reply budget](read-envelope.md#reply-budget)). A `tools/call` on a URL whose value is
+  not such a number is refused `INVALID_PARAMS`.
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`) or `compact` (the first paragraph and the
@@ -672,11 +677,48 @@ the JSON. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. A result served from a fallback or
+`explain: true` on the call returns the full shape. Every read result fits its reply
+budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call
+or the connection's URL sends `reply_chars`
+([reply budget](read-envelope.md#reply-budget)). A result served from a fallback or
 a partial read keeps `degraded` at the top
 ([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
 score breakdown).
+
+A document hit of `loom_search` or of `knowledge.search` also leaves out each
+[evidence field](read-envelope.md#evidence-fields) whose value says no more than its
+documented default (`evidence: "discovery"`, `authority: "unrated"`,
+`ranked_by: "fusion"`, a null date and a `use_guidance.lifecycle.status` of `current`),
+and a false `noise`. It leaves out its `next` too when that is the read of its own whole
+document, `knowledge.get` with the hit's `source_uri` and `namespace`: a hit without
+`next` is read whole that way, as the `loom_search` description says, so it always
+carries its `namespace`, since a read that names none lands in the caller's default
+namespace, which need not be the one the search addressed. A compact-shaped profile
+(`compact`, `plugin`) sends only the description's first paragraph, which does not say
+so, and there every hit keeps its `next`. A `next` that reads anything else (the
+document as it stood at another time, another op) stays, and a `loom_search` hit that
+keeps one in the namespace the search addressed leaves out its `namespace`, which the
+`next` names. A document hit names each author of its passages once, by name, in
+`locator.authors`, and `locator.authors_total` still counts the passages. A meeting's or
+chat's `discussion` leaves out each field at its default, in the block and in each cited
+turn, and a `title` equal to the hit's; its `speakers` and `turn_count` stay, so a client
+that fills a missing field from the default `outputSchema` declares reads no wrong value.
+`ref`, `matched_by` and `text_range` always stay. A `loom_search` memory hit of a
+decision leaves out each `confirmation` value but `state` at its default, each value of its
+`quote` at its default, the `offset_start_ms` the quote's `offset_text` says, and its
+`source_resource_id` when that citation names the document the quote's `next` reads and
+its section heading is empty or the quote has an `offset_text`; the quote's
+`recording_file` stays. `explain: true` keeps every one of these fields and the
+default `next`. HTTP and the SDKs carry every field on every hit, each passage's author
+with its time and link.
+
+Every continuation a result's op declares, a document hit's `next` and a cut's `next`
+and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
+`loom_op` routes it, and is left out where the connection can call neither
+([continuation](read-envelope.md#continuation)). JSON a caller wrote, such as a task's
+`brief`, is served as written, whatever keys it holds. Following a hit's `next` reads its
+whole record.
 
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
@@ -804,9 +846,10 @@ arguments."` followed by each field error, every unknown key with the field
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every
   other error, listed or not. Each error is one line of the text: a key of its
-  path or a message that holds a line break or another non-printing character
-  is written quoted with that character escaped, or as `(name not shown)` when
-  it cannot be listed (the rule for a name under Transport errors). The example
+  path or a message that holds a line break, another non-printing character or
+  a character that renders as nothing is written quoted with that character
+  escaped, or as `(name not shown)` when it cannot be listed (the rule for a
+  name under Transport errors), and so is an unknown key. The example
   is left out when it cannot be written as UTF-8. In the example, at any depth,
   a non-empty string, array or object under an argument whose name marks a
   credential (such as `password`, `client_secret` or `access_token`) reads `…`,
@@ -825,7 +868,11 @@ arguments."` followed by each field error, every unknown key with the field
   an op reads as one) is shown as the op reads it, without the user info of a URL
   ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
   in the text and in `structuredContent`, and the line about a hidden value
-  is not added for it. An op that
+  is not added for it. The value of a legal hold target (an entry of `targets`
+  or `if_removed`) reads `…` too, in the text and in `structuredContent`, with
+  the line about a hidden value after the example: the field takes a source
+  name, a document address or a repository, and the retry sends the caller's own
+  value. An op that
   changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and
@@ -911,14 +958,15 @@ cause and fix, is in the [errors reference](./errors.md).
 - **Rate limit**: the same buckets as HTTP. Because MCP clients do not retry, a
   limited call whose wait hint is at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`
   (default 2 s) sleeps that long once and checks the same buckets again; a
-  longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s`
+  longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s` and
+  `tier`, the bucket that refused it
   (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S=0` never waits). An `initialize` sent with a
   verified token draws a slot of the caller's own and its org's bucket in the `default`
   class ([rate limits](./http-api.md#rate-limits)), once for each `initialize` entry of
   a batch, before a session id is assigned, an agent kept or the caller's profile read.
   Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
-  holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`. It keeps no agent
-  and files no ledger row. The other entries of its batch keep their answers and run
+  holds `code: "RATE_LIMITED"`, `retry_after_s`, `tier` (`slot` or `org`) and
+  `status: 429`. It keeps no agent and files no ledger row. The other entries of its batch keep their answers and run
   without the session the handshake would have opened. An `initialize` sent with no
   verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.

@@ -1063,9 +1063,9 @@ def test_the_senders_send_nothing_to_an_address_that_holds_an_at(
 _OWN_CLIENT = {
     "memory-search": ["memory-search", "--namespace", "docs", "--query", "x", "--token", "t"]
     + ["--server-url"],
-    "export-okf": ["export-okf", "--namespace", "docs", "--out", "bundle", "--token", "t"]
+    "export": ["export", "--namespace", "docs", "--out", "bundle", "--token", "t"]
     + ["--server-url"],
-    "import-okf": ["import-okf", "bundle", "--namespace", "docs", "--no-lint", "--token", "t"]
+    "import": ["import", "bundle", "--namespace", "docs", "--no-lint", "--token", "t"]
     + ["--server-url"],
     "reextract": ["reextract", "--org", "acme", "--namespace", "docs", "--into", "docs-2"]
     + ["--token", "t", "--base-url"],
@@ -1184,7 +1184,7 @@ def _about_to_end(home: Path) -> None:
 
 
 @pytest.mark.parametrize("named_by", ["--server-url", "LOOM_BASE_URL", "--profile"])
-@pytest.mark.parametrize("command", ["memory-search", "export-okf", "import-okf"])
+@pytest.mark.parametrize("command", ["memory-search", "export", "import"])
 def test_a_command_with_its_own_http_client_renews_no_session_for_a_refused_address(
     command: str,
     named_by: str,
@@ -1245,7 +1245,7 @@ def moved(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
 def test_a_command_with_its_own_http_client_reads_no_location_of_a_redirect(
     home: Path, moved: list[httpx.Request], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the HTTP client of `memory-search`, of `export-okf` and `import-okf`
+    """Fails when the HTTP client of `memory-search`, of `loom export` and `loom import`
     or of `import-recall` and `import-brain` hands the HTTP library the `Location` of a
     redirect: for one it builds no request from, the call ends as the library's error,
     which quotes part of the `Location`, and not as the answer with its status."""
@@ -1254,7 +1254,7 @@ def test_a_command_with_its_own_http_client_reads_no_location_of_a_redirect(
     assert (code, out.out, out.err) == (1, "", "  ✗ memory.search returned HTTP 302 Found\n")
 
     async def listed() -> None:
-        async with okf._Client("http://loom.example", "t") as client:
+        async with okf._Client(argparse.Namespace(server_url="http://loom.example"), "t") as client:
             await client.post("memory.list", {})
 
     with pytest.raises(RuntimeError) as refused:
@@ -1345,9 +1345,9 @@ _SIGNED = {
     "knowledge source list": _LIST,
     "ingest-transcript": ["ingest-transcript", "--file", "chat.md", "--namespace", "docs"],
     "import-native-memory": ["import-native-memory", "--client", "claude-code"],
-    "export-okf": ["export-okf", "--namespace", "docs", "--org", "acme", "--out", "exported"],
+    "export": ["export", "--namespace", "docs", "--org", "acme", "--out", "exported"],
     # `bundle` passes the lint that runs before `connect`.
-    "import-okf": ["import-okf", "bundle", "--namespace", "docs", "--org", "acme"],
+    "import": ["import", "bundle", "--namespace", "docs", "--org", "acme"],
 }
 _INSIDE = {"a line feed": "\n", "a tab": "\t", "U+00E9": "é", "U+20AC": "€"}
 
@@ -1424,7 +1424,7 @@ _KEYED = {
     "memory-search": ["memory-search", "--namespace", "n", "--query", "q"],
     "knowledge source list": _LIST,
     "ingest-transcript": ["ingest-transcript", "--file", "chat.md", "--namespace", "docs"],
-    "export-okf": ["export-okf", "--namespace", "docs", "--org", "acme", "--out", "bundle"],
+    "export": ["export", "--namespace", "docs", "--org", "acme", "--out", "bundle"],
     "demo": ["demo"],
     # Its entry is a JSON file under the home.
     "install": ["install", "--client", "cursor"],

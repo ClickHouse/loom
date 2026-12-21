@@ -50,6 +50,7 @@ def _before(content: str, spec: WindowSpec) -> list[Chunk]:
                     section_depth=depth,
                     section_idx=idx,
                     char_start=base + w.start,
+                    line_start=content.count("\n", 0, base + w.start) + 1,
                     context=w.header,
                     tokens=w.tokens,
                     content_class=spec.content_class,

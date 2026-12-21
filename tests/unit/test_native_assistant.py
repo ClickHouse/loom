@@ -98,6 +98,7 @@ def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
             "include_examples": False,
             "lead": False,
             "token_budget": settings.assistant_max_tool_result_chars // 8,
+            "reply_chars": settings.assistant_max_tool_result_chars,
             "org": "org",
         },
     )
@@ -656,8 +657,61 @@ def test_model_followup_is_adaptive_and_bounded(
     assert state.receipts[-1].origin == "model_tool"
     assert offline[-1] == (
         "loom_memory_get",
-        {"memory_key": "policy", "org": "org", "namespace": "ns"},
+        {
+            "memory_key": "policy",
+            "reply_chars": settings.assistant_max_tool_result_chars,
+            "org": "org",
+            "namespace": "ns",
+        },
     )
+
+
+def test_the_model_reads_a_long_document_on_by_its_cut_next(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call a document page names in `cut.next`, sent as the result gives
+    it, is refused as an input outside the tool's schema, or when the `reply_chars` it
+    names raises the tool result bound."""
+    bound = settings.assistant_max_tool_result_chars
+    follow = {
+        "source_uri": "doc/handbook",
+        "namespace": "ns",
+        "reply_chars": bound * 10,
+        "reply_offset": 5,
+        "reply_set": "a" * 32,
+    }
+    first = {
+        "found": True,
+        "content": "first",
+        "truncated": True,
+        "cut": {"reason": "reply_budget", "next": {"tool": "loom_fetch", "arguments": follow}},
+    }
+    pages: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_fetch":
+            return {"results": []}
+        pages.append(args)
+        return first if "reply_offset" not in args else {"found": True, "content": " rest"}
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            if not pages:
+                turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
+            elif len(pages) == 1:
+                nxt = json.loads(messages[-1]["content"])["cut"]["next"]
+                turn.calls = [model.ToolCall("b", nxt["tool"], json.dumps(nxt["arguments"]))]
+            else:
+                turn.stop, turn.text = "stop", "The handbook reads first, then the rest."
+                yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    state, _ = run()
+    assert state.turns == 3 and len(pages) == 2
+    assert pages[1] == {**follow, "reply_chars": bound, "org": "org"}
 
 
 @pytest.mark.parametrize("name", ["loom_assistant_ask", "loom_memory_set", "loom_token_mint"])
@@ -748,9 +802,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             yield turn.text
 
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
-    monkeypatch.setattr(
-        service, "current_definition", lambda: service.Definition("fake", "claude-haiku-4-5")
-    )
+    definition = service.Definition("fake", "claude-haiku-4-5")
 
     async def scenario():
         acc = cost_accumulator.begin_op()
@@ -759,7 +811,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn()
+                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated

@@ -289,11 +289,12 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                             | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `control_state`, the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)            | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
-migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
-`/loom/agent_run_claims`, `/loom/graph_projections`, `/loom/namespace_write_keys`), and
+migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/control_state`,
+`/loom/task_leases`, `/loom/agent_run_claims`, `/loom/graph_projections`,
+`/loom/namespace_write_keys`), and
 ClickHouse puts them under the server's `keeper_map_path_prefix`. Two deployments whose
 ClickHouse servers share a Keeper and a prefix share these keys: one migration lock and,
 under ClickHouse-only, one workers lease and every claim between them. Give each deployment
@@ -2793,6 +2794,35 @@ versions.
   over them hides them from `FINAL` reads without removing them. The count before it
   reads without `FINAL`, so it sees those versions, and a second run, a retried
   redaction's, counts none and sends nothing. The redaction raises when it fails.
+- **A copied removal request's note**: under the Postgres authority a knowledge report is a
+  Postgres head, and the ClickHouse versions the first boot copied stay, frozen. When a
+  speaker erasure's finish replaces the note of such a request (`copied_at` set), one
+  `ALTER TABLE loom.knowledge_reports UPDATE problem = …` with `mutations_sync = 2`
+  rewrites the note in every frozen version of that report before the head changes, so a
+  failed rewrite leaves the head to retry from. No build writes a later ClickHouse version
+  that a merge would keep in their place ([knowledge
+  reports](knowledge-reports.md#storage)).
+- **A copied correction's redaction**: under the Postgres authority a correction is a
+  Postgres head, and the ClickHouse versions the first boot copied stay, frozen. When a
+  redaction removes a plan item's value from such a correction (`copied_at` set), one
+  `ALTER TABLE loom.corrections UPDATE plan = multiIf(…), stages = multiIf(…), …` with
+  `mutations_sync = 2` writes each frozen version's plan without the value, its stages
+  without their reasons and empty closing and decision reasons, before the head changes, so
+  a failed rewrite leaves the head to retry from ([corrections](corrections.md#storage)).
+  It is sent before the correction's claim, under the DDL deadline (`ch_timeout_ddl_s`):
+  the claim orders the head's writers, and its statement bound is too short for a mutation
+  that rewrites a large part. Each `multiIf` case finds the text it replaces by its SHA-256,
+  so a text another redaction replaced since the read is left as that one wrote it, and the
+  redaction reads the versions again and rewrites what is left, up to three times, then
+  reads them once more to tell whether the last rewrite landed. No mutation is sent once no
+  frozen version holds anything to remove: a retry after a rewrite that landed, or after an
+  erasure deleted every frozen version, goes on to the head.
+  The parameters travel as form fields in the request's body (`execute(form_params=True)`),
+  since the URL holds 1 MiB at most (`http_max_uri_size`), percent-encoded. A text longer
+  than one form field (`http_max_field_value_size`, 128 KiB by default) is bound in parts
+  joined with `concat` (`server/core/ch_params.py`), and each distinct text read is one
+  case (the versions of a closed plan share one), so the statement grows with the distinct
+  texts alone.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
@@ -2855,6 +2885,11 @@ versions.
   are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
+- **Control state** (`loom.control_state`, KeeperMap) holds one versioned JSON document
+  per key: names and ids of what the feature controls, no memory or source content. A
+  write is a strict-mode compare-and-set keyed on the `rev` and `gen` read: an `INSERT`
+  for a new key, otherwise an `ALTER … UPDATE` or `ALTER … DELETE`. All are Keeper key
+  operations, not MergeTree mutations.
 - **Upstream budgets** (`loom.upstream_budgets_km`, KeeperMap) hold one key per budget
   under the ClickHouse authority. A write is an `ALTER … UPDATE` of the key under strict
   mode whose `throwIf` raises unless the key still holds the fencing token the writer
@@ -3107,10 +3142,21 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section) run inside `own_write_reads()`. A document read that takes
+  key, a profile section, a namespace's settings through `namespace.get`) run inside
+  `own_write_reads()`. A document read that takes
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
+- **A read of a namespace setting** that `namespace.register` drops from a process's
+  cache (the capture switches, the capture consent, the coverage sweep switch, the proposal
+  policy, the retention stamps) reads its row with sequential consistency on ClickHouse
+  alone (under the Postgres authority each reads the head): at a miss of that cache, and
+  at each read that skips it, the consent of a curator gate, a gap draft or a knowledge
+  gaps build (`capture_consent.level_uncached`) and the proposal policy a grade applies
+  (`proposals.apply_policy`). A miss of the history rules cache reads them that way under
+  either authority. The read after a register or a policy write may otherwise reach a
+  replica its insert has not, and a caller that drops data on a consent of `off`, or
+  rejects proposals under an `auto` policy, acts on the latest write.
 - **Searches of a namespace written recently** (within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`,
   20 s) run under `sequential_reads()` on ClickHouse alone. A write is known through
   `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
@@ -3299,12 +3345,20 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census, the org
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
-snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
-permission check and its admission of the access lists a catalogue count is kept by
+snapshot and the keyed and outright revocation reads, the grant load, the reads of the
+restricted or closed directory rows of one org and of several, the provisioning decision
+of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
+tables that moved are Postgres statements), the SCIM deactivation check (a Postgres
+statement under the Postgres authority), the provisioning census of `loom cell attach`
+and `loom cell update` with every ClickHouse statement built in its block
+(`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
+commands require, its reads are Postgres statements), a mirror's per-row permission check
+and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the idempotency replay read and the keyed revision lookup of a memory
-update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
-adds its own).
+stored copies, the idempotency replay read, the keyed revision lookup of a memory
+update resend and the read of the instance transfers' org index a reconcile after a
+Postgres restore ends a transfer by (`tests/unit/test_ch_decision_settings.py`, where a new
+decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

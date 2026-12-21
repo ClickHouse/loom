@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, lexical_leg
 from server.knowledge.app import source_search as app
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import Admitted
@@ -47,6 +48,7 @@ def world(monkeypatch):
     )
     plan.listing_current = lambda _namespace, _source: True
     plan.current = lambda item: plan.listing_current(item.document["namespace"], SID)
+    plan.discoverable = lambda _item: True
 
     async def check(batch, *, chunks):
         assert chunks
@@ -137,6 +139,24 @@ async def test_ordinary_families_and_duplicate_copies_do_not_consume_admitted_po
     assert closed == ["semantic"]
 
 
+async def test_a_copy_search_leaves_out_takes_no_place_in_the_pool_and_no_count(world):
+    """Fails when an admitted copy `discoverable` refuses fills the pool, or is told of
+    in a withheld count."""
+    plan, q, _sizes, _opened, _closed, install = world
+    hidden = "gdrive:a#" + SID
+    plan.discoverable = lambda item: item.candidate["source_uri"] != hidden
+
+    async def rows(_leg):
+        for i, uri in enumerate(("gdrive:a", "gdrive:b", "gdrive:c")):
+            yield row(i, uri=uri)
+
+    install(rows)
+    with coverage_tally.collect() as tally:
+        out = await app.collect_leg(plan, q, "semantic", limit=2)
+    assert [r.candidate["source_uri"] for r in out] == ["gdrive:b#" + SID, "gdrive:c#" + SID]
+    assert tally.counts() == {}
+
+
 async def test_late_candidate_failure_discards_earlier_batches_without_unread(world):
     plan, q, _sizes, _opened, closed, install = world
     check = plan.check
@@ -173,6 +193,25 @@ async def test_late_discovery_failure_discards_earlier_batches_and_marks_unread(
     assert await app.collect_leg(plan, q, "semantic", limit=100) == []
     assert plan.failed and plan.unread and closed == ["semantic"]
     assert degradations.current() == ["knowledge: mirror_unread"]
+
+
+async def test_a_failed_literal_leg_drops_its_own_pool_alone(world):
+    """Fails when the literal leg's failed statement over mirrored copies leaves every
+    mirror unread, so that no leg serves a mirrored hit, or leaves no trace of the drop."""
+    plan, q, _sizes, _opened, closed, install = world
+
+    async def rows(_leg):
+        yield row(0)
+        raise RuntimeError("synthetic private backend error")
+
+    install(rows)
+    degradations.begin()
+    with lexical_leg.reporting() as report:
+        literal = replace(q, literals=("x-ab-12",))
+        assert await app.collect_leg(plan, literal, "literal", limit=100) == []
+    assert not plan.failed and not plan.unread and closed == ["semantic"]
+    assert report.literal_dropped
+    assert degradations.current() == ["knowledge: literal_dropped"]
 
 
 async def test_selected_discovery_streams_open_even_after_another_candidate_failure(world):

@@ -5,25 +5,32 @@ option first."""
 from __future__ import annotations
 
 import contextlib
+import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from loom_extractor.service import Refused
-from loom_extractor.stt.config import SttConfig
+from loom_extractor.stt.config import LANGUAGE, SttConfig
 from loom_extractor.stt.profiles import FormatCaps
 
 DEADLINE_FACTORS = (0.1, 4.0)
+MAX_VOCABULARY = 100  # terms, each of 1 to MAX_TERM_CHARS: the server's bounds
+MAX_TERM_CHARS = 64
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 @dataclass(frozen=True)
 class JobOptions:
-    # "auto" or a declared language. The cpu profile recognizes its languages without a
-    # hint, so a language is accepted and changes nothing.
+    # "auto" or a declared language ("*" declares any tag). The cpu profile recognizes
+    # its languages without a hint, so a language is accepted and changes nothing there;
+    # a remote endpoint is sent it.
     language: str
     diarize: bool
     max_media_seconds: int  # the caller's bound, at most the transcriber's
     deadline_factor: float  # the job's deadline: media seconds x this, plus slack
+    vocabulary: tuple[str, ...] = ()  # terms a remote endpoint is prompted with
 
 
 def _refused(option: str, message: str) -> Refused:
@@ -59,13 +66,35 @@ def _factor(name: str, value: str) -> float:
     return factor
 
 
+def _vocabulary(value: str) -> tuple[str, ...]:
+    """A JSON list of terms, as the server sends one."""
+    try:
+        terms = json.loads(value)
+    except ValueError:
+        terms = None
+    if (
+        not isinstance(terms, list)
+        or len(terms) > MAX_VOCABULARY
+        or not all(isinstance(t, str) and 1 <= len(t) <= MAX_TERM_CHARS for t in terms)
+        or any(_CONTROL.search(t) for t in terms)
+    ):
+        raise _refused(
+            "vocabulary",
+            f"a JSON list of at most {MAX_VOCABULARY} terms of 1 to {MAX_TERM_CHARS} characters",
+        )
+    return tuple(terms)
+
+
 def parse_options(params: Mapping[str, str], caps: FormatCaps, stt: SttConfig) -> JobOptions:
     """The job's options from `params` (the query fields less `format` and `name`)."""
     for name in sorted(params):
         if name not in caps.options:
             raise _refused(name, "this route takes no such option")
     language = params.get("language", "auto")
-    if language != "auto" and language not in caps.languages:
+    if "*" in caps.languages:
+        if language != "auto" and not LANGUAGE.fullmatch(language):
+            raise _refused("language", "auto or a language tag such as en or pt-BR")
+    elif language != "auto" and language not in caps.languages:
         raise _refused("language", f"auto or one of {', '.join(caps.languages)}")
     diarize = _boolean("diarize", params["diarize"]) if "diarize" in params else caps.speakers
     if diarize and not caps.speakers:
@@ -76,4 +105,5 @@ def parse_options(params: Mapping[str, str], caps: FormatCaps, stt: SttConfig) -
     factor = 1.0
     if "deadline_factor" in params:
         factor = _factor("deadline_factor", params["deadline_factor"])
-    return JobOptions(language, diarize, seconds, factor)
+    vocabulary = _vocabulary(params["vocabulary"]) if "vocabulary" in params else ()
+    return JobOptions(language, diarize, seconds, factor, vocabulary)

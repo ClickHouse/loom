@@ -27,7 +27,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import authz, service_accounts
+from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.hashing import sha256_document_text
@@ -43,14 +43,15 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
+from server.knowledge.app import conformance, source_sync, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.app import source_sync, suite_checks
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import access_list, source_contract
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -63,7 +64,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, KnowledgeSource
+from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
@@ -75,6 +76,7 @@ from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import arg_check
 from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
@@ -112,6 +114,8 @@ class _World:
         # The buckets a poll draws, refilled by the same clock.
         self.limiter = Limiter(clock=lambda: (self.now - START).total_seconds())
         self._version = 100
+        # The migrations every live process runs (`machines.fleet_at`).
+        self.fleet: set[int] = set()
 
     def assign(
         self,
@@ -142,6 +146,7 @@ class _World:
             source_id=f"11111111-2222-4333-8444-{len(name):012d}",
             worker_subject=worker_subject,
             registrant=HOST,
+            access=changes.pop("access", NAMESPACE_ACCESS),
             config=AssignedSourceConfig(**{**fields, **changes}),
             items=items,
         )
@@ -186,6 +191,7 @@ class _World:
                 row.version,
                 row.worker_history.config_json,
                 row.source_id,
+                row.access,
             )
             for row in sorted(found, key=lambda row: (row.namespace, row.name))
         ][:SUBJECT_SOURCES_MAX]
@@ -288,7 +294,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def no_creator(org: str, subject: str, **_: Any) -> None:
         """No service account here reads through its creator's grants."""
 
+    async def fleet_state(_ch: Any, migration: int) -> bool:
+        return migration in fake.fleet
+
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
+    # Under `fleet_at` and its cached form alike.
+    monkeypatch.setattr(machines, "fleet_state", fleet_state)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -598,8 +609,8 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
     assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
     assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
     assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
-    # Narrow: the key, the version, the registration and the id, never the items or a
-    # credential.
+    # Narrow: the key, the version, the registration, the id and who reads its copies,
+    # never the items or a credential.
     selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
     assert selected == [
         "namespace",
@@ -607,6 +618,7 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
         "version",
         "config_json",
         "toString(source_id) AS source_id",
+        "access",
     ]
     assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
     assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
@@ -1033,6 +1045,8 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "over_cap",
                 "over_budget",
                 "absent",
+                "access_missing",
+                "withheld_n1",
             ),
             0,
         ),
@@ -1811,7 +1825,10 @@ class _Library:
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]
         metadata = json.loads(row["metadata"])
+        access = access_list.from_json(str(row.get("access_json") or ""))
         return {
+            "access": access,
+            "access_checked_at": access.checked_at,
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
             "content_sha256": row["content_sha256"],
@@ -2029,8 +2046,8 @@ def _author_callers() -> dict[str, list[str]]:
 def test_only_the_worker_turn_handler_sets_the_author() -> None:
     """Fails when any code but a proved turn's upload passes `author`, by name or through
     `**kwargs`, or when an op's input can carry it."""
-    # The put's handler proves the turn and hands its upload to `_put`.
-    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_put"]}
+    # The put's handler proves the turn and hands its checked upload to `_store_upload`.
+    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_store_upload"]}
     assert "author" in inspect.signature(kh.handle_knowledge_upsert).parameters
     for op in OPERATIONS_BY_NAME.values():
         assert "author" not in op.input_model.model_fields, op.name
@@ -3330,3 +3347,92 @@ def test_a_record_that_cannot_be_written_still_answers_the_refusal(
     assert set(world.detail()["checks_held"]) == {_key(src, "page-1"), _key(src, "page-2")}
     assert _put(claim, first).status == "unchanged"
     assert list(world.detail()["checks_held"]) == [_key(src, "page-2")]
+
+
+def _qualification(digest: str = DIGEST, **changes: Any) -> dict[str, Any]:
+    """A live report of every word, `listing` proven and the rest not claimed."""
+    results: list[dict[str, Any]] = [
+        {"word": word, "outcome": "not_claimed"} for word in source_contract.WORDS
+    ]
+    results[0] = {"word": "listing", "outcome": "proven", "fixture": "fixtures"}
+    report = {
+        "spec_digest": digest,
+        "stage": "live",
+        "results": results,
+        "ran_at": "2026-03-10T11:58:00+00:00",
+    }
+    return {**report, **changes}
+
+
+def test_a_turn_qualifies_until_its_report_is_stored(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim does not ask a turn to qualify a spec with no report, when a
+    report on a commit that does not end the turn, or for another digest, is stored or
+    counted, when a `document_permissions` pass is stored or counted as proven, or when
+    a stored report leaves the next claim asking again."""
+    counted: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        turns.metrics, "record_source_qualification", lambda *result: counted.append(result)
+    )
+    world.assign()
+    answer = _claim()
+    assert conformance.CONTRACT_V2 in answer.server_features
+    assert answer.source.qualify is not None and answer.source.qualify.reason == "first"
+    claim = answer.claim
+    assert _commit(claim, qualification=_qualification()).qualification == "not_last_commit"
+    assert conformance.REPORT_KEY not in world.detail()
+    report = _qualification()
+    permissions = source_contract.WORDS.index("document_permissions")
+    report["results"][permissions] = {"word": "document_permissions", "outcome": "proven"}
+    assert _done(claim, 2, qualification=report).qualification == "stored"
+    stored = world.detail()[conformance.REPORT_KEY]
+    assert (stored["spec_digest"], stored["results"][0]["outcome"]) == (DIGEST, "proven")
+    held = stored["results"][permissions]
+    assert (held["outcome"], held["reason"]) == ("failed", conformance.LEAK_PROBE_PENDING)
+    assert len(counted) == len(source_contract.WORDS)
+    assert {("live", "listing", "proven"), ("live", "document_permissions", "failed")} <= set(
+        counted
+    )
+    world.tick(3600 * 24 * 3)
+    following = _claim()
+    assert following.status == "claimed" and following.source.qualify is None
+    other = _qualification("cd" * 32)
+    assert _done(following.claim, qualification=other).qualification == "other_digest"
+    assert world.detail()[conformance.REPORT_KEY] == stored
+    assert _done(following.claim).qualification == ""
+    assert len(counted) == len(source_contract.WORDS)
+
+
+def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World) -> None:
+    """Fails when a report with more results than words, a word twice, a reason that is
+    no code, an unknown key or a digest that is no SHA-256 is admitted, or when the
+    refusal echoes what was sent."""
+    world.assign()
+    claim = _claim().claim
+    fourteen = _qualification()
+    fourteen["results"] = [*fourteen["results"], {"word": "facets", "outcome": "not_claimed"}]
+    twice = _qualification()
+    twice["results"][1] = {"word": "listing", "outcome": "not_claimed"}
+    shouting = _qualification()
+    shouting["results"][0] = {"word": "listing", "outcome": "failed", "reason": "Failed-cnry"}
+    for bad in (
+        fourteen,
+        twice,
+        shouting,
+        _qualification(extra="cnry-value"),
+        _qualification("e" * 63),
+    ):
+        with pytest.raises(pydantic.ValidationError) as invalid:
+            _done(claim, qualification=bad)
+        for sent in ("cnry", "e" * 63, claim):
+            assert sent not in str(invalid.value)
+    assert conformance.REPORT_KEY not in world.detail()
+
+
+def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
+    """Fails when `qualification` is a close match of a commit field the build before
+    declares: a replica of that build would refuse the turn's last commit 422
+    UNKNOWN_ARGUMENT, instead of naming the field in `ignored_args`."""
+    before = sorted(set(KnowledgeSourceWorkerCommitInput.model_fields) - {"qualification"})
+    assert arg_check.closest_field("qualification", before) is None

@@ -17,7 +17,6 @@ registry's head, and a registry notice drops the entry it names.
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 from server.core import pg, pg_registry
@@ -69,10 +68,9 @@ async def resolve(org: str, namespace: str) -> bool | None:
     hit = _cache.get(key, MISS)
     if hit is not MISS:
         return hit
-    started = time.monotonic()
-    heard = _cache.heard(org)
+    before = _cache.before_read(org)
     override = await _load(org, namespace)
-    _cache.put(key, override, heard, started=started)
+    _cache.put(key, override, before)
     return override
 
 
@@ -81,17 +79,19 @@ async def _load(org: str, namespace: str) -> bool | None:
         if pg.enabled():
             row = await pg_registry.row(org, namespace, ("coverage_sweep",))
         else:
-            from server.core.ch import get_client
+            from server.core.ch import get_client, sequential_reads
 
-            row = await get_client().query_one(
-                """
-                SELECT coverage_sweep
-                FROM loom.namespaces FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                LIMIT 1
-                """,
-                params={"org": org, "ns": namespace},
-            )
+            # Sequential: the read after a register may reach a replica its insert has not.
+            with sequential_reads():
+                row = await get_client().query_one(
+                    """
+                    SELECT coverage_sweep
+                    FROM loom.namespaces FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                    LIMIT 1
+                    """,
+                    params={"org": org, "ns": namespace},
+                )
     except Exception as e:  # noqa: BLE001 — fail open to the density gate
         log.warning("coverage-sweep lookup failed for %s/%s (%s); inheriting", org, namespace, e)
         return None

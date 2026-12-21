@@ -335,8 +335,9 @@ export function recalledDataBlock(text, { shared = true } = {}) {
 
 /** The sections of a pack the prompt gets, each with text. The memory planes follow
  *  memory's own verdict: none when it abstains or its retrieval_confidence is under
- *  `minConfidence`. The verdict is on the memories printed, so a memories section
- *  that cites none (the line for a name a person marked not an entity) gates nothing.
+ *  `minConfidence`. The verdict is on the rows memory's search printed. A memories
+ *  section that cites none (the line for a name a person marked not an entity)
+ *  gates nothing.
  *  Past-session turns are matched by words and carry no confidence: they come when
  *  the pack counts a turn that matched (`lexical_hits`), which an older server does
  *  not send. The taken-up namespaces' rows come with their text, whatever
@@ -345,9 +346,13 @@ export function recalledDataBlock(text, { shared = true } = {}) {
 export function acceptedSections(res, minConfidence = 0.5) {
   const accepted = new Set();
   if (!res || !Array.isArray(res.blocks)) return accepted;
-  const memory = res.section_meta?.memories;
+  const { memories, decisions } = res.section_meta || {};
+  // Both entries carry the verdict of the one search behind them. The decisions entry
+  // has it also when the memories entry is absent or holds only the not-an-entity
+  // lines; an older server's has none.
+  const verdict = decisions?.abstain !== undefined ? decisions : memories;
   const memoryTrusted =
-    !memory?.citations?.length || (!memory.abstain && Number(memory.retrieval_confidence ?? 0) >= minConfidence);
+    !verdict?.citations?.length || (!verdict.abstain && Number(verdict.retrieval_confidence ?? 0) >= minConfidence);
   const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
   for (const b of res.blocks) {
     if (!String(b.rendered || "").trim()) continue;
@@ -684,9 +689,9 @@ function turnsPart(block, seen, fits) {
 
 /**
  * Render the recall records the session has not seen, in pack order (the
- * taken-up namespaces' rows after the home planes), inside the
- * recalled-data block under one header line: at most `cap` planes, each under
- * its plane label unless memories answer alone, the memories under what a
+ * taken-up namespaces' rows after the home planes, under their own tag), inside the
+ * recalled-data block under one header line: each plane under its plane
+ * label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
  * records, each added while the text stays within `maxChars` (a record that
  * does not fit is left out, never cut between the others). A block's only
@@ -700,8 +705,6 @@ function turnsPart(block, seen, fits) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * `cap` counts the memory planes of the home namespace only: the taken-up
- * namespaces' rows follow them under their own tag, in the room they leave.
  * `accepted` names the sections to render (acceptedSections). The past-session
  * turns follow the records in the room they leave (turnsPart). A memories
  * block with no record, the line for each name of the prompt a person marked
@@ -717,7 +720,6 @@ export function renderRecall(
   res,
   seen,
   {
-    cap = 3,
     maxChars = DEFAULT_MAX_CHARS,
     holds = () => false,
     defer = () => "",
@@ -741,15 +743,12 @@ export function renderRecall(
   const parts = [];
   let first = null; // the first record a prompt would get, for when none fits
   let notes = null; // the lines of a memories block with no record
-  let planes = 0; // the home namespace's planes added, which `cap` counts
   // The pack puts the taken-up rows right after the memories: they fill the room the
   // home planes leave instead, so a team row never takes a home decision's place.
   const blocks = res.blocks || [];
   const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
   for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
     if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
-    const counted = b.section !== TAKEN_UP_SECTION;
-    if (counted && planes >= cap) continue;
     const { lead, cites, items } = blockItems(b);
     const memories = b.section === "memories";
     // A memories block of lines alone (one for each name of the prompt a person marked
@@ -789,10 +788,7 @@ export function renderRecall(
       shown(own);
       if (record.whole && record.cite) whole.push(record.cite);
     }
-    if (part.lines.length) {
-      parts.push(part);
-      if (counted) planes += 1;
-    }
+    if (part.lines.length) parts.push(part);
   }
   if (!parts.length && first) {
     const { text, cites, key, ...part } = first;

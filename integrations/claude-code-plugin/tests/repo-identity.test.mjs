@@ -3,10 +3,11 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { repoSlug } from "../lib/code-shunt.mjs";
+import { identityParts, repoSlug } from "../lib/code-shunt.mjs";
 import {
   projectNamespace,
   repoHeader,
@@ -242,14 +243,335 @@ test("repoIdentity reads a remote without the user info of its URL", () => {
 });
 
 // The table that holds the server's rule and the Python SDK's: [typed, read] rows,
-// and the bounds the server takes a reference at.
-const { rows: REFERENCE_ROWS, bounds: BOUNDS } = JSON.parse(
-  fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
-);
+// the bounds the server takes a reference at, and [reference, host/owner/name]
+// rows, the empty text for a reference that names none.
+const {
+  rows: REFERENCE_ROWS,
+  bounds: BOUNDS,
+  identities: IDENTITIES,
+} = JSON.parse(fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"));
+
+test("a reference names the host/owner/name and the id the server derives from it, for every row of the shared section", () => {
+  const named = IDENTITIES.filter(([, text]) => text);
+  assert.ok(named.length >= 10 && IDENTITIES.length - named.length >= 20);
+  for (const [reference, text] of IDENTITIES) {
+    const shown = JSON.stringify(reference);
+    const identity = repoIdentity(reference);
+    assert.equal(identity?.canonical ?? "", text, shown);
+    if (!text) continue;
+    // The id is 10 hex of sha256 over the text, as the server hashes it.
+    assert.equal(identity.id, createHash("sha256").update(text).digest("hex").slice(0, 10), shown);
+    assert.equal(identity.slug, text.slice(text.indexOf("/") + 1), shown);
+  }
+  // A scheme, a `.git` and a port written with a letter or a digit outside
+  // ASCII that the server's patterns take reduce as the plain ones do.
+  for (const odd of [
+    "http\u017f://git.example/acme/api.git",
+    "https://git.example/acme/api.g\u0131t",
+    "https://git.example/acme/api.G\u0130T",
+    "https://git.example:\u0661\u0662/acme/api",
+  ]) {
+    assert.deepEqual(repoIdentity(odd), NAMED, JSON.stringify(odd));
+  }
+});
+
+test("the text a value of the shared table reduces to reads as itself", () => {
+  // A reference as typed, as read, and each one of the section of identities.
+  const values = [...new Set([...REFERENCE_ROWS.flat(), ...IDENTITIES.map(([reference]) => reference)])];
+  assert.ok(values.length > 150);
+  for (const value of values) {
+    const parts = identityParts(value);
+    const shown = JSON.stringify(value);
+    // Its host and path, and the first three parts of it: the `host/owner/name`.
+    // A first part that holds a `:` outside a host in brackets would read as a
+    // host and a port, or as a host and a path: such a value has no identity.
+    assert.deepEqual(identityParts(parts.join("/")), parts, shown);
+    assert.deepEqual(identityParts(parts.slice(0, 3).join("/")), parts.slice(0, 3), shown);
+  }
+});
+
+test("identityParts gives every part of a reference with an identity, and none of one without", () => {
+  // Every part, not the first three: one past them decides too.
+  assert.deepEqual(identityParts("https://git.example/acme/api/tree/main"), [
+    "git.example",
+    "acme",
+    "api",
+    "tree",
+    "main",
+  ]);
+  assert.deepEqual(identityParts("https://git.example/acme/api/tree?name=made-up"), []);
+  // Two parts and one part hold none of the three characters: they name no
+  // host/owner/name, and are no reference without an identity.
+  assert.deepEqual(identityParts("acme/api"), ["acme", "api"]);
+  assert.deepEqual(identityParts("api"), ["api"]);
+  assert.equal(repoIdentity("acme/api"), null);
+  // The host is read after its last `@`; an empty one names none.
+  assert.deepEqual(identityParts("first.last@corp.example@git.example:acme/api.git"), ["git.example", "acme", "api"]);
+  assert.deepEqual(identityParts("ci@@/acme/api"), []);
+  for (const none of ["", null, undefined, "/", "acme/api@v2"]) assert.deepEqual(identityParts(none), [], String(none));
+});
+
+test("identityParts drops `.git` before a line feed that ends the value, as the server's pattern does", () => {
+  // The slash keeps the line feed from being stripped as white space at the end.
+  const ended = "https://git.example/acme/api.git\n/";
+  assert.deepEqual(identityParts(ended), ["git.example", "acme", "api\n"]);
+  assert.equal(repoIdentity(ended).canonical, "git.example/acme/api\n");
+  // One line feed, and only where it ends the value.
+  assert.deepEqual(identityParts("https://git.example/acme/api.git\n\n/"), ["git.example", "acme", "api.git\n\n"]);
+  assert.deepEqual(identityParts("https://git.example/acme/api.git\nx"), ["git.example", "acme", "api.git\nx"]);
+});
+
+test("repoSlug is the last two parts of a reference's reduction, for every row of the shared section", () => {
+  for (const [reference] of IDENTITIES) {
+    const parts = identityParts(reference);
+    // A reference with no identity has no parts, so it names no owner and name.
+    assert.equal(repoSlug(reference), parts.length >= 2 ? parts.slice(-2).join("/") : "", JSON.stringify(reference));
+  }
+  // A path of one part is named by its host, with a login, one that holds an `@`
+  // too, a port or neither before it.
+  for (const reference of [
+    "ci:made-up@git.example/api",
+    "ci:made-up@git.example:api.git",
+    "git@git.example:api.git",
+    "ci@corp@git.example:api.git",
+    "https://git.example:8443/api.git",
+  ]) {
+    assert.equal(repoSlug(reference), "git.example/api", reference);
+  }
+  // A host in brackets is one part, with the `:` it holds.
+  assert.equal(repoSlug("https://[2001:db8::1]/api.git"), "[2001:db8::1]/api");
+});
+
+// References with no repository identity: an `@` in a part of the reduction
+// (the first three, or one past them), a query, and a percent-encoded `@` or
+// `?` in a part.
+const NO_IDENTITY = [
+  "ci:made/up/more@git.example/acme/api",
+  "https://made/up@git.example/api",
+  "https://git.example/acme/api.git?name=made-up",
+  "ssh://ci:made-up%40git.example/acme/api.git",
+  "ci%40git.example:acme/api.git",
+  "https://git.example/acme/api%3Fmade-up",
+];
+
+/** What the plugin tags, sends and shows for `scope`, as one list. */
+function carried(scope) {
+  const header = repoHeader(scope, "claude-code");
+  const run = beginBody(scope, { session_id: "s", cwd: "/x" }, "do the thing");
+  const intent = intentBody(scope, "s", { paths: ["src/a.py"] });
+  const observed = { tool_name: "Bash", tool_input: { command: "ls" }, session_id: "s" };
+  const obs = buildObservation("PostToolUse", observed, scope);
+  const line = repoTagLine(scope.repo);
+  const notice = presenceNotice({
+    health: { run_presence_scope: "readers" },
+    repo: scope.repo,
+    indexed: true,
+    env: {},
+  });
+  return { header, run, intent, obs, line, notice };
+}
+
+test("a checkout whose remote has no repository identity carries no repo tag and names no repository", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    for (const url of NO_IDENTITY) {
+      assert.equal(repoIdentity(url), null, url);
+      assert.equal(repoSlug(url), "", url);
+      const root = tmpRepo(url);
+      const scopes = [resolveScope(root)];
+      // The same value in the variable names no repository either, and the
+      // checkout's own remote does not stand in for it.
+      process.env.LOOM_REPO_REMOTE = url;
+      scopes.push(resolveScope(tmpRepo("https://git.example/acme/api.git")));
+      delete process.env.LOOM_REPO_REMOTE;
+      for (const scope of scopes) {
+        assert.equal(scope.repo, null, url);
+        assert.deepEqual(scope.tags, [`project:${scope.project}`], url);
+        const { header, run, intent, obs, line, notice } = carried(scope);
+        assert.deepEqual(header, {}, url);
+        assert.equal(run.repo, "", url);
+        assert.equal("repo_id" in run.metadata, false, url);
+        assert.equal("repo_slug" in run.metadata, false, url);
+        assert.equal("repo" in intent, false, url);
+        assert.equal("repo_id" in obs.metadata, false, url);
+        assert.equal("repo_slug" in obs.metadata, false, url);
+        assert.equal(line, "", url);
+        assert.equal(notice, null, url);
+        // Nothing sent holds a part of the remote; the folder's name is no part of it.
+        const sent = JSON.stringify([header, run, intent, obs]).replaceAll(scope.project, "");
+        assert.doesNotMatch(sent, /made|git\.example/, url);
+      }
+      // Under the namespace project scope the checkout carries no tag at all.
+      process.env.LOOM_PROJECT_SCOPE = "namespace";
+      assert.deepEqual(resolveScope(root).tags, [], url);
+      delete process.env.LOOM_PROJECT_SCOPE;
+      // No candidate for the code index from the remote, nor from the same
+      // value as the configured repository.
+      assert.deepEqual(checkoutRemotes(root, {}), [], url);
+      assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: url }), [], url);
+      assert.deepEqual(checkoutRemotes(root, { LOOM_CODE_REPO: url }), [], url);
+      // A second remote with an identity is the checkout's one candidate.
+      execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://git.example/acme/api.git"]);
+      assert.deepEqual(
+        checkoutRemotes(root, { LOOM_CODE_REPO: url }).map((c) => [c.via, c.slug]),
+        [["remote:mirror", "acme/api"]],
+        url,
+      );
+    }
+    // A configured value with an `@`, a `?` or a `#`, written or percent-encoded,
+    // in a part of its reduction is no candidate.
+    for (const configured of [
+      "acme/api@v2",
+      "git.example/acme@corp/api",
+      "acme/api?name=made-up",
+      "acme/api#made-up",
+      "git.example/acme/api%40team",
+      "acme/api%3Fmade-up",
+      "acme/api%23made-up",
+    ]) {
+      assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: configured }), [], configured);
+    }
+    // One with none of the three is the candidate it names.
+    assert.deepEqual(
+      checkoutRemotes(null, { LOOM_CODE_REPO: "acme/api" }).map((c) => [c.via, c.slug]),
+      [["configured", "acme/api"]],
+    );
+    assert.deepEqual(
+      checkoutRemotes(null, { LOOM_CODE_REPO: "Api" }).map((c) => [c.via, c.slug]),
+      [["configured", "api"]],
+    );
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+// A path on the machine written with backslashes, plain and as a file URL.
+const BACKSLASH_PATHS = ["C:\\repo\\app", "file://C:\\repo\\app", "file:///C:\\repo\\app"];
+// A path on the machine written with `/`, plain and as a file URL.
+const SLASH_PATHS = ["/srv/repo/app", "file:///srv/repo/app"];
+
+test("a path on the machine is no candidate, as an origin or as the configured repository", () => {
+  for (const local of [...BACKSLASH_PATHS, ...SLASH_PATHS]) {
+    // Its folders are no host, owner or name: it has no identity and no owner/name.
+    assert.equal(repoIdentity(local), null, local);
+    assert.equal(repoSlug(local), "", local);
+    const root = tmpRepo(local);
+    assert.deepEqual(checkoutRemotes(root, {}), [], local);
+    assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: local }), [], local);
+    assert.deepEqual(checkoutRemotes(root, { LOOM_CODE_REPO: local }), [], local);
+    // The next remote that names a repository is the checkout's one candidate.
+    execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://git.example/acme/api.git"]);
+    assert.deepEqual(
+      checkoutRemotes(root, { LOOM_CODE_REPO: local }).map((c) => [c.via, c.slug]),
+      [["remote:mirror", "acme/api"]],
+      local,
+    );
+  }
+  assert.equal(repoIdentity("/srv/git/acme/api.git"), null);
+  // A configured name of one part that holds a backslash is none either.
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "repo\\app" }), []);
+});
+
+test("a checkout whose origin is a path on the machine carries its project tag alone and sends no repository", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    for (const local of ["/srv/git/acme/api.git", "C:\\Users\\ci\\acme\\api"]) {
+      const scope = resolveScope(tmpRepo(local));
+      assert.equal(scope.repo, null, local);
+      assert.deepEqual(scope.tags, [`project:${scope.project}`], local);
+      const { header, run, intent, obs, line, notice } = carried(scope);
+      assert.deepEqual(header, {}, local);
+      assert.equal(run.repo, "", local);
+      assert.equal("repo_id" in run.metadata, false, local);
+      assert.equal("repo_slug" in run.metadata, false, local);
+      assert.equal("repo" in intent, false, local);
+      assert.equal("repo_id" in obs.metadata, false, local);
+      assert.equal("repo_slug" in obs.metadata, false, local);
+      assert.deepEqual([line, notice], ["", null], local);
+      // Nothing sent holds a folder of the path; the checkout's own folder is no part of it.
+      const sent = JSON.stringify([header, run, intent, obs]).replaceAll(scope.project, "");
+      assert.doesNotMatch(sent, /srv|acme|Users/i, local);
+    }
+    // `LOOM_REPO_REMOTE` names the repository of such a checkout.
+    process.env.LOOM_REPO_REMOTE = "https://git.example/acme/api.git";
+    assert.deepEqual(resolveScope(tmpRepo("/srv/git/acme/api.git")).repo, NAMED);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+// A login and a part of a secret, as the made-up references of these cases write them.
+const LOGIN_OR_SECRET = /made|ci[:@/[%]|first\.last|acme@|git@/;
+
+test("no field of a candidate holds a login or a part of a secret, for an origin and for a configured repository", () => {
+  // References the reader takes as written, a login before the host included:
+  // every row of the shared section that has an identity, references whose
+  // path has one part or none, and paths on the machine.
+  const named = IDENTITIES.filter(([, text]) => text).map(([reference]) => reference);
+  const short = [
+    "ci:made-up@git.example/api",
+    "ci:made-up@git.example:api.git",
+    "made-up@git.example",
+    "git@git.example:api.git",
+    "ci@corp@git.example:api.git",
+    "https://git.example:8443/api.git",
+  ];
+  // Two parts with an `@` in the first and no `:`. As a configured repository such a
+  // name is no candidate: the key of `code.repos` reads its owner with the `@`, so the
+  // two parts after it are the key of another repository.
+  const atOwner = ["made-up@git.example/api", "acme@corp/api"];
+  let candidates = 0;
+  for (const reference of [...named, ...short, ...atOwner, ...SLASH_PATHS, ...BACKSLASH_PATHS]) {
+    const shown = JSON.stringify(reference);
+    for (const remotes of [
+      checkoutRemotes(tmpRepo(reference), {}),
+      checkoutRemotes(null, { LOOM_CODE_REPO: reference }),
+    ]) {
+      candidates += remotes.length;
+      assert.doesNotMatch(JSON.stringify(remotes), LOGIN_OR_SECRET, shown);
+      for (const candidate of remotes) {
+        // The name is the slug, in the reference's letter case or its own, and
+        // what the lookup sends is the slug, after `github.com/` or alone.
+        assert.equal(candidate.name.toLowerCase(), candidate.slug, shown);
+        assert.equal(candidate.stated, candidate.slug, shown);
+        assert.equal(candidate.slug, repoSlug(reference) || identityParts(reference)[0], shown);
+      }
+    }
+  }
+  // Each named and short one is a candidate as a configured repository, and all but a
+  // bare host as an origin; an `atOwner` one as an origin alone; a path on the machine
+  // is neither.
+  assert.equal(candidates, 2 * (named.length + short.length) - 1 + atOwner.length);
+  // A login before a host and a name: the candidate is named by the host and the name,
+  // and is at that host, which its reduction names.
+  assert.deepEqual(checkoutRemotes(tmpRepo("ci:made-up@git.example/api"), {}), [
+    {
+      slug: "git.example/api",
+      stated: "git.example/api",
+      via: "origin",
+      name: "git.example/api",
+      at: "git.example/api",
+    },
+  ]);
+  for (const name of atOwner) assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: name }), [], name);
+  // A host alone is the bare name of a configured repository, and no remote's.
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "made-up@git.example" }), [
+    { slug: "git.example", stated: "git.example", via: "configured", name: "git.example" },
+  ]);
+  assert.deepEqual(checkoutRemotes(tmpRepo("made-up@git.example"), {}), []);
+});
 
 test("no reduction of a remote holds a part of the user info the rule cuts", () => {
-  // Every row whose user info holds `made`: the value read holds none of it.
-  const rows = REFERENCE_ROWS.filter(([typed, read]) => typed.includes("made") && !read.includes("made"));
+  // Every row whose user info holds `made`.
+  const rows = REFERENCE_ROWS.filter(([typed]) => typed.includes("made"));
   assert.ok(rows.length >= 30);
   let candidates = 0;
   for (const [typed, read] of rows) {
@@ -259,8 +581,11 @@ test("no reduction of a remote holds a part of the user info the rule cuts", () 
     // The same value as the origin of a checkout: git stores and prints it as typed.
     const remotes = checkoutRemotes(tmpRepo(typed), {});
     candidates += remotes.length;
-    // A candidate's host and path are those of the value read.
-    for (const candidate of remotes) assert.equal(candidate.at, remoteAt(read), shown);
+    // A candidate's host and path are those of the value read: the ones `remoteAt`
+    // reads, or the parts of its reduction where `remoteAt` reads no host.
+    for (const candidate of remotes) {
+      assert.equal(candidate.at, remoteAt(read) || identityParts(read).join("/"), shown);
+    }
     const reduced = JSON.stringify([repoIdentity(typed), repoSlug(typed), remotes]);
     assert.doesNotMatch(reduced, /made|ci[:@[%]/, shown);
   }
@@ -329,6 +654,32 @@ test("a checkout whose remote holds user info is tagged, sent and shown by the r
       assert.match(notice.text, /^Everyone who reads acme\/api's code index sees your active Loom runs on it/);
       assert.deepEqual(userInfoIn([scope, header, run, obs, intent, line, notice]), []);
     }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("a checkout whose origin is `login@host:path` with an owner of digits is named, tagged and sent as its URL is", () => {
+  // The form has no port: the digits after the `:` are the owner.
+  const named = { id: "3fa11b5fb7", slug: "1234/api", canonical: "git.example/1234/api" };
+  assert.deepEqual(repoIdentity("https://git.example/1234/api.git"), named);
+  assert.deepEqual(repoIdentity("git@git.example:1234/api.git"), named);
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    // On the public code host the lookup states the host, the owner and the name.
+    const root = tmpRepo("git@github.com:1234/api.git");
+    assert.deepEqual(checkoutRemotes(root, {}), [
+      { slug: "1234/api", stated: "github.com/1234/api", via: "origin", name: "1234/api", at: "github.com/1234/api" },
+    ]);
+    const id = createHash("sha256").update("github.com/1234/api").digest("hex").slice(0, 10);
+    const scope = resolveScope(root);
+    assert.deepEqual(scope.repo, { id, slug: "1234/api", canonical: "github.com/1234/api" });
+    assert.deepEqual(scope.tags, [`project:${scope.project}`, `repo:${id}`]);
+    assert.deepEqual(repoHeader(scope, "claude-code"), { "X-Loom-Repo": `repo:${id}`, "X-Loom-Client": "claude-code" });
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

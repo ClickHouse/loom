@@ -30,8 +30,10 @@ person's change (`protected_prefixes`) only once the person at the terminal agre
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read
-with. `--from FILE` prints the drafts you choose, and with `--apply` sends their ids,
-never a text, so the server applies only a draft it still proposes.
+with. `--from FILE` prints the drafts you choose, and with `--apply` sends the ids of
+the guide and category drafts, never a text, so the server applies only a draft it still
+proposes, and registers each ontology draft `--only` names, or with `--reject` rejects
+it.
 
 `take-up` records your visit to a namespace, which puts a namespace you hold a grant on
 in your sessions.
@@ -43,16 +45,17 @@ admins for it.
 `deny` decide one, named by its namespace and the subject who asked.
 
 Every action takes `--json`, which prints what the server answered, or for a dry run of
-`set` and of `tune --from` the body `--apply` would send, and `--org`, `--server` and
+`set` and of `tune --from` the bodies `--apply` would send, and `--org`, `--server` and
 `--profile`; `loom namespace <action> --help` describes each action.
 
 Exit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change
-was applied or had nothing to change, every chosen draft is `applied` or `noop`, the
-visit was recorded, a join was answered, a request that waits included, or a request was
-decided; 1 when the namespace has no row, the server refused the call or did not apply a
-changed field, the person at the terminal said no, a chosen draft is `refused`,
-`not_proposed`, `not_applicable` or `failed`, or no request of the subject waits; 2 for a
-usage error, before any request, or a person's change with no terminal.
+was applied or had nothing to change, every chosen draft is `applied`, `noop` or
+registered, the visit was recorded, a join was answered, a request that waits included,
+or a request was decided; 1 when the namespace has no row, the server refused the call
+or did not apply a changed field, the person at the terminal said no, a chosen draft is
+`refused`, `not_proposed`, `not_applicable` or `failed` or its register was refused, or
+no request of the subject waits; 2 for a usage error, before any request, or a person's
+change with no terminal.
 """
 
 from __future__ import annotations
@@ -63,9 +66,11 @@ import difflib
 import json
 import math
 import os
+import re
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +84,7 @@ from loom.cli_output import notes
 from loom.cli_proposals import _age
 from loom.cli_skill import _shown
 from loom.cli_suites import _ask
+from loom.errors import LoomError
 from loom.token import TokenClaims, role_on, role_satisfies
 
 OP = "namespace.list_mine"
@@ -90,6 +96,8 @@ GET_OP = "namespace.get"
 REGISTER_OP = "namespace.register"
 TUNE_OP = "namespace.tune"
 TUNE_APPLY_OP = "namespace.tune_apply"
+# The write of an ontology draft, accepted or tombstoned: one call a draft.
+REGISTER_ONTOLOGY_OP = "namespace.register_ontology"
 MARK_SEEN_OP = "namespace.mark_seen"
 JOIN_OP = "namespace.join"
 # The join requests the caller may decide, org-wide, and the op that decides one.
@@ -128,10 +136,6 @@ _CONFIRMS_NOTHING = (
     "preview_sha256 and dry_run confirm an attribution_opt_out_add or "
     "attribution_opt_out_remove change; give one, or leave them out"
 )
-_NO_PREVIEW = (
-    "the server answered no attribution_preview: a server that runs an older build "
-    "ignores the attribution opt-out fields; the attribution opt-out list was not changed"
-)
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
 NULL_INHERITS = ("capture_generation_io", "coverage_sweep", "conflict_threshold")
@@ -139,6 +143,8 @@ NULL_INHERITS = ("capture_generation_io", "coverage_sweep", "conflict_threshold"
 APPLIED_TARGETS = ("namespace.guide", "namespace.category")
 # The most drafts one `namespace.tune_apply` names; the server refuses more.
 MAX_APPLIED = 20
+# One value of `--only`: an index or an inclusive range, comma-separated.
+_INDEXES = re.compile(r"[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*")
 _HEADER = ("NAMESPACE", "ROLE", "KIND", "IN YOUR SESSIONS")
 _ALL_HEADER = ("NAMESPACE", "KIND", "VISIBILITY", "OWNER")
 _REQUESTS_HEADER = ("NAMESPACE", "SUBJECT", "ASKS FOR", "HOLDS", "WAITING")
@@ -327,36 +333,55 @@ _TUNE_DOC = """Read the drafts of changes to a namespace's settings, and apply t
 
   loom namespace tune support
   loom namespace tune support min_rows=10 max_category_proposals=10 --out drafts.json
+  loom namespace tune support sources=code --out drafts.json
   loom namespace tune support --from drafts.json --only 1 --only 2
   loom namespace tune support --from drafts.json --only 1 --only 2 --apply
+  loom namespace tune support --from drafts.json --only 3,5,10-24 --apply
+  loom namespace tune support --from drafts.json --only 4 --reject --apply
 
 Without `--from` the command posts `namespace.tune` and prints one line for each draft:
 its index, its target, its title and whether this command applies it. It reads drafts
 and writes nothing. The operation's inputs are tokens: `min_rows=10`,
 `max_category_proposals=10`, `max_ontology_proposals=3`, `draft_entity_types=true`,
-`window_seconds=` and `sample_limit=` (`loom call namespace.tune --help` lists them).
+`sources=code`, `max_code_proposals=20`, `code_repos=acme/shop`, `window_seconds=` and
+`sample_limit=` (`loom call namespace.tune --help` lists them); a list field takes one
+token an element, so `sources=memories sources=code` sends both. `sources=code` drafts
+entity types from the domain types in the code index of the namespace's repositories,
+each with its code refs, and the listing prints the symbols behind each.
 `--out FILE` keeps the drafts with the values they were read with, in a file only its
 owner reads: it holds the guide's text and memory keys.
 
 `--from FILE` reads such a file and never posts `namespace.tune`. It prints the chosen
 drafts: a guide draft as a diff of the current and the proposed text, a category draft
-as its name and its two descriptions. `--only INDEX` chooses a draft by its index in
-the file and is repeated for more; with none, every draft this command applies is
-chosen. With `--apply` it sends one `namespace.tune_apply` with the ids of the chosen
-drafts and the values they were read with, never a text, so the server computes the
-drafts again and applies only a draft it still proposes.
+as its name and its two descriptions, an ontology draft as the name it would register.
+`--only` chooses drafts by their index in the file, as one index or a list of indexes
+and ranges (`3,5,10-24`), and is repeated for more; with none, every guide and category
+draft is chosen. An ontology draft is chosen only by `--only`: registering a term needs
+an admin, and agents read an accepted one. With `--apply` the chosen guide and category
+drafts go in one `namespace.tune_apply` with their ids and the values they were read
+with, never a text, so the server computes the drafts again and applies only a draft it
+still proposes; each chosen ontology draft is one `namespace.register_ontology`, the
+write the draft names, which accepts its name. `--reject` sends each chosen ontology
+draft's reject instead, which registers the name tombstoned with what was drafted, so
+it is not drafted again; it takes `--only` and ontology drafts alone.
 
-The command applies guide drafts and category drafts, at most 20 in one call. A guide
-draft has an undo, which the result prints as the two calls to make; a category draft
-has none and is corrected by registering the category again. Every other draft's line
-names the operation and the role that apply it.
+The command applies at most 20 guide and category drafts in one call. A guide draft has
+an undo, which the result prints as the two calls to make; a category draft has none
+and is corrected by registering the category again. An ontology draft is undone with
+`loom ontology`. Every other draft's line names the operation and the role that apply
+it.
 
-`--json` prints the operation's answer, and for a `--from` dry run the body `--apply`
-would send. Reading takes a viewer of the namespace, applying a writer.
+`--json` prints the operation's answer. With `--from` it prints
+`{"tune_apply": ..., "register_ontology": [...]}`: in a dry run the bodies `--apply`
+would send, with `--apply` the answers, each refused register as its name and error;
+`tune_apply` is null when no guide or category draft is chosen. Reading takes a viewer
+of the namespace, applying a guide or category draft a writer, an ontology draft an
+admin.
 
 Exit codes: 0 when the drafts or the dry run were printed, or every chosen draft is
-`applied` or `noop`; 1 when the server refused the call or a chosen draft is `refused`,
-`not_proposed`, `not_applicable` or `failed`; 2 for a usage error, before any request.
+`applied` or `noop` or registered; 1 when the server refused the call, a chosen draft is
+`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused; 2
+for a usage error, before any request.
 """
 
 _TAKE_UP_DOC = """Take a namespace up: record your visit to it.
@@ -506,9 +531,16 @@ def _tune_parser(actions: Any) -> None:
     p.add_argument(
         "--only",
         action="append",
-        type=int,
-        metavar="INDEX",
-        help="with --from: choose this draft of the file; repeat it for more",
+        metavar="N[,M-K]",
+        help=(
+            "with --from: choose these drafts of the file, by index or range (3,5,10-24); "
+            "repeat it for more"
+        ),
+    )
+    p.add_argument(
+        "--reject",
+        action="store_true",
+        help=f"with --from and --only: reject the chosen ontology drafts ({REGISTER_ONTOLOGY_OP})",
     )
     add_apply_flags(
         p,
@@ -864,6 +896,8 @@ def _refused_setting(args: argparse.Namespace, given: Mapping[str, Any]) -> None
                 f'"keep the stored value"; only {", ".join(NULL_INHERITS[:-1])} and '
                 f"{NULL_INHERITS[-1]} take null, which returns them to the inherited value"
             )
+        if value == [] and name in PREVIEWED_FIELDS:
+            raise _Usage(f"{name}:=[] changes nothing: name at least one person")
 
 
 def _same(before: object, after: object) -> bool:
@@ -1027,7 +1061,9 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
                 return {}, [], await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
             changed, held = _changes(stored, others)
             after = {name: value for name, (_, value) in changed.items()}
-            confirm = {**previewed, "preview_sha256": sha, "dry_run": False}
+            # `dry_run` is left at its default: a server a release behind, which writes
+            # the call, would name it as not applied.
+            confirm = {**previewed, "preview_sha256": sha}
             body = register_row(org, args.namespace, stored, {**after, **confirm})
             if reason := person_only_reason(REGISTER_OP, body):
                 tokenless = agent.transport.token_claims() is None
@@ -1036,12 +1072,9 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
             return changed, held, answer
 
     changed, held, answer = asyncio.run(go())
-    preview = answer.get("attribution_preview")
-    if not isinstance(preview, Mapping):
-        if args.json:
-            print(_json(answer))
-        print(f"loom namespace set: {_NO_PREVIEW}", file=sys.stderr)
-        return 1
+    # A server that reads the lists answers `attribution_preview` for a list that names
+    # someone; the transport raised `NotAppliedError` for one that ignored them.
+    preview = answer["attribution_preview"]
     if args.dry_run:
         apply = _apply_line(args, given, str(preview.get("preview_sha256") or ""))
         if args.json:
@@ -1080,8 +1113,51 @@ def _applies(draft: Mapping[str, Any]) -> bool:
     )
 
 
+def _ontology_applies(draft: Mapping[str, Any]) -> bool:
+    """Whether this command registers this draft: an ontology draft, whose write is one
+    `namespace.register_ontology`. Only `--only` chooses one."""
+    return (
+        draft.get("target") == "namespace.ontology"
+        and _how(draft).get("op") == REGISTER_ONTOLOGY_OP
+    )
+
+
 def _undo(draft: Mapping[str, Any]) -> str:
     return _GUIDE_UNDO if draft.get("target") == "namespace.guide" else _CATEGORY_UNDO
+
+
+def _code_lines(draft: Mapping[str, Any], namespace: str, session: Sequence[str]) -> list[str]:
+    """What the listing prints under a draft from code: the symbols it names, its
+    drafted description, and when agents are told it once accepted."""
+    evidence = draft.get("evidence")
+    found = evidence.get("code_symbols") if isinstance(evidence, Mapping) else None
+    if not isinstance(evidence, Mapping) or not isinstance(found, list) or not found:
+        return []
+    symbols = [s for s in found if isinstance(s, Mapping)]
+    named = ", ".join(
+        f"{_line(s.get('kind'))} {_line(s.get('repo'))}:{_line(s.get('path'))}"
+        f"#{_line(s.get('qualified_name'))}"
+        for s in symbols
+    )
+    args = _how(draft).get("args")
+    sent: Mapping[str, Any] = args if isinstance(args, Mapping) else {}
+    name = str(sent.get("name") or draft.get("proposed") or "")
+    description = str(sent.get("description") or "")
+    lines = [f"code: {named}", f"description: {_line(description or '(none drafted)')}"]
+    told = "this description" if description else "its name and code refs"
+    if evidence.get("code_only") is True:
+        alias = ["loom", "ontology", "set", name, "--kind", "entity_type"]
+        alias += ["--add-alias", "<two words>", "--namespace", namespace]
+        command = cli_output.printed_command(alias, session)
+        lines.append(
+            f"{_line(name)} is a common word: accepting tells agents {told} when a prompt "
+            f"writes it as code (`{_line(name)}`, {_line(name.capitalize())} mid-sentence, "
+            f"{_line(name)}.id) or the agent opens one of its files. To match it in plain "
+            f"prose, add an alias of two or more words after accepting (`{command}`)."
+        )
+    else:
+        lines.append(f"accepting tells agents {told} when the term comes up")
+    return lines
 
 
 def _drafts(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -1106,15 +1182,20 @@ def render_drafts(
         lines = [f"{count} for {name}, read {_line(answer.get('computed_at'))}:"]
         for at, d in enumerate(drafts, 1):
             how = _how(d)
-            said = (
-                f"applies; {_undo(d)}"
-                if _applies(d)
-                else f"not applied here: {_line(how.get('op'))}, {_line(how.get('required_role'))}"
-            )
+            if _applies(d):
+                said = f"applies; {_undo(d)}"
+            elif _ontology_applies(d):
+                said = f"ontology draft: choose it with --only {at}"
+            else:
+                said = (
+                    f"not applied here: {_line(how.get('op'))}, {_line(how.get('required_role'))}"
+                )
             lines.append(
                 f"  {str(at).rjust(index)}  {_line(d.get('target')).ljust(target)}  "
                 f"{_line(d.get('title'))}  [{said}]"
             )
+            under = " " * (index + 4)
+            lines += [f"{under}{line}" for line in _code_lines(d, namespace, session)]
     skipped = answer.get("skipped")
     lines += [f"skipped: {_line(s)}" for s in (skipped if isinstance(skipped, list) else [])]
     if out is not None:
@@ -1176,25 +1257,55 @@ def _read_drafts(path: str) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     return inputs, answer
 
 
+def _indexes(given: Sequence[str], count: int, file: str) -> list[int]:
+    """The draft indexes `--only` names, from 1, each once and in the order given: each
+    value holds indexes and inclusive ranges, comma-separated (`3,5,10-24`)."""
+    chosen: dict[int, None] = {}
+    for value in given:
+        if not _INDEXES.fullmatch(value):
+            raise _Usage(f"--only {_line(value)}: name drafts by index or range, as 3,5,10-24")
+        for part in value.split(","):
+            first, _, last = part.partition("-")
+            low, high = int(first), int(last or first)
+            if high < low:
+                raise _Usage(f"--only {_line(value)}: the range {part} ends before it starts")
+            if low < 1 or high > count:
+                raise _Usage(f"{file} holds no draft {low if low < 1 else high}: it has {count}")
+            chosen.update(dict.fromkeys(range(low, high + 1)))
+    return list(chosen)
+
+
 def _chosen(args: argparse.Namespace, drafts: Sequence[Mapping[str, Any]]) -> list[int]:
     """The indexes of the drafts to apply, from 1: the ones `--only` names, each once and
-    in the order given, else every draft of the file that this command applies."""
+    in the order given, else every guide and category draft of the file."""
     file = _line(args.drafts)
-    chosen = [at for at, d in enumerate(drafts, 1) if _applies(d)]
-    if args.only:
-        chosen = list(dict.fromkeys(args.only))
+    if not args.only:
+        if args.reject:
+            raise _Usage("--reject takes the drafts to reject: add --only N[,M-K]")
+        chosen = [at for at, d in enumerate(drafts, 1) if _applies(d)]
+    else:
+        chosen = _indexes(args.only, len(drafts), file)
         for at in chosen:
-            if not 1 <= at <= len(drafts):
-                raise _Usage(f"{file} holds no draft {at}: it has {len(drafts)}")
             draft = drafts[at - 1]
-            if not _applies(draft):
+            if not (_applies(draft) or _ontology_applies(draft)):
                 raise _Usage(
                     f"draft {at} ({_line(draft.get('target'))}) is not applied by this "
                     f"command: {_line(_how(draft).get('op'))} applies it"
                 )
-    if len(chosen) > MAX_APPLIED:
+            if args.reject and not _ontology_applies(draft):
+                kind = str(draft.get("target")).removeprefix("namespace.")
+                raise _Usage(f"draft {at} is a {kind} draft; --reject applies to ontology drafts")
+    if sum(_applies(drafts[at - 1]) for at in chosen) > MAX_APPLIED:
         raise _Usage(f"at most {MAX_APPLIED} drafts in one call: name them with --only")
     return chosen
+
+
+def _register_body(draft: Mapping[str, Any], reject: bool) -> dict[str, Any]:
+    """The `namespace.register_ontology` body an ontology draft names: its accept, or
+    with `reject` its reject, as drafted."""
+    how = draft.get("reject") if reject else draft.get("apply")
+    args = how.get("args") if isinstance(how, Mapping) else None
+    return dict(args) if isinstance(args, Mapping) else {}
 
 
 def _chosen_lines(at: int, draft: Mapping[str, Any]) -> list[str]:
@@ -1264,6 +1375,20 @@ def render_applied(answer: Mapping[str, Any], namespace: str, chosen: Sequence[i
     return "\n".join(lines)
 
 
+@dataclass
+class _Sent:
+    """What the `--from` form chose and would send, and once sent the answers: the
+    guide and category drafts' one `namespace.tune_apply` (`applied`, their indexes;
+    `body`, None when there are none), and one register body an ontology draft
+    (`registers`), each answered or refused with an error (`registered`)."""
+
+    applied: list[int]
+    body: dict[str, Any] | None
+    registers: list[dict[str, Any]]
+    answer: dict[str, Any] | None = None
+    registered: list[dict[str, Any] | LoomError] = field(default_factory=list)
+
+
 def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
     if args.token_fields:
         raise _Usage(
@@ -1273,7 +1398,7 @@ def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
     inputs, held = _read_drafts(args.drafts)
     drafts = _drafts(held)
 
-    async def go() -> tuple[list[int], dict[str, Any], dict[str, Any] | None]:
+    async def go() -> _Sent:
         async with _session(args, base_url) as agent:
             ours = (str(agent.org), args.namespace)
             theirs = (held.get("org"), held.get("namespace"))
@@ -1284,63 +1409,115 @@ def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
                     f"{_line(ours[0])}/{_line(ours[1])}"
                 )
             chosen = _chosen(args, drafts)
+            applied = [at for at in chosen if _applies(drafts[at - 1])]
             # The ids and revisions alone: the server computes the drafts again, with
             # the values the file was read with, and writes only one it still proposes.
-            body: dict[str, Any] = {
-                "proposals": [
-                    {
-                        name: drafts[at - 1].get(name)
-                        for name in ("target", "id", "current_revision")
-                    }
-                    for at in chosen
-                ],
-                **{n: inputs[n] for n in ("min_rows", "max_category_proposals") if n in inputs},
-            }
-            answer: dict[str, Any] | None = None
-            if chosen and not args.dry_run:
-                answer = await agent.call(TUNE_APPLY_OP, body)
-            return chosen, body, answer
+            body: dict[str, Any] | None = None
+            if applied:
+                body = {
+                    "proposals": [
+                        {
+                            name: drafts[at - 1].get(name)
+                            for name in ("target", "id", "current_revision")
+                        }
+                        for at in applied
+                    ],
+                    **{n: inputs[n] for n in ("min_rows", "max_category_proposals") if n in inputs},
+                }
+            # An ontology draft's write as drafted: the register replaces the entry.
+            registers = [
+                _register_body(drafts[at - 1], args.reject)
+                for at in chosen
+                if _ontology_applies(drafts[at - 1])
+            ]
+            sent = _Sent(applied, body, registers)
+            if args.dry_run:
+                return sent
+            if body is not None:
+                sent.answer = await agent.call(TUNE_APPLY_OP, body)
+            for register in registers:
+                try:
+                    sent.registered.append(await agent.call(REGISTER_ONTOLOGY_OP, register))
+                except LoomError as e:
+                    sent.registered.append(e)
+            return sent
 
-    chosen, body, answer = asyncio.run(go())
-    return _applied(args, drafts, chosen, body, answer)
+    return _applied(args, drafts, asyncio.run(go()))
 
 
-def _applied(
-    args: argparse.Namespace,
-    drafts: Sequence[Mapping[str, Any]],
-    chosen: Sequence[int],
-    body: Mapping[str, Any],
-    answer: Mapping[str, Any] | None,
-) -> int:
+def _register_line(args: argparse.Namespace, body: Mapping[str, Any], done: object) -> str:
+    """One ontology draft's line: what a dry run would send (`done` None), what was
+    sent, or why the server refused it."""
+    name = _line(body.get("name"))
+    said = name if args.reject else f"{name} ({_line(body.get('status'))})"
+    if isinstance(done, LoomError):
+        message = done.detail.get("message") or str(done)
+        verb = "reject" if args.reject else "register"
+        return f"could not {verb} {name}: {_line(done.code)}: {_line(message)}"
+    if done is None:
+        return f"would {'reject' if args.reject else 'register'} {said}"
+    return f"{'rejected' if args.reject else 'registered'} {said}"
+
+
+def _registered_json(done: dict[str, Any] | LoomError, body: Mapping[str, Any]) -> object:
+    if isinstance(done, LoomError):
+        message = done.detail.get("message") or str(done)
+        return {"name": body.get("name"), "error": {"code": done.code, "message": message}}
+    return done
+
+
+def _applied(args: argparse.Namespace, drafts: Sequence[Mapping[str, Any]], sent: _Sent) -> int:
     """Print what the `--from` form chose, would send or sent; the exit code."""
-    if not chosen:
+    if args.json:
+        if args.dry_run:
+            shown: object = {"tune_apply": sent.body, "register_ontology": sent.registers}
+        else:
+            answered = [
+                _registered_json(d, b) for d, b in zip(sent.registered, sent.registers, strict=True)
+            ]
+            shown = {"tune_apply": sent.answer, "register_ontology": answered}
+        print(_json(shown))
+    if not (sent.applied or sent.registers):
         said = f"nothing to apply: {_line(args.drafts)} holds no guide or category draft"
+        if found := sum(_ontology_applies(d) for d in drafts):
+            are = "draft is" if found == 1 else "drafts are"
+            said += f"; its {found} ontology {are} chosen with --only N[,M-K]"
         print(said, file=sys.stderr if args.json else sys.stdout)
         return 0
-    if answer is None:
+    if args.dry_run:
         if args.json:
-            print(_json(body))
             # The hint goes to standard error, so standard output holds the JSON alone.
             print(APPLY_HINT, file=sys.stderr)
             return 0
-        lines = [line for at in chosen for line in _chosen_lines(at, drafts[at - 1])]
-        count = _plural(len(chosen), "draft")
-        would = f"would send {TUNE_APPLY_OP} for {count} of {_line(args.namespace)}"
-        print("\n".join([*lines, would, APPLY_HINT]))
+        lines = [line for at in sent.applied for line in _chosen_lines(at, drafts[at - 1])]
+        if sent.applied:
+            count = _plural(len(sent.applied), "draft")
+            lines.append(f"would send {TUNE_APPLY_OP} for {count} of {_line(args.namespace)}")
+        lines += [_register_line(args, b, None) for b in sent.registers]
+        print("\n".join([*lines, APPLY_HINT]))
         return 0
-    if args.json:
-        print(_json(answer))
-    else:
-        _say(render_applied(answer, args.namespace, chosen), answer)
-    return 0 if all(r.get("status") in _DONE for r in _results(answer)) else 1
+    answers = [d for d in sent.registered if not isinstance(d, LoomError)]
+    if not args.json:
+        lines = []
+        if sent.answer is not None:
+            lines.append(render_applied(sent.answer, args.namespace, sent.applied))
+        lines += [
+            _register_line(args, b, d) for b, d in zip(sent.registers, sent.registered, strict=True)
+        ]
+        print("\n".join(lines))
+        sys.stdout.flush()
+        cli_output.print_notes(sent.answer, *answers)
+    done = sent.answer is None or all(r.get("status") in _DONE for r in _results(sent.answer))
+    return 0 if done and len(answers) == len(sent.registers) else 1
 
 
 def _tune(args: argparse.Namespace, base_url: str | None) -> int:
     if args.drafts is not None:
         return _tune_apply(args, base_url)
-    if args.only or not args.dry_run:
+    if args.only or args.reject or not args.dry_run:
         raise _Usage(
-            "--only and --apply take a drafts file: read with --out FILE, then run --from FILE"
+            "--only, --reject and --apply take a drafts file: read with --out FILE, then run "
+            "--from FILE"
         )
     return _tune_read(args, base_url)
 

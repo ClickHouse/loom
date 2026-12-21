@@ -48,6 +48,7 @@ _INFLIGHT: dict[Key, asyncio.Future[Stamp]] = {}
 
 async def _read(keys: list[Key], ch: _CHClient | None) -> dict[Key, Stamp]:
     started = time.monotonic()
+    generation = _CACHE.generation  # a `forget` while the read runs voids its puts
     own = await retention_repo.namespace_days(keys, ch=ch)
     orgs = await retention_repo.org_days(sorted({org for org, _ in keys}), ch=ch)
     out = {}
@@ -55,7 +56,7 @@ async def _read(keys: list[Key], ch: _CHClient | None) -> dict[Key, Stamp]:
         days, warm = own.get(key, (0, 0))
         out[key] = Stamp(days, orgs.get(key[0], 0), warm, started)
     for key, stamp in out.items():
-        _CACHE.put(key, stamp, started=started)
+        _CACHE.put(key, stamp, started=started, generation=generation)
     return out
 
 
@@ -105,8 +106,9 @@ async def _lead(keys: list[Key], ch: _CHClient | None) -> dict[Key, Stamp]:
             future.cancel()
         raise
     finally:
-        for key in keys:
-            _INFLIGHT.pop(key, None)
+        for key, future in mine.items():
+            if _INFLIGHT.get(key) is future:  # a `forget` may have handed the key to a later read
+                del _INFLIGHT[key]
     for key, future in mine.items():
         if not future.done():
             future.set_result(read[key])
@@ -126,11 +128,15 @@ async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float:
 
 
 def forget(org: str, namespace: str) -> None:
-    """Drop this process's entry for a namespace, after its own change of it."""
+    """Drop this process's entry for a namespace and its read in flight, after its own
+    change of it: the next stamp asked here reads again."""
     _CACHE.pop((org, namespace))
+    _INFLIGHT.pop((org, namespace), None)
 
 
 def forget_org(org: str) -> None:
-    """Drop this process's entries for every namespace of an org, after its own change
-    of the org's default."""
+    """Drop this process's entries for every namespace of an org and their reads in
+    flight, after its own change of the org's default."""
     _CACHE.pop_where(lambda key, _stamp: key[0] == org)
+    for key in [key for key in _INFLIGHT if key[0] == org]:
+        del _INFLIGHT[key]

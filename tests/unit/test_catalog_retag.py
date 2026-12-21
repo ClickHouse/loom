@@ -31,6 +31,7 @@ from server.knowledge.domain.card_tags import Wanted
 from server.knowledge.domain.document_gate import DocumentAdmission, Pair, decide
 from server.knowledge.domain.source_fields import CATALOG_TAGS_KEY
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     REPO_DOCUMENTS_ACTOR,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -52,7 +53,17 @@ WANT = Wanted(admin=("team:support",), prefixes=("created:", "author:"), card_ve
 FAILED = suite_checks.Checks(
     suite="decks", revision=2, state="failed", passed=1, failed=1, unavailable=0, required=True
 )
-# A copy only its owner reads, as a connected source or a worker writes it.
+# A copy only its owner reads, as a connected source writes it into its namespace's mirror.
+MIRRORED = KnowledgeSource(
+    org=ORG,
+    namespace=NS,
+    name="decks",
+    kind="gdrive",
+    source_id="id-d",
+    access=MIRRORED_ACCESS,
+    credential_mode="connected",
+    mirror="acl-0123456789abcdef01234567",
+)
 OWNED = access_list.to_json(access_list.AccessList(owner="ana"))
 # What a rewrite sets; every other column is its head's.
 REWRITTEN = {"version", "tags", "metadata", "content_sha256"}
@@ -81,7 +92,6 @@ def _doc(
             "revision": 2,
             "ingested_at": T0,
             "actor": actor,
-            "access_json": OWNED,
             "change_note": "first draft",
             "protected_by": "ana",
             **over,
@@ -224,9 +234,18 @@ def test_a_rewritten_row_is_its_heads_but_for_its_version_tags_and_stamp(
 ) -> None:
     """A copy keeps every column of its head, its permission list among them: a copy
     only its owner reads still reads for them, and for no one else."""
-    head = _doc("doc://a", meta={"source_created_at": "2026-01-02T00:00:00+00:00"})
-    world = _World(monkeypatch, head)
-    _retag()
+    owner = ct.source_owner(MIRRORED)
+    assert owner is not None
+    mirror, tag = owner.copies
+    head = _doc(
+        "doc://a",
+        meta={"source_created_at": "2026-01-02T00:00:00+00:00"},
+        owned_by=tag,
+        namespace=mirror,
+        access_json=OWNED,
+    )
+    world = _World(monkeypatch, head, owner=owner)
+    _retag(owner=owner)
     [row] = world.rows
     assert set(row) == set(DOCUMENT_COLUMNS)
     kept = {c: row[c] for c in DOCUMENT_COLUMNS if c not in REWRITTEN}

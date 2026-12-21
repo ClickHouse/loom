@@ -61,6 +61,10 @@ from server.identity.api.models_grants import (
     GrantsPendingForMeOutput,
     _PendingForMeEntry,
 )
+from server.identity.api.models_namespace_catalog import (
+    NamespaceRegisterOntologyInput,
+    NamespaceRegisterOntologyOutput,
+)
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneApplyInput,
     NamespaceTuneApplyOutput,
@@ -83,6 +87,7 @@ SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"
 SUPPORT = {"org": "acme", "namespace": "support"}
 GET, REGISTER = cli_namespace.GET_OP, cli_namespace.REGISTER_OP
 TUNE, TUNE_APPLY = cli_namespace.TUNE_OP, cli_namespace.TUNE_APPLY_OP
+REGISTER_ONTOLOGY = cli_namespace.REGISTER_ONTOLOGY_OP
 MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
 PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
@@ -154,8 +159,83 @@ CATEGORY = _draft(
     proposed="Invoices and refunds",
     args={"name": "billing", "description": "Invoices and refunds"},
 )
-ONTOLOGY = _draft(
-    "namespace.ontology", "Accept the relation verb escalates_to", "namespace.register_ontology"
+
+
+def _ontology(
+    name: str, title: str, description: str = "", kind: str = "entity_type", **more: Any
+) -> dict[str, Any]:
+    """An ontology draft: its write registers `name` accepted, its reject tombstoned,
+    both with what was drafted (`more` adds `code_refs` or evidence)."""
+    refs = {"code_refs": more.pop("code_refs")} if "code_refs" in more else {}
+    args = {**SUPPORT, "kind": kind, "name": name, "description": description, **refs}
+    reject = {
+        "op": "namespace.register_ontology",
+        "args": {**args, "status": "tombstoned"},
+        "required_role": "admin",
+        "guard": "none",
+    }
+    return _draft(
+        "namespace.ontology",
+        title,
+        "namespace.register_ontology",
+        args={**args, "status": "accepted"},
+        proposed=name,
+        reject=reject,
+        **more,
+    )
+
+
+ONTOLOGY = _ontology("escalates_to", "Accept the relation verb escalates_to", kind="relation_verb")
+CUSTOMER_REFS = ["a1b2c3d4e5:db/schema.sql#customers", "a1b2c3d4e5:models/customer.py#Customer"]
+CUSTOMER = _ontology(
+    "customer",
+    "Register entity type customer from code",
+    "One row per paying customer.",
+    code_refs=CUSTOMER_REFS,
+    evidence={
+        "supporting_count": 2,
+        "code_symbols": [
+            {
+                "repo": "acme/shop",
+                "path": "db/schema.sql",
+                "qualified_name": "customers",
+                "kind": "table",
+                "uses": 0,
+            },
+            {
+                "repo": "acme/shop",
+                "path": "models/customer.py",
+                "qualified_name": "Customer",
+                "kind": "class",
+                "uses": 9,
+            },
+        ],
+        "code_only": False,
+    },
+)
+ORDER = _ontology(
+    "order",
+    "Register entity type order from code",
+    code_refs=["a1b2c3d4e5:db/schema.sql#orders"],
+    evidence={
+        "supporting_count": 1,
+        "code_symbols": [
+            {
+                "repo": "acme/shop",
+                "path": "db/schema.sql",
+                "qualified_name": "orders",
+                "kind": "table",
+                "uses": 0,
+            },
+        ],
+        "code_only": True,
+    },
+)
+# A draft this command applies in no way: an extraction rule.
+RULE = _draft(
+    "extraction_instructions.request",
+    "Add an extraction rule",
+    "memory.set_from_messages",
 )
 SECOND = _draft(
     "namespace.category",
@@ -173,7 +253,7 @@ LISTED = [
     "  2  namespace.category  Register the category billing"
     "  [applies; no undo: corrected by registering it again]",
     "  3  namespace.ontology  Accept the relation verb escalates_to"
-    "  [not applied here: namespace.register_ontology, admin]",
+    "  [ontology draft: choose it with --only 3]",
     "skipped: chunking: no live document",
 ]
 UNDO = (
@@ -262,6 +342,10 @@ class _Server:
                 proposals=self.drafts,
                 skipped=self.skipped,
             )
+        if op == REGISTER_ONTOLOGY:
+            entry = NamespaceRegisterOntologyInput.model_validate(body)
+            fields = entry.model_dump(include={"org", "namespace", "kind", "name", "status"})
+            return NamespaceRegisterOntologyOutput(registered=True, **fields)
         if op == TUNE_APPLY:
             NamespaceTuneApplyInput.model_validate(body)
             counts = Counter(result["status"] for result in self.results)
@@ -1280,10 +1364,12 @@ def test_from_apply_sends_the_ids_and_the_values_the_drafts_were_read_with(
     assert server.calls == [(TUNE_APPLY, body)]
     assert body["proposals"][0]["current_revision"] == 4
     assert "Prefixes" not in json.dumps(server.calls) and "Invoices" not in json.dumps(server.calls)
-    # The dry run's `--json` is that body, less what the session adds.
+    # The dry run's `--json` is that body, less what the session adds, and no register:
+    # an ontology draft is chosen only by --only.
     code, out, err = _run(capsys, "tune", "support", "--from", file, "--json")
     assert (code, err) == (0, f"{APPLY_HINT}\n")
-    assert json.loads(out) == {name: body[name] for name in ("proposals", "min_rows")}
+    sent = {name: body[name] for name in ("proposals", "min_rows")}
+    assert json.loads(out) == {"tune_apply": sent, "register_ontology": []}
     assert len(server.calls) == 1
 
 
@@ -1304,16 +1390,20 @@ def test_only_chooses_by_index_in_the_order_given(
     _refused(
         capsys,
         "tune",
-        "draft 3 (namespace.ontology) is not applied by this command: "
-        "namespace.register_ontology applies it",
+        "draft 1 (extraction_instructions.request) is not applied by this command: "
+        "memory.set_from_messages applies it",
         "--from",
-        file,
+        _file(tmp_path, [RULE]),
         "--only",
-        "3",
+        "1",
     )
-    needs_file = "--only and --apply take a drafts file: read with --out FILE, then run --from FILE"
+    needs_file = (
+        "--only, --reject and --apply take a drafts file: read with --out FILE, then run "
+        "--from FILE"
+    )
     _refused(capsys, "tune", needs_file, "--only", "1")
     _refused(capsys, "tune", needs_file, "--apply")
+    _refused(capsys, "tune", needs_file, "--reject")
     _refused(
         capsys,
         "tune",
@@ -1326,7 +1416,14 @@ def test_only_chooses_by_index_in_the_order_given(
     crowded = _file(tmp_path, many)
     why = "at most 20 drafts in one call: name them with --only"
     _refused(capsys, "tune", why, "--from", crowded, "--apply")
+    _refused(capsys, "tune", why, "--from", crowded, "--only", "1-21", "--apply")
     assert len(server.calls) == 1
+    # The cap is namespace.tune_apply's: ontology drafts are one register each.
+    registers = [_ontology(f"term_{at}", f"Register term_{at}") for at in range(30)]
+    code, out, _ = _run(
+        capsys, "tune", "support", "--from", _file(tmp_path, registers), "--only", "1-30"
+    )
+    assert code == 0 and out.count("would register term_") == 30
 
 
 def test_a_file_that_is_no_drafts_file_or_of_another_namespace_is_refused(
@@ -1359,10 +1456,28 @@ def test_a_file_that_is_no_drafts_file_or_of_another_namespace_is_refused(
 def test_a_file_with_no_draft_to_apply_sends_nothing(
     server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    file = _file(tmp_path, [ONTOLOGY])
+    nothing = json.dumps({"tune_apply": None, "register_ontology": []}, indent=2) + "\n"
+    file = _file(tmp_path, [RULE])
     said = f"nothing to apply: {file} holds no guide or category draft\n"
     assert _run(capsys, "tune", "support", "--from", file, "--apply") == (0, said, "")
-    assert _run(capsys, "tune", "support", "--from", file, "--apply", "--json") == (0, "", said)
+    assert _run(capsys, "tune", "support", "--from", file, "--apply", "--json") == (
+        0,
+        nothing,
+        said,
+    )
+    # Ontology drafts wait for --only, and the line says how to choose them.
+    file = _file(tmp_path, [ONTOLOGY, RULE, CUSTOMER])
+    held = (
+        f"nothing to apply: {file} holds no guide or category draft; its 2 ontology drafts "
+        "are chosen with --only N[,M-K]\n"
+    )
+    assert _run(capsys, "tune", "support", "--from", file, "--apply") == (0, held, "")
+    assert _run(capsys, "tune", "support", "--from", file, "--json") == (0, nothing, held)
+    one = _file(tmp_path, [CUSTOMER])
+    assert _run(capsys, "tune", "support", "--from", one)[1] == (
+        f"nothing to apply: {one} holds no guide or category draft; its 1 ontology draft "
+        "is chosen with --only N[,M-K]\n"
+    )
     assert server.calls == []
 
 
@@ -1388,7 +1503,8 @@ def test_results_print_status_revision_and_undo(
         "",
     ]
     code, out, err = _run(capsys, "tune", "support", "--from", file, "--apply", "--json")
-    assert (code, err) == (1, "") and json.loads(out) == server.answers[-1]
+    assert (code, err) == (1, "")
+    assert json.loads(out) == {"tune_apply": server.answers[-1], "register_ontology": []}
     # A guide written where there was none is undone by clearing it.
     server.results = [_result(GUIDE, "applied", revision=1, undo={**undo, "restore_revision": 0})]
     server.extra[TUNE_APPLY] = {"degraded": ["audit_unwritten"]}
@@ -1399,6 +1515,192 @@ def test_results_print_status_revision_and_undo(
         "  1  namespace.guide  applied  revision 1",
         '       undo: there was no guide; clear it with namespace.guide_set, content "" and '
         "expected_revision 5",
+        "",
+    ]
+
+
+def _args(draft: dict[str, Any], write: str = "apply") -> dict[str, Any]:
+    """The arguments of a draft's accept (`apply`) or `reject`, as drafted."""
+    args: dict[str, Any] = draft[write]["args"]
+    return args
+
+
+def test_ontology_drafts_are_registered_only_when_only_names_them(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = _file(tmp_path, [GUIDE, CATEGORY, ONTOLOGY, CUSTOMER])
+    # With no --only, the guide and category drafts alone: one call, no register.
+    server.results = [_result(GUIDE, "applied", revision=5), _result(CATEGORY, "applied")]
+    code, _, err = _run(capsys, "tune", "support", "--from", file, "--apply")
+    assert (code, err) == (0, "") and server.ops() == [TUNE_APPLY]
+    server.calls.clear()
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "2,4")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "2  namespace.category  Register the category billing",
+        "  name      billing",
+        "  current   (none)",
+        "  proposed  Invoices and refunds",
+        "  no undo: corrected by registering it again",
+        "would send namespace.tune_apply for 1 draft of support",
+        "would register customer (accepted)",
+        APPLY_HINT,
+        "",
+    ]
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "2,4", "--json")
+    assert (code, err) == (0, f"{APPLY_HINT}\n")
+    assert json.loads(out) == {
+        "tune_apply": {"proposals": [_named(CATEGORY)]},
+        "register_ontology": [_args(CUSTOMER)],
+    }
+    assert server.calls == []
+    server.results = [_result(CATEGORY, "applied")]
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "4,3,2", "--apply")
+    assert (code, err) == (0, "")
+    # The drafted arguments, code refs in id form included, one register a draft.
+    assert server.calls == [
+        (TUNE_APPLY, {**SUPPORT, "proposals": [_named(CATEGORY)]}),
+        (REGISTER_ONTOLOGY, _args(CUSTOMER)),
+        (REGISTER_ONTOLOGY, _args(ONTOLOGY)),
+    ]
+    assert server.calls[1][1]["code_refs"] == CUSTOMER_REFS
+    assert out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied",
+        "  2  namespace.category  applied",
+        "registered customer (accepted)",
+        "registered escalates_to (accepted)",
+        "",
+    ]
+    server.calls.clear()
+    code, out, err = _run(
+        capsys, "tune", "support", "--from", file, "--only", "4", "--apply", "--json"
+    )
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {"tune_apply": None, "register_ontology": [server.answers[-1]]}
+    assert server.ops() == [REGISTER_ONTOLOGY]
+
+
+def test_reject_sends_each_chosen_drafts_reject(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = _file(tmp_path, [GUIDE, CATEGORY, ONTOLOGY, CUSTOMER])
+    reject = ("--from", file, "--only", "4,3", "--reject")
+    code, out, err = _run(capsys, "tune", "support", *reject)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == ["would reject customer", "would reject escalates_to", APPLY_HINT, ""]
+    code, out, _ = _run(capsys, "tune", "support", *reject, "--json")
+    assert json.loads(out) == {
+        "tune_apply": None,
+        "register_ontology": [_args(CUSTOMER, "reject"), _args(ONTOLOGY, "reject")],
+    }
+    assert server.calls == []
+    code, out, err = _run(capsys, "tune", "support", *reject, "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == ["rejected customer", "rejected escalates_to", ""]
+    # Tombstoned with the drafted description and code refs, so a restore brings them back.
+    customer = _args(CUSTOMER, "reject")
+    assert server.calls == [
+        (REGISTER_ONTOLOGY, customer),
+        (REGISTER_ONTOLOGY, _args(ONTOLOGY, "reject")),
+    ]
+    assert (customer["status"], customer["description"]) == (
+        "tombstoned",
+        "One row per paying customer.",
+    )
+    assert customer["code_refs"] == CUSTOMER_REFS
+    _refused(
+        capsys,
+        "tune",
+        "--reject takes the drafts to reject: add --only N[,M-K]",
+        "--from",
+        file,
+        "--reject",
+    )
+    for at, kind in (("1", "guide"), ("2", "category")):
+        why = f"draft {at} is a {kind} draft; --reject applies to ontology drafts"
+        _refused(capsys, "tune", why, "--from", file, "--only", f"3,{at}", "--reject", "--apply")
+    assert len(server.calls) == 2
+
+
+def test_a_refused_register_is_said_and_exits_1(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = _file(tmp_path, [ONTOLOGY, CUSTOMER])
+    message = "code ref a1b2c3d4e5:db/schema.sql#customers names no symbol in the index"
+    server.refusals[REGISTER_ONTOLOGY] = (422, {"code": "VALIDATION_ERROR", "message": message})
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "2,1", "--apply")
+    assert (code, err) == (1, "")
+    # Each draft is sent: one refusal does not stop the others.
+    assert server.ops() == [REGISTER_ONTOLOGY, REGISTER_ONTOLOGY]
+    assert out.split("\n") == [
+        f"could not register customer: VALIDATION_ERROR: {message}",
+        f"could not register escalates_to: VALIDATION_ERROR: {message}",
+        "",
+    ]
+    code, out, _ = _run(
+        capsys, "tune", "support", "--from", file, "--only", "2", "--reject", "--apply", "--json"
+    )
+    assert code == 1
+    assert json.loads(out) == {
+        "tune_apply": None,
+        "register_ontology": [
+            {"name": "customer", "error": {"code": "VALIDATION_ERROR", "message": message}}
+        ],
+    }
+
+
+def test_only_takes_lists_and_ranges(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    terms = [_ontology(f"term_{at}", f"Register term_{at}") for at in range(1, 25)]
+    file = _file(tmp_path, terms)
+    only = ("--only", "3,5,10-12", "--only", "5,2-3")
+    code, out, err = _run(capsys, "tune", "support", "--from", file, *only)
+    assert (code, err) == (0, "")
+    # Each once, in the order given.
+    named = [line.split()[2] for line in out.split("\n") if line.startswith("would register")]
+    assert named == [f"term_{at}" for at in (3, 5, 10, 11, 12, 2)]
+    for value, why in (
+        ("x", "--only x: name drafts by index or range, as 3,5,10-24"),
+        ("3,", "--only 3,: name drafts by index or range, as 3,5,10-24"),
+        ("-2", "--only -2: name drafts by index or range, as 3,5,10-24"),
+        ("5-3", "--only 5-3: the range 5-3 ends before it starts"),
+        ("0", f"{file} holds no draft 0: it has 24"),
+        ("20-25", f"{file} holds no draft 25: it has 24"),
+    ):
+        _refused(capsys, "tune", why, "--from", file, "--only", value)
+    assert server.calls == []
+
+
+def test_the_listing_prints_what_a_code_draft_names_and_when_agents_are_told(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.drafts = [CUSTOMER, ORDER]
+    server.skipped = ["code: acme/api is not indexed yet; it drafts after its first index"]
+    code, out, err = _run(capsys, "tune", "support", "sources=code")
+    assert (code, err) == (0, "")
+    assert server.calls == [(TUNE, {**SUPPORT, "sources": ["code"]})]
+    add_alias = (
+        "loom ontology set order --kind entity_type --add-alias '<two words>' "
+        "--namespace support --org acme"
+    )
+    assert out.split("\n") == [
+        f"2 drafts for support, read {READ_AT}:",
+        "  1  namespace.ontology  Register entity type customer from code"
+        "  [ontology draft: choose it with --only 1]",
+        "     code: table acme/shop:db/schema.sql#customers, "
+        "class acme/shop:models/customer.py#Customer",
+        "     description: One row per paying customer.",
+        "     accepting tells agents this description when the term comes up",
+        "  2  namespace.ontology  Register entity type order from code"
+        "  [ontology draft: choose it with --only 2]",
+        "     code: table acme/shop:db/schema.sql#orders",
+        "     description: (none drafted)",
+        "     order is a common word: accepting tells agents its name and code refs when a "
+        "prompt writes it as code (`order`, Order mid-sentence, order.id) or the agent opens "
+        "one of its files. To match it in plain prose, add an alias of two or more words "
+        f"after accepting (`{add_alias}`).",
+        "skipped: code: acme/api is not indexed yet; it drafts after its first index",
         "",
     ]
 
@@ -1616,7 +1918,7 @@ def test_the_commands_the_output_prints_parse(
         assert (program, parsed.cmd, parsed.action) == ("loom", "namespace", action)
         assert parsed.org == "acme"
         assert ("--server", parsed.server, "--profile", parsed.profile) == ELSEWHERE
-    assert (parsed.namespace, parsed.drafts, parsed.only) == ("support", kept, [1])
+    assert (parsed.namespace, parsed.drafts, parsed.only) == ("support", kept, ["1"])
     # Run with no session option, the commands name none: each reads the org, the server
     # and the profile as this one did.
     assert cli.main(["namespace", "list"]) == 0
@@ -1737,8 +2039,8 @@ def test_an_opt_out_change_sends_its_dry_run_and_prints_the_line_that_applies_it
     out = capsys.readouterr().out.split("\n")
     assert out[0] == "sent namespace.register for support:"
     assert out[-2] == "3 stored meeting maps are rewritten."
-    confirm = {"preview_sha256": PREVIEW_SHA, "dry_run": False}
-    sent = {**SUPPORT, **owner, "retention_days": 30, **added, **confirm}
+    # No `dry_run`: a server a release behind would name it as not applied.
+    sent = {**SUPPORT, **owner, "retention_days": 30, **added, "preview_sha256": PREVIEW_SHA}
     assert server.calls[-1] == (REGISTER, sent)
 
 
@@ -1765,6 +2067,18 @@ def test_an_opt_out_change_is_not_sent_without_its_preview(
     assert server.calls == []
 
 
+def test_an_empty_opt_out_list_is_refused(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty list changes nothing, and a current server answers it no preview: the
+    command refuses it before any call, as it refuses a null."""
+    for name in cli_namespace.PREVIEWED_FIELDS:
+        why = f"{name}:=[] changes nothing: name at least one person"
+        _refused(capsys, "set", why, f"{name}:=[]")
+        _refused(capsys, "set", why, f"{name}:=[]", f"preview_sha256={PREVIEW_SHA}", "--apply")
+    assert server.calls == []
+
+
 def test_a_namespace_that_changed_since_the_dry_run_exits_1(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1778,12 +2092,20 @@ def test_a_namespace_that_changed_since_the_dry_run_exits_1(
     assert (code, out) == (1, "") and said in err
 
 
-def test_a_server_that_answers_no_preview_changed_nothing_and_exits_1(
+def test_a_server_that_ignores_the_opt_out_fields_changed_nothing_and_exits_1(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A server that does not know the opt-out fields names them and `dry_run` in
+    `ignored_args` and answers no `attribution_preview`: the SDK raises its not-applied
+    error, and the command prints its line and no counts."""
+    server.without[REGISTER] = ("attribution_preview",)
+    server.extra[REGISTER] = {"ignored_args": ["attribution_opt_out_add", "dry_run"]}
     code, out, err = _run(capsys, "set", "support", f"attribution_opt_out_add:={ANA}")
     assert (code, out) == (1, "")
-    assert err == f"loom namespace set: {cli_namespace._NO_PREVIEW}\n"
+    assert err == (
+        "loom namespace: not applied by this server: attribution_opt_out_add, dry_run; the "
+        "server stored the call without them\n"
+    )
 
 
 def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:

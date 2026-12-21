@@ -12,9 +12,7 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
-import httpx
-
-from ._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
+from ._syntax import https_origin, link_origin, visible_ascii
 from .credential_store import MAX_SCOPE_CHARS, CredentialRecord, TokenRecord, _realm
 from .mcp_client import (
     ErrorCode,
@@ -160,18 +158,6 @@ class ApprovedProfile:
             fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
         return hashlib.sha256(payload).hexdigest()
-
-
-def _link_origin(value: str) -> str | None:
-    if not visible_ascii(value, MAX_METADATA_BYTES):
-        return None
-    try:
-        url = httpx.URL(value)
-    except httpx.InvalidURL:
-        return None
-    if url.scheme != "https" or not url.host or url.userinfo:
-        return None
-    return str(url.copy_with(path="/", query=None, fragment=None)).removesuffix("/")
 
 
 class CredentialStore(Protocol):
@@ -350,7 +336,7 @@ class _MCPReader:
         returned = (item.text, item.title, item.uri, item.mime_type, item.revision or "")
         if bearer is not None and any(bearer.token in value for value in returned):
             raise ReadFailure("unsupported")
-        link = item.uri if _link_origin(item.uri) in self.profile.link_origins else None
+        link = item.uri if link_origin(item.uri) in self.profile.link_origins else None
         return Document(
             resource_id=item.resource_id,
             title=item.title,

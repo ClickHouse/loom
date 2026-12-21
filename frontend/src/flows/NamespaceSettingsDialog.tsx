@@ -30,6 +30,7 @@ import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import type { PolicyControlsHandle, ReviewPolicy } from "./NamespacePolicyControls";
 import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
+import type { Hold } from "./namespaceSettings/fields";
 import { GovernanceTab } from "./namespaceSettings/GovernanceTab";
 import { readOnlySections, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from "./namespaceSettings/tabs";
 import { VectorSearchTab } from "./namespaceSettings/VectorSearchTab";
@@ -117,7 +118,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const restricted = ns?.classification === "restricted";
   const misses = restricted ? restrictedMisses(whoami, rows, { org, namespace }) : [];
   const canManage = restricted ? misses.length === 0 : canUpdateNamespace(whoami, rows, { org, namespace }, ns);
-  const canDelete = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
+  // An admin of the namespace: it deletes the namespace, and alone reads and changes its
+  // attribution opt-out list, which the owner completing the registration does not.
+  const admin = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
 
   // Repository mode: a code index shows only what applies to read-only source —
   // description, the join rule, danger zone.
@@ -245,6 +248,26 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     return refused;
   };
 
+  // The namespace read again after a setting row's save; the dialog shows it unless it
+  // moved on.
+  const reread = async () => {
+    const savedKey = key;
+    const next = await getNamespace({ org, namespace });
+    if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
+    return next;
+  };
+
+  // A setting row's save holds the lock every save here holds: namespace.register sends
+  // back every setting it read, so a save that overlapped another could undo it.
+  const hold: Hold = async (run) => {
+    setSaving(true);
+    try {
+      return await run();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const editPrefixes = (edit: PrefixEdit) =>
     saveDocumentRules((held) => {
       const next = prefixesAfter(held, edit);
@@ -312,7 +335,19 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const stacked = readOnlySections(subject, canManage);
   const body = (t: SettingsTab, info: NamespaceInfo) => {
     if (t === "answers") return <AnswersTab />;
-    if (t === "governance") return <GovernanceTab />;
+    if (t === "governance")
+      return (
+        <GovernanceTab
+          key={`governance:${openKey}`}
+          subject={subject}
+          info={info}
+          admin={admin}
+          locked={locked}
+          reread={reread}
+          hold={hold}
+          repository={isRepo}
+        />
+      );
     if (t === "vector_search")
       return <VectorSearchTab key={`vector:${openKey}`} org={org} namespace={namespace} repository={isRepo} />;
     return (
@@ -322,7 +357,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         ns={info}
         isRepo={isRepo}
         canManage={canManage}
-        canDelete={canDelete}
+        canDelete={admin}
         saving={saving}
         locked={locked}
         lockedReason={lockedReason}
@@ -349,6 +384,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         saveReviewPolicy={saveReviewPolicy}
         saveDocumentRules={saveDocumentRules}
         editPrefixes={editPrefixes}
+        reread={reread}
+        hold={hold}
         onDelete={() => void onDelete()}
       />
     );

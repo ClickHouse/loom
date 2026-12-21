@@ -9,13 +9,14 @@ settings, LLM tier eligibility, the cost ledger — needs to tell them apart.
 `traffic_class ∈ {production, interactive, bench}` is resolved once per
 request, in this order, and published on a request-scoped ContextVar:
 
-    1. the verified token's `traffic_class` claim (the operator's override);
-    2. the namespace's registry row (every live namespace has one): a
-       `traffic_class:<value>` tag, else `kind = 'bench'` → bench, any other registered kind
-       → production;
+    1. the verified token's `traffic_class` claim (the operator's override, or the
+       class of the answer an assistant answer token serves);
+    2. for a call with a token, the namespace's registry row (every live namespace has
+       one): a `traffic_class:<value>` tag, else `kind = 'bench'` → bench, any other
+       registered kind → production;
     3. the request's own hint — a `traffic_class` field, a
-       `traffic_class:<value>` tag, a bench-prefixed namespace (the class the
-       first-write hook would register it as), or a `consumer` that names a
+       `traffic_class:<value>` tag, a bench-prefixed namespace (the class a
+       token's first write registers it as), or a `consumer` that names a
        bench;
     4. `interactive`.
 

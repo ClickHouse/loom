@@ -107,6 +107,11 @@ FORMAT = re.compile(
 )
 # Whatever HIDDEN or FORMAT takes, and the fillers: a supplementary selector either way.
 INVISIBLE = re.compile(_set(_RENDERS_AS_NOTHING))
+# A run of tags outside the flag sequences: text no reader sees, which a document write
+# removes, while the tags that spell a flag stay.
+TAGS_OUTSIDE_FLAGS = re.compile(f"(?:(?!{_FLAG_TAG}){_set(_TAGS)})+")
+# One explicit bidirectional control: kept in stored text, shown escaped and counted.
+BIDI = re.compile(_set(_BIDI_CONTROLS))
 _JSON_ESCAPED = re.compile(_set(_RENDERS_AS_NOTHING + _DEL_AND_C1 + _SEPARATORS))
 
 
@@ -162,9 +167,11 @@ def export_ranges() -> list[tuple[int, int, str]]:
 
 
 __all__ = [
+    "BIDI",
     "FORMAT",
     "HIDDEN",
     "INVISIBLE",
+    "TAGS_OUTSIDE_FLAGS",
     "backslash_escape_invisible",
     "escape_invisible",
     "export_ranges",

@@ -44,6 +44,8 @@ from server.erasure.app import speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
+    JOB_DELETE_STEPS,
+    MEDIA_JOBS_CUT,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
     SESSION_STEPS,
@@ -1123,6 +1125,8 @@ async def _saga_namespace(
         return run
 
     for name, fn in authority_steps(NAMESPACE_STEPS):
+        if name == MEDIA_JOBS_CUT and name not in completed and completed & JOB_DELETE_STEPS:
+            continue  # resumed past the jobs' delete: no count rather than a false 0
         if name in DOCUMENT_STEPS and name != "chunk_vectors.drop":
             await _step(name, _marked, _held(fn))
         else:

@@ -29,9 +29,10 @@ from server.memory.api.models_trust import DecisionTrustOptional, without_unset_
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity):
+class ContextPackInput(_Identity, ReplyChars):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
@@ -279,6 +280,8 @@ class ContextPackOutput(BaseModel):
     )
     # Per-section details by name: source count, citations, whether it was cut, its
     # size, its token budget and fill ratio (above 1.0 means it was cut). The
+    # `memories` and `decisions` entries carry the memory search's `abstain`, `retrieval_risk`
+    # and `retrieval_confidence`; when every hit is a decision, only `decisions` does. The
     # `other_namespaces` entry also names the `namespaces` it serves, the ones whose
     # pinned rows did not all fit (`pins_cut`) and its `added_chars`, the characters
     # the pack may exceed `token_budget * 4` by. The `skills` entry carries its own

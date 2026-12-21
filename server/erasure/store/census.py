@@ -796,6 +796,17 @@ _CENSUS: tuple[Substrate, ...] = (
     # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
     # user axis (the rows are the repository's, not a subject's).
     *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
+    # The vocabulary refs anchored in a code namespace hold copies of its declaration heads
+    # and member lines, no memory content: they leave with the code namespace, as its
+    # index does. Its `namespace` column is the vocabulary's namespace, whose erasure
+    # leaves them, as it leaves the vocabulary itself.
+    Substrate(
+        "loom.ontology_code_refs",
+        None,
+        "ontology_code_refs.purge",
+        None,
+        ns_pred="code_namespace = {ns:String}",
+    ),
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,
@@ -923,6 +934,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The datasets typed from an ingested file's tables: their catalog (sheet and
     # column names) and their rows (the cell values) go with the documents.
     Substrate("loom.datasets", UID, "documents.tombstone", "documents.tombstone"),
+    # The credential-shaped values the screen held out of a document: each sealed, with a
+    # masked preview of the text around it. They go with the documents.
+    Substrate("loom.knowledge_held_items", UID, "documents.tombstone", "documents.tombstone"),
     Substrate("loom.dataset_rows", UID, "documents.tombstone", "documents.tombstone"),
     # The index table for document vectors: a copy of each indexed chunk's vector under
     # the chunk's identity. Its step drops whole partitions, so every row of a namespace
@@ -990,6 +1004,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Deletes a namespace's vector index state from Postgres, which holds no memory
     # content (`steps_pg.PG_NO_MEMORY_CONTENT`); erases no ClickHouse table.
     "pg_vector_state.delete": (),
+    # Counts the scope's open transcriptions for the receipt; erases no table. The jobs it
+    # counts are deleted by `pg_knowledge.delete` or `documents.tombstone`.
+    "media_jobs.cut": (),
     # Writes again the status of the hypotheses the user's experiments assessed, whose
     # `kind-status-by:` tag names an experiment key; erases no table.
     "kinds.recompute": (),
@@ -1025,6 +1042,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # What a grant, an invitation, a group and the collection tree say about a user
     # as a principal: identifiers, no memory content; rewritten, not counted.
     "grants.revoke": ("loom.namespace_grants", "loom.namespace_invites"),
+    # A person's extra email addresses, with their state and who entered them: identifiers,
+    # no memory content. The user's rows are deleted, and the user's name comes off the rows
+    # they entered for others; not counted.
+    "person_aliases.delete": ("loom.person_aliases",),
     "groups.remove_member": ("loom.principal_groups",),
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's
@@ -1132,6 +1153,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "One row: insights.query's sealed scope key and analyst password; no org, "
         "namespace or content."
     ),
+    "loom.knowledge_hold_key": (
+        "One row: the deployment's sealed key that held values are keyed under; no org, "
+        "namespace or content."
+    ),
     "loom.sql_access": (
         "Which (org, namespace) each SQL user of the SQL surface reads: ClickHouse user "
         "names and scopes, no content."
@@ -1213,6 +1238,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "a version that keeps no token. "
         "An operator entry's retirement is a removed page row naming the repository and "
         "the admin who retired it."
+    ),
+    "loom.control_state": (
+        "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
+        "names and ids of what the feature controls, holding no memory or source content; the "
+        "owning feature deletes its subject's key."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
@@ -1377,7 +1407,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "last-seen per (subject, namespace): the picker's new flag and the take-up a visit records."
     ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
-    "loom.namespace_ontology": "admin-registered kinds/names for the ontology.",
+    "loom.namespace_ontology": (
+        "admin-registered kinds/names for the ontology, with the usage notes and code refs "
+        "an admin declared."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."

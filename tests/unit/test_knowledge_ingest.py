@@ -32,6 +32,7 @@ from server.core.errors import (
     PreconditionFailedError,
 )
 from server.core.pg import PostgresUnavailableError
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import (
     KnowledgeIngestCancelInput,
     KnowledgeIngestInput,
@@ -2076,6 +2077,25 @@ def test_a_write_between_the_revision_and_the_claim_fails_the_publish(world: Wor
     assert world.retired == [job["doc_version"]]
 
 
+def test_a_publish_stores_no_name_an_erasure_replaced_after_it_read_the_source(
+    world: World,
+) -> None:
+    """Fails when the publish builds its row over the source as it read it before its
+    claim: a user erasure writes `<erased>` over a name in place, at the same version, so
+    the row would store the erased name again."""
+    _run(world, _ingest(world, _upload(world)))
+    world.documents[-1]["hidden_visible_by"] = "human:ana@example.com"
+
+    def an_erasure_rewrites(rows: Any) -> None:
+        world.chunks.extend(rows)
+        world.documents[-1]["hidden_visible_by"] = ERASED
+
+    world.on_chunks = an_erasure_rewrites
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    published = world.documents[-1]
+    assert (published["revision"], published["hidden_visible_by"]) == (2, ERASED)
+
+
 def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2433,6 +2453,11 @@ def _first_block_past_the_source(artifact: dict[str, Any]) -> None:
     artifact["blocks"][0]["locator"] = {"line_start": 1, "line_end": 10_000}
 
 
+def _a_block_marked_with_a_screen_reason(artifact: dict[str, Any]) -> None:
+    block = next(b for b in artifact["blocks"] if b["type"] != "heading")
+    block.setdefault("attrs", {})["hidden_text"] = {"reason": "secret_held", "place": "line 1"}
+
+
 def _gzipped(response: Any) -> Any:
     import gzip
 
@@ -2476,6 +2501,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         _extract_answers(monkeypatch, _artifact_edited(_second_block_parent))
     elif name == "locator past the source":
         _extract_answers(monkeypatch, _artifact_edited(_first_block_past_the_source))
+    elif name == "block marked with a screen reason":
+        _extract_answers(monkeypatch, _artifact_edited(_a_block_marked_with_a_screen_reason))
     elif name == "compressed answer":
         _extract_answers(monkeypatch, _gzipped)
     elif name == "no extractor configured":
@@ -2508,6 +2535,7 @@ FAULTS = [
     ("artifact out of contract", "invalid_artifact"),
     ("block under a missing parent", "invalid_artifact"),
     ("locator past the source", "invalid_artifact"),
+    ("block marked with a screen reason", "invalid_artifact"),
     ("compressed answer", "retries_exhausted"),
     ("no extractor configured", "format_unavailable"),
     ("bucket fails the original's read", "retries_exhausted"),
@@ -2957,7 +2985,7 @@ def test_under_postgres_each_pass_reads_the_queue_of_the_org_past_the_last_one(
 
     monkeypatch.setattr(pg_jobs, "due", held)
     monkeypatch.setattr(ingestions, "due", projected)
-    monkeypatch.setattr(ingest_jobs, "_last_org", "")
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
     for _ in range(3):
         asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
     # An org with nothing to offer leaves the cursor where it was.

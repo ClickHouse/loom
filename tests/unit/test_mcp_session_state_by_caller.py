@@ -366,13 +366,17 @@ def test_with_no_token_one_session_id_is_one_session(
 # ---------------------------------------------------------------- the handshake's charge
 
 _ADMITS = CheckResult(allowed=True, retry_after_s=0.0, limit=50.0, remaining=49.0, reset_s=0.1)
-_REFUSES = CheckResult(allowed=False, retry_after_s=2.4, limit=50.0, remaining=0.0, reset_s=5.0)
+_REFUSES = CheckResult(
+    allowed=False, retry_after_s=2.4, limit=50.0, remaining=0.0, reset_s=5.0, tier="slot"
+)
 _PING = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
-# What a refused handshake's error holds: the wait is the limiter's, rounded up.
+# What a refused handshake's error holds: the wait is the limiter's, rounded up, and the
+# bucket that refused it.
 _RATE_LIMITED = {
     "code": "RATE_LIMITED",
     "message": "initialize rate limit exceeded",
     "retry_after_s": 3,
+    "tier": "slot",
     "status": 429,
     "category": "capacity",
     "retryable": True,
@@ -553,6 +557,24 @@ def test_tools_call_and_session_end_are_charged_as_before(
     assert sessions.end("alice", session) == {"session_id": session, "run_closed": False}
 
     assert drawn == [("tools/call", sessions.op.name, "alice"), ("DELETE", "alice", "o")]
+
+
+def test_a_refused_session_end_names_the_tier_that_refused_it(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session end past its limit is answered 429 with the wait and the bucket that
+    refused it, and closes nothing."""
+    session = _started(sessions, "alice", assigned=False)
+    monkeypatch.setattr(
+        "server.transport.gates.session_end_rate_limit", lambda _auth, _org: _REFUSES
+    )
+
+    answer = sessions.client.delete("/mcp", headers=_headers("alice", session))
+
+    assert answer.status_code == 429 and answer.headers["Retry-After"] == "3"
+    body = answer.json()
+    assert (body["code"], body["retry_after_s"], body["tier"]) == ("RATE_LIMITED", 3, "slot")
+    assert sessions.closed == []
 
 
 # ---------------------------------------------------------------- a holder's share

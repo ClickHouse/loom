@@ -23,6 +23,20 @@ async def test_raw_target_preserves_input_order_and_never_uses_cached_embed(monk
     client.embed_many.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("provider", "url", "root"),
+    [
+        ("compatible", "http://emb.internal:8080/v1", "http://emb.internal:8080/v1"),
+        # An environment reset carries the deployment's root whatever its provider; only
+        # a compatible target posts to it.
+        ("fake", "http://emb.internal:8080/v1", ""),
+    ],
+)
+def test_the_target_names_the_root_it_posts_to(provider, url, root):
+    """The batch rule reads it: the settings name a switch's root only once it serves."""
+    assert target.rebuild_target((provider, "model", 2, url, False), None).root == root
+
+
 @pytest.mark.asyncio
 async def test_failed_raw_batch_cancels_and_awaits_siblings():
     finished = asyncio.Event()

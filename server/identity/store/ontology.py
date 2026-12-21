@@ -33,10 +33,15 @@ ROW_COLUMNS: Final = (
     "to_types",
     "attributes",
     "aliases",
+    "usage_notes",
+    "code_refs",
+    "transitive",
+    "ever_accepted",
 )
 _RELATION = "inverse, direction, authority_class, from_types, to_types, attributes, aliases"
 _ENTRY = (
-    "kind, name, status, description, cardinality, created_by, created_at, updated_at, " + _RELATION
+    "kind, name, status, description, cardinality, created_by, created_at, updated_at, "
+    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted"
 )
 
 
@@ -81,18 +86,60 @@ async def read_entries(
     return rows
 
 
+async def read_live_code_refs(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The code refs of the namespace's entries that are not retired, by kind and then
+    name, each entry's in its order: the code its vocabulary is about. Reads only the
+    refs."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT code_refs FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND status != 'tombstoned' AND notEmpty(code_refs) ORDER BY kind, name",
+        params={"org": org, "ns": namespace},
+    )
+    return [ref for r in rows for ref in r["code_refs"]]
+
+
+async def vocabulary_namespaces(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """(org, namespace) of every namespace with an entry that stored code refs in some
+    version: no FINAL, a superset the reconcile pass reads again per namespace."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT DISTINCT org, namespace FROM {TABLE} WHERE notEmpty(code_refs)"
+    )
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+async def stored_refs(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], tuple[str, tuple[str, ...]]]:
+    """(kind, name) -> (status, code refs) of each entry of the namespace that stores code
+    refs: what keeps a ref row counted (an accepted entry that still stores its ref)."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT kind, name, status, code_refs FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(code_refs)",
+        params={"org": org, "ns": namespace},
+    )
+    return {
+        (str(r["kind"]), str(r["name"])): (str(r["status"]), tuple(r["code_refs"])) for r in rows
+    }
+
+
 async def read_snapshot(
     org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """What the ontology cache holds: the accepted entries of every kind, an entity
-    type's description cut to `chars` (the extraction prompt shows that much), and every
-    relation verb whatever its status, so a retired relation still renders stored
-    links."""
+    type's description cut to `chars` (the extraction prompt shows that much), a relation
+    verb's transitive flag, and every relation verb whatever its status, so a retired
+    relation still renders stored links."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, "
         "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
-        f"{_RELATION} FROM {TABLE} FINAL "
+        f"transitive, {_RELATION} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status = 'accepted' OR kind = 'relation_verb') "
         "ORDER BY kind, name",

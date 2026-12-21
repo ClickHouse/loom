@@ -1425,7 +1425,9 @@ def _save(args: argparse.Namespace, server: str | None) -> int:
     if args.from_memory:
         return cli_skill_from_memory.save(args, server)
     try:
-        # What the save sends and the plan prints: what names the repository, alone.
+        # What the save sends and the plan prints: what names the repository, alone. The
+        # server stores it as a label and resolves no repository from it, so the
+        # reduction goes for every value (`_checkout.repo_reference`).
         args.source_repo = _checkout.repo_reference(args.source_repo or "", option="--source-repo")
     except ValueError as e:
         print(f"loom skill save: {e}; nothing was sent", file=sys.stderr)

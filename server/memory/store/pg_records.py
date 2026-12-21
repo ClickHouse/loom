@@ -585,8 +585,9 @@ async def restamp_heads(
     """A record rewrite's Postgres step, before its ClickHouse insert, in one transaction
     under the key's record lock: each head of the key is rewritten from `rows` (the new
     `memory_records` rows, `fields` by record id), kept, deleted or swapped for the row
-    made active in its place (its writer's, for a schema of `PER_WRITER`), and the open
-    `record.publish` jobs carrying a record take its new rows (with `scrub`, no conflicts).
+    made active in its place (its writer's, for a schema of `PER_WRITER`), a row made active
+    where the key holds no head becomes its head, and the open `record.publish` jobs
+    carrying a record take its new rows (with `scrub`, no conflicts).
 
     It leaves a record the authority holds at another version than `read_versions` says,
     and a row made active while its head is a record the call does not rewrite: a newer
@@ -614,13 +615,14 @@ async def restamp_heads(
             heads = {head_key(h): h["record_id"] for h in found}
             left = _left(by_id, held, heads, read_versions, whole=whole)
             kept = {rid: r for rid, r in by_id.items() if rid not in left}
-            for key, head_id in heads.items():
-                if head_id not in kept:
-                    continue
-                await conn.execute(_DELETE_HEAD, org, namespace, head_id)
-                active = next((r for r in kept.values() if _active(r) and head_key(r) == key), None)
-                if active is not None:
-                    await _put_head(conn, active, fields.get(str(active["record_id"]), ()))
+            for head_id in heads.values():
+                if head_id in kept:
+                    await conn.execute(_DELETE_HEAD, org, namespace, head_id)
+            # Each kept row left active is its key's head, on a key that held none too: a
+            # key whose head the call does not rewrite has no such row (`_left`).
+            active = {head_key(r): r for r in kept.values() if _active(r)}
+            for row in active.values():
+                await _put_head(conn, row, fields.get(str(row["record_id"]), ()))
             leases: list[float] = []
             for rid, row in sorted(kept.items()):
                 entry = encode_payload([row], fields.get(rid, ()))["memories"]
@@ -650,14 +652,15 @@ async def write(
     close_at: datetime,
     now: datetime,
     retire_unless_live: bool = False,
-) -> tuple[jobs.Job, Written]:
+) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
     with its field rows, call `build(prior, version)`, and replace the head. The rows owed
     to ClickHouse go in a `record.publish` job the writer holds and sends. With
     `retire_unless_live`, a writer with no live row of the kind at the key gets no head and
-    the job carries the record retired too. Returns the job and what `build` made; a lock
-    wait past `pg_commit_lock_timeout_ms` answers a retryable 503."""
+    the job carries the record retired too. Returns the job, what `build` made and whether
+    the record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a retryable
+    503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -698,7 +701,7 @@ async def write(
             else:
                 records.append(closed_now(written.record))
             payload = encode_payload(records, written.fields, written.conflicts)
-            return await _held(conn, org, namespace, payload), written
+            return await _held(conn, org, namespace, payload), written, not live
 
 
 async def write_anonymous(written: Written) -> jobs.Job:

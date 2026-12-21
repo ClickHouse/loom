@@ -95,6 +95,13 @@ def _module_insert_settings(tree: ast.Module, table: str) -> list[dict[str, int]
             if kw.arg != "settings":
                 continue
             value = kw.value
+            # A dedup token changes no batching: the settings it wraps decide.
+            while (
+                isinstance(value, ast.Call)
+                and getattr(value.func, "id", "") == "dedup_settings"
+                and len(value.args) == 2
+            ):
+                value = value.args[1]
             name = getattr(value.func, "id", "") if isinstance(value, ast.Call) else ""
             if name == "batched_insert_settings":
                 found.append(batched_insert_settings())

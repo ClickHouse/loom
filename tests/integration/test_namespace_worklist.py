@@ -40,6 +40,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import suites as suite_rules
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
@@ -63,6 +64,7 @@ from server.memory.store.rows import version_time
 from server.memory.store.sql import attested_sql
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from tests.integration import _corrections, _knowledge_reports
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
@@ -315,12 +317,12 @@ class _Tenant:
         )
 
     def reports(self, count: int, **columns: Any) -> list[str]:
-        """`count` waiting reports written directly in one insert, each about its own
-        memory key and in the next of the three waiting states. Each is filed a second
-        after the one before and last changed a second before it: the oldest filed is
-        the newest changed. `columns` sets columns by name on every row; one left out
-        takes its default. Returns the ids, the oldest filed first; an id says nothing
-        of the order."""
+        """`count` waiting reports, stored together as the server's store holds them,
+        each about its own memory key and in the next of the three waiting states. Each
+        is filed a second after the one before and last changed a second before it: the
+        oldest filed is the newest changed. `columns` sets columns by name on every row;
+        one left out takes its default. Returns the ids, the oldest filed first; an id
+        says nothing of the order."""
         ids = [uuid.uuid4().hex for _ in range(count)]
         rows = [
             {
@@ -340,15 +342,11 @@ class _Tenant:
             }
             for n, report_id in enumerate(ids)
         ]
-        self.ch.insert(
-            "loom.knowledge_reports",
-            [list(row.values()) for row in rows],
-            column_names=list(rows[0]),
-        )
+        _knowledge_reports.seed(self.ch, *rows)
         return ids
 
     def corrections(self, count: int, **columns: Any) -> list[str]:
-        """`count` corrections written directly in one insert, as the record's writer
+        """`count` corrections written directly in one batch, as the record's writer
         writes version 1: open, with an idle limit of 60 seconds and a last write an
         hour ago, so each reads as interrupted, and each last changed a second after the
         one before. `columns` sets columns by name on every row; a callable is given the
@@ -358,54 +356,26 @@ class _Tenant:
         ids = [f"cor-{uuid.uuid4().hex[:20]}-01" for _ in range(count)]
         rows = [
             {
-                "org": self.org,
-                "namespace": self.ns,
-                "agent": "cli",
-                "correction_id": correction_id,
-                "version": 1,
-                "attempt": 1,
-                "opened_by": "process:sa:host",
-                "people": ["host"],
-                "max_idle_s": 60,
-                "state": "open",
-                "result": "",
-                "plan_state": "",
-                "plan_items": 0,
-                "applied_items": 0,
-                "actor": "process:sa:host",
-                "source_class": "asserted",
-                "opened_at": changed,
-                "updated_at": changed + timedelta(seconds=n),
+                **_corrections.first_version(
+                    self.org,
+                    self.ns,
+                    correction_id,
+                    max_idle_s=60,
+                    opened_at=changed,
+                    updated_at=changed + timedelta(seconds=n),
+                ),
                 **{name: value(n) if callable(value) else value for name, value in columns.items()},
             }
             for n, correction_id in enumerate(ids)
         ]
-        self.ch.insert(
-            "loom.corrections", [list(row.values()) for row in rows], column_names=list(rows[0])
-        )
+        run(lambda: _corrections.insert(*rows))
         return ids
 
     def correction_changed(self, ids: list[str], *, idle_s: int = 0, **columns: Any) -> None:
         """The next version of each stored correction in `ids`, as the record's writer
         writes a change: the whole row with `columns` set, last written `idle_s` seconds
         ago."""
-        sets = "".join(
-            f", {{set_{name}:{'UInt32' if isinstance(value, int) else 'String'}}} AS {name}"
-            for name, value in columns.items()
-        )
-        self.ch.command(
-            "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version,"
-            f" now64(3) - toIntervalSecond({{idle:UInt32}}) AS updated_at{sets})"
-            " FROM loom.corrections FINAL WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND correction_id IN {ids:Array(String)}",
-            parameters={
-                "org": self.org,
-                "ns": self.ns,
-                "ids": ids,
-                "idle": idle_s,
-                **{f"set_{name}": value for name, value in columns.items()},
-            },
-        )
+        run(lambda: _corrections.changed(self.org, self.ns, ids, idle_s=idle_s, **columns))
 
     def answer_drafts(self, count: int, **columns: Any) -> list[str]:
         """`count` pending drafted answers of the curator written directly in one insert,
@@ -1372,6 +1342,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
         assert tenant.post("namespace.worklist", bad).status_code == 422, bad
 
 
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's memory rows")
 def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tenant) -> None:
     seeded, readers, stewarded, drafted, reported = 200, 40, MAX_ITEMS, 200, 200
     stopped = 100

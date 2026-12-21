@@ -675,11 +675,12 @@ def test_a_route_body_that_takes_no_unknown_key_answers_one_error_past_its_bound
     keys = fields + UNKNOWN_KEYS_NAMED + 1
     over = administration.post("/v1/admin/" + route, json={**body, **_keyed(keys - fields)})
     assert over.status_code == 422, over.text
+    noun = "key" if fields == 1 else "keys"
     assert over.json()["detail"] == [
         {
             "type": "too_many_keys",
             "loc": ["body"],
-            "msg": f"Object should have at most {fields} keys, not {keys}",
+            "msg": f"Object should have at most {fields} {noun}, not {keys}",
             "ctx": {"max_keys": fields, "keys": keys},
         }
     ]
@@ -927,6 +928,24 @@ def test_a_closed_model_names_each_unknown_key_up_to_its_bound() -> None:
     assert [error["type"] for error in _errors_of(_Two, ["first"])] == ["model_type"]
     assert _Two.model_validate({"first": "a", "second": 1}).second == 1
     assert _Two.model_config.get("extra") == "forbid"
+
+
+class _One(ClosedModel):
+    only: str = ""
+
+
+def test_a_closed_model_of_one_field_states_its_bound_as_one_key() -> None:
+    """Fails when the error of a closed model that has one field counts that one field
+    as `keys`: its message reads `at most 1 key`, and `ctx` holds the same numbers."""
+    over = 1 + UNKNOWN_KEYS_NAMED + 1
+    assert _errors_of(_One, _keyed(over)) == [
+        {
+            "type": "too_many_keys",
+            "loc": (),
+            "msg": f"Object should have at most 1 key, not {over}",
+            "ctx": {"max_keys": 1, "keys": over},
+        }
+    ]
 
 
 _UUID = "00000000-0000-4000-8000-00000000000"

@@ -29,6 +29,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # code.grep (exact literal / regex over the indexed corpus)
@@ -39,7 +40,7 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_NamedNamespace, _ResultLessons):
+class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyChars):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.
@@ -389,7 +390,7 @@ class CodeGrepOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeFilesInput(_CodeIdentity):
+class CodeFilesInput(_CodeIdentity, ReplyChars):
     """Which indexed files have this NAME — an rg-style glob
     (`tests/queries/0_stateless/05138_*`, `**/*Parquet*.cpp`), a basename stem
     (`05138_with_fill` matches the stem exactly or as its leading prefix:

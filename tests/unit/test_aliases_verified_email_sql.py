@@ -46,6 +46,7 @@ def _grant(namespace: str, subject: str) -> str:
 SETUP = (
     ddl("namespaces"),
     ddl("sso_links"),
+    ddl("person_aliases"),
     ddl("namespace_grants"),
     # Self-signed up under another person's address: unverified.
     _account("mallory", "bob@corp.example", "argon2-hash"),
@@ -864,3 +865,134 @@ async def test_a_link_away_from_an_address_that_spells_a_group_leaves_the_groups
         ("team-z", "pat", "pending", 0),
     ]
     assert await aliases.verified_spellings(ORG, "pat") == ["pat", "pat@corp.example"]
+
+
+# dave's aliases: one proved, one waiting for its proof, one proved and then removed.
+_DAVE_ALIASES = (
+    "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+    " proved_at, version) VALUES"
+    f" ('{ORG}', 'dave', 'dave@acme.example', 'admin', 'verified', 'admin', now(), 2),"
+    f" ('{ORG}', 'dave', 'd@acme.example', 'admin', 'pending', 'admin', NULL, 1),"
+    f" ('{ORG}', 'dave', 'old@acme.example', 'directory', 'verified', 'scim', now(), 1),"
+    f" ('{ORG}', 'dave', 'old@acme.example', 'directory', 'removed', 'scim', now(), 2)"
+)
+
+
+@pytest.mark.asyncio
+async def test_only_a_verified_alias_is_a_spelling_of_its_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import reader_identity
+
+    client = _CH(*SETUP, _DAVE_ALIASES)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    spelled = ["dave", "dave@corp.example", "dave@acme.example"]
+    assert sorted(await _named(client, "dave")) == sorted(spelled)
+    # As a verified email does, the alias in any case ties to its person; the email ties
+    # the person's aliases too.
+    assert await _named(client, "Dave@Acme.example") == ["Dave@Acme.example", "dave"]
+    assert sorted(await _named(client, "dave@corp.example")) == sorted(spelled)
+    assert await aliases.canonical_subject(ORG, "dave@acme.example", ch=client) == "dave"
+    reader = await reader_identity.resolve_reader(ORG, "dave", ch=client)
+    assert reader is not None
+    assert reader.emails == {"dave@corp.example", "dave@acme.example"}
+    for address in ("d@acme.example", "old@acme.example"):
+        assert await _named(client, address) == [address]
+        assert await aliases.canonical_subject(ORG, address, ch=client) == address
+    # A grant is matched under the accounts' spellings alone, as the grant map reads them.
+    assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
+    assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]
+
+
+async def _named(client: Any, subject: str) -> list[str]:
+    """`subject` and every spelling naming the same person, verified aliases too."""
+    return (await aliases.verified_tie(ORG, subject, ch=client))[0]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_to_an_alias_of_an_email_shaped_handle_is_written_under_the_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gina's login handle is itself an email: a grant made to her verified alias is still
+    written under that handle, which the gate's grant map folds, and never under the
+    address, which it reads as no one's."""
+    client = _CH(
+        *SETUP,
+        _GINA,
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'gina@corp.example', 'g@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    for spelling in ("g@acme.example", "G@Acme.example"):
+        assert await aliases.canonical_subject(ORG, spelling, ch=client) == "gina@corp.example"
+    # Her own address stays as it was: the handle it is.
+    assert await aliases.canonical_subject(ORG, "gina@corp.example", ch=client) == (
+        "gina@corp.example"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_alias_of_a_handle_in_capitals_names_the_handle_as_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The alias row keeps its person lower-cased, read on the table's key; the tie and a
+    grant made to the address name the handle as the account stores it."""
+    from server.auth import reader_identity
+
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'ivy', 'Ivy', 'ivy@corp.example', '', 1, now(), now())",
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'ivy', 'i@acme.example', 'admin', 'verified', 'admin', now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.canonical_subject(ORG, "I@Acme.example", ch=client) == "Ivy"
+    assert await _named(client, "i@acme.example") == ["i@acme.example", "Ivy"]
+    assert "i@acme.example" in await _named(client, "Ivy")
+    reader = await reader_identity.resolve_reader(ORG, "Ivy", ch=client)
+    assert reader is not None and reader.emails == {"ivy@corp.example", "i@acme.example"}
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_user_only_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """mallory typed bob@corp.example, which no provider vouched for, and dave proved it as
+    his alias. mallory's erasure deletes her own alias and leaves dave's: its address arm
+    takes only the addresses the claim check counts as hers."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations, steps_principals
+
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'dave', 'bob@corp.example', 'admin', 'verified', 'admin', now(), 1),"
+        f" ('{ORG}', 'mallory', 'm@acme.example', 'admin', 'pending', 'admin', NULL, 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    deletes: list[tuple[str, dict[str, Any]]] = []
+
+    async def run_mutation(table: str, *, mutation: str, where: str, params: Any, **_: Any) -> None:
+        if mutation == "DELETE":
+            deletes.append((where, params))
+
+    monkeypatch.setattr(mutations, "run_mutation", run_mutation)
+    spellings, addresses = await saga_steps._alias_names(ORG, "mallory")
+    assert (spellings, addresses) == (["bob@corp.example", "mallory"], ["mallory"])
+    await steps_principals.delete_person_aliases_by_user(ORG, spellings, addresses, ch=client)
+    ((where, params),) = deletes
+    matched = await client.query_all(
+        f"SELECT person, address FROM loom.person_aliases WHERE {where}", params
+    )
+    assert [(r["person"], r["address"]) for r in matched] == [("mallory", "m@acme.example")]
+    # carol's verified email is hers: an erasure of u-carol takes an alias held at it.
+    assert await saga_steps._alias_names(ORG, "u-carol") == (
+        ["carol@corp.example", "u-carol"],
+        ["carol@corp.example", "u-carol"],
+    )

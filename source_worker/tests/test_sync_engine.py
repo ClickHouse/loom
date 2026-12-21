@@ -35,6 +35,7 @@ from loom_source_worker.sync_types import (
     Page,
     ReaderError,
     SourceReader,
+    SyncAccess,
     SyncDocument,
     ToolResult,
 )
@@ -44,7 +45,18 @@ _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read
 # What starts the tags a copy carries as its source's: the server refuses a put with one.
 _RESERVED = ("source:", "source-id:", "source-kind:")
 _NO_COUNTS = dict.fromkeys(
-    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget", "absent"),
+    (
+        "listed",
+        "uploaded",
+        "unchanged",
+        "too_large",
+        "failed",
+        "over_cap",
+        "over_budget",
+        "absent",
+        "access_missing",
+        "withheld_n1",
+    ),
     0,
 )
 
@@ -148,6 +160,13 @@ class _Server:
         self.holds_absent = False
         self.answers_held = True
         self.held = 0
+        # The claim answer's `server_features`, and the turn's `access` and
+        # `permission_lag_bound_s`: None leaves each out, as a build before them does.
+        # A mirrored source stores no upload without an access list, and a namespace
+        # source refuses one that carries a list.
+        self.features: list[str] | None = None
+        self.access: str | None = None
+        self.lag_bound_s: int | None = None
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -167,11 +186,20 @@ class _Server:
     async def sleep(self, seconds: float) -> None:
         self.waits.append(seconds)
 
-    def hold(self, document_id: str, revision: str, text: str, *, searchable: bool = True) -> None:
+    def hold(
+        self,
+        document_id: str,
+        revision: str,
+        text: str,
+        *,
+        searchable: bool = True,
+        checked_at: str = "",
+    ) -> None:
         self.copies[document_id] = {
             "revision": revision,
             "sha": _sha(text),
             "searchable": searchable,
+            "checked_at": checked_at,
         }
 
     def sent(self, op: str) -> list[dict[str, Any]]:
@@ -237,14 +265,19 @@ class _Server:
         }
         if self.sends_excluded:
             source["excluded"] = list(self.excluded)
-        return _ok(
-            {
-                "status": "claimed",
-                "claim": self.claim,
-                "turn_ends_in_s": self.turn_ends_in_s,
-                "source": source,
-            }
-        )
+        if self.access is not None:
+            source["access"] = self.access
+        if self.lag_bound_s is not None:
+            source["permission_lag_bound_s"] = self.lag_bound_s
+        answer = {
+            "status": "claimed",
+            "claim": self.claim,
+            "turn_ends_in_s": self.turn_ends_in_s,
+            "source": source,
+        }
+        if self.features is not None:
+            answer["server_features"] = list(self.features)
+        return _ok(answer)
 
     def _lost(self, arguments: dict[str, Any]) -> bool:
         named = (arguments["namespace"], arguments["name"], arguments["claim"])
@@ -263,6 +296,7 @@ class _Server:
                 "revision": self.copies[held]["revision"],
                 "content_sha256": self.copies[held]["sha"],
                 "searchable": self.copies[held]["searchable"],
+                "access_checked_at": self.copies[held]["checked_at"],
             }
             for _, held in page
         ]
@@ -282,13 +316,22 @@ class _Server:
             return _ok({"status": "too_large", "source_uri": ""})
         if any(tag.casefold().startswith(_RESERVED) for tag in arguments["tags"]):
             return _refused("VALIDATION_FAILED")
+        listed = arguments.get("access")
+        if listed is not None and self.access != "mirrored":
+            return _refused("VALIDATION_FAILED")
+        if listed is None and self.access == "mirrored":
+            return _ok({"status": "access_missing", "reason": "absent"})
+        checked_at = listed["checked_at"] if listed is not None else ""
         if key in self.excluded or (held is not None and held["searchable"] and same):
+            if held is not None and listed is not None:
+                held["checked_at"] = checked_at  # the list is written to the copy alone
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
         if held is None and len(self.copies) >= self.cap:
             return _ok({"status": "over_cap", "source_uri": ""})
         if self.over_budget:
             return _ok({"status": "over_budget", "source_uri": ""})
-        self.hold(key, revision, text)
+        self.hold(key, revision, text, checked_at=checked_at)
+        self.copies[key]["access"] = listed
         self.copies[key]["text"] = text
         self.copies[key]["tags"] = arguments["tags"]
         self.copies[key]["mime_type"] = arguments["mime_type"]
@@ -344,8 +387,12 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
-        # The tags a document is fetched with, and what every fetched text is.
+        # The tags and the access list a document is fetched with, and what every
+        # fetched text is.
         self.tags: dict[str, tuple[str, ...]] = {}
+        self.access: dict[str, SyncAccess] = {}
+        # The creation time and author a document is fetched with.
+        self.dates: dict[str, tuple[str, str]] = {}
         self.mime_type = "text/plain"
         self.link = "https://docs.example.test/"
         # The code the listing raises instead of a page, and the pages it lists first.
@@ -405,6 +452,9 @@ class _Upstream:
                 modified_at="2026-01-02T03:04:05+00:00",
                 tags=self.tags.get(document_id, ()),
                 mime_type=self.mime_type,
+                access=self.access.get(document_id),
+                created_at=self.dates.get(document_id, ("", ""))[0],
+                author=self.dates.get(document_id, ("", ""))[1],
             )
 
     async def removed(
@@ -430,6 +480,9 @@ class _Backend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self.bound
 
+    def qualification_plan(self, binding: SyncBinding) -> None:
+        return None
+
 
 async def _turn(
     server: _Server,
@@ -437,8 +490,10 @@ async def _turn(
     *,
     limits: SyncLimits | None = None,
     clock: _Clock | None = None,
+    wall: _Clock | None = None,
 ) -> TurnReport:
-    """One turn of a new engine: `run_turn` keeps nothing between calls."""
+    """One turn of a new engine: `run_turn` keeps nothing between calls. `wall` is the
+    clock a stored list's age is read on, apart from the deadline's `clock`."""
     backend = upstream if isinstance(upstream, _Backend) else _Backend(upstream)
     return await run_turn(
         ToolCallerLoom(server.call_tool, org="acme", sleep=server.sleep),
@@ -447,6 +502,7 @@ async def _turn(
         digests=["d" * 64],
         limits=limits or SyncLimits(),
         now=clock or _Clock(),
+        wall=wall or _Clock(),
     )
 
 
@@ -1083,7 +1139,42 @@ async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
     assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
     # A reader that says nothing of its text sends plain text.
     plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
-    assert (sync._upload(plain)["mime_type"], sync._upload(plain)["tags"]) == ("text/plain", [])
+    sent = sync._upload(plain, with_access=False, with_dates=False)
+    assert (sent["mime_type"], sent["tags"]) == ("text/plain", [])
+
+
+@pytest.mark.parametrize("features", [None, ["budget_reservations"], ["put_dates"]])
+async def test_a_put_carries_dates_and_an_author_only_to_a_server_that_stores_them(
+    features: list[str] | None,
+) -> None:
+    """Fails when a put sends `created_at` or `source_author` to a server whose claim
+    does not list `put_dates`, which would drop them, or leaves them out for one that
+    does; when a creation time past the put's bound is sent; or when an author is not
+    cut to the put's bound."""
+    upstream, server = _four(), _Server()
+    server.features = features
+    upstream.dates = {
+        "a": ("2025-01-10T08:00:00+01:00", "Ana Example"),
+        "b": ("2025-01-10T08:00:00.000000+01:00:00.000000", "B" * 600),
+        "c": ("", "Cy Example"),
+    }
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.counts["uploaded"] == 4
+    sent = {
+        put["document_id"]: (put.get("created_at"), put.get("source_author"))
+        for put in server.sent("put")
+    }
+    if features is None or "put_dates" not in features:
+        assert sent == dict.fromkeys("abcd", (None, None))
+    else:
+        assert sent == {
+            "a": ("2025-01-10T08:00:00+01:00", "Ana Example"),
+            "b": (None, "B" * 512),
+            "c": (None, "Cy Example"),
+            "d": (None, None),
+        }
 
 
 async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:

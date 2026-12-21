@@ -18,6 +18,7 @@ from server.core.errors import (
     ValidationError,
     error_class,
 )
+from server.core.naming import sent_name_refusal
 from server.core.ratelimit import op_class_for
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis as app
@@ -146,7 +147,7 @@ def test_insights_query_has_its_own_rate_limit_class() -> None:
     assert op_class_for("insights.catalog") == "default"
 
 
-def test_a_reserved_scope_read_refused_for_want_of_grants_is_repairable(
+def test_a_leak_count_refused_for_want_of_grants_is_repairable(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
     monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
@@ -164,7 +165,7 @@ def test_a_foreign_permissive_policy_stops_the_repair(
     written: list[list[str]] = []
 
     async def probe() -> tuple[str, bool, str]:
-        return "memory admits rows in the reserved scope", True, ""
+        return "memory admits rows in the probe's empty scope", True, ""
 
     async def yes(*_: Any, **__: Any) -> bool:
         return True
@@ -219,7 +220,7 @@ def test_ch_setup_refuses_over_a_newer_builds_entities(
     monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
-    monkeypatch.setattr(app, "_opened", lambda _: SECRETS)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: SECRETS)
     newer = boundary.Stored(boundary.ENTITY_VERSION + 1, "theirs")
     monkeypatch.setattr(app.store, "stored_entities", _returns(newer))
     monkeypatch.setattr(app.store, "write_entities", lambda s, **_: written.append(s))
@@ -887,7 +888,7 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app.store, "analyst_user_absent", _returns(False))
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("not-a-sealed-value"))
-    monkeypatch.setattr(app, "_opened", lambda _: None)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: None)
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
     assert ready_now is False and "does not open with LOOM_JWT_SECRET" in problem
@@ -922,7 +923,7 @@ def test_a_first_boot_with_no_answer_about_the_user_is_no_finding(
         ("Code: 241. DB::Exception: Memory limit (for query) exceeded", "with Code 241:"),
     ],
 )
-def test_a_capped_reserved_scope_count_is_a_finding(
+def test_a_capped_leak_count_is_a_finding(
     monkeypatch: pytest.MonkeyPatch, ready: None, error: str, cause: str
 ) -> None:
     # A count that hits a cap was not narrowed to nothing by a scope policy.
@@ -933,7 +934,31 @@ def test_a_capped_reserved_scope_count_is_a_finding(
 
     monkeypatch.setattr(app.store, "run_statement", run)
     problem, repairable, _ = asyncio.run(app._probe())
-    assert f"count in the reserved scope failed {cause}" in problem and repairable
+    assert f"count in the probe's empty scope failed {cause}" in problem and repairable
+
+
+def test_the_leak_counts_skip_the_rows_in_the_canarys_scope(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The canary's scope (org and namespace '') holds its row and the deployment's outbound
+    # host refusal rows. Each read here counts the rows of the scope its settings sign, as
+    # the policies and the event views' predicates do, so a leak count signed there would
+    # take those rows for a leak.
+    held = {(boundary.CANARY_TABLE, "", ""): 1} | {(v, "", ""): 3 for v in boundary.EVENT_VIEWS}
+
+    async def run(sql: str, *, extra: dict[str, Any], **_: Any) -> Any:
+        table = sql.removeprefix("SELECT count() FROM `loom`.")
+        return [], [], [(held.get((table, extra[NAMES.org], extra[NAMES.ns]), 0),)]
+
+    monkeypatch.setattr(app.store, "run_statement", run)
+    monkeypatch.setattr(
+        app.store, "read_refused", _failing("Code: 497. DB::Exception: Not enough privileges")
+    )
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    assert asyncio.run(app._probe()) == ("", False, "")
+    # The scope the counts sign holds no row because no call may name its namespace.
+    assert sent_name_refusal("namespace", boundary.PROBE_NAMESPACE)
 
 
 def test_a_canary_read_with_no_answer_raises(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
@@ -983,7 +1008,7 @@ def test_a_recheck_that_does_not_finish_after_a_repair_keeps_the_finding(
 ) -> None:
     _clean_ran(monkeypatch)
     calls = iter(
-        [("memory admits rows in the reserved scope", True, ""), TimeoutError("timed out")]
+        [("memory admits rows in the probe's empty scope", True, ""), TimeoutError("timed out")]
     )
 
     async def probe() -> Any:
@@ -997,7 +1022,7 @@ def test_a_recheck_that_does_not_finish_after_a_repair_keeps_the_finding(
     monkeypatch.setattr(app, "_write_under_lease", _returns(("", "")))
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
-    assert ready_now is False and problem == "memory admits rows in the reserved scope"
+    assert ready_now is False and problem == "memory admits rows in the probe's empty scope"
     assert any("re-check did not finish" in r.message for r in caplog.records)
 
 
@@ -1171,6 +1196,32 @@ def test_a_drawn_password_has_every_character_class() -> None:
         assert re.search(character_class, password), character_class
 
 
+def test_the_policies_hold_the_key_the_stored_row_opens_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The log checks read the scope key from the row, so it must be the key the policies hold.
+    rows: list[str] = []
+
+    async def store_secrets(sealed: str) -> None:
+        rows.append(sealed)
+
+    async def sealed_secrets() -> str | None:
+        return rows[-1] if rows else None
+
+    monkeypatch.setattr(app, "_loaded", None)
+    monkeypatch.setattr(app.store, "store_secrets", store_secrets)
+    monkeypatch.setattr(app.store, "sealed_secrets", sealed_secrets)
+    monkeypatch.setattr(app.store, "target_database", lambda: "`loom`")
+    asyncio.run(app.load_secrets(may_draw=True))
+    opened = app.opened_secrets(rows[0])
+    assert opened is not None
+    written = app.entity_statements()
+    for policy in boundary.scope_policies_sql("`loom`", NAMES, opened[0]).values():
+        assert policy in written
+    for unopened in (None, "", "not-a-sealed-value"):
+        assert app.opened_secrets(unopened) is None
+
+
 def test_the_prefix_is_probed_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # A refusal after the probe, here an unopenable row, must not probe again.
     probes = []
@@ -1320,7 +1371,7 @@ def test_reprobe_moves_to_a_new_key_only_once_its_canary_reads(
         raise RuntimeError(_REFUSED_LOGIN)
 
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
-    monkeypatch.setattr(app, "_opened", lambda _: new)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: new)
     monkeypatch.setattr(app.store, "run_statement", run)
     monkeypatch.setattr(app, "_probe", _returns(("", False, "")))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from server.knowledge.api.models_inspect import KnowledgeInspectInput, KnowledgeInspectOutput
 from server.knowledge.api.models_knowledge import (
+    GET_NARROW,
     KnowledgeAddInput,
     KnowledgeAddOutput,
     KnowledgeBulkAddInput,
@@ -55,7 +56,7 @@ from server.knowledge.app.datasets import (
     handle_knowledge_dataset_get,
 )
 from server.knowledge.app.dedup import handle_knowledge_dedup_list, handle_knowledge_dedup_resolve
-from server.knowledge.app.document_reads import handle_knowledge_outline
+from server.knowledge.app.document_reads import handle_knowledge_outline, list_resume
 from server.knowledge.app.ingest import (
     handle_knowledge_formats,
     handle_knowledge_ingest,
@@ -82,6 +83,7 @@ from server.knowledge.app.writes import (
     handle_knowledge_upsert,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 knowledge_add = Operation(
     name="knowledge.add",
@@ -113,6 +115,7 @@ knowledge_search = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    reply_shape=ReplyShape(kind="items", paths=("results",), narrow=("top_k",)),
 )
 
 knowledge_delete = Operation(
@@ -169,6 +172,13 @@ knowledge_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("rows",),
+        narrow=("limit",),
+        resume=list_resume,
+        resume_field=("next_cursor", "cursor"),
+    ),
 )
 
 knowledge_bulk_delete = Operation(
@@ -204,6 +214,15 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # The handler pages the text itself, with `cut.next` reading on. A cut the transport
+    # still makes of it leaves out what describes the span the page held.
+    reply_shape=ReplyShape(
+        kind="self",
+        paths=("content",),
+        span="range",
+        narrow=GET_NARROW,
+        derived=(("content", ("range", "hidden_passages", "bidi_controls")),),
+    ),
 )
 
 

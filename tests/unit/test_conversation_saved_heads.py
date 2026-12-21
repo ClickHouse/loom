@@ -572,6 +572,7 @@ UPDATES = {
     "server/erasure/store/steps_memory.py:stamp_blobs_erased": "loom.documents",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
+    "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
 }
 
 

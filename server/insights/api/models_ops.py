@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from server.insights.domain.objectives import BurnState, ObjectiveName
+from server.operations.reply_shape import ReplyChars
 
 
 class OpsHealthInput(BaseModel):
@@ -125,7 +126,7 @@ class ProjectionFailureRetryOutput(BaseModel):
 # ============================================================
 
 
-class OpsCapabilitiesInput(BaseModel):
+class OpsCapabilitiesInput(ReplyChars):
     """Identity is optional: a client discovers the surface with whatever
     token it holds (role check only; no namespace is addressed)."""
 
@@ -205,6 +206,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # host is logged and sent), `pending` (enforce is set but a live process runs a release
     # without the check) or `enforced` (such a call is refused, EGRESS_REFUSED).
     egress: Literal["off", "report", "pending", "enforced"] = "off"
+    # Additive: `enforced` once every live process stores and checks a document's access
+    # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
+    access_lists: Literal["pending", "enforced"] = "pending"
 
 
 # ============================================================
@@ -212,7 +216,7 @@ class OpsCapabilitiesOutput(BaseModel):
 # ============================================================
 
 
-class OpsIncidentsInput(BaseModel):
+class OpsIncidentsInput(ReplyChars):
     """Whether Loom is degraded now, from its checks, providers, workers and calls.
 
     It lists failing readiness checks, providers and workers, the share of the org's

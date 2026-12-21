@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from server.core.schema.partition_layout import TENANT_PARTITIONED
+from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -366,7 +367,25 @@ def test_the_journal_files() -> None:
         "303_repo_documents_collection.sql",
         "304_source_lifecycle.sql",
         "305_attribution_opt_out.sql",
+        "306_access_lists_gate.sql",
+        "307_control_state.sql",
+        "308_access_lists_in_mirrors.sql",
+        "309_document_screening.sql",
+        "310_discoverability_gate.sql",
+        "311_access_switch_gate.sql",
+        "312_held_decisions_gate.sql",
+        "313_knowledge_ingestion_media.sql",
+        "314_person_aliases.sql",
+        "315_ontology_vocabulary.sql",
+        "316_ontology_code_refs.sql",
     ]
+
+
+def test_the_vocabulary_constants_name_their_files() -> None:
+    """A write of a vocabulary field waits for the fleet at the constant's migration, so a
+    renumber that misses the constant would wait on another file."""
+    assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
+    assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:

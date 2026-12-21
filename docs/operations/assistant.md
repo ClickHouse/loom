@@ -13,9 +13,9 @@ provider defaults to `fake-echo-1` for offline verification. Both, and
 `LOOM_LOCAL_LLM_BASE_URL`, are [live settings](runtime-settings.md): `loom settings set`
 or **Admin → Settings** changes them for every process while Loom runs, under the same
 checks as at start, so the `local` provider needs its model set first.
-`LOOM_LOCAL_LLM_BASE_URL` is also the root of every model call with
-`LOOM_LLM_PROVIDER=local` (extraction and the other jobs), so a live change moves those
-calls too.
+Local model jobs that follow the environment use `LOOM_LOCAL_LLM_BASE_URL` too.
+If **Models & keys** sets a local model server explicitly, changing the live URL
+moves the local assistant while model jobs keep using their saved API root.
 
 | Provider    | Credentials and route                                                                                                          |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |

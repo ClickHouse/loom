@@ -8,16 +8,20 @@ from __future__ import annotations
 import hmac
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from server.auth import machines
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.identity.api.models_attribution import AttributionPreview, OptOutEntryOut
 from server.identity.domain import settings_preview
-from server.knowledge.app import attribution_optout
 from server.knowledge.domain.attribution_optout import COLUMN, decode, encode
 from server.knowledge.domain.source_controls import OPTOUT_UNREADABLE
 from server.observability import audit
+
+if TYPE_CHECKING:
+    # Imported where it is called: it reaches the memory read paths, which reach the
+    # namespace registry that imports this module.
+    from server.knowledge.app import attribution_optout
 
 CHANGED_EVENT = "namespace.attribution_opt_out.changed"
 OPT_OUT_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
@@ -49,8 +53,8 @@ class Change:
             meeting_maps=len(p.maps),
             held=p.held,
             mirrored=p.mirrored,
-            added=len(p.added),
-            removed=len(p.removed),
+            added=p.joining,
+            removed=p.leaving,
             preview_sha256="" if self.confirmed else self.preview_sha256,
         )
 
@@ -89,6 +93,8 @@ async def plan(
     503 `optout_unreadable` when the stored list does not read."""
     if not changes(input):
         return None
+    from server.knowledge.app import attribution_optout
+
     await machines.require_fleet(ch, attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION)
     try:
         current = decode((existing or {}).get(COLUMN))
@@ -114,6 +120,8 @@ async def plan(
 
 async def after_write(org: str, namespace: str, change: Change, *, actor: str) -> None:
     """The confirmed change's audit row, counts only, and its rewrite started."""
+    from server.knowledge.app import attribution_optout
+
     p = change.planned
     await audit.emit(
         CHANGED_EVENT,
@@ -121,8 +129,8 @@ async def after_write(org: str, namespace: str, change: Change, *, actor: str) -
         namespace=namespace,
         actor=actor,
         subject={
-            "added": len(p.added),
-            "removed": len(p.removed),
+            "added": p.joining,
+            "removed": p.leaving,
             "meeting_maps": len(p.maps),
             "held": p.held,
         },

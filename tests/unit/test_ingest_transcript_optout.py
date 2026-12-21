@@ -11,12 +11,13 @@ import pytest
 
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import attribution_optout, ingest_run
-from server.knowledge.domain import transcript_upload
+from server.knowledge.app import media as app_media
+from server.knowledge.domain import media, transcript_upload
 from server.knowledge.domain.attribution_optout import OptOut, entry_of
 from tests.unit import speaker_world as sw
 
 URI = "uploads/weekly-planning"
-JOB = {"org": sw.ORG, "namespace": sw.NS, "source_uri": URI}
+JOB = {"org": sw.ORG, "namespace": sw.NS, "source_uri": URI, "format": "transcript"}
 AT = datetime(2026, 11, 3, tzinfo=UTC)
 
 
@@ -62,3 +63,19 @@ async def test_an_unreadable_list_is_retried(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(BackendUnavailableError) as e:
         await ingest_run._opted_out(JOB, c, title)
     assert e.value.status_code == 503 and e.value.extra["reason"] == "optout_unreadable"
+
+
+async def test_an_unreadable_list_makes_a_transcribed_job_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A paid transcript is never failed for a list that is down: its job waits, the
+    attempt refunded."""
+
+    async def unreadable(org: str, ns: str) -> OptOut:
+        raise attribution_optout.OptOutUnreadable("RuntimeError")
+
+    monkeypatch.setattr(attribution_optout, "read", unreadable)
+    c, title = _converted()
+    with pytest.raises(app_media.Waiting) as e:
+        await ingest_run._opted_out({**JOB, "format": "audio"}, c, title)
+    assert e.value.wait.code is media.Waits.OPTOUT_UNREADABLE

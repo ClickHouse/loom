@@ -31,6 +31,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # memory.search
@@ -513,6 +514,9 @@ class MemorySearchFields(BaseModel):
     # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
     # the body budget cut is named no larger budget: its `next` is empty.
     _no_larger_budget: bool = False
+    # Internal: the page `page` names, as a caller that checked it read it
+    # (`search_pages.read_parked`, search.query), so it is read once.
+    _parked: Any = None
     # Shared cascade budget (_memory_search.SearchBudget) threaded through the
     # recursive fallback legs (iterative retry) so they share one
     # round/wall-clock bound. Private attr so it survives model_copy without
@@ -534,6 +538,11 @@ class MemorySearchFields(BaseModel):
     # Internal: False serves this search's definitions without their dispute mark.
     # memory.ask sets it: it marks the definitions of its whole pool in one read.
     _dispute_mark: bool = True
+    # Internal: True also reads where each decision hit's outcome quote was said, the
+    # quoted document's facts among it, and keeps it on the hit (`_quote`). Set by
+    # search.query's memory section and passed on to its repository-decisions pass; a
+    # parked page never reads it.
+    _serve_quotes: bool = False
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -553,7 +562,7 @@ class MemorySearchFields(BaseModel):
         return self
 
 
-class MemorySearchInput(MemorySearchFields):
+class MemorySearchInput(MemorySearchFields, ReplyChars):
     """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
@@ -696,6 +705,10 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     # The id of the head the guidance read found holding the served body, private: a
     # decision hit's trust fields name its own lineage edges by it. '' when none was read.
     _memory_id: str = ""
+    # A decision hit's trust fields with its quote and the quoted document's facts, read
+    # under an input's `_serve_quotes`, private and never parked: search.query's memory
+    # section serves the quote from them on its first page. None when not read.
+    _quote: Any = None
     # The stored memory's recorded writer as the head read gave it, private: another
     # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
     # None = no head was read.
@@ -1207,7 +1220,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity):
+class MemoryAggregateInput(_Identity, ReplyChars):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1247,7 +1260,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields):
+class MemorySearchTraceInput(MemorySearchFields, ReplyChars):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1299,7 +1312,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(BaseModel):
+class SearchTraceLogInput(ReplyChars):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 

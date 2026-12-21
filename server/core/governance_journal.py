@@ -39,6 +39,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from itertools import chain
 from typing import Any, Final, Literal
 
 from server.core import ch, pg
@@ -172,14 +173,13 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
-# The Postgres tables an authority migration's pre-copy holds of a scope
-# (`authority_copy.SCOPE_TABLES`).
+# The Postgres tables an authority migration's pre-copy holds a scope's content in
+# (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
     {
         "pg:loom.knowledge_datasets",
         "pg:loom.knowledge_heads",
         "pg:loom.memory_current",
-        "pg:loom.memory_revisions",
     }
 )
 
@@ -193,6 +193,7 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_open_marks",
+    "loom.knowledge_held_items",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
@@ -248,6 +249,10 @@ _PATHS: dict[str, PathRule] = {
     # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
     # meeting moved in starts after its op answers.
     "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
+    # A namespace admin's purge of a held value: the document's versions below the
+    # rewrite that masks it, and the older versions of the value's row, which hold it
+    # sealed; recorded by the document's address hash and the item id.
+    "knowledge.source.held": _removal(_DOCUMENT_PURGE),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -318,6 +323,7 @@ _PATHS: dict[str, PathRule] = {
         | {
             "loom.discussion_turns",
             "loom.document_blobs",
+            "loom.knowledge_held_items",
             "pg:loom.document_catalog",
             "pg:loom.knowledge_deliveries",
         },
@@ -442,9 +448,8 @@ _PATHS: dict[str, PathRule] = {
         _AUTHORITY_COPY,
         "cli",
         reason=(
-            "replaces a scope's Postgres memory and document heads, revisions and datasets "
-            "with the copy ClickHouse holds, which serves in their place, run by the "
-            "authority mover"
+            "replaces a scope's Postgres memory and document heads and datasets with the "
+            "copy ClickHouse holds, which serves in their place, run by the authority mover"
         ),
     ),
     "instance.import": PathRule(
@@ -1174,6 +1179,8 @@ def _changes(
         found = classify(table, old, new, default=default)
         for name in found.unclassified:
             _unclassified(table, name)
+        for name, value in found.unlisted:
+            _unclassified(table, name, value)
         row = new if new is not None else old or {}
         for effect, fields in (("restrictive", found.restrictive), ("widening", found.widening)):
             if fields:
@@ -1263,8 +1270,9 @@ async def governed_write[T](
     record leaves the change in place: the record it misses is a restore's audit event of
     a widening. The records name the writing principal (`install`).
 
-    A field the inventory does not classify is counted with the guard's bypasses; under
-    STRICT it raises KeyError."""
+    A field the inventory does not classify, or a value its `per_value` rule does not list
+    (which records nothing), is counted with the guard's bypasses; under STRICT it raises
+    KeyError."""
     for name in fields:
         if unclassified_fields(table, None, {name: None}) or (table, name) in GOVERNED_FIELDS:
             _unclassified(table, name)
@@ -1307,15 +1315,16 @@ async def governed_write[T](
 # -- the guard -----------------------------------------------------------------------------
 # It sees every ClickHouse write and every statement on the Postgres pool, and counts a
 # write to a governance table outside `governed_write`, a removal from a content table
-# outside its removal path, and a field `classify` cannot classify. It never refuses in
-# production, where a refused revocation would leave access open: it logs, counts and
-# reports (`bypasses`, the `governance_journal_bypass` check of `ops.health`).
+# outside its removal path, and a field or value `classify` cannot classify. It never
+# refuses in production, where a refused revocation would leave access open: it logs,
+# counts and reports (`bypasses`, the `governance_journal_bypass` check of `ops.health`).
 
 # Set by the `strict_guard` fixture (tests/unit/conftest.py): a bypass raises
-# GovernanceBypass, an unclassified field KeyError.
+# GovernanceBypass, an unclassified field or value KeyError.
 STRICT: bool = False
-# (kind, table, field, site) -> count, since this process started.
-_BYPASS: Counter[tuple[str, str, str, str]] = Counter()
+# (kind, table, field, value, site) -> count, since this process started. `value` is the
+# enum word a `per_value` field was given and its rule does not list, else "".
+_BYPASS: Counter[tuple[str, str, str, str, str]] = Counter()
 # The governance tables' Postgres heads, and the table each one's rows belong to.
 PG_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
     **{t: t for t, spec in TABLE_KEYS.items() if spec.in_postgres},
@@ -1348,26 +1357,36 @@ def _caller_site() -> str:
     return ch.query_tag_var.get().split(" ")[0] or "?"
 
 
-def _count(kind: Literal["bypass", "unclassified"], table: str, field: str = "") -> str:
+def _count(
+    kind: Literal["bypass", "unclassified"], table: str, field: str = "", value: str = ""
+) -> str:
     site = _caller_site()
-    entry = (kind, table, field, site)
+    entry = (kind, table, field, value, site)
     _BYPASS[entry] += 1
     if _BYPASS[entry] == 1:
+        # SQL can contain credentials. Only a name from the inventory goes to the log.
+        tables = chain(GOVERNANCE_TABLES, TOMBSTONES, _census)
+        name = next((t for t in tables if t == table), "<unknown>")
         log.error(
-            "governance journal %s: %s %s from %s (request %s)",
+            "governance journal %s: %s from %s (request %s)",
             kind,
-            table,
-            field,
+            name,
             site,
             request_id_var.get(),
         )
     return site
 
 
-def _unclassified(table: str, field: str) -> None:
-    _count("unclassified", table, field)
+def _unclassified(table: str, field: str, value: str = "") -> None:
+    """A field the inventory does not classify, or with `value` a value its `per_value`
+    rule does not list."""
+    _count("unclassified", table, field, value)
     if STRICT:
-        raise KeyError(f"{table}.{field} is not classified in the governance inventory")
+        raise KeyError(
+            f"{table}.{field} value {value!r} is not listed in its per_value rule"
+            if value
+            else f"{table}.{field} is not classified in the governance inventory"
+        )
 
 
 def _check(table: str) -> None:
@@ -1460,10 +1479,11 @@ def observe_pg(query: str) -> None:
 
 
 def bypasses() -> list[dict[str, Any]]:
-    """Every counted entry: `{kind, table, field, site, count}`, code sites and tables only."""
+    """Every counted entry: `{kind, table, field, value, site, count}`, code sites, tables
+    and the enum words of writers' code only."""
     return [
-        {"kind": k, "table": t, "field": f, "site": s, "count": n}
-        for (k, t, f, s), n in sorted(_BYPASS.items())
+        {"kind": k, "table": t, "field": f, "value": v, "site": s, "count": n}
+        for (k, t, f, v, s), n in sorted(_BYPASS.items())
     ]
 
 

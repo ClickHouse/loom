@@ -33,6 +33,8 @@ verdict:
                 not a null result; outside it the run is under-powered (more
                 n). Under `DEFAULT_BAND_PP` the reason says the band was not
                 measured for the run and sorts the distance as neither.
+  A verdict of several parts is the worst of theirs (`worst`): withheld, then
+  fail, unresolved and pass.
   An item unusable in either arm leaves both denominators, and the excluded
   count prints with every result (`printed_lines`).
 * Few clusters — the percentile bootstrap undercovers with a handful of
@@ -75,7 +77,7 @@ from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, Final, Literal
+from typing import Any, ClassVar, Final, Literal, get_args
 
 try:
     from bench.bootstrap import (
@@ -112,6 +114,9 @@ SIGN_FLIP_ALPHA = 0.025
 
 # The verdicts a judged gate gives. Records store them as plain strings.
 Verdict = Literal["pass", "fail", "unresolved", "withheld"]
+VERDICTS: Final[tuple[Verdict, ...]] = get_args(Verdict)
+# A verdict of several parts is the worst of theirs, in this order (`worst`).
+WORST_FIRST: Final[tuple[Verdict, ...]] = ("withheld", "fail", "unresolved", "pass")
 # No gate runs under a judge whose measured Youden J is below this.
 JUDGE_J_FLOOR: Final = 0.6
 # n · margin² · J² for a paired binary non-inferiority test at a discordance
@@ -545,6 +550,16 @@ def _small_sample_line(small: Mapping[str, Any]) -> str:
     else:
         t = f"t({g - 1}) 95% CI [{small['t_lb']:+.2f}, {small['t_ub']:+.2f}]"
     return f"  few clusters (G={g}): {test} | {t}"
+
+
+def worst(verdicts: Iterable[str]) -> Verdict:
+    """The worst of `verdicts` (`WORST_FIRST`); `pass` of none. A string outside
+    `VERDICTS` raises."""
+    given = set(verdicts)
+    unknown = given - set(VERDICTS)
+    if unknown:
+        raise ValueError(f"not a verdict: {sorted(unknown)}")
+    return next((v for v in WORST_FIRST if v in given), "pass")
 
 
 def verdict_for(
@@ -1113,7 +1128,9 @@ __all__ = [
     "SEARCH_MEASUREMENT_FIELDS",
     "SIGN_FLIP_ALPHA",
     "ScoreGateResult",
+    "VERDICTS",
     "Verdict",
+    "WORST_FIRST",
     "WithheldResult",
     "add_gate_arguments",
     "agreement",
@@ -1136,4 +1153,5 @@ __all__ = [
     "printed_lines",
     "split_labels",
     "verdict_for",
+    "worst",
 ]

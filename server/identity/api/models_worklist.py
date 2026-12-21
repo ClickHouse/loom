@@ -16,9 +16,10 @@ from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
 from server.memory.domain.worklist import STALE_SECTION
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 
-class NamespaceWorklistInput(BaseModel):
+class NamespaceWorklistInput(ReplyChars):
     """List what waits for a person's decision in one namespace, by kind.
 
     An item names one memory row and carries no memory value; an entry names one waiting
@@ -151,7 +152,8 @@ class WorklistEntry(BaseModel):
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task` or `channel` (its key is the Slack source).
+    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

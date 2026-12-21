@@ -33,7 +33,7 @@ from server.core import (
     pg_registry,
     request_work,
 )
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, own_write_reads
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
@@ -580,9 +580,10 @@ async def require_admin_of_existing(
 ) -> None:
     """Refuse `caller` unless it may rewrite the registered (active or soft-deleted) row
     `existing`: the check `namespace.register` and `namespace.restore` both apply.
-    `owner_may_complete=False` (a restore, which writes grants) refuses the
-    auto-registered owner who holds no admin: completing the registration grants
-    nothing, a restore would grant them, and anyone else, any role."""
+    `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
+    restore passes it, since it writes grants (completing the registration grants
+    nothing); so does a change of the attribution opt-out list, which only an admin
+    reads."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -887,8 +888,15 @@ async def handle_namespace_register(
         existing = await namespaces_repo.fetch_row(input.org, input.namespace, ch=ch)
 
         if existing is not None:
+            # Only an admin reads the attribution opt-out list (`namespace.get`), so only
+            # an admin changes it: the owner completing the registration may not.
             await require_admin_of_existing(
-                existing, input.org, input.namespace, caller, visibility=input.visibility
+                existing,
+                input.org,
+                input.namespace,
+                caller,
+                visibility=input.visibility,
+                owner_may_complete=not attribution_settings.changes(input),
             )
             # The check admitted the caller on this namespace: its history rules judge the
             # update before a row is written, and the call's ledger row is filed there. A
@@ -1011,8 +1019,7 @@ async def _after_registered(
         await grant_cache.changed(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
-    # The class this row implies is what the next request in this process runs as — no
-    # re-read.
+    # Drop this process's class for the name; `note_registered` says when it keeps the row's.
     from server.identity.app.traffic_class_registry import note_registered
 
     note_registered(input.org, input.namespace, row)
@@ -1315,7 +1322,9 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 
 
 async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
-    row = await _registry_row(input.org, input.namespace)
+    # Sequential: a replica a save has not reached answers the row from before it.
+    with own_write_reads():
+        row = await _registry_row(input.org, input.namespace)
     if row is None:
         return NamespaceGetOutput(found=False, namespace=input.namespace)
     # Per-tag registry rows live on a sibling table (loom.namespace_types).

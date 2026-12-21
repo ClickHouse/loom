@@ -2,7 +2,8 @@
 transcriber declares (`extractor/loom_extractor/stt/qualify.py`).
 
     PYTHONPATH=$PWD .venv/bin/python bench/transcriber.py --held-out <dir> --profile cpu \\
-      [--backend local] [--models /models] [--threads 2] [--regression tests/fixtures/media] \\
+      [--backend local|openai_compatible] [--models /models] [--threads 2] \\
+      [--regression tests/fixtures/media] \\
       [--out extractor/loom_extractor/stt/qualification/cpu.json]
 
 `<dir>/manifest.jsonl` holds one line per recording, `{"file", "format": "audio" |
@@ -24,9 +25,13 @@ than `qualify.MIN_RECORDINGS` recordings, or a word-time row whose matched words
 under `qualify.MIN_MATCHED_SHARE` of the reference's, is withheld. The record holds
 digests, counts and measures: no date, host, path or name from the set.
 
+With `--backend openai_compatible` each recording's speech goes to the endpoint the
+`LOOM_EXTRACTOR_STT_REMOTE_*` variables name, as the transcriber sends it, and the record
+qualifies that endpoint's model for an operator to mount; the image carries none.
+
 It runs on Linux with Landlock and the profile's pinned model files, and takes hours of
-CPU on a reference node: run it on request. The record is committed only from an
-approved run, never edited by hand, and the run's values go to
+CPU on a reference node, or an endpoint's spend: run it on request. The record is
+committed only from an approved run, never edited by hand, and the run's values go to
 docs/benchmarks/results.md.
 """
 
@@ -57,7 +62,7 @@ from bench.bootstrap import paired_ratio_bootstrap  # noqa: E402
 from loom_extractor import __main__ as entry  # noqa: E402
 from loom_extractor.service import Config  # noqa: E402
 from loom_extractor.stt import models, pipeline, qualify, scoring  # noqa: E402
-from loom_extractor.stt.config import SttConfig  # noqa: E402
+from loom_extractor.stt.config import BACKENDS, Backend, SttConfig, remote_settings  # noqa: E402
 from loom_extractor.stt.options import DEADLINE_FACTORS, JobOptions  # noqa: E402
 from loom_extractor.stt.profiles import MEDIA_FORMATS, PROFILES, declared_by_profile  # noqa: E402
 from server.knowledge.domain.transcript_upload import (  # noqa: E402
@@ -408,23 +413,32 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--held-out", type=Path, required=True)
     parser.add_argument("--profile", choices=sorted(PROFILES), default="cpu")
-    parser.add_argument("--backend", choices=["local"], default="local")
+    parser.add_argument(
+        "--backend",
+        choices=BACKENDS,
+        default="local",
+        help="openai_compatible: the endpoint the LOOM_EXTRACTOR_STT_REMOTE_* variables name",
+    )
     parser.add_argument("--models", type=Path, default=Path("/models"))
     parser.add_argument("--threads", type=int, default=2, help="the chart's threads per job")
     parser.add_argument("--regression", type=Path, default=REGRESSION)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if args.backend != "local" and args.out is None:
+        parser.error(f"--backend {args.backend} needs --out: the image holds no endpoint's record")
+    remote = remote_settings(os.environ, args.backend)
     manifest, recordings = read_held_out(args.held_out)
     profile = PROFILES[args.profile]
     with tempfile.TemporaryDirectory(prefix="loom-qualify-") as work:
         stt = SttConfig(
             profile=cast(Literal["cpu"], args.profile),
-            backend=cast(Literal["local"], args.backend),
+            backend=cast(Backend, args.backend),
             models_dir=args.models.resolve(),
             work_dir=Path(work),
             threads=args.threads,
             max_media_seconds=profile.max_media_seconds,
             model_memory_mb=profile.memory_mb_for(profile.max_media_seconds),
+            **remote,
         )
         stt.check()
         config = Config(token="-" * 16, stt=stt)  # no call reaches it: the token is not read

@@ -27,6 +27,10 @@ _NOT_A_VERSION = {
     # `deleted_ms`: a tombstone's time, compared with an audit row's
     # `toUnixTimestamp64Milli(ts)`; no table stores it.
     "server/knowledge/store/deletions.py": 1,
+    # `count_stale_lists`' cutoffs: each source's cutoff (now less its bound) in epoch
+    # milliseconds, compared in a read with a copy's `toUnixTimestamp64Milli` list read
+    # time; no table stores it.
+    "server/knowledge/store/sources.py": 1,
     # `_ms`: a decision's time in entity.history's page cursor; no table stores it.
     "server/memory/app/entity_history.py": 1,
 }

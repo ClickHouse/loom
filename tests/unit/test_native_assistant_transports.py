@@ -499,7 +499,9 @@ def test_a_local_server_is_sent_no_authorization_header(monkeypatch):
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     model = agent_http.HTTPAgentModel("local", "qwen3:8b")
-    url, headers, _body = asyncio.run(model._request([{"role": "user", "content": "q"}], [], 10))
+    url, headers, _body, _results = asyncio.run(
+        model._request([{"role": "user", "content": "q"}], [], 10)
+    )
     assert url == "http://localhost:11434/v1/chat/completions"
     # h11 refuses to send an empty bearer: "Illegal header value b'Bearer '".
     assert "Authorization" not in headers

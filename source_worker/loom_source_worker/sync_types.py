@@ -43,6 +43,8 @@ class Listed:
     modified_at: str
     title: str
     link: str
+    created_at: str = ""
+    author: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,10 +64,25 @@ class Page:
 
 
 @dataclass(frozen=True, repr=False)
+class SyncAccess:
+    """Who may read a document upstream, as the upstream listed it at `checked_at`
+    (ISO 8601 with an offset)."""
+
+    emails: tuple[str, ...] = ()
+    groups: tuple[str, ...] = ()
+    domains: tuple[str, ...] = ()
+    anyone: bool = False
+    checked_at: str = ""
+
+
+@dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
     mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
-    `text/markdown`."""
+    `text/markdown`. `access` is the upstream's list of who may read it, from a reader
+    that reads one; None when the document carries none. `created_at` (ISO 8601 with an
+    offset) and `author` (a display name) are empty when the upstream gives none: a date
+    is never filled from the other one."""
 
     id: str
     title: str
@@ -75,6 +92,9 @@ class SyncDocument:
     modified_at: str
     tags: tuple[str, ...] = ()
     mime_type: str = "text/plain"
+    access: SyncAccess | None = None
+    created_at: str = ""
+    author: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,10 +127,10 @@ class ToolCaller(Protocol):
 
 
 class SourceReader(Protocol):
-    # True: the turn paces each upstream call of the reader to its share of the source's
-    # upstream budget. False, for an upstream that answers no rate limit to learn from,
-    # such as a database: the reader is paced only when a namespace admin declared the
-    # source's rate, and paces itself otherwise.
+    # True: the turn paces each step of the reader (a page, a fetch, a removal or move
+    # check) to its share of the source's upstream budget. False, for an upstream that
+    # answers no rate limit to learn from, such as a database: the reader is paced only
+    # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
 
     def list_since(
@@ -127,7 +147,11 @@ class SourceReader(Protocol):
 
     async def removed(
         self, document_id: str, *, deadline: float
-    ) -> Literal["gone", "present", "unknown"]: ...
+    ) -> Literal["gone", "present", "unknown"]:
+        """Whether the upstream still has the document `document_id`. A failure is
+        `unknown`, but for the upstream's rate limit, which raises `rate_limited` and
+        ends the turn as at any step."""
+        ...
 
 
 @runtime_checkable

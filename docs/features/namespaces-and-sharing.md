@@ -29,17 +29,20 @@ owner, or nobody:
 | [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint`                                         | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
 | Any other service account's: `loom mint-token` without `--user-token`, a bot's, or one whose subject starts with `sa:` in any case                                   | nobody                                                                                                  |
 | Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
+| None, on a single-user server (sign-in off, as Loom Lite runs by default)                                                                                            | the single user (`you`), or nobody when machines other than this one reach the server                   |
 
 A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
-in use. The row's description names the token that wrote first. The owner may complete the registration, and change
+in use. A write without a token on a single-user server also grants the single user admin, as `namespace.register`
+grants it, and never registers a `bench` namespace, whatever its prefix, so the namespace gc never erases it; with
+sign-in off and another identity provider, a write without a token registers nothing. The row's description names the token that wrote first. The owner may complete the registration, and change
 it again, while nobody else holds a live grant on the name, with a token they use themselves: a token with a role map,
 a delegated token, a token acting for another subject and a third-party client's session reach no further than their
 claim, and a write claim (`ns_write`) that leaves the name out refuses. A restricted namespace is never completed this
 way: only its admin, who meets its [two-factor gate](../architecture/security.md#restricted-namespaces), changes it. Completing it grants the
-owner no role: members, join requests and an admin grant are the business of an admin of the namespace or an org
-admin. An admin of the name completes a row with no owner.
+owner no role: members, join requests, an admin grant and the [attribution opt-out](#attribution-opt-out) list are the
+business of an admin of the namespace or an org admin. An admin of the name completes a row with no owner.
 
-The owner holds no grant on the name, so `namespace.list_mine` lists the names the caller may complete as their owner
+The owner a token's first write named holds no grant on the name, so `namespace.list_mine` lists the names the caller may complete as their owner
 apart from its rows (`completes_registration`), and the dashboard lists them under **Namespaces you manage** with
 **Settings**. The owner reads such a name with `namespace.get`, whose `completes_registration` says the same, while
 nobody else holds a grant on it. A namespace's settings name its owner, or say it has none. A `memory.set` whose first
@@ -87,7 +90,7 @@ loom proposals review-policy --namespace <ns> independent --apply
 
 | Field                                                              | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `kind`                                                             | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `kind`                                                             | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a token's first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `visibility`, `join_policy`, `requires_approval`                   | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `default_conflict_policy`                                          | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `conflict_threshold`                                               | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -170,10 +173,12 @@ covered too; `attribution_opt_out_remove` takes emails off the list. A call that
 either without `preview_sha256`, or with `dry_run: true`, is a dry run: it writes
 nothing and answers `attribution_preview` with the stored meeting maps the change
 rewrites (`meeting_maps`), those a legal hold keeps until it is released (`held`),
-whether mirrored copies are rewritten too, uncounted (`mirrored`), and the
-`preview_sha256` that confirms it. The same call with that value writes the list, and the
-rewrite starts at once. A namespace that changed since the dry run is refused with 409
-`PRECONDITION_FAILED`, reason `preview_changed`.
+whether mirrored copies are rewritten too, uncounted (`mirrored`), the people the list
+gains (`added`) and loses (`removed`), where an added person already on the list, or a
+removed one not on it, counts in neither, and the `preview_sha256` that confirms it. The
+same call with that value writes the list, and the rewrite starts at once. A namespace
+that changed since the dry run is refused with 409 `PRECONDITION_FAILED`, reason
+`preview_changed`.
 
 For a namespace, `loom namespace set` sends the dry run and prints the line that applies
 it, keeping the namespace's owner and tags:
@@ -192,7 +197,11 @@ loom call collection.settings_set org=acme namespace=col-research \
 then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
 holds a keyed hash of each email and display name, never the address: `namespace.get` and
 `collection.list` read it back to an administrator as a masked hint (`a•••@example.com`)
-and when each person was added, and as null to anyone else. Removing a person does not
+and when each person was added, and as null to anyone else. Only an administrator changes
+it too: the owner completing a first write's registration
+([registering a namespace](#registering-a-namespace)), who sets the namespace's other
+settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either field, its dry
+run included, before anything is counted. Removing a person does not
 bring their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
 since the list is a person's decision about people. A change answers 503 `OVERLOADED`
 (`retry_after_s` 30) until every live replica runs the migration that adds the list.
@@ -207,6 +216,31 @@ memories stop reaching an agent's recall; a call that addresses it still reads i
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.
+
+### Settings of a namespace or a collection
+
+A namespace and a shared collection both take these fields, each from an admin of the
+namespace or of the collection; on a namespace, the owner completing a first write's
+registration also sets every field but the opt-out list. The Tab column names the row of
+the dashboard's settings dialogs ([dashboard](dashboard.md)) that sets each; a field
+without one is set from a terminal. A namespace takes them through `namespace.register`, a
+collection through `collection.settings_set`; `namespace.register` naming a collection is
+refused. `namespace.get` reads them back for both, and `collection.list` for each
+collection. From a terminal, a field is set with its `<field>=<value>` from the table:
+
+- a namespace: `loom namespace set <namespace> --org <org> <field>=<value> --apply`;
+- a collection: `loom call collection.settings_set org=<org> namespace=<collection> <field>=<value>`.
+
+A field that takes a dry run is sent first without `--apply` (a namespace) or with
+`dry_run=true` (a collection), then again with the `preview_sha256=<hash>` the dry run
+answers, as [the attribution opt-out](#attribution-opt-out) shows.
+
+| Field                                                   | Tab        | Role  | Dry run | `<field>=<value>`                         |
+| ------------------------------------------------------- | ---------- | ----- | ------- | ----------------------------------------- |
+| `archived_on`                                           | General    | admin | no      | `archived_on=2026-01-31`                  |
+| `preferred_namespaces`                                  | General    | admin | no      | `preferred_namespaces=eng`                |
+| `archived_down_rank_factor`                             | (none)     | admin | no      | `archived_down_rank_factor=0.5`           |
+| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin | yes     | `attribution_opt_out_add=ana@example.com` |
 
 ## Membership and grants
 
@@ -1093,7 +1127,8 @@ definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 the memories resting on a memory that changed since
 ([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
 document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
-the `report`
+the `stale_term` kind the team vocabulary terms whose code changed
+([below](#possibly-stale-terms-in-the-worklist)), the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -1113,7 +1148,8 @@ pending [link and kind suggestions](memory/link-suggestions.md) that a writer ac
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, changed upstreams, stale document sections, reports, stale
+changed evidence, changed upstreams, stale document sections, possibly stale terms,
+reports, stale
 verifications, reviews, meeting and chat decisions,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
 document drafts, suite drafts, channels waiting for their notice, questions, then
@@ -1162,8 +1198,8 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `duplicate`, `curator_draft`, `suite_draft` and `channel_pending_notice`, which
-are listed to an admin.
+`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft` and
+`channel_pending_notice`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1467,6 +1503,23 @@ the sections publishing it clears, which the writer leaves to the draft
 ([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
 when the drafts could not be read, which the answer's `degraded` names as
 `open_drafts_unread`.
+
+#### Possibly stale terms in the worklist
+
+The `stale_term` kind lists the namespace's accepted
+[team vocabulary](team-vocabulary.md#when-the-code-changes) terms with a code ref that
+reads renamed, changed or missing, to its admins, every admin answered the same, the
+oldest flag first. Each one is an entry: its `target_kind` is `ontology`, its
+`target_key` and `ref` are `<kind>/<name>`, `state` the worst state of its stale refs
+(`missing`, then `changed`, then `renamed`), `label` the term's name, and
+`waiting_since` when its first stale ref took its state. An entry names no repository,
+path or symbol; `namespace.list_ontology` serves those to a reader of the repository.
+Only the rows of a ref the accepted term still stores are counted, so a term retired or
+a ref removed leaves the list at once. The count stops at 1,000 and is then `capped`. An
+admin settles a term by confirming it with `namespace.confirm_ontology` after reading
+the change, or by editing its refs with `namespace.register_ontology`. `loom worklist`
+names `loom ontology show` to read one, and `loom ontology stale` lists them all with
+the command that confirms each.
 
 #### Reports in the worklist
 
@@ -1920,7 +1973,11 @@ or an admin of the namespace, the operator extraction policy in force, and draft
 to the settings that create its memories. It reads the whole namespace, not one user,
 agent or session (`memory.inspect` shows one), and applies nothing. It calls no model,
 except for the entity types an admin asks for ([ontology drafts](#ontology-drafts)), and
-`model_used` says when it did. Each proposal names:
+`model_used` says when it did. `sources` says where the drafts come from: `memories` (the
+default), every draft below, and `code`, entity types from the domain types in the code
+index of the namespace's repositories ([drafts from code](#drafts-from-code)). With
+`["code"]` alone, the audit and every read of the namespace's rows are skipped. Each
+proposal names:
 
 - **`target`**: the setting it changes. `extraction_instructions.request` (the
   instructions a `memory.set_from_messages` request sends; no user, agent or session
@@ -1941,9 +1998,10 @@ except for the entity types an admin asks for ([ontology drafts](#ontology-draft
   none of them flagged, or the tagged rows another category already holds; null when that
   count could not be read, and for a guide, which changes no stored row).
 - **`affected_agents`**: the writers the change shapes, at most 20, with
-  `affected_agents_total`: for extraction instructions, the agents whose rows extraction
-  wrote; for a category or the guide, every agent that wrote live rows;
-  `affected_agents_total` is null when the namespace's writers could not be read.
+  `affected_agents_total`: for extraction instructions and an ontology draft, the agents
+  whose rows extraction wrote; for a category or the guide, every agent that wrote live
+  rows; `affected_agents_total` is null when the namespace's writers were not read: their
+  read failed, or `sources` is `["code"]` alone.
 - **`effect`** (`future`) and **`historical`**: a setting shapes the memories written
   after it changes; reworking stored rows (`memory.move`, `memory.assign_category`) is a
   separate action with its own approval.
@@ -2029,7 +2087,15 @@ and writes nothing either.
 From a terminal, `loom namespace tune <namespace>` prints one line a draft and writes
 nothing, `--out <file>` keeps the drafts with the values they were read with, and
 `loom namespace tune <namespace> --from <file> --only <index>` prints the chosen drafts
-and with `--apply` sends their ids, never a text.
+and with `--apply` sends the guide and category drafts' ids, never a text. `--only` takes
+a list of indexes and ranges (`--only 3,5,10-24`) and is repeated for more. An ontology
+draft is chosen only by `--only`, so the default set stays the guide and category drafts:
+with `--apply` each chosen one is one `namespace.register_ontology` with the draft's
+`apply` arguments, which accepts it, or with `--reject` its `reject` arguments, and the
+command prints `registered customer (accepted)` or `rejected customer` per draft, or the
+refusal. With `--from`, `--json` prints
+`{"tune_apply": …, "register_ontology": [...]}`: the bodies a dry run would send, or the
+answers once sent.
 
 ### Ontology drafts
 
@@ -2037,7 +2103,10 @@ The entity types and relation verbs extraction is offered are the namespace's ac
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
 (default 5; at most 8 entity types). A drafted name is one no entry of the namespace
-holds at any status, so a name an admin rejected is not drafted again. Each draft names
+holds at any status, so a name an admin rejected is not drafted again, and one that does
+not fold as an accepted entry's name or alias, of any kind (`customers` beside an accepted
+`customer`), which `namespace.register_ontology` would refuse to accept
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)). Each draft names
 as affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired,
@@ -2049,8 +2118,12 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
 extraction answers its writers with an `ontology_warnings` entry for each verb it uses
 that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
-entries; the tune card's own read drafts them, shows each with Accept and Reject, and asks
-for entity type drafts when an admin presses its **Draft entity types**.
+entries and reads no code; the tune card's own read drafts them, shows each with Accept,
+Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
+when an admin presses its **Draft entity types**, and for [drafts from
+code](#drafts-from-code) when one presses **Draft from code**. A reject, of one draft or
+many, is held while its Undo notice shows and sent when the notice leaves, before the card
+is read again, when the card closes, or as the page goes; Undo sends nothing.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows
@@ -2060,9 +2133,17 @@ for entity type drafts when an admin presses its **Draft entity types**.
   (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
   twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
   a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. Extraction compares a fact's verb, stemmed
-  once, with the accepted names as written, so an accepted `find_by` still draws an
-  `ontology_warnings` entry for `founded by`.
+  `found_by` and `find_by` from being drafted. A seed relation's own name, such as
+  `member_of`, is not drafted: rejecting it would retire the relation for links. Extraction
+  reads only the namespace's own entries, so `member_of` is among the namespace's accepted
+  verbs only once registered with `namespace.register_ontology`; send the seed's
+  `description` to keep it on the entry. While the namespace holds no entry of a seed's
+  name, a form triples store the seed in, such as `block` for `blocks`, is drafted, since
+  an entry of another name leaves the relation as it is. An entry of the seed's name, which
+  Settings → Structure stores on a retire, a restore or an edit, blocks each form as any
+  registered name does. Extraction compares a fact's verb, stemmed once, with the accepted
+  names as written, so an accepted `find_by` still draws an `ontology_warnings` entry for
+  `founded by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads
@@ -2095,16 +2176,63 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Accepting a verb
+`reject` the same write with `status: "tombstoned"`, both an admin's and both with the
+drafted description, so a rejected draft restored from Settings → Structure comes back as
+it was drafted. Accepting a verb
 draft is refused with 422 `relations_max` once the namespace holds
 `knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
 verb replaces the entry's status, description and cardinality, keeps the relation fields
 stored for the name, and is refused with 422 `relation_unreadable` when this server
 cannot read them ([relation registry](../architecture/links.md#relation-registry)).
-Rejecting a verb draft whose name is a seed relation, such as `blocks` or `member_of`,
-retires that relation for links in the namespace; **Restore** under Settings → Structure
-brings it back. Accepting changes no stored row; memories written after it are extracted
-with the new entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
+Accepting changes no stored row; memories written after it are extracted with the new
+entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
+
+### Drafts from code
+
+With `"code"` in `sources`, `namespace.tune` drafts entity types from the code index, with
+no model call: a table, view or model, any type a schema file (SQL, proto, Thrift,
+GraphQL, Prisma) defines, and a struct or record qualify as they are, and a class, enum,
+type or interface once 5 definitions outside tests use it, since most classes are
+machinery, not domain terms. Definitions in tests, fixtures, vendored, generated and build
+paths, and infrastructure names (`…Config`, `…Client`, `…Error`, `Base…`, a leading `_`),
+are left out. Each definition drafts its name folded as vocabulary names compare
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)): a `customers` table, a
+`Customer` Prisma model and a `Customer` message all draft `customer`, one draft whose
+members, at most 8 and at most 2 from one file, become its code refs. Drafts are ranked by
+their best member, schema types first and more used types higher, and the order is the
+same on every read. A `.sql` file's tables are in the index only with
+`LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
+
+- **Repositories.** The namespace's own repository, the document repository of its anchor
+  rules and the repositories its terms' refs point at, those the caller can read, at most
+  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+- **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
+  is never drafted, and neither is a name a draft from memories holds in the same answer:
+  the two share their ids. An Accept of a pending name would replace the description and
+  refs an admin gave it.
+- **Count.** At most `max_code_proposals` drafts (default 20, at most 50). A repository's
+  first 20000 candidate types are read, schema types first; past that, `skipped` says so.
+  The candidates are read without merging each definition's versions, so one can be
+  listed from an older version; then each draft's members are read again by key, and a
+  member that is gone or no longer qualifies leaves its draft, so twice
+  `max_code_proposals` drafts are read again and the first left are drafted.
+- **A draft.** Its `proposed` is the name and its `current` is empty, as for a draft from
+  memories; `apply.args` carry the description (the first sentence of the first member's
+  doc comment, printable ASCII, at most 160 characters) and `code_refs` in id form, so
+  each ref names the repository it was drafted from. `evidence.code_symbols` lists the
+  members (repository, path, qualified name, kind and uses), `evidence.supporting_count`
+  counts them, and `evidence.code_only` is true for a common-word name (`order`), which
+  a prompt names to agents only as code. Its `reject` registers the name tombstoned with
+  the same description and refs. `affected_agents` names extraction's writers when
+  `sources` holds `"memories"` too; with code alone, which reads no memory row, it is
+  empty and `affected_agents_total` is null.
+
+Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
+`code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
+`no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
+read), `not_indexed`, `all_taken` (every name the code suggests is registered) and
+`none_qualify`. A repository whose read fails is named in `skipped` as `code.<repo>` and
+the others still draft. A server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 
@@ -2381,7 +2509,8 @@ window longer than that leaves the rungs read from the ledger covering less than
 ## Throwaway namespaces
 
 Benchmarks and harnesses write into namespaces under the prefixes in
-`LOOM_NAMESPACE_BENCH_PREFIXES`; auto-register stamps them `kind = bench`. The
+`LOOM_NAMESPACE_BENCH_PREFIXES`; a token's first write stamps them `kind = bench`,
+a write without a token on a single-user server never does. The
 `namespace_gc` worker purges bench namespaces with live memory and no write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (default 24) through one list-scoped erasure saga per
 batch. A pass reads the namespace registry and the write marks and memory rows of

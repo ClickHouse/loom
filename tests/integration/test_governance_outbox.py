@@ -233,7 +233,8 @@ async def test_knowledge_source_remove(api: _Api, ch_client: Any) -> None:
     rid, _ = await api.ok("knowledge.source.remove", name=NAME, confirm=NAME)
     rows = await _recorded(ch_client, rid)
     if rows:
-        assert _kinds(rows) == ["knowledge.source.remove"]
+        # With the record of the registry row's fields it changed.
+        assert sorted(_kinds(rows)) == ["knowledge.source.remove", "knowledge_sources"]
 
 
 async def test_namespace_delete(api: _Api, ch_client: Any) -> None:
@@ -242,7 +243,9 @@ async def test_namespace_delete(api: _Api, ch_client: Any) -> None:
     assert answer["deleted"] is True
     rows = await _recorded(ch_client, rid)
     if rows:
-        assert _kinds(rows) == ["namespace.delete"] and rows[0]["namespace"] == api.namespace
+        # With the record of the directory row's fields it changed.
+        assert sorted(_kinds(rows)) == ["namespace.delete", "namespaces"]
+        assert {r["namespace"] for r in rows} == {api.namespace}
 
 
 async def test_collection_delete(api: _Api, ch_client: Any) -> None:

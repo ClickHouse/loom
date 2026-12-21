@@ -1019,6 +1019,7 @@ class _GrantRows:
         self.sticky = sticky
         self.moved: list[list[str]] = []
         self.audited: list[str] = []
+        self.kept: list[bool] = []  # per write: whether it asked for the row's date to be kept
 
     async def live_rows_of(self, org: str, subject: str, **_k: Any) -> list[dict[str, Any]]:
         return [r for r in self.rows.values() if r["subject"] == subject and not r["revoked_at"]]
@@ -1031,6 +1032,7 @@ class _GrantRows:
 
     async def insert_row(self, row: dict[str, Any], **_k: Any) -> None:
         self.written.append(row)
+        self.kept.append(bool(_k.get("keep_date")))
         if not self.sticky:
             self.rows[(row["namespace"], row["subject"])] = row
 
@@ -1124,6 +1126,26 @@ def test_an_erased_user_is_blanked_as_the_issuer_of_grants_others_hold(grant_row
     assert row["version"] > 5
 
 
+def test_only_an_erasure_asks_for_the_date_of_a_row_it_rewrites_to_be_kept(
+    grant_rows: Any,
+) -> None:
+    """Fails when a deleted group's revoke keeps the row's date (a writer's write, which
+    the check after a failover counts), or when an erasure's revoke or its blanking of
+    the issuer is dated as a writer's."""
+    from server.identity.app import grants
+
+    store = grant_rows(
+        _grant_row("group:hr"),
+        _grant_row("user:bob"),
+        _grant_row("user:carol", granted_by="user:bob"),
+    )
+    assert asyncio.run(grants.revoke_subject(ORG, "group:hr", actor="ops")) == 1
+    assert asyncio.run(grants.revoke_subject(ORG, "user:bob", actor="ops", erasure=True)) == 1
+    assert asyncio.run(grants.forget_granter(ORG, "user:bob")) == 1
+    wrote = [(row["subject"], kept) for row, kept in zip(store.written, store.kept, strict=True)]
+    assert wrote == [("group:hr", False), ("user:bob", True), ("user:carol", True)]
+
+
 def test_blanking_the_issuer_keeps_a_revoke_that_landed_meanwhile(
     grant_rows: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1201,8 +1223,10 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     """An op that names no namespace and is not org-level passes the role gate
     on the end user's org membership alone: memory.get_by_id authorizes its
-    row's namespace, and erasure.status is refused by the end user's own-user
-    read scope. A new one must say which it does."""
+    row's namespace, and erasure.status and live.query are refused by the end
+    user's own-user read scope (a live source's rows carry no user). A new one
+    must say which it does."""
+    from server.identity.domain.read_scope import honours_read_scope
     from server.operations.registry import ALL_OPERATIONS
 
     reachable = sorted(
@@ -1212,7 +1236,11 @@ def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
         and not (o.skip_namespace_authz or o.deployment_scoped)
         and "namespace" not in o.input_model.model_fields
     )
-    assert reachable == ["erasure.status", "memory.get_by_id"], reachable
+    assert reachable == ["erasure.status", "live.query", "memory.get_by_id"], reachable
+    assert [op for op in reachable if not honours_read_scope(op)] == [
+        "erasure.status",
+        "live.query",
+    ]
 
 
 def test_a_collection_whose_create_stopped_short_is_still_deleted(

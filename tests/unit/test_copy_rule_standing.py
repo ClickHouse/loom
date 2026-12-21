@@ -161,7 +161,9 @@ async def test_a_revocation_of_an_unverified_spelling_reaches_the_owner(
     and an email's lower case included (`aliases.spellings`), so the read by the owner's
     verified spellings finds the row of her handle."""
 
-    async def rows(org: str, subject: str, ch: Any, *, verified: bool = True) -> list[Any]:
+    async def rows(
+        org: str, subject: str, ch: Any, *, verified: bool = True, conn: Any = None
+    ) -> list[Any]:
         return [] if verified else [{"owner_email": OWNER, "contact_email": "al@example.com"}]
 
     monkeypatch.setattr(aliases, "_rows", rows)

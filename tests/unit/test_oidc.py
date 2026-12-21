@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import jwt as pyjwt
 import pytest
@@ -36,6 +37,8 @@ from server.settings import settings  # noqa: E402
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
 
 _ISS = "https://idp.example.com"
+# The JIT alias check itself: every case but its own stubs it (`_no_alias_holders`).
+_HELD_AS_ALIAS = jit.held_as_alias
 _CLIENT_ID = "loom-oidc-client"
 # verify_id_token raises ValueError (nonce) or a PyJWT error (sig/aud/exp).
 _VERIFY_ERRORS = (pyjwt.PyJWTError, ValueError)
@@ -54,6 +57,12 @@ def _no_password_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr(sso_links, "reaching", no_links)
+
+
+@pytest.fixture(autouse=True)
+def _no_alias_holders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No person holds the signed-in email as a verified alias unless a test says so."""
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
 
 
 @pytest.fixture
@@ -422,6 +431,31 @@ def _jit_on(monkeypatch, *, real_holds_state: bool = False) -> dict[str, Any]:
     if not real_holds_state:
         monkeypatch.setattr(jit, "holds_state", _holds_nothing)
     return provisioned
+
+
+async def test_jit_makes_no_account_at_a_persons_verified_alias(monkeypatch) -> None:
+    """An address a person proved as an alias has one holder: a sign-in with it (a mailbox
+    the identity provider gave someone else) provisions no second account there."""
+    provisioned = _jit_on(monkeypatch)
+    monkeypatch.setattr(jit, "registry_row", _none_registered)
+    held = AsyncMock(return_value=True)
+    monkeypatch.setattr(jit, "held_as_alias", held)
+    assert await jit.jit_provision_for_email("Lee@Old.example.com") is None
+    assert provisioned == {}
+    held.assert_awaited_once_with("acme", "lee@old.example.com")
+
+
+async def test_an_alias_admits_the_jit_check_reads(monkeypatch) -> None:
+    """`held_as_alias` is the tie the reads admit by (`aliases.alias_holder`): an alias that
+    ties nobody (its person deactivated) leaves the address free."""
+    from server.auth import aliases
+
+    holder = AsyncMock(return_value=None)
+    monkeypatch.setattr(aliases, "alias_holder", holder)
+    assert await _HELD_AS_ALIAS("acme", "lee@old.example.com") is False
+    holder.return_value = "lee"
+    assert await _HELD_AS_ALIAS("acme", "Lee@Old.example.com") is True
+    holder.assert_awaited_with("acme", "Lee@Old.example.com")
 
 
 async def _no_admin_rows(org: str, subject: str) -> bool:

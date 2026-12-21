@@ -822,11 +822,50 @@ export async function bulkDeleteKnowledge(
   });
 }
 
+/** Where a span lies in a document's text: characters from 0 with `char_end` excluded,
+ *  lines from 1 with both ends included (null for a span that holds no character). */
+export interface TextRange {
+  char_start: number;
+  char_end: number;
+  line_start?: number | null;
+  line_end?: number | null;
+}
+
+/** The one call that reads on from a cut answer, sent as given. */
+export interface NextCall {
+  op: string;
+  arguments: Record<string, unknown>;
+}
+
+/** Where an answer was cut, and `next`, the call that reads the rest. */
+export interface ReplyCut {
+  reason: string;
+  remaining?: number | null;
+  next?: NextCall | null;
+}
+
 export interface KnowledgeDocument {
   found: boolean;
   source_uri: string;
+  /** The namespace the document is read in (for a mirrored copy, the reader's); absent
+   *  from an older server. */
+  namespace?: string | null;
   title?: string | null;
+  /** The whole text, or the span or page `range` names. */
   content?: string | null;
+  /** Characters and lines of the whole text the read serves from. */
+  body_total?: number | null;
+  line_count?: number | null;
+  /** Where `content` lies in that text. */
+  range?: TextRange | null;
+  /** True when the pages read cover the whole text of one version. */
+  complete?: boolean | null;
+  evidence?: "complete" | "partial" | null;
+  /** True when the answer holds part of the span: `cut.next` reads on. */
+  truncated?: boolean;
+  cut?: ReplyCut | null;
+  /** True when a later page read another text than the first (the document changed). */
+  set_changed?: boolean | null;
   tags?: string[] | null;
   ingested_at?: string | null;
   superseded?: boolean | null;
@@ -834,6 +873,8 @@ export interface KnowledgeDocument {
   /** The document's revision: 0 for one that has no revision number. */
   revision?: number | null;
   /** For a file Loom extracted: how much of it the text holds. */
+  extraction?: KnowledgeCoverage | null;
+  /** Deprecated: the same report as `extraction`; an older server sends only this. */
   coverage?: KnowledgeCoverage | null;
   /** The hash the server stores for the title and the text; a review sends it back. Absent
    *  from a server that serves none, and null for a document stored without one. */
@@ -870,6 +911,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** How many bidirectional control characters `content` holds, which can make text read
+   *  in another order than it displays; absent at 0 and from an older server. */
+  bidi_controls?: number;
   /** To a writer of its namespace, every author's drafts of the document from the last 30
    *  days, open first, without their text; null to another reader. */
   drafts?: Draft[] | null;
@@ -1545,6 +1589,24 @@ export interface KnowledgeIngestFields extends RevisionGuard {
   /** The document's source link and source date, as `addKnowledge` takes them. */
   source_link?: string;
   source_modified_at?: string;
+  /** An audio or video file's speech-to-text options; no effect on any other format. */
+  transcription?: KnowledgeIngestTranscription;
+}
+
+/** `knowledge.ingest`'s `transcription`: how an audio or video file is transcribed. */
+export interface KnowledgeIngestTranscription {
+  /** A language tag (`en`, `pt-BR`), or `auto`. */
+  language?: string;
+  /** Label speakers; unset follows the transcriber. */
+  diarize?: boolean;
+  /** Words the transcriber should prefer. */
+  vocabulary?: string[];
+  /** Who took part, never matched to a speaker label. */
+  participants?: { name: string; email?: string }[];
+  /** The recording's link. */
+  recording_link?: string;
+  /** When the recording started, ISO 8601 with offset. */
+  started_at?: string;
 }
 
 /** Have the server's extractor parse an upload and publish it as `source_uri`'s next revision. */
@@ -1563,6 +1625,7 @@ export async function ingestKnowledge(
     allow_partial: !!opts.allow_partial,
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
+    ...(opts.transcription ? { transcription: opts.transcription } : {}),
     ...guardOf(opts),
   });
 }
@@ -1573,7 +1636,8 @@ export interface KnowledgeIngestStatus {
   source_uri: string;
   /** pending, processing, ready, partial, failed or cancelled. */
   state: string;
-  /** parse, embed or publish while processing. */
+  /** transcribe, parse, embed or publish while processing; an audio or video job also
+   *  carries transcribe while it is queued or waits for its transcription. */
   stage: string;
   error_code: string;
   error_message: string;
@@ -1583,6 +1647,11 @@ export interface KnowledgeIngestStatus {
   warnings: string[];
   chunks: number;
   revision: number;
+  /** An audio or video job's media: its length in seconds and its transcriber, once
+   *  transcribed; absent from a server that predates transcription. */
+  media?: { seconds: number | null; transcribed_by: { backend: string; model: string; lost: string[] } | null } | null;
+  /** A pending job's next try, while it waits or after a transient failure. */
+  next_attempt_at?: string | null;
 }
 
 export async function knowledgeIngestStatus(
