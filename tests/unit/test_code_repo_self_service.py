@@ -328,7 +328,7 @@ class _CH:
         if "count() AS n" in sql:  # each org's active repositories
             return [{"org": org, "n": self.count} for org in (params or {})["orgs"]]
         return [
-            {"active": True, **r, "classification": "standard"}
+            {"active": True, **r}  # the registry read: each row as it is stored
             for _t, rows in self.inserted
             for r in rows
             if _t == "loom.code_repos"
@@ -2348,7 +2348,8 @@ async def test_a_branch_of_a_branch_over_a_path_is_read_at_the_path_its_row_hold
 ) -> None:
     """A branch added from an operator entry over a path is a registry row that holds the
     path. A further branch added from that row is read at the same path, with no network,
-    and holds it too: the row's remote is read as the entry's is."""
+    and holds it too: the row's remote is read as the entry's is. It is restricted as the
+    first branch's row is, which took that from the operator's entry."""
     mirror = str(tmp_path / "mirrors" / "widgets.git")
     repo = "git.example.com/team/widgets"
     started = _operator_entry(monkeypatch, plane, mirror, repo)
@@ -2363,23 +2364,22 @@ async def test_a_branch_of_a_branch_over_a_path_is_read_at_the_path_its_row_hold
     ((argv, options),) = started
     assert argv[:2] == ["git", "ls-remote"] and argv[-2:] == [mirror, "refs/heads/release/1.3"]
     assert options["readonly"] == [Path(mirror)] and "network" not in options
-    # `plane`'s store reads every row back as `standard`, so the classification the
-    # second branch takes from the first is not this case's to compare
-    unread = {"classification", "created_at", "updated_at", "version"}
-    assert {k: v for k, v in out.model_dump().items() if k not in unread} == {
-        **{k: v for k, v in first.model_dump().items() if k not in unread},
+    assert (first.classification, first.join_policy) == ("restricted", "approval")
+    assert out.model_dump() == {
+        **first.model_dump(),
         "namespace": "code-widgets-release-1-3",
         "branch": "release/1.3",
         "remote_head": "d" * 40,
     }
     was, row = _registered(plane)
-    assert {k: v for k, v in row.items() if k not in unread} == {
-        **{k: v for k, v in was.items() if k not in unread},
+    stamps = {"created_at", "updated_at", "version"}
+    assert {k: v for k, v in row.items() if k not in stamps} == {
+        **{k: v for k, v in was.items() if k not in stamps},
         "namespace": "code-widgets-release-1-3",
         "git_branch": "release/1.3",
         "base_namespace": first.namespace,
     }
-    assert (row["repo"], row["git_remote"]) == (repo, mirror)
+    assert (row["repo"], row["git_remote"], row["classification"]) == (repo, mirror, "restricted")
     # a branch already added is refused, whichever entry it is asked of
     for source in ("code-widgets", first.namespace):
         with pytest.raises(ValidationError) as ei:
@@ -2390,20 +2390,12 @@ async def test_a_branch_of_a_branch_over_a_path_is_read_at_the_path_its_row_hold
     assert len(_registered(plane)) == 2
 
 
-@pytest.mark.asyncio
-async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_process(
-    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A host without the sandbox refuses the op, and LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED
-    admits it for a platform admin. The read of the entry's path is then a plain process
-    on the server, as the entry's own clone and fetches are there: git runs on the
-    repository at the path and the branch is registered. The branch's git jobs run there
-    too; nothing of it that runs the repository's code does."""
-    from server.code.app.index import compiler_tier, gitrepo, sandbox
-    from server.settings import settings
+def _repository(root: Path) -> tuple[Path, str]:
+    """A repository under `root` with `main` and, one commit behind it, `release/1.2`:
+    its path and that branch's head."""
     from tests.unit.git_repo import git
 
-    source = tmp_path / "mirrors" / "widgets"
+    source = root / "mirrors" / "widgets"
     source.mkdir(parents=True)
     git(source, "init", "-q", "-b", "main")
     (source / "main.py").write_text("print('ok')\n")
@@ -2414,9 +2406,20 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
     git(source, "commit", "-qam", "later")
     head = git(source, "rev-parse", "release/1.2").strip()
     assert head != git(source, "rev-parse", "main").strip()
+    return source, head
+
+
+def _host_without_the_sandbox(
+    monkeypatch: pytest.MonkeyPatch, plane: Any, remote: str
+) -> list[tuple[list[str], dict[str, Any]]]:
+    """The operator entry `code-widgets` over `remote` on a host with no sandbox, where
+    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY is on and a platform admin calls. Returns
+    the plain processes its repository jobs start, each run as the server runs it."""
+    from server.code.app.index import sandbox
+    from server.settings import settings
 
     run_job, run_plain = sandbox.run_job, sandbox._run_plain
-    _operator_entry(monkeypatch, plane, str(source), "git.example.com/team/widgets")
+    _operator_entry(monkeypatch, plane, remote, "git.example.com/team/widgets")
     plain: list[tuple[list[str], dict[str, Any]]] = []
 
     async def _plain(argv: Any, **job: Any) -> Any:
@@ -2432,6 +2435,23 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
     monkeypatch.setattr(sandbox, "_available", False)
     monkeypatch.setattr(settings, "code_self_service_platform_admin_only", True)
     set_current_auth(_platform_admin())
+    return plain
+
+
+@pytest.mark.asyncio
+async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_process(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A host without the sandbox refuses the op, and LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED
+    admits it for a platform admin. The read of the entry's path is then a plain process
+    on the server, as the entry's own clone and fetches are there: git runs on the
+    repository at the path and the branch is registered. The branch's git jobs run there
+    too; nothing of it that runs the repository's code does."""
+    from server.code.app.index import compiler_tier, gitrepo
+    from server.settings import settings
+
+    source, head = _repository(tmp_path)
+    plain = _host_without_the_sandbox(monkeypatch, plane, str(source))
     request = CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(request)
@@ -2466,10 +2486,41 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
     )
 
 
+_TAKES_NO_BRANCH = (
+    "'code-widgets' takes no branch: the URL of the operator's entry holds user info that "
+    "can be a credential, which a branch would store and show; ask the operator to take it "
+    "out of the URL (the entry's github_token holds an HTTPS token)"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["user:ghp_operator@host", "user:ghp_operator@[x"])
+async def test_under_the_git_waiver_a_file_url_with_user_info_takes_no_branch(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: str
+) -> None:
+    """git does not read the authority of a `file` URL: as a plain process it reads the
+    repository at the URL's path whatever stands before it, in an authority that cannot
+    be split too, and the branch's row would then hold that text. The branch is refused
+    before any process starts."""
+    from server.settings import settings
+
+    source, _ = _repository(tmp_path)
+    plain = _host_without_the_sandbox(monkeypatch, plane, f"file://{authority}{source}")
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", True)
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    assert ei.value.to_detail()["message"] == _TAKES_NO_BRANCH
+    assert plain == [] and _registered(plane) == []
+
+
 _CREDENTIAL_URLS = {
     "user-and-token": "https://x-access-token:ghp_operator@github.com/acme/widgets.git",
     "token-as-user": "https://ghp_operator@github.com/acme/widgets.git",
     "ssh-password": "ssh://git:ghp_operator@git.example.com/acme/widgets.git",
+    "file-url-user-info": "file://ghp_operator@host/srv/mirrors/widgets.git",
 }
 
 
@@ -2488,21 +2539,37 @@ async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_ref
             CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
         )
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
-    assert ei.value.to_detail()["message"] == (
-        "'code-widgets' takes no branch: the operator's entry holds a credential in the URL "
-        "of its remote, which a branch would store and show; ask the operator to take it "
-        "out of the URL (the entry's github_token holds an HTTPS token)"
-    )
+    assert ei.value.to_detail()["message"] == _TAKES_NO_BRANCH
     assert started == [] and _registered(plane) == []
 
 
+# An operator entry's URL the registry refuses for another reason than a credential, and
+# the sentence an add gives a caller who names that URL ('' where the words are not
+# Loom's own).
+_URLS_NO_ROW_HOLDS = {
+    "query": (
+        "https://github.com/acme/widgets.git?access_token=ghp_operator",
+        "repository URL must not contain credentials, a query, or a fragment",
+    ),
+    # git reads the scheme as ssh, where the user name is a login: the entry clones
+    "git-ssh-login": (
+        "git+ssh://git@git.example.com/acme/widgets.git",
+        "repository must use HTTPS or SSH; local and file remotes are not allowed",
+    ),
+    "cannot-be-split": ("https://user:ghp_operator@[x/acme/widgets.git", ""),
+}
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("remote", "sentence"), _URLS_NO_ROW_HOLDS.values(), ids=_URLS_NO_ROW_HOLDS
+)
 async def test_a_branch_of_an_operator_entry_whose_url_the_registry_cannot_hold_is_refused(
-    plane, monkeypatch: pytest.MonkeyPatch
+    plane, monkeypatch: pytest.MonkeyPatch, remote: str, sentence: str
 ) -> None:
-    """What else an add refuses in a URL it stores (here a query, which can hold a token)
-    is refused for a branch too, before any job, with nothing of the URL shown."""
-    remote = "https://github.com/acme/widgets.git?access_token=ghp_operator"
+    """What else an add refuses in a URL it stores is refused for a branch too, before
+    any job, in the add's own sentence and with nothing of the URL shown: a login name
+    under a scheme the registry does not take is not called a credential."""
     started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
@@ -2510,4 +2577,7 @@ async def test_a_branch_of_an_operator_entry_whose_url_the_registry_cannot_hold_
         )
     detail = ei.value.to_detail()
     assert detail["code"] == "REMOTE_REFUSED" and "ghp_operator" not in detail["message"]
+    assert detail["message"] != _TAKES_NO_BRANCH
+    if sentence:
+        assert detail["message"] == sentence
     assert started == [] and _registered(plane) == []

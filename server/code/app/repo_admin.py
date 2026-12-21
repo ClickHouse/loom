@@ -56,7 +56,7 @@ from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
-from server.code.domain.index.remote import holds_credential, repo_key
+from server.code.domain.index.remote import copies_credential, repo_key
 from server.code.domain.index.repos import registry_repos
 from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
@@ -157,16 +157,15 @@ def _require_reachable(git_remote: str) -> None:
 
 
 def _require_no_credential(namespace: str, git_remote: str) -> None:
-    """Before any remote job: a branch's row and its answer carry the remote of the entry
-    it is added from, and an operator entry's URL can hold a credential, which stays in
-    the configuration. The refusal names the entry, whose admin named no URL, and does
-    not show the URL."""
-    if holds_credential(git_remote):
+    """Before any remote job: a branch's row and its answer would copy the remote of the
+    entry it is added from, the user info of an operator entry's URL included. The
+    refusal names the entry, whose admin named no URL, and does not show the URL."""
+    if copies_credential(git_remote):
         raise ValidationError(
-            f"{quoted_name(namespace)} takes no branch: the operator's entry holds a "
-            "credential in the URL of its remote, which a branch would store and show; ask "
-            "the operator to take it out of the URL (the entry's github_token holds an HTTPS "
-            "token)",
+            f"{quoted_name(namespace)} takes no branch: the URL of the operator's entry "
+            "holds user info that can be a credential, which a branch would store and show; "
+            "ask the operator to take it out of the URL (the entry's github_token holds an "
+            "HTTPS token)",
             code="REMOTE_REFUSED",
         )
 

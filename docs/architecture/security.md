@@ -807,9 +807,11 @@ the `repo_remote` state that `code.index_status` returns, and in the detail of t
 operator entry's namespace read the same path for the entry, so a branch shows it in no
 other place, to the viewers of one more namespace. A refusal names the repository and
 not the path: git's words for a read that failed, which name the path, go to the server
-log. An operator entry whose remote is a URL that holds a credential takes no branch:
-the call answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and
-shows nothing of the URL, since the row and the answer would hold it.
+log. A branch's row and its answer copy the entry's remote as written, so an operator
+entry whose URL holds user info that can be a credential takes no branch: a user name
+under `https`, a password under `https` or `ssh`, and any user info in a `file` URL,
+whose authority git does not read. The call answers `REMOTE_REFUSED` before any job, in
+a sentence that names the entry and shows nothing of the URL.
 
 The tracker source writes name no namespace either (`tracker.source.add`,
 `tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask

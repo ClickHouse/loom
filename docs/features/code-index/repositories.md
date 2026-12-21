@@ -118,24 +118,30 @@ Rules:
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that
   branch is added the same way. The caller names the branch and no path:
-  `code.repo.add` and `code.repo.remote_branches` refuse one. The read is a repository
-  job: inside the sandbox the path is mounted read-only and the job has no network.
-  On a host without the sandbox, where `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` admits
-  the op for a platform admin, the read is a plain process on the server, as the
-  entry's clone and fetches are there. A read that fails answers `REMOTE_REFUSED` in a
-  sentence that names the repository, not the path, and says to ask the operator; git's
-  own words are in the server log. The answer's `remote` is the path, and its
-  `provider` is the one `code.index_status` gives for the entry: `github` where the
-  entry's `repo` is a GitHub `owner/name`, or where the path is written as two relative
-  parts (`mirrors/widgets`), which reads as one, and `git` otherwise. Every viewer of the
-  branch's namespace reads the path too, as viewers of the entry's namespace read it
-  for the entry: `code.index_status` gives it as the `repo_remote` state, and
-  `code.index_status` and `code.repos` give it in the detail of the `cloning` stage.
-  The branch is cloned and fetched as any repository added here over a local path is
+  `code.repo.add` and `code.repo.remote_branches` refuse one, so no op lists the
+  branches at a path. The dashboard's **Add branch** takes the branch name as typed and
+  calls `code.repo.add_branch` with the entry's namespace, for an entry over a path as
+  for any other. The read is a repository job: inside the sandbox the path is mounted
+  read-only and the job has no network. On a host without the sandbox, where
+  `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` admits the op for a platform admin, the read
+  is a plain process on the server, as the entry's clone and fetches are there. A read
+  that fails answers `REMOTE_REFUSED` in a sentence that names the repository, not the
+  path, and says to ask the operator; git's own words are in the server log. The
+  answer's `remote` is the path, and its `provider` is the one `code.index_status`
+  gives for the entry. It is `github` where the path reads as a GitHub `owner/name`:
+  two parts around one `/`, each of letters, digits, `_`, `.` and `-`, with no `..` in
+  the path and neither part `.` or `.git`, as `mirrors/widgets` is. For any other path
+  it is `github` where the entry's `repo` is a GitHub `owner/name`, and `git`
+  otherwise. Every viewer of the branch's namespace reads the path too, as viewers of
+  the entry's namespace read it for the entry: `code.index_status` gives it as the
+  `repo_remote` state, and `code.index_status` and `code.repos` give it in the detail
+  of the `cloning` stage. The branch is cloned and fetched as any repository added here
+  over a local path is
   ([repository-job sandbox](../../operations/code-index-operations.md#repository-job-sandbox)).
-  An entry whose remote is a URL that holds a credential takes no branch: the call
-  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and
-  shows nothing of the URL.
+  An entry whose URL holds user info that can be a credential takes no branch: a user
+  name under `https`, a password under `https` or `ssh`, any user info in a `file` URL.
+  The call answers `REMOTE_REFUSED` before any job, in a sentence that names the entry
+  and shows nothing of the URL.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller

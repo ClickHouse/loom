@@ -49,6 +49,12 @@ class RemoteSpec:
     host: str
 
 
+class CredentialInUrl(ValueError):
+    """`parse_remote`'s refusal of a URL for the credential in its user info: a user name
+    under https, a password under https or ssh. A caller that did not name the URL words
+    the refusal for the one who did."""
+
+
 def _clean_path(path: str) -> str:
     clean = path.strip("/")
     if clean.lower().endswith(".git"):
@@ -90,11 +96,12 @@ def parse_remote(value: str) -> RemoteSpec:
     if parsed.scheme not in {"https", "ssh"} or not parsed.hostname:
         raise ValueError("repository must use HTTPS or SSH; local and file remotes are not allowed")
     if parsed.username and parsed.scheme == "https":
-        raise ValueError(
+        raise CredentialInUrl(
             "repository URLs must not contain credentials; pass the access token separately"
         )
     if parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("repository URL must not contain credentials, a query, or a fragment")
+        refusal = CredentialInUrl if parsed.password else ValueError
+        raise refusal("repository URL must not contain credentials, a query, or a fragment")
     host = parsed.hostname.lower()
     if not host.isascii() or "%" in host:
         raise ValueError("repository host must be an ASCII name (punycode for any other)")
@@ -110,19 +117,22 @@ def parse_remote(value: str) -> RemoteSpec:
     return RemoteSpec(repo, url, provider, host)
 
 
-def holds_credential(remote: str) -> bool:
-    """Whether a remote is a URL whose authority carries a credential, read as
-    `parse_remote` reads one: a password, or any user info under a scheme other than
-    ssh, where it is the login name. An operator entry's remote can hold one, which no
-    registry row and no answer may carry. False for a path, for `login@host:path` and
-    for a URL that cannot be split, which `parse_remote` refuses."""
+def copies_credential(remote: str) -> bool:
+    """Whether a row that copies `remote` as written would hold user info that can be a
+    credential: a branch's row and its answer copy the remote of the entry it is added
+    from. A URL the registry can hold has one rule, `parse_remote`'s (`CredentialInUrl`).
+    A `file` URL is never parsed: it names a path on this host and git does not read its
+    authority, so any user info there counts, in a URL that cannot be split too. False
+    for every other value, which `parse_remote` takes or refuses in its own words."""
+    if remote.startswith("file://"):
+        return "@" in remote.removeprefix("file://").split("/", 1)[0]
     try:
-        parsed = urlsplit((remote or "").strip())
+        parse_remote(remote)
+    except CredentialInUrl:
+        return True
     except ValueError:
         return False
-    if not parsed.scheme or not parsed.netloc:
-        return False
-    return bool(parsed.password or (parsed.username and parsed.scheme != "ssh"))
+    return False
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take

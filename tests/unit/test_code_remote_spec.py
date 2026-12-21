@@ -11,7 +11,8 @@ from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
-    holds_credential,
+    CredentialInUrl,
+    copies_credential,
     host_owner_name,
     identity_parts,
     parse_remote,
@@ -103,34 +104,82 @@ def test_parse_remote_refuses_unsafe_or_local_values(value: str) -> None:
         parse_remote(value)
 
 
+# What `parse_remote` refuses for the credential in a URL's user info: a user name under
+# https, a password under https or ssh.
+_CREDENTIAL_URLS = [
+    "https://x-access-token:ghp_secret@github.com/acme/widget.git",
+    "https://ghp_secret@github.com/acme/widget.git",
+    "https://user:@git.example.com/team/widget",
+    "https://:ghp_secret@git.example.com/team/widget",
+    "ssh://git:secret@git.example.com/team/widget",
+    "ssh://:secret@git.example.com/team/widget",
+]
+# What it refuses for another reason, user info or not: the scheme (git reads `git+ssh`
+# and `ssh+git` as ssh, where the user name is a login), a query, a URL that cannot be
+# split, a path.
+_REFUSED_OTHERWISE = [
+    "http://ghp_secret@git.example.com/team/widget",
+    "git+ssh://git@git.example.com/team/widget.git",
+    "ssh+git://git@git.example.com/team/widget.git",
+    "git+ssh://git:secret@git.example.com/team/widget.git",
+    "https://github.com/acme/widget.git?access_token=ghp_secret",
+    "https://user:secret@[x/acme/widget",
+    "/srv/mirrors/widget.git",
+    "mirrors/user:secret@widget",
+    "",
+]
+# What it takes: the login name of ssh is no credential.
+_TAKEN = [
+    "ssh://git@git.example.com:2222/team/widget",
+    "git@github.com:acme/widget.git",
+    "https://github.com/acme/widget.git",
+    "acme/widget",
+]
+# `file` URLs, which it refuses whole and which name a path on the host: user info in the
+# authority, in one that cannot be split too, and none.
+_FILE_URLS_WITH_USER_INFO = [
+    "file://user@host/srv/mirrors/widget.git",
+    "file://user:secret@host/srv/mirrors/widget.git",
+    "file://user:secret@[x/srv/mirrors/widget.git",
+]
+_FILE_URLS_WITHOUT = [
+    "file:///srv/mirrors/widget.git",
+    "file://host/srv/mirrors/widget.git",
+    "file:///srv/user@host/widget.git",  # an `@` in the path
+]
+
+
+@pytest.mark.parametrize("value", _CREDENTIAL_URLS)
+def test_parse_remote_refuses_a_credential_as_one(value: str) -> None:
+    with pytest.raises(CredentialInUrl, match="must not contain credentials"):
+        parse_remote(value)
+
+
+@pytest.mark.parametrize("value", [*_REFUSED_OTHERWISE, *_FILE_URLS_WITH_USER_INFO])
+def test_parse_remote_refuses_no_other_value_as_a_credential(value: str) -> None:
+    """One rule says what a credential is, so a caller that words it for its own reader
+    does so for the same values: a scheme, a query or a path is refused as itself."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(value)
+    assert refused.type is ValueError
+
+
 @pytest.mark.parametrize(
-    ("remote", "held"),
+    ("remote", "copied"),
     [
-        ("https://x-access-token:ghp_secret@github.com/acme/widget.git", True),
-        ("https://ghp_secret@github.com/acme/widget.git", True),
-        ("https://user:@git.example.com/team/widget", True),
-        ("http://ghp_secret@git.example.com/team/widget", True),
-        ("ssh://git:secret@git.example.com/team/widget", True),
-        # the login name of ssh is no credential
-        ("ssh://git@git.example.com:2222/team/widget", False),
-        ("git@github.com:acme/widget.git", False),
-        ("https://github.com/acme/widget.git", False),
-        ("acme/widget", False),
-        ("/srv/mirrors/widget.git", False),
-        ("mirrors/user:secret@widget", False),
-        ("file:///srv/mirrors/widget.git", False),
-        ("https://[::1/acme/widget", False),  # cannot be split: the parse refuses it
-        ("", False),
+        *((value, True) for value in _CREDENTIAL_URLS),
+        *((value, True) for value in _FILE_URLS_WITH_USER_INFO),
+        *((value, False) for value in _REFUSED_OTHERWISE),
+        *((value, False) for value in _TAKEN),
+        *((value, False) for value in _FILE_URLS_WITHOUT),
     ],
 )
-def test_holds_credential_reads_the_user_info_of_a_url(remote: str, held: bool) -> None:
-    """A credential in a URL's user info, told apart from what else `parse_remote`
-    refuses: a caller that names an entry, not a URL, is told which it is. Every remote
-    that holds one is a remote the parse refuses."""
-    assert holds_credential(remote) is held
-    if held:
-        with pytest.raises(ValueError):
-            parse_remote(remote)
+def test_copies_credential_is_the_parse_s_rule_and_any_user_info_of_a_file_url(
+    remote: str, copied: bool
+) -> None:
+    """What a branch's row would copy from the entry it is added from. A `file` URL is
+    never parsed and git does not read its authority, so user info there counts."""
+    assert copies_credential(remote) is copied
 
 
 def test_an_absolute_scp_path_is_kept_as_given() -> None:
