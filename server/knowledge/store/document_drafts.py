@@ -13,9 +13,8 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, cast
+from typing import Any
 
-from server.core.ifc import EvidenceClass
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.drafts import CODE_DRAFT_AGENT, DraftRow, OpenCounts, OpenRow
 from server.knowledge.store.documents import excluded_sql
@@ -155,7 +154,7 @@ def decoded(r: Mapping[str, Any]) -> DraftRow:
         metadata=str(r["metadata"]),
         source_class=str(r["source_class"]),
         author_kind=str(r["author_kind"]),
-        evidence_class=cast("EvidenceClass", str(r["evidence_class"])),
+        evidence_class=str(r["evidence_class"]),
         content_sha256=str(r["content_sha256"]),
         change_note=str(r["change_note"]),
         base_revision=int(r["base_revision"]),

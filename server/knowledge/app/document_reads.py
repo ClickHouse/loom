@@ -1238,9 +1238,14 @@ def _check_chars(input: KnowledgeGetInput, *, past: bool) -> None:
 
 
 def _check_machine(input: KnowledgeGetInput, *, past: bool) -> None:
-    """Refuse `machine_authored: exclude` at a past time, which serves the text whole."""
-    if past and input.machine_authored == "exclude":
+    """Refuse `machine_authored: exclude` at a past time, which serves the text whole, and
+    with `include_turns`, whose turn ranges count the text the cut shortens."""
+    if input.machine_authored != "exclude":
+        return
+    if past:
         raise PastTimeUnsupportedError(provenance.EXCLUDE_PAST_TIME)
+    if input.include_turns:
+        raise ValidationError(provenance.EXCLUDE_WITH_TURNS, reason="include_turns_with_exclude")
 
 
 def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
@@ -1650,6 +1655,8 @@ def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:
         arguments["include_superseded"] = True
     if input.include_hidden:
         arguments["include_hidden"] = True
+    if input.machine_authored != "demote":
+        arguments["machine_authored"] = input.machine_authored
     if input.reply_chars is not None:
         arguments["reply_chars"] = input.reply_chars
     if input.chars is not None:

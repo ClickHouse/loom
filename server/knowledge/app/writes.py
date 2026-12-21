@@ -110,6 +110,7 @@ from server.knowledge.domain.chunking import (
 )
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
+from server.knowledge.domain.drafts import drafted_evidence
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
 from server.knowledge.domain.sources import (
     SOURCE_METADATA_OWNERS,
@@ -1293,7 +1294,7 @@ def proposal_of(
             else ""
         ),
         author_kind="" if kind is None else provenance.declared_kind(body.author_kind, kind),
-        evidence_class="" if kind is None else body.evidence_class or "",
+        evidence_class="" if kind is None else drafted_evidence(body.evidence_class),
     )
 
 

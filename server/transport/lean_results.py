@@ -30,6 +30,7 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
@@ -739,7 +740,8 @@ def lean_search_result(
 ) -> Any:
     """`lean_result` for `loom_search`: the structured memory hits drop
     `similarity` (rank_score carries the order), `status` (always active on a
-    served row), `source_class`, `version` (a write receipt, not a read),
+    served row), `source_class` (kept on a hit copied from outside Loom, whose text
+    `fence_structured` fences by it), `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
     `code_state` (the day a memory that names code was written), `user_id` when
     it is the placeholder of a row no user wrote, and
@@ -780,7 +782,9 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            h.pop(k, None)
+            # A hit copied from outside Loom keeps the class `fence_structured` reads.
+            if k != "source_class" or h.get(k) not in UNTRUSTED_CLASSES:
+                h.pop(k, None)
         if not explain:
             lean_decision(h)
         if i < len(full_hits):
@@ -812,13 +816,20 @@ STRUCTURED_POINTER = "Result in structuredContent."
 STRUCTURED_READERS: frozenset[str] = frozenset({"claude-code", *SINGLE_CHANNEL_AGENTS})
 
 
-def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
+def fence_structured(resp: dict[str, Any], agent: str, *, profile: str) -> dict[str, Any]:
     """A `tools/call` answer for a client whose model reads `structuredContent`
     (`STRUCTURED_READERS`): that half with the text of each item copied from outside Loom
     or read live fenced under a nonce drawn for the call, as the text block is
-    (`tool_text`); the MCP primer says what the fence means. Unchanged otherwise."""
+    (`tool_text`); the MCP primer says what the fence means. Unchanged otherwise, and on
+    the `full` schema `profile`, whose listing sends each tool's `outputSchema` for the
+    client to check the half against: a fenced string can pass a field's `maxLength`."""
     result = resp.get("result")
-    if agent not in STRUCTURED_READERS or not isinstance(result, dict) or result.get("isError"):
+    if (
+        agent not in STRUCTURED_READERS
+        or profile == "full"
+        or not isinstance(result, dict)
+        or result.get("isError")
+    ):
         return resp
     nonce = prompt_fence.new_nonce()
     fenced, count = prompt_fence.fence_untrusted(result.get("structuredContent"), nonce)

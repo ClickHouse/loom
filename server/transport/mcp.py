@@ -369,6 +369,7 @@ async def _dispatch_request(
         return _ok(req_id, await _list_result(method, toolset, schema_profile))
 
     if method == "tools/call":
+        from server.settings import settings
         from server.transport.lean_results import fence_structured, single_channel
 
         called = await _call_tool(
@@ -384,7 +385,8 @@ async def _dispatch_request(
         op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
         agent = _client_name_to_agent(client_name)
         answer = classify_tool_errors(_with_op_detail(called, op))
-        return single_channel(fence_structured(answer, agent), agent)
+        profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
+        return single_channel(fence_structured(answer, agent, profile=profile), agent)
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)

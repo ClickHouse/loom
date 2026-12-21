@@ -12897,8 +12897,17 @@ in ClickHouse as before.
      `knowledge.get` and no `evidence_class` on `memory.get`, which clients read as '';
      it answers `machine_authored`, `author_kind` and `evidence_class` on a request in
      `ignored_args`, ranking as `include` does. N fences the MCP text of an imported or
-     external item, and the structured result for a client whose model reads it, and N-1
-     does neither. A rollback leaves the columns, which N-1 never reads.
+     external item, and the structured result for a client whose model reads it on any
+     schema profile but `full`, and N-1 does neither. A rollback leaves the columns.
+     Under the ClickHouse authority N-1 carries them, as every column it does not know,
+     from the newest stored version onto each version of a document or a memory it writes
+     (`rmt_carry`), new text included: after the roll forward, a person's edit N-1 stored
+     of a document an agent wrote still reads `author_kind = 'agent'` with the old
+     `evidence_class`, so `knowledge.get` cuts it whole under `exclude` and the dashboard
+     shows it as agent text, until a write past the gate changes its text; the chunks N-1
+     wrote hold '' and rank as a person's. A memory N-1 rewrote keeps the class of the
+     value it replaced. Under the Postgres authority N-1's rewrite of a document head or
+     a memory row drops both keys, which then read as ''.
      `tests/unit/test_provenance_author_kind.py`,
      `tests/unit/test_memory_evidence_class.py` and
      `tests/integration/test_provenance.py` check the gate; the mixed-version gate

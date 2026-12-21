@@ -29,6 +29,13 @@ EXCLUDE_PAST_TIME = (
     "knowledge.get leaves out what bots and agents wrote of the document as it is now: send "
     "machine_authored=exclude without revision or known_as_of"
 )
+# The refusal of `machine_authored: exclude` with `include_turns`: turn ranges count the
+# whole text, which the cut shortens.
+EXCLUDE_WITH_TURNS = (
+    "include_turns serves char ranges in the whole document's text, and "
+    "machine_authored=exclude cuts turns from it: read the turns without exclude, where "
+    "each names its author_kind"
+)
 
 
 def writer_kind(*, machine_principal: bool, known: bool) -> str:
@@ -128,6 +135,7 @@ def without_ranges(served: Served, ranges: Sequence[tuple[int, int]]) -> Served:
 
 __all__ = [
     "EXCLUDE_PAST_TIME",
+    "EXCLUDE_WITH_TURNS",
     "DeclaredAuthorKind",
     "MachineAuthored",
     "chunk_author_kinds",

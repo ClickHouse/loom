@@ -45,7 +45,6 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
-from server.core.ifc import EvidenceClass
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
@@ -141,10 +140,11 @@ class Proposal:
     expected_draft_sha256: str | None
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
-    # Who wrote the text and how its writer knows it (`writes.proposal_of`); '' before
-    # every live process stores them.
+    # Who wrote the text and how its writer knows it, the class as the write sent it
+    # (`writes.proposal_of`, `drafts.drafted_evidence`); '' before every live process
+    # stores them.
     author_kind: str = ""
-    evidence_class: EvidenceClass = ""
+    evidence_class: str = ""
 
     def sends_links(self) -> bool:
         """Whether it sends links a stored draft carries: `derived_from`, or entries of
@@ -1358,8 +1358,8 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
     """The draft as the upsert its publish writes, guarded by its base, with the links and
-    the evidence class its write sent: a draft that names none keeps the document's class
-    over the same text."""
+    the evidence class its write sent: a draft that sent none keeps the document's class
+    over the same text, and one that sent `""` clears it."""
     return KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
@@ -1373,7 +1373,7 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         change_note=draft.change_note,
         derived_from=_sent_sources(draft),
         replaces=await _sent_replaces(draft),
-        evidence_class=draft.evidence_class or None,
+        evidence_class=drafts.published_evidence(draft.evidence_class),
     )
 
 

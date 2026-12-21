@@ -440,3 +440,34 @@ def test_a_published_draft_stores_its_writers_kind_and_class(
     stamp = drafts_app._author_stamp(draft)
     plan = writes._plan(None, seen["body"], stamp, kind=seen["writer_kind"])
     assert (plan.author_kind, plan.evidence_class) == published
+
+
+@pytest.mark.parametrize(
+    ("sent", "published"),
+    [
+        # A held write that clears the class: its publish clears the document's.
+        ("", ""),
+        # One that sends none: its publish keeps the document's over the same text.
+        (None, "inferred"),
+        ("reported", "reported"),
+    ],
+)
+def test_a_held_write_s_class_publishes_as_its_writer_sent_it(
+    sent: str | None, published: str
+) -> None:
+    """A draft keeps whether its write sent a class, cleared it or sent none, through its
+    stored row, so its publish over the document's text stores what the writer asked."""
+    from server.knowledge.app import drafts as drafts_app
+    from server.knowledge.store import document_drafts
+    from tests.unit.test_document_drafts import _row
+
+    body = _body() if sent is None else _body(evidence_class=sent)
+    proposed = writes.proposal_of(body, kind="agent")
+    stored = document_drafts.decoded(
+        document_drafts.encoded(_row(content="text", evidence_class=proposed.evidence_class))
+    )
+    upsert = asyncio.run(drafts_app._body(stored))
+    assert upsert.evidence_class == sent
+    head = _head(evidence_class="inferred")
+    plan = writes._plan(head, upsert, drafts_app._author_stamp(stored), kind="agent")
+    assert plan.evidence_class == published

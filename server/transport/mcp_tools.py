@@ -1152,7 +1152,9 @@ def _memory_section_lines(
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
-    `Check …` line each under its line (`check_flags.check_lines`).
+    `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
+    outside Loom has its excerpt fenced on its line (`_untrusted`), as the block fences it
+    (`render_reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1225,13 +1227,7 @@ def _memory_section_lines(
     for h, event, writer, lbl, lead, claims, noted in zip(
         shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
     ):
-        served = served_label.text(
-            h.get("content_excerpt") or "",
-            h.get("stage") or "",
-            h.get("memory_type") or "",
-            json_text=True,
-        )
-        excerpt = served.replace("\n", " ").strip()
+        excerpt = _memory_excerpt(h)
         ns_label = h.get("namespace") or "-"
         # An event's or an upstream label is the line's one parenthetical: no code note
         # beside it.
@@ -1247,7 +1243,7 @@ def _memory_section_lines(
             note, read_named = unshown_note(read=not read_named), True
         out.append(
             f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
-            f"{excerpt[:200]}{rest}{note}"
+            f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
@@ -1260,6 +1256,19 @@ def _memory_section_lines(
         if noted and claims:
             out[-1] += DISPUTE_UNSHOWN
     return out
+
+
+def _memory_excerpt(h: dict[str, Any]) -> str:
+    """A memory hit's served text on one line, cut to 200 characters, fenced on it when
+    the hit was copied from outside Loom (`_untrusted`)."""
+    served = served_label.text(
+        h.get("content_excerpt") or "",
+        h.get("stage") or "",
+        h.get("memory_type") or "",
+        json_text=True,
+    )
+    excerpt = served.replace("\n", " ").strip()[:200]
+    return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt
 
 
 # How many skipped namespaces the loom_search text names before "+N more".
@@ -1501,10 +1510,18 @@ def _untrusted(text: str) -> str:
     return block.replace("\n", " ")
 
 
-def _fence_note(live_hits: list[Any], know_hits: list[dict[str, Any]]) -> list[str]:
-    """The line that says what the fence markers mean, when the text fenced any hit: a live
-    one, or a knowledge hit copied from outside Loom; none otherwise."""
-    fenced = live_hits or [h for h in know_hits if h.get("source_class") in UNTRUSTED_CLASSES]
+def _fence_note(payload: dict[str, Any], top_k: int) -> list[str]:
+    """The line that says what the fence markers mean, when the text fenced a hit it
+    prints: a live one, or a memory or knowledge hit copied from outside Loom; none
+    otherwise. The reader block prints every memory hit, the plain lines the first
+    `top_k`."""
+    memory = payload["memory"]
+    mem_hits = memory.get("results") or []
+    block = str(memory.get("reader_block") or "").strip()
+    know_hits = payload["knowledge"].get("results") or []
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
+    live = (payload.get("live") or {}).get("results")
+    fenced = live or [h for h in printed if h.get("source_class") in UNTRUSTED_CLASSES]
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
@@ -1620,7 +1637,7 @@ def search_answer(
                 ],
             },
         }
-    text = _fence_note(live_hits, know_hits[:top_k]) + _covered(payload) + lines
+    text = _fence_note(payload, top_k) + _covered(payload) + lines
     return {
         "content": [{"type": "text", "text": "\n".join(text)}],
         "isError": False,
