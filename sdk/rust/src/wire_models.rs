@@ -2921,6 +2921,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("namespace.list_mine", &[("include_review_counts", "")]),
     (
+        "namespace.register_ontology",
+        &[("code_refs", ""), ("transitive", ""), ("usage_notes", "")],
+    ),
+    ("namespace.list_ontology", &[("names", "")]),
+    (
         "knowledge.source.add",
         &[
             ("repo", ""),
@@ -36208,6 +36213,19 @@ pub enum SpeakerPreviewDocumentMatchBasis {
     NameOnly,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerPreviewDocumentRole {
+    #[serde(rename = "authored")]
+    Authored,
+    #[serde(rename = "commented")]
+    Commented,
+    #[serde(rename = "spoke")]
+    Spoke,
+    #[serde(rename = "participant")]
+    Participant,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerPreviewDocument {
@@ -36234,6 +36252,8 @@ pub struct SpeakerPreviewDocument {
     pub deleted: bool,
     #[serde(default = "default_speaker_preview_document_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_speaker_preview_document_role")]
+    pub role: SpeakerPreviewDocumentRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36249,8 +36269,12 @@ pub enum SpeakerUncheckedReason {
     SlackUnreachable,
     #[serde(rename = "names_only")]
     NamesOnly,
-    #[serde(rename = "mirrored_source")]
-    MirroredSource,
+    #[serde(rename = "directory_unreadable")]
+    DirectoryUnreadable,
+    #[serde(rename = "no_author_ids")]
+    NoAuthorIds,
+    #[serde(rename = "edits_unattributed")]
+    EditsUnattributed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36326,6 +36350,64 @@ pub struct SpeakerNamingDecision {
     pub outcome: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerMatchedIdStep {
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "slack_id")]
+    SlackId,
+    #[serde(rename = "supplied")]
+    Supplied,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerMatchedId {
+    pub kind: String,
+    pub id: String,
+    pub id_sha256: String,
+    pub step: SpeakerMatchedIdStep,
+    #[serde(default = "default_speaker_matched_id_display_names")]
+    pub display_names: Vec<String>,
+    #[serde(default = "default_speaker_matched_id_current_name")]
+    pub current_name: String,
+    #[serde(default = "default_speaker_matched_id_no_display_name")]
+    pub no_display_name: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerCodeRowRowKind {
+    #[serde(rename = "change")]
+    Change,
+    #[serde(rename = "review_comment")]
+    ReviewComment,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "read_back")]
+    ReadBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerCodeRow {
+    pub repository: String,
+    pub number: Integer,
+    pub row_kind: SpeakerCodeRowRowKind,
+    #[serde(default = "default_speaker_code_row_time")]
+    pub time: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerMirrorLine {
+    pub code: String,
+    pub sources: Vec<String>,
+    #[serde(default = "default_speaker_mirror_line_count")]
+    pub count: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerPreviewNamespace {
@@ -36344,6 +36426,14 @@ pub struct SpeakerPreviewNamespace {
     pub decisions_outside_scope: Integer,
     pub mentions: Integer,
     pub changes: Vec<String>,
+    #[serde(default = "default_speaker_preview_namespace_matched_ids")]
+    pub matched_ids: Vec<SpeakerMatchedId>,
+    #[serde(default = "default_speaker_preview_namespace_code_rows")]
+    pub code_rows: Vec<SpeakerCodeRow>,
+    #[serde(default = "default_speaker_preview_namespace_code_rows_more")]
+    pub code_rows_more: Integer,
+    #[serde(default = "default_speaker_preview_namespace_mirrors")]
+    pub mirrors: Vec<SpeakerMirrorLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36358,6 +36448,8 @@ pub struct ErasureSpeakerPreviewOutput {
     pub truncated: bool,
     #[serde(default = "default_erasure_speaker_preview_output_unchecked_namespaces")]
     pub unchecked_namespaces: Vec<String>,
+    #[serde(default = "default_erasure_speaker_preview_output_search_forms")]
+    pub search_forms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36381,6 +36473,18 @@ pub struct SpeakerIdentifiersInput {
         deserialize_with = "present_value"
     )]
     pub speaker_names: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upstream_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub left_out_slack_user_ids: Option<Vec<String>>,
 }
 impl Default for SpeakerIdentifiersInput {
     fn default() -> Self {
@@ -36393,6 +36497,8 @@ impl SpeakerIdentifiersInput {
             emails: None,
             slack_user_ids: None,
             speaker_names: None,
+            upstream_ids: None,
+            left_out_slack_user_ids: None,
         }
     }
     pub fn emails(mut self, emails: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -36411,6 +36517,25 @@ impl SpeakerIdentifiersInput {
         speaker_names: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.speaker_names = Some(speaker_names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn upstream_ids(
+        mut self,
+        upstream_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.upstream_ids = Some(upstream_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn left_out_slack_user_ids(
+        mut self,
+        left_out_slack_user_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.left_out_slack_user_ids = Some(
+            left_out_slack_user_ids
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        );
         self
     }
 }
@@ -87199,6 +87324,18 @@ pub struct OntologyEntry {
     pub aliases: Vec<String>,
     #[serde(default = "default_ontology_entry_origin")]
     pub origin: OntologyEntryOrigin,
+    #[serde(default = "default_ontology_entry_usage_notes")]
+    pub usage_notes: String,
+    #[serde(default = "default_ontology_entry_code_refs")]
+    pub code_refs: Vec<String>,
+    #[serde(default = "default_ontology_entry_code_refs_declared")]
+    pub code_refs_declared: Vec<String>,
+    #[serde(default = "default_ontology_entry_code_refs_hidden")]
+    pub code_refs_hidden: Integer,
+    #[serde(default = "default_ontology_entry_transitive")]
+    pub transitive: bool,
+    #[serde(default = "default_ontology_entry_rejected")]
+    pub rejected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87279,6 +87416,12 @@ pub struct NamespaceListOntologyInput {
         deserialize_with = "present_nullable"
     )]
     pub origin: Option<Option<NamespaceListOntologyInputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names: Option<Vec<String>>,
 }
 impl Default for NamespaceListOntologyInput {
     fn default() -> Self {
@@ -87294,6 +87437,7 @@ impl NamespaceListOntologyInput {
             kind: None,
             status: None,
             origin: None,
+            names: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -87334,6 +87478,10 @@ impl NamespaceListOntologyInput {
     }
     pub fn origin_null(mut self) -> Self {
         self.origin = Some(None);
+        self
+    }
+    pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -88874,6 +89022,24 @@ pub struct NamespaceRegisterOntologyInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub usage_notes: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub code_refs: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub transitive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub status: Option<NamespaceRegisterOntologyInputStatus>,
@@ -88934,6 +89100,9 @@ impl NamespaceRegisterOntologyInput {
             kind,
             name: name.into(),
             description: None,
+            usage_notes: None,
+            code_refs: None,
+            transitive: None,
             status: None,
             cardinality: None,
             inverse: None,
@@ -88955,6 +89124,30 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+    pub fn usage_notes(mut self, usage_notes: impl Into<String>) -> Self {
+        self.usage_notes = Some(Some(usage_notes.into()));
+        self
+    }
+    pub fn usage_notes_null(mut self) -> Self {
+        self.usage_notes = Some(None);
+        self
+    }
+    pub fn code_refs(mut self, code_refs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.code_refs = Some(Some(code_refs.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn code_refs_null(mut self) -> Self {
+        self.code_refs = Some(None);
+        self
+    }
+    pub fn transitive(mut self, transitive: bool) -> Self {
+        self.transitive = Some(Some(transitive));
+        self
+    }
+    pub fn transitive_null(mut self) -> Self {
+        self.transitive = Some(None);
         self
     }
     pub fn status(mut self, status: NamespaceRegisterOntologyInputStatus) -> Self {
@@ -118410,6 +118603,9 @@ fn default_speaker_preview_document_deleted() -> bool {
 fn default_speaker_preview_document_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_speaker_preview_document_role() -> SpeakerPreviewDocumentRole {
+    serde_json::from_str("\"spoke\"").expect("schema default")
+}
 fn default_speaker_preview_namespace_documents_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -118428,10 +118624,40 @@ fn default_speaker_quoting_decision_source_uri() -> String {
 fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_speaker_matched_id_display_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_matched_id_current_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_matched_id_no_display_name() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_preview_namespace_matched_ids() -> Vec<SpeakerMatchedId> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_code_row_time() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_preview_namespace_code_rows() -> Vec<SpeakerCodeRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_preview_namespace_code_rows_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_mirror_line_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_erasure_speaker_preview_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_speaker_preview_output_unchecked_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_search_forms() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {
@@ -126599,6 +126825,24 @@ fn default_ontology_entry_aliases() -> Vec<String> {
 }
 fn default_ontology_entry_origin() -> OntologyEntryOrigin {
     serde_json::from_str("\"namespace\"").expect("schema default")
+}
+fn default_ontology_entry_usage_notes() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_entry_code_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_code_refs_declared() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_code_refs_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_ontology_entry_transitive() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_rejected() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")

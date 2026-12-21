@@ -1408,7 +1408,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "last-seen per (subject, namespace): the picker's new flag and the take-up a visit records."
     ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
-    "loom.namespace_ontology": "admin-registered kinds/names for the ontology.",
+    "loom.namespace_ontology": (
+        "admin-registered kinds/names for the ontology, with the usage notes and code refs "
+        "an admin declared."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."

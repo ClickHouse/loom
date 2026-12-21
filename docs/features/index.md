@@ -33,6 +33,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Plans and handoffs](plans-and-handoffs.md) show where a plan, a progress note and a handoff go.
 - [Tracker](tracker/overview.md) connects issues, pull requests, and CI history.
 - [Entity graph](entity-graph.md) relates entities from namespace data.
+- [Team vocabulary](team-vocabulary.md) gives a namespace's terms usage notes, code refs and aliases.
 
 ## Govern use
 

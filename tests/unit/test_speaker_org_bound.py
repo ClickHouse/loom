@@ -79,7 +79,7 @@ def _names(n: int) -> list[str]:
 
 async def test_s0_reads_the_requesters_view_one_row_past_the_setting(org: Org) -> None:
     org.namespaces, org.hidden = _names(3), ["ns00001"]
-    searched, rest = await sp._authorized_namespaces(_star(), ORG_ADMIN)
+    searched, rest = (await sp._authorized_namespaces(_star(), ORG_ADMIN)).split()
     assert (searched, rest) == (["ns00000", "ns00002"], [])
     assert org.s0 == [(_VIEW, {"ns_hidden": ["ns00001"]}, 10_001)]
 
@@ -99,7 +99,7 @@ async def test_past_the_setting_the_preview_is_refused_naming_and_counting_none(
 async def test_namespaces_hidden_from_the_requester_are_not_counted(org: Org) -> None:
     org.namespaces = _names(10_005)
     org.hidden = _names(10_005)[:5]
-    searched, rest = await sp._authorized_namespaces(_star(), ORG_ADMIN)
+    searched, rest = (await sp._authorized_namespaces(_star(), ORG_ADMIN)).split()
     assert len(searched) + len(rest) == 10_000
     assert not set(org.hidden) & {*searched, *rest}
 
@@ -109,7 +109,7 @@ async def test_a_raised_setting_serves_the_org_500_searched_and_the_rest_uncheck
 ) -> None:
     org.namespaces = _names(10_001)
     monkeypatch.setattr(settings, "erasure_preview_org_max_namespaces", 20_000)
-    searched, rest = await sp._authorized_namespaces(_star(), ORG_ADMIN)
+    searched, rest = (await sp._authorized_namespaces(_star(), ORG_ADMIN)).split()
     assert searched == _names(500)
     assert rest == _names(10_001)[500:]
     assert org.s0[-1][2] == 20_001

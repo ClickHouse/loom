@@ -8,7 +8,8 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from tests.analyzer.cases._common import NS, ORG, SMALL_VEC
+from tests.analyzer.cases._common import NS, ORG, SMALL_VEC, rows_by_substring
+from tests.analyzer.cases.planes import ADMIN_SCOPE, ADMIN_SCOPE_PARAMS
 from tests.analyzer.corpus import Case, RecordingCH
 
 MODULE = "server.code.store.index"
@@ -689,6 +690,30 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _person_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A speaker preview's change-history reads: the rows a login wrote in one namespace and,
+    with one more row than the bound, their count; the namespaces whose rows a login wrote
+    with its spellings there, bare and over an org admin's view, as an org-wide preview
+    reads them."""
+    repo = _repo(ch)
+    await repo.rows_by_author(ORG, NS, ["octo"], limit=1)
+    await repo.authors_by_namespace(ORG, [NS, "n2"], ["octo"], limit=500)
+    await repo.authors_by_namespace(
+        ORG, [NS, "n2"], ["octo"], limit=500, where=ADMIN_SCOPE, params=ADMIN_SCOPE_PARAMS
+    )
+
+
+# rows_by_author's first read answers two rows past a bound of one, so its count renders.
+_PAST_BOUND = rows_by_substring(
+    {
+        "ORDER BY time DESC, row_kind, number": [
+            {"number": n, "row_kind": "change", "time": datetime(2026, 1, n, tzinfo=UTC)}
+            for n in (1, 2)
+        ]
+    }
+)
+
+
 async def _run_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     """`loom.code_run_links`: the link set `record` builds on, a run's links as run.get
     lists them (in its repository, and across them for a run whose live state is gone),
@@ -750,6 +775,7 @@ def cases() -> list[Case]:
             },
         ),
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
+        Case("code_repo.person_rows", MODULE, _person_rows, {}, rows=_PAST_BOUND),
         Case("code_run_links.reads", "server.code.store.run_links", _run_links, {}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
         Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),

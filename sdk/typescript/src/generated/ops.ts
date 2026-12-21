@@ -5763,14 +5763,18 @@ export interface SpeakerIdentifiersInput {
   slack_user_ids?: string[];
   /** Names exactly as transcripts show them; a name can match other people of the same name. */
   speaker_names?: string[];
+  /** The person's accounts in sources that name authors by an account, each KIND:ID as the source writes it (github:octo), at most 20. Default []. */
+  upstream_ids?: string[];
+  /** Slack member ids the preview found from an email that are not this person's, such as another member's account under a reused email: they match no document, thou */
+  left_out_slack_user_ids?: string[];
 }
 
 export interface ErasureSpeakerPreviewInput {
   reply_chars?: number | null;
   org: string;
-  /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. */
+  /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings, chats or the person's change history (org admin) and lists the rest  */
   namespaces: string[];
-  /** The person to look for: at least one email, Slack member id or name, at most 20 of each. */
+  /** The person to look for: at least one email, Slack member id, name or upstream id, at most 20 of each kind. */
   identifiers: SpeakerIdentifiersInput;
   /** Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. Default {}. */
   selection?: Record<string, Record<string, string[]>>;
@@ -5794,6 +5798,10 @@ export interface SpeakerPreviewNamespace {
   decisions_outside_scope?: number;
   mentions: number;
   changes: string[];
+  matched_ids?: SpeakerMatchedId[];
+  code_rows?: SpeakerCodeRow[];
+  code_rows_more?: number;
+  mirrors?: SpeakerMirrorLine[];
 }
 
 export interface SpeakerPreviewDocument {
@@ -5813,12 +5821,13 @@ export interface SpeakerPreviewDocument {
   hold_ids?: string[];
   deleted?: boolean;
   deleted_at?: string | null;
+  role?: "authored" | "commented" | "spoke" | "participant";
 }
 
 export interface SpeakerUnchecked {
   source_name: string;
   documents?: number | null;
-  reason: "no_participant_emails" | "no_participants_stored" | "slack_email_scope_missing" | "slack_unreachable" | "names_only" | "mirrored_source";
+  reason: "no_participant_emails" | "no_participants_stored" | "slack_email_scope_missing" | "slack_unreachable" | "names_only" | "directory_unreadable" | "no_author_ids" | "edits_unattributed";
   hint: string;
 }
 
@@ -5868,6 +5877,29 @@ export interface SpeakerNamingDecision {
   outcome: string;
 }
 
+export interface SpeakerMatchedId {
+  kind: string;
+  id: string;
+  id_sha256: string;
+  step: "email" | "slack_id" | "supplied";
+  display_names?: string[];
+  current_name?: string;
+  no_display_name?: boolean;
+}
+
+export interface SpeakerCodeRow {
+  repository: string;
+  number: number;
+  row_kind: "change" | "review_comment" | "issue" | "read_back";
+  time?: string | null;
+}
+
+export interface SpeakerMirrorLine {
+  code: string;
+  sources: string[];
+  count?: number | null;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   namespaces: SpeakerPreviewNamespace[];
   preview_id: string;
@@ -5876,6 +5908,7 @@ export interface ErasureSpeakerPreviewOutput {
   as_of: string; // date-time
   truncated?: boolean;
   unchecked_namespaces?: string[];
+  search_forms?: string[];
 }
 
 export interface ErasureStatusInput {
@@ -17799,6 +17832,7 @@ export interface NamespaceListOntologyInput {
   kind?: "entity_type" | "relation_verb" | "attribute" | null;
   status?: "accepted" | "pending" | "tombstoned" | null;
   origin?: "seed" | "namespace" | null;
+  names?: string[];
 }
 
 export interface OntologyEntry {
@@ -17817,6 +17851,12 @@ export interface OntologyEntry {
   attributes?: RelationAttribute[];
   aliases?: string[];
   origin?: "seed" | "namespace";
+  usage_notes?: string;
+  code_refs?: string[];
+  code_refs_declared?: string[];
+  code_refs_hidden?: number;
+  transitive?: boolean;
+  rejected?: boolean;
 }
 
 export interface RelationAttribute {
@@ -17967,6 +18007,9 @@ export interface NamespaceRegisterOntologyInput {
   kind: "entity_type" | "relation_verb" | "attribute";
   name: string;
   description?: string;
+  usage_notes?: string | null;
+  code_refs?: string[] | null;
+  transitive?: boolean | null;
   status?: "accepted" | "pending" | "tombstoned";
   cardinality?: "" | "one" | "many";
   inverse?: string | null;
@@ -24011,11 +24054,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list", group: "namespace", method: "list", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false, replays: false },
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
-  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
+  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": ""} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "transitive": "", "usage_notes": ""} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },

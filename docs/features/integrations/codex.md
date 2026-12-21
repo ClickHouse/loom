@@ -205,8 +205,8 @@ that describe a symbol, and `--changed` those that cover each file the branch ch
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch`, `loom-runs`
-and `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills).
+`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch`, `loom-runs`,
+`loom-source-spec` and `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills).
 Codex loads them from the plugin; invoke one by name (`$loom-status`) or let its
 description trigger it. `loom-switch` and `loom-runs` never load on their own: only
 `$loom-switch <switch>` and `$loom-runs` run them.

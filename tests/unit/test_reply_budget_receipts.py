@@ -37,7 +37,7 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     keys of the items the commit keeps."""
     seen: list[tuple[str, Any]] = []
 
-    async def commit(
+    def commit(
         name: str,
         input: Any,
         out: Any,
@@ -51,7 +51,7 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
         items = list(items_of(input, out) or ()) if items_of is not None else []
         seen.append(("commit", [i.key for i in items if keep is None or keep(i)]))
 
-    monkeypatch.setattr(rr, "_commit_answer", commit)
+    monkeypatch.setattr(rr, "_record", commit)
     for module in (http, mcp_outcome):
 
         async def fit(*args: Any, _real: Any = module.fit_answer, **kwargs: Any) -> Any:
