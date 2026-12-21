@@ -195,6 +195,20 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
+# The tables derived from one item, each owner-keyed table after the one holding its rows
+# in another order, lightweight; a user's rows by whole key, every version.
+_LINK_TABLES = (
+    (L, "loom.item_link_ends"),
+    (L, "loom.item_links"),
+    (L, "loom.address_aliases"),
+    (L, "loom.address_alias_owners"),
+)
+_FACET_TABLES = ((L, "loom.document_facets"), (L, "loom.document_facet_items"))
+_ITEM_LINKS = (
+    ("item_links.delete", _LINK_TABLES),
+    ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),
+    ("link_audits.delete", ((L, "loom.link_audit_labels"),)),
+)
 # The archive import decisions naming the user rewritten without the name, then their older
 # versions deleted; a namespace's jobs and decisions whole.
 _ARCHIVE_IMPORTS_USER = (
@@ -337,6 +351,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
+    *_ITEM_LINKS,
     (
         "conversations.tombstone",
         (
@@ -638,6 +653,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
+    *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.

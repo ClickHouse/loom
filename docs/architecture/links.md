@@ -6,7 +6,9 @@ patterns that find such references in stored text: how a rule is written, how it
 compiles, the order a match runs in, what each drop reason means, why a scan is linear
 in the text, and the rules Loom ships. It then covers the
 [relation registry](#relation-registry): what each relation a link can name means in a
-namespace.
+namespace; the [tables](#tables-and-keys) a link, an alias, a facet value and a
+derivation record are stored in; the [addresses](#addresses) and address keys they name;
+and how [erasure](#erasure) and a privacy purge remove them.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -389,6 +391,132 @@ ignores the fields and names them in `ignored_args`. After a rollback, a registr
 the earlier build writes the entry's relation fields back to their defaults
 ([rolling upgrades](rolling-upgrades.md)).
 
+## Tables and keys
+
+Every row of these tables is derived from one item, its owner, and carries the identity
+tuple of its writer. Migration 317 creates them; no build writes them yet
+([rolling upgrade](#rolling-upgrade)).
+
+| Table                  | One row per                                                                           | Written by                |
+| ---------------------- | ------------------------------------------------------------------------------------- | ------------------------- |
+| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)` | no writer yet             |
+| `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                | `item_link_ends_mv`       |
+| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | no writer yet             |
+| `address_alias_owners` | the same alias, keyed by its owner                                                    | `address_alias_owners_mv` |
+| `document_facets`      | typed field value of an item, keyed by field and value                                | no writer yet             |
+| `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv` |
+| `item_derivations`     | item: the revision, digests and counts of its last derivation                         | no writer yet             |
+| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | no writer yet             |
+
+`server/knowledge/store/item_links.py` builds the rows of `item_links` (`link_row`),
+`address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`); no op or worker
+calls them yet.
+
+A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
+states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
+reference extractor (`extractor:<source key>/<id>@<version>`) or machine block
+(`block:<source key>/<id>@<version>`), a board (`board:<id>`), a person
+(`person:<folded principal>`) or an agent (`agent:<actor>`). The source key is the
+source's name for a namespace source and its id for a mirrored one. A writer owns a
+class of asserters: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
+other entry exactly one, so `board:o/7` never owns `board:o/70` (`owns`).
+
+A version is nanoseconds and a removal is a tombstone row (`removed = 1`) of the same
+key, so every version of a key shares the key's columns. Each table is a
+`ReplacingMergeTree(version)` with no partition key, no TTL and no projection: an
+erasure deletes their rows with a lightweight delete, which a projection would refuse.
+A view carries no delete, so every delete reaches both tables of a pair, the
+owner-keyed one (`item_links`, `address_alias_owners`, `document_facet_items`) last,
+from one key list read from both. A link's `owner_uri` is the stored address of the
+owner, a mirrored copy's `#<source id>` suffix kept, so a copy's links are its own; its
+two addresses are canonical, with no suffix. `link_row` refuses an end address that is
+not canonical (`address_not_canonical`).
+
+## Addresses
+
+`server/knowledge/domain/addresses.py` holds the canonical form of an address and its
+key. The canonical form changes a stored address only where two spellings name one
+thing:
+
+- the address is trimmed, and refused when empty, over 2,048 characters, or holding a
+  control character (`address_invalid`);
+- a mirrored copy's `#<source id>` suffix goes: a link names the item, never the copy;
+  every such suffix at the end goes, with the blanks before it;
+- an `http` or `https` address loses its fragment and has its scheme and host
+  lower-cased; its user info, path and query are kept byte for byte, with no parse and
+  rebuild;
+- an entity address is `entity:<kind>/<key>`: the kind lower-case letters, digits and
+  underscores; the key's case kept but for a person's, which is case-folded as a
+  principal is (`person_address`), and then at most 512 characters, with no leading `/`
+  and no mirror suffix, so an entity address is its own canonical form;
+- any other address is kept as stored, a `?` or `#` in it too.
+
+Each cut trims what it leaves, so a canonical address is its own canonical form and has
+the key of every spelling of it.
+
+An entity key holding a contact, such as an email address, is refused
+(`contact_in_clear`): no entity address holds a contact in clear. The contact rule is
+`server/core/keyed_hash.py`'s, which the person keep-out list of erasure reads too.
+
+The key of an address is the first 8 bytes of `sha256(org \0 canonical address)`,
+big-endian, and never 0 (a 0 becomes 1). It carries no namespace, since an address names
+none: a link resolves to whichever namespace holds the item. `strip_mirror` gives the
+item a stored address names, by the ownership tag of its copy.
+
+## Erasure
+
+The census lists all eight tables, so the residue check reads each one
+(`server/erasure/store/census.py`). Their steps are in
+`server/erasure/store/steps_item_links.py`:
+
+| Step                     | Tables                                                                    |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `item_links.delete`      | `item_link_ends`, `item_links`, `address_alias_owners`, `address_aliases` |
+| `document_facets.delete` | `document_facet_items`, `document_facets`, `item_derivations`             |
+| `link_audits.delete`     | `link_audit_labels`                                                       |
+
+A namespace erasure deletes every row of the namespace, and every audit sample of its
+sources and of its items. A user erasure deletes by whole key: every version of each key
+holding a row the user wrote, a link end, alias or person facet value at the user's
+person entity, a `person:` assertion the user made (whoever owns it), or an audit sample
+the user labelled or that ends at the user's person entity. Deleting only the versions the
+user wrote would let a read of the newest version serve an older one again. A key list is
+read from both tables of a pair, so a run that stopped between two deletes finds what it
+left on the retry. Another item's link that names an erased address stays: that item's
+own text states it.
+
+A person erasure (a `speaker` scope) binds none of these steps. Its
+`speaker.purge_versions` purge reaches the tables as any privacy purge does (below): a
+removed document's rows go from all eight, and below each rewritten head the keys its
+owner no longer asserts. The person's link ends, aliases, person facet values and
+`person:` assertions go in a `user_id` erasure of the person.
+
+A legal hold keeps a held owner's rows. A link or alias row belongs to the item that
+asserts it, so its hold kind is `owner_doc`, which names the row by
+`cityHash64(namespace, owner_uri)`; the facet and derivation tables use `doc`
+([legal holds](legal-holds.md)). The held addresses of a scope are read from the
+owner-keyed tables too, so the release runner deletes their rows once the hold ends. The
+end, alias and facet tables that hold the same rows in another order are read through
+them: their sort keys put an address key or a field before the owner, and every delete
+reaches the owner-keyed table last, so a stopped run leaves its rows there.
+
+A privacy purge (`server/knowledge/store/document_purge.py`) deletes every row a whole
+address owns in all eight tables. Below a live head's revision it keeps the derivation
+record and the keys the live text still asserts, and deletes every version of each link,
+alias and facet value whose newest version is a tombstone, the end and alias copies
+first, then the owner-keyed table, each key bound by the newest version the read saw.
+A link tombstone is therefore no durable change event. Audit samples go below the floor
+of the item they sample.
+
+## Rolling upgrade
+
+A build that writes links must know that every live process can retract and alias what
+it stores, so link writes wait for a later migration of their own, which every live
+replica runs before the first link is written (`LINK_STORE_MIGRATION` names the tables'
+migration). A build that has only migration 317 reads no row and writes none; the census,
+the erasure steps and the purge already cover the tables, so a row a later build writes
+is erased by this one.
+
 ## Source entry points
 
 - `server/knowledge/domain/reference_rules.py`: `ReferenceRule` and its parts,
@@ -408,6 +536,14 @@ the earlier build writes the entry's relation fields back to their defaults
 - `server/identity/app/namespace_ontology.py`: `namespace.register_ontology`,
   `namespace.list_ontology`, `load_relations`.
 - `server/identity/store/ontology.py`: the statements over `loom.namespace_ontology`.
+- `server/knowledge/domain/addresses.py`: `canonical`, `key`, `entity_address`,
+  `parse_entity`, `person_address`, `strip_mirror`.
+- `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
+  `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
+  keys.
+- `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`.
+- `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.
+- `schemas/migrations/317_item_links.sql`: the tables and their views.
 
 ## Invariants
 
@@ -419,6 +555,10 @@ the earlier build writes the entry's relation fields back to their defaults
 - A rule's code holds no host, template or organisation name; those are data.
 - Each spelling of a relation belongs to at most one relation in a namespace's index.
 - `normalise` answers a relation's name, never an inverse or an alias.
+- A link's addresses are canonical, and its keys are their keys; no entity address
+  holds a contact in clear.
+- Each pair's owner-keyed table is deleted after its other table, by whole key.
+- A held owner keeps its links, aliases and facet values.
 
 ## Related
 
