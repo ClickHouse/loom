@@ -39,8 +39,8 @@ async def held(
 async def insert(ch_client: Any, *rows: dict[str, Any]) -> None:
     """`rows`, each a report's first version with the columns it names set and every other
     at its empty value, stored as the server's store holds them; every row names the
-    columns the first names. No rows store nothing. Under Postgres it closes this loop's
-    pool after the write, as `held` does."""
+    columns the first names. With no rows it stores nothing. Under Postgres it closes this
+    loop's pool after the write, as `held` does."""
     from server.knowledge.app.reports import blank_version
     from server.knowledge.store import pg_reports
 
