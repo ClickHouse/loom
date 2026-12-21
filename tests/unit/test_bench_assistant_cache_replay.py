@@ -1,0 +1,78 @@
+"""The prompt-cache replay's verdicts on built arms, its golden match, and its fixture."""
+
+from __future__ import annotations
+
+import pytest
+
+from bench import assistant_cache_replay as replay
+from bench.assistant_cache_replay import Arm, Question
+
+
+def _arm(name: str, *, cost: float, matches: int = 18, errors: int = 0) -> Arm:
+    return Arm(name, answers=20 - errors, errors=errors, matches=matches, cost_usd=cost)
+
+
+@pytest.mark.parametrize(
+    ("cached", "uncached", "expected"),
+    [
+        # 40% cheaper with one match fewer: within the allowance.
+        (_arm("cached", cost=0.6, matches=17), _arm("uncached", cost=1.0), "pass"),
+        (_arm("cached", cost=0.65), _arm("uncached", cost=1.0), "pass"),
+        # Not cheaper enough.
+        (_arm("cached", cost=0.75), _arm("uncached", cost=1.0), "fail"),
+        # Cheaper, but two matches fewer.
+        (_arm("cached", cost=0.5, matches=16), _arm("uncached", cost=1.0), "fail"),
+        # An errored question in either arm gives no verdict.
+        (_arm("cached", cost=0.5, errors=1), _arm("uncached", cost=1.0), "withheld"),
+        (_arm("cached", cost=0.5), _arm("uncached", cost=1.0, errors=1), "withheld"),
+        (_arm("cached", cost=0.5, errors=20), _arm("uncached", cost=1.0), "withheld"),
+    ],
+)
+def test_the_verdict(cached: Arm, uncached: Arm, expected: str) -> None:
+    assert replay.verdict(cached, uncached) == expected
+
+
+def test_the_saving_compares_the_mean_cost_an_answer() -> None:
+    # The totals differ by 60% and the means by 20%: the saving is judged on the means.
+    cached = Arm("cached", answers=10, errors=0, matches=9, cost_usd=0.4)
+    uncached = Arm("uncached", answers=20, errors=0, matches=9, cost_usd=1.0)
+    assert cached.mean_cost == pytest.approx(0.04) and uncached.mean_cost == pytest.approx(0.05)
+    assert replay.verdict(cached, uncached) == "fail"
+    assert replay.verdict(cached, uncached, min_saving=0.15) == "pass"
+
+
+@pytest.mark.parametrize(
+    ("written", "read", "expected"),
+    [(1000, 800, "pass"), (1000, 799, "fail"), (0, 0, "withheld")],
+)
+def test_the_pair_verdict(written: int, read: int, expected: str) -> None:
+    assert replay.pair_verdict(written, read) == expected
+
+
+def test_a_match_needs_the_golden_support_and_every_ref_verified() -> None:
+    question = Question("q", "?", "supported", ("acme/a.md", "acme/b.md"))
+    cited = [{"ref": "acme/a.md", "verified": True}, {"ref": "acme/b.md", "verified": True}]
+    assert replay.matches({"support": "supported", "citations": cited}, question)
+    assert not replay.matches({"support": "unsupported", "citations": cited}, question)
+    unverified = [cited[0], {"ref": "acme/b.md", "verified": False}]
+    assert not replay.matches({"support": "supported", "citations": unverified}, question)
+    abstained = Question("none", "?", "none", ())
+    assert replay.matches({"support": "none", "citations": []}, abstained)
+
+
+def test_the_fixture_holds_twenty_golden_questions_over_its_documents() -> None:
+    docs, questions = replay.load_fixture()
+    uris = {doc["source_uri"] for doc in docs}
+    assert len(docs) == 30 == len(uris)
+    assert all(doc["content"].strip() and doc["title"] for doc in docs)
+    assert len(questions) == 20 == len({q.id for q in questions})
+    for q in questions:
+        assert q.question.strip() and q.support in {"supported", "none"}
+        assert set(q.refs) <= uris and bool(q.refs) == (q.support == "supported")
+
+
+def test_the_help_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        replay.main(["--help"])
+    assert e.value.code == 0
+    assert "--pair" in capsys.readouterr().out
