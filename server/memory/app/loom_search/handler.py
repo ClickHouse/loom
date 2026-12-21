@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
+from server.auth import reach
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
@@ -140,7 +141,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
-        coverage = finish_coverage(cov, empty=empty, view=plan.view)
+        coverage = finish_coverage(cov, empty=empty, view=plan.view, narrowed=reach.narrowed())
         metrics.record_coverage("search.query", coverage)
         applied = [plan.live_applied] if plan.live_applied is not None else []
         applied += payload.pop(SERVED_APPLIED, [])

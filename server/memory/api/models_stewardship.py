@@ -16,6 +16,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.stewardship import (
     MAX_INTERVAL_DAYS,
     MAX_ITEMS,
@@ -42,7 +43,7 @@ class _Target(BaseModel):
     agent: str = "-"
 
 
-class StewardshipAssignInput(_Target):
+class StewardshipAssignInput(_Target, AudienceInput):
     """Name who answers for a shared memory or a document and how often it is reviewed,
     or the namespace's fallback steward. A field left out keeps its stored value."""
 
@@ -112,14 +113,14 @@ class StewardshipItem(ProjectedRow):
     open_drafts: int | None = None
 
 
-class StewardshipAssignOutput(BaseModel):
+class StewardshipAssignOutput(AudienceEcho):
     # False when the stored assignment already says what was sent: nothing was written.
     changed: bool
     # The target as it reads now; null for a target that was never assigned.
     item: StewardshipItem | None = None
 
 
-class StewardshipListInput(ReplyChars):
+class StewardshipListInput(ReplyChars, AudienceInput):
     """The namespace's items under stewardship: who maintains what, and what needs
     attention. Items with a problem come first, then by state, then by next review."""
 
@@ -151,7 +152,7 @@ class StewardshipCounts(BaseModel):
     nobody_to_act: int = 0
 
 
-class StewardshipListOutput(BaseModel):
+class StewardshipListOutput(AudienceEcho):
     items: list[StewardshipItem] = Field(default_factory=list)
     # True when the filters matched more items than `limit`.
     truncated: bool = False
@@ -162,11 +163,11 @@ class StewardshipListOutput(BaseModel):
     fallback_problem: Problem | None = None
 
 
-class StewardshipGetInput(_Target, ReplyChars):
+class StewardshipGetInput(_Target, ReplyChars, AudienceInput):
     """One target's assignment, state and newest reviews."""
 
 
-class StewardshipGetOutput(BaseModel):
+class StewardshipGetOutput(AudienceEcho):
     # False for a target that was never assigned.
     found: bool
     item: StewardshipItem | None = None
@@ -174,7 +175,7 @@ class StewardshipGetOutput(BaseModel):
     reviews: list[StewardshipReviewRow] = Field(default_factory=list)
 
 
-class StewardshipReviewInput(_Target):
+class StewardshipReviewInput(_Target, AudienceInput):
     """Record a person's review of the content they read: that it is still right, that
     it needs a correction, or that it needs evidence. A review changes no value."""
 
@@ -187,6 +188,6 @@ class StewardshipReviewInput(_Target):
     if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class StewardshipReviewOutput(BaseModel):
+class StewardshipReviewOutput(AudienceEcho):
     # The target as it reads after the review.
     item: StewardshipItem

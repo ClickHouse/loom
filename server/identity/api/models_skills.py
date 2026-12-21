@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.operations.reply_shape import ReplyChars
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
@@ -51,7 +51,7 @@ class SkillMemoryRef(BaseModel):
     key: str = Field(min_length=1, max_length=1024)
 
 
-class SkillCheckInput(ReplyChars):
+class SkillCheckInput(ReplyChars, AudienceInput):
     """Report whether a skill folder passes the package rules (not whether its text is
     safe to follow) and which operations it names.
 
@@ -128,7 +128,7 @@ class SkillOperation(BaseModel):
     line: int
 
 
-class SkillCheckOutput(BaseModel):
+class SkillCheckOutput(AudienceEcho):
     # Whether the package rules pass (`refusals` is empty), never whether the text is
     # safe to follow.
     ok: bool
@@ -171,7 +171,7 @@ class SkillCheckOutput(BaseModel):
     evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
-class SkillListInput(ReplyChars):
+class SkillListInput(ReplyChars, AudienceInput):
     """List skills: the ones the caller's namespaces hold, then the ones built into the
     server image.
 
@@ -252,7 +252,7 @@ class SkillRow(BaseModel):
     updated_at: datetime | None = None
 
 
-class SkillListOutput(BaseModel):
+class SkillListOutput(AudienceEcho):
     # The page's skills: a namespace's first (the addressed namespace, then the others
     # in the fan-out's order, each by name), the built-in ones last; empty with
     # `count_only`.
@@ -271,7 +271,7 @@ class SkillListOutput(BaseModel):
     namespaces_not_listed: list[str] = Field(default_factory=list)
 
 
-class SkillGetInput(ReplyChars):
+class SkillGetInput(ReplyChars, AudienceInput):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
@@ -387,7 +387,7 @@ class SkillEvidenceEntry(BaseModel):
     available: bool
 
 
-class SkillGetOutput(BaseModel):
+class SkillGetOutput(AudienceEcho):
     # Whether the skill exists and the caller may read it; when false, every other
     # field is empty, except `coverage`, `since` and `superseded_at` on a read with
     # `known_as_of`.
@@ -521,7 +521,7 @@ class SkillEvidence(BaseModel):
     id: str = Field(min_length=1, max_length=128)
 
 
-class SkillSaveInput(BaseModel):
+class SkillSaveInput(AudienceInput):
     """Save a skill folder as the next draft revision of the namespace's skill.
 
     The skill's name is the frontmatter's. A folder that breaks a package rule answers
@@ -559,7 +559,7 @@ class SkillCurrent(BaseModel):
     content_sha256: str
 
 
-class SkillSaveOutput(BaseModel):
+class SkillSaveOutput(AudienceEcho):
     # True when this call stored a new revision.
     written: bool
     # True when the skill moved past `expected_revision` and the files differ from its
@@ -612,7 +612,7 @@ class SkillSaveOutput(BaseModel):
     next: str = ""
 
 
-class SkillForkInput(BaseModel):
+class SkillForkInput(AudienceInput):
     """Copy another namespace's published skill into this namespace as its next draft.
 
     The copy is the next draft revision of this namespace's skill of the same name.
@@ -682,7 +682,7 @@ class SkillDeleteOutput(BaseModel):
     text_removed: bool
 
 
-class SkillDecideInput(BaseModel):
+class SkillDecideInput(AudienceInput):
     """Publish or reject a revision of a namespace's skill, or archive the skill.
 
     `publish` serves the latest revision to every reader of the namespace. It takes
@@ -715,7 +715,7 @@ class SkillDecideInput(BaseModel):
     dry_run: bool = False
 
 
-class SkillDecideOutput(BaseModel):
+class SkillDecideOutput(AudienceEcho):
     # The namespace that holds the skill.
     namespace: str
     # The skill's name.

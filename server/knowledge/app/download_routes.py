@@ -9,20 +9,23 @@ refused an original that holds them."""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, ExitStack
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from server.auth import reach
 from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
+from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, LoomServerError
+from server.core.naming import SENTINEL
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
@@ -58,12 +61,34 @@ async def knowledge_download(
     A caller that is not a person gets that text without the passages the
     original hid (`X-Loom-Hidden-Omitted: <n>` when any were left out) and a 403
     `include_hidden_person_only` for an original that holds hidden text.
+
+    An audience (the `X-Loom-Audience` header or the token's `aud_principal`) narrows the
+    download as it does a content op: a namespace the audience does not read answers as
+    one the caller cannot read, a user's document as no document, and a served download
+    echoes the audience in `X-Loom-Audience`.
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, audience="route"
+    )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
+    # The reach covers the gate and the read of the document.
+    with ExitStack() as scope:
+        return await _admitted(request, scope, auth, org, namespace, source_uri, inline=inline)
+
+
+async def _admitted(
+    request: Request,
+    scope: ExitStack,
+    auth: AuthInfo | None,
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    inline: bool,
+) -> Response:
     # knowledge.get's org and credential buckets, once per download, before anything is
     # read; the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
@@ -78,7 +103,12 @@ async def knowledge_download(
             bind_http_peer(request.client.host if request.client else "")
             namespace = personal_namespace(auth, org, namespace)
             await check_acted_for(auth, org)  # what the op gate checks before it authorizes
+            header = request.headers.get(reach.AUDIENCE_HEADER)
+            bound = await reach.resolve(auth, org, field=None, header=header, content=True)
+            scope.enter_context(reach.bound(bound))
             await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+        except LoomServerError:
+            raise  # an audience refusal keeps its status and reason
         except ValueError as e:
             raise HTTPException(
                 status_code=400,
@@ -108,7 +138,10 @@ async def knowledge_download(
     from server.knowledge.app import source_downloads
 
     with source_downloads.download_request(org, namespace):
-        return await _download(org, namespace, source_uri, inline=inline)
+        answer = await _download(org, namespace, source_uri, inline=inline)
+    if echo := bound.audience.echo():
+        answer.headers[reach.AUDIENCE_HEADER] = echo
+    return answer
 
 
 async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) -> Response:
@@ -130,7 +163,8 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
             return source_downloads.CheckedDownload(
                 plan, checked, source_uri, inline=inline, person=person
             )
-    if doc is None:
+    if doc is None or (reach.narrowed() and doc.user_id != SENTINEL):
+        # A user's document is no document to an audience other than the reading person.
         raise HTTPException(
             status_code=404,
             detail={

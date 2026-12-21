@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.domain.discussion import CitedSpan
@@ -114,7 +115,7 @@ class Citation(BaseModel):
         return v
 
 
-class KnowledgeCitationsCheckInput(ReplyChars):
+class KnowledgeCitationsCheckInput(ReplyChars, AudienceInput):
     """Check, without a model, whether each quote is in the document revision it cites.
 
     A citation is a reference to a document (`ref`) and the quoted words (`quote`). The
@@ -208,7 +209,7 @@ class CitationAnswer(BaseModel):
     _cited: CitedSpan | None = PrivateAttr(default=None)
 
 
-class KnowledgeCitationsCheckOutput(BaseModel):
+class KnowledgeCitationsCheckOutput(AudienceEcho):
     citations: list[CitationAnswer] = Field(
         description="One answer per input citation, in the same order."
     )

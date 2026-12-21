@@ -8,10 +8,11 @@ from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _NamedNamespace
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 
 
-class CodeDiagramInput(_NamedNamespace, ReplyChars):
+class CodeDiagramInput(_NamedNamespace, ReplyChars, AudienceInput):
     """One Mermaid flowchart drawn from index rows."""
 
     kind: Literal["module", "calls", "service", "change"] = Field(
@@ -86,7 +87,7 @@ class DiagramNode(BaseModel):
     touched: bool = False
 
 
-class CodeDiagramOutput(BaseModel):
+class CodeDiagramOutput(AudienceEcho):
     # One line: what was drawn, what was cut and, when something was, how to narrow.
     summary: str
     # The indexed commit the diagram was drawn at; for service, every member's, as

@@ -5,8 +5,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_catalog import _OntologyKind, _OntologyRef
 from server.identity.domain.vocabulary import CODE_REFS_MAX
 
@@ -14,7 +15,7 @@ from server.identity.domain.vocabulary import CODE_REFS_MAX
 CONFIRM_NOTE_MAX = 300
 
 
-class NamespaceConfirmOntologyInput(BaseModel):
+class NamespaceConfirmOntologyInput(AudienceInput):
     """Record that a possibly stale vocabulary entry still matches its code: its changed
     refs are re-baselined at the commits you read, and the entry stops being flagged.
     Refused when a ref changed at a commit you did not read, or a ref is Missing."""
@@ -33,7 +34,7 @@ class NamespaceConfirmOntologyInput(BaseModel):
     note: str = Field(default="", max_length=CONFIRM_NOTE_MAX)
 
 
-class NamespaceConfirmOntologyOutput(BaseModel):
+class NamespaceConfirmOntologyOutput(AudienceEcho):
     # False when nothing was flagged: no write was made.
     confirmed: bool
     kind: str

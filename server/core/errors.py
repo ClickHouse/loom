@@ -150,10 +150,23 @@ class ValidationError(LoomServerError):
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
-    text, or an answer that is never cut does not fit whole."""
+    text, or an answer that is never cut does not fit whole.
+    Every content read, and `GET /v1/knowledge.download`, answers it with `reason`
+    `audience_unresolved` and `field` `audience` for an audience that names no group of
+    the org with a member, no person of the org, or whose membership could not be read,
+    in the same words for each, and for one that is no audience at all: post nothing
+    under it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
+
+
+class AudienceRequestError(ValidationError):
+    """400 — a content read's `audience` field and its `X-Loom-Audience` header name
+    different audiences (`reason` `audience_conflict`, `field` `audience`): send one, or
+    the same in both. The code stays `VALIDATION_FAILED`."""
+
+    status_code = 400
 
 
 class SelfLinkError(ValidationError):
@@ -454,6 +467,15 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL.
+    A content read answers it with `reason: audience_bound` when the request names
+    another audience than the one its token is bound to (`aud_principal`), and with
+    `reason: audience_user_rows` when it names an audience and a user's rows (a `user_id`,
+    a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
+    answer to an audience, and a route outside the op endpoint called with an
+    audience-bound token, answer `reason: audience_unsupported`: send it without an
+    audience, or read through an op that takes one. `assistant.ask` and the chat route
+    answer `reason: assistant_audience_unsupported` for any audience while
+    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
     """
 
     code = "AUTH_INSUFFICIENT"

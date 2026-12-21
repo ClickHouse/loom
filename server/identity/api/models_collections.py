@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models import (
     ArchivedOnField,
     DownRankFactorField,
@@ -237,7 +238,7 @@ class CollectionDocumentRulesSetOutput(BaseModel):
     children_without: list[str]
 
 
-class CollectionListInput(ReplyChars):
+class CollectionListInput(ReplyChars, AudienceInput):
     """List the collections the caller can read, by name."""
 
     org: str
@@ -282,7 +283,7 @@ class _CollectionEntry(BaseModel):
     attribution_opt_out: OptOutReadField = None
 
 
-class CollectionListOutput(BaseModel):
+class CollectionListOutput(AudienceEcho):
     collections: list[_CollectionEntry] = Field(
         description="The collections the caller can read on this page, by name, with the "
         "caller's role and the collection's title and description."

@@ -71,9 +71,10 @@ flowchart LR
   token with an `ns_write` claim writes no collection outside it (it holds `viewer` there
   at most), as on any namespace. A platform admin passes, for operator erasure and export.
 - **Principals.** A request holds its subject, every group whose members include it, the
-  agent its end-user token signs in, and `everyone`. A grant names any of them: a login
-  handle or email, an `sa:` service account, `user:<id>`, `group:<id>`, `agent:<id>` or
-  `everyone`. Groups, agents and `everyone` hold grants on collections only.
+  agent its end-user token signs in, `everyone` and `public`. A grant names any of them: a
+  login handle or email, an `sa:` service account, `user:<id>`, `group:<id>`,
+  `agent:<id>`, `everyone` or `public`. Groups, agents, `everyone` and `public` hold
+  grants on collections only.
 - **Inheritance.** A collection's role for a request is the best role any of its
   principals holds on the collection or on one of its ancestors, at most eight up. A child
   only adds to what its parents give. To make a child narrower, detach it: it then keeps
@@ -150,7 +151,7 @@ secret per customer, and no header can name a different user.
 | An end-user token may name              | It may not                                                   |
 | --------------------------------------- | ------------------------------------------------------------ |
 | one user and one agent, in a listed org | name an org its issuer does not list, or none                |
-|                                         | carry namespaces, roles or a read scope                      |
+|                                         | carry namespaces, roles, a read scope or an audience         |
 |                                         | lack a `jti`                                                 |
 |                                         | live longer than `LOOM_JWT_END_USER_MAX_TTL_SECONDS` (5 min) |
 |                                         | be signed by a key of another issuer                         |
@@ -191,6 +192,14 @@ list spans the deployment, so revoking it there could name another org's token o
 `everyone` on a collection opens it to the whole org (a chat app's "public"), with no
 group to keep in step with the org's users. No token is ever `everyone`.
 
+**Public** is the principal every caller holds, as every caller holds `everyone`, for
+what may reach anyone a reply goes to. Its grant opens the shared collection it names
+and none of that collection's children, and at most to read: a `public` grant above
+`viewer` counts as `viewer`. It opens no personal collection. No grant is written under
+`public` but such a public grant, no token is ever `public`, and no account takes it as
+its login handle. A person's grant ranks a row under `public` as no grant of theirs,
+and revoking a person never takes the public principal's rows.
+
 **An agent's files** go in a collection of its own (say `col-agent-<id>`) granted to
 `agent:<id>`: whoever the service signs in with that agent reads them. An agent's search
 and listing name its collections explicitly (`knowledge.search` and `knowledge.list` with
@@ -202,6 +211,61 @@ files; a chat's attachments go in the user's `@me` with the conversation as thei
 admin. The group lands in that org; a member is a user id, held as `user:<id>`.
 Membership is read by Loom on every request, never claimed by a token, so removing a
 member takes effect within the consistency window below.
+
+## Reading for an audience
+
+A content read (an op that answers content, and `knowledge.download`) may name who will
+read its answer. Loom then serves only what both the caller and that audience may read,
+so a reply posted to a channel draws on nothing a member of the channel could not open
+(`server/auth/reach.py`).
+
+| Audience                        | Reads                                                                                                                                         |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user:<handle>`, `user:<email>` | That person's reach: their direct grants, the collections they, their groups, `everyone` and `public` read, and the org-readable repositories |
+| `group:<id>`                    | The collections the group, `everyone` and `public` read, and the org-readable repositories                                                    |
+| `everyone`                      | The collections `everyone` and `public` read, and the org-readable repositories                                                               |
+| `public`                        | The collections `public` reads                                                                                                                |
+
+A request names the audience in the op's `audience` field or, over HTTP, the
+`X-Loom-Audience` header; a token can be bound to one by its `aud_principal` claim, and
+then every content read of the token is answered for it. The value is lower-cased; a
+person is matched by a verified address or handle. An audience only narrows: what the
+audience reads and the caller does not stays refused. An audience that is the reading
+person narrows nothing. A person is counted with at most
+`LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` groups; past it no group of theirs
+counts.
+
+Under any other audience a read also leaves out:
+
+- personal collections, and the rows of any one user: it reads the rows of no user
+  (`user_id` `-`), as every reader of the namespace does;
+- documents mirrored under one person's access, and live reads of a connected account: a
+  search's live leg is `skipped` with reason `audience`.
+
+The gate decides the audience after the caller, in every form it takes
+(`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the
+caller reads and the audience does not is refused in the words of a namespace that does
+not exist, and a read over many namespaces drops it. What the audience reads is read once
+per request from the cached grant maps, never per namespace. Each search leg an audience
+cut answers `partial` with reason `audience`, so the answer never reads as complete, and
+the answer echoes the audience sent (`audience`, left out when none was). An authority
+Loom keeps for an owner, such as a source's registration, is decided for that owner
+alone, never for the audience of the request that reads it.
+
+| Refusal                              | When                                                                                        |
+| ------------------------------------ | ------------------------------------------------------------------------------------------- |
+| 400 `audience_conflict`              | The field and the header name different audiences                                           |
+| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                         |
+| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members |
+| 403 `audience_user_rows`             | The request names an audience and a user's rows                                             |
+| 403 `audience_unsupported`           | The op, or a route outside the op endpoint, cannot keep its answer to the audience          |
+| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for any audience                                        |
+
+Every replica narrows a read by its audience once every live process runs the build
+that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
+before. A build before it serves the field unread and names it in `ignored_args`, so an
+answer without the echo was not narrowed. `loom.read.audience` counts each narrowed
+request by outcome.
 
 ## Invitations
 

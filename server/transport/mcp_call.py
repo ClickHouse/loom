@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ValidationError
 
+from server.auth import reach
 from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
@@ -427,7 +428,8 @@ async def _call_tool(
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity →
-    stamp the session run's id → argument refusal + validation → authorization → the
+    stamp the session run's id → argument refusal + validation → the audience →
+    authorization → the
     org's slot for a call whose token names no org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the session
     run begins → a decision takes the caller's claimed run in its place → stamp
@@ -496,33 +498,38 @@ async def _call_tool(
         return validated  # misspelled-argument refusal, or VALIDATION_FAILED
     input_obj = validated
 
-    target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
-    if isinstance(target, dict):
-        return target  # AUTH_INSUFFICIENT or OP_NOT_ON_MCP — nothing below runs
-    input_obj = gates.with_target(op, input_obj, target)
-
-    # The resolved tenant the telemetry and post-handler rows name, as HTTP's
-    # identity does after authorization.
-    rl_ns = target.register_namespace or ""
-    rl_org = target.org or ""
-
-    call = _AdmittedCall(
-        req_id,
-        op,
-        input_obj,
-        arguments,
-        auth,
-        request_id,
-        mcp_session_id,
-        rl_ns,
-        rl_org,
-        target,
-        stamped_run,
-        toolset,
-        schema_profile,
-    )
+    bound = await _call_reach(req_id, op, input_obj, arguments, auth, request_id)
+    if isinstance(bound, dict):
+        return bound  # VALIDATION_FAILED or AUTH_INSUFFICIENT for the audience
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
+        slots.enter_context(reach.bound(bound))  # from the gate to the response
+
+        target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
+        if isinstance(target, dict):
+            return target  # AUTH_INSUFFICIENT or OP_NOT_ON_MCP — nothing below runs
+        input_obj = gates.with_target(op, input_obj, target)
+
+        # The resolved tenant the telemetry and post-handler rows name, as HTTP's
+        # identity does after authorization.
+        rl_ns = target.register_namespace or ""
+        rl_org = target.org or ""
+
+        call = _AdmittedCall(
+            req_id,
+            op,
+            input_obj,
+            arguments,
+            auth,
+            request_id,
+            mcp_session_id,
+            rl_ns,
+            rl_org,
+            target,
+            stamped_run,
+            toolset,
+            schema_profile,
+        )
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
             # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
@@ -1304,6 +1311,25 @@ def _validated_input(
         # their matching lines come from.
         input_obj.token_budget = 0
     return input_obj
+
+
+async def _call_reach(
+    req_id: Any,
+    op: Operation,
+    input_obj: BaseModel,
+    arguments: dict[str, Any],
+    auth: Any,
+    request_id: str,
+) -> reach.Reach | dict[str, Any]:
+    """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
+    The connection's header is not read, as one connection serves many turns. Returns the
+    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_conflict`,
+    `audience_unresolved`) or AUTH_INSUFFICIENT (`audience_bound`)."""
+    try:
+        return await gates.audience(op, auth, input_obj, None, transport="mcp")
+    except LoomServerError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return _ok(req_id, refusal_result(e))
 
 
 async def _authorize_call(

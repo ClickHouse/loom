@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
 from server.operations.reply_shape import ReplyChars
 
@@ -82,7 +82,7 @@ class MemorySchemaRegisterOutput(BaseModel):
     status: str
 
 
-class MemorySchemaListInput(ReplyChars):
+class MemorySchemaListInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # False lists `active` schemas only; True lists every non-tombstoned status.
@@ -110,7 +110,7 @@ class MemorySchemaSummary(BaseModel):
     fields: list[SchemaFieldOutput] = Field(default_factory=list)
 
 
-class MemorySchemaListOutput(BaseModel):
+class MemorySchemaListOutput(AudienceEcho):
     # The namespace's schemas with their fields, ordered by name.
     schemas: list[MemorySchemaSummary]
 
@@ -162,7 +162,7 @@ class RecordFieldInput(BaseModel):
         )
 
 
-class MemoryRecordWriteInput(BaseModel):
+class MemoryRecordWriteInput(AudienceInput):
     org: str
     namespace: str
     # An `active` schema of the namespace, else 404 SCHEMA_NOT_FOUND.
@@ -193,7 +193,7 @@ class MemoryRecordWriteInput(BaseModel):
         return _uuid_or_none(v, "memory_id must be a memory id (a UUID), or omitted")
 
 
-class MemoryRecordWriteOutput(BaseModel):
+class MemoryRecordWriteOutput(AudienceEcho):
     # The new record's id; every write mints a fresh one.
     record_id: str
     # Typed field rows written, including fields kept from the superseded record.
@@ -239,7 +239,7 @@ class RecordPredicate(BaseModel):
     value_state: Literal["value", "unknown", "rejected", "absent"] | None = None
 
 
-class MemoryRecordQueryInput(ReplyChars):
+class MemoryRecordQueryInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # The schema whose active records are read.
@@ -287,7 +287,7 @@ class MemoryRecordRow(BaseModel):
     superseded_at: datetime | None = None
 
 
-class MemoryRecordQueryOutput(BaseModel):
+class MemoryRecordQueryOutput(AudienceEcho):
     # The matching records, most recently recorded first: active ones, or under `as_of`
     # the record that applied then, which may be `superseded`.
     rows: list[MemoryRecordRow]
@@ -297,7 +297,7 @@ class MemoryRecordQueryOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class MemoryRecordHistoryInput(ReplyChars):
+class MemoryRecordHistoryInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # The record whose stored versions are listed.
@@ -306,12 +306,12 @@ class MemoryRecordHistoryInput(ReplyChars):
     limit: int = Field(default=50, ge=1, le=500)
 
 
-class MemoryRecordHistoryOutput(BaseModel):
+class MemoryRecordHistoryOutput(AudienceEcho):
     # One row per stored version of the record, newest first.
     rows: list[MemoryRecordRow]
 
 
-class MemoryRecordConflictsInput(ReplyChars):
+class MemoryRecordConflictsInput(ReplyChars, AudienceInput):
     """Field-level disagreements recorded when a typed record superseded the
     active record for its logical key: which field, both
     values, both record ids and both citing memories. Filter by schema
@@ -343,7 +343,7 @@ class MemoryRecordConflictRow(BaseModel):
     resolved_at: datetime | None = None
 
 
-class MemoryRecordConflictsOutput(BaseModel):
+class MemoryRecordConflictsOutput(AudienceEcho):
     # Field-level disagreements, newest detection first.
     rows: list[MemoryRecordConflictRow]
     # True when more rows matched than `limit`.

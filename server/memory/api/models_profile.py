@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
 from server.operations.reply_shape import ReplyChars
@@ -67,7 +68,7 @@ class ProfileReplaceInput(_Identity):
     new: str
 
 
-class ProfileRenderInput(_Identity, ReplyChars):
+class ProfileRenderInput(_Identity, ReplyChars, AudienceInput):
     """Render every section in (org, namespace) into one prompt fragment.
 
     Default scope reads sections from EVERY agent in the namespace (so a
@@ -89,7 +90,7 @@ class ProfileRenderInput(_Identity, ReplyChars):
     read_scope: Literal["namespace", "own_user", "own_session"] = "namespace"
 
 
-class ProfileRenderOutput(BaseModel):
+class ProfileRenderOutput(AudienceEcho):
     # The sections as one prompt fragment in the chosen `format`; empty when there are none.
     rendered: Annotated[str, CONTENT]
     # How many sections were rendered.
@@ -178,13 +179,13 @@ class ProfileSchemaOutput(BaseModel):
     updated_at: datetime | None = None
 
 
-class ProfileStructuredInput(_Identity, ReplyChars):
+class ProfileStructuredInput(_Identity, ReplyChars, AudienceInput):
     # The token's read_scope is the ceiling; the op always reads the one user_id named
     # (or pinned), and own_session is refused.
     read_scope: Literal["namespace", "own_user"] = "namespace"
 
 
-class ProfileStructuredOutput(BaseModel):
+class ProfileStructuredOutput(AudienceEcho):
     # ready: current, or all null with no facts; stale: memories or schema changed, or a fact
     # was not served at the build; pending: no live profile (unbuilt, expired, redacted or
     # high); no_schema: none set or it no longer parses.

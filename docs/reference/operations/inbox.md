@@ -16,6 +16,7 @@ Inboxes the caller may see: those owned by ``namespace`` (the authorized namespa
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -25,6 +26,7 @@ Inboxes the caller may see: those owned by ``namespace`` (the authorized namespa
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `inboxes` | `list[InboxPayload]` | The visible inboxes, ordered by name. |
 
 ## `inbox.policy_list`
@@ -96,6 +98,7 @@ The identities loom already knows in the org — the poster picker's source.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -114,6 +117,7 @@ The identities loom already knows in the org — the poster picker's source.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `inbox` | `InboxPayload` | The inbox as written. |
 | `created` | `bool` | True when this call registered a new inbox; false for a settings edit. |
 

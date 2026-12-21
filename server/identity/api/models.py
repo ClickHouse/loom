@@ -13,7 +13,7 @@ from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
     DryRunField,
@@ -368,7 +368,7 @@ class NamespaceRegisterOutput(BaseModel):
     attribution_preview: AttributionPreviewField = None
 
 
-class NamespaceListInput(BaseModel):
+class NamespaceListInput(AudienceInput):
     org: str
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
@@ -413,7 +413,7 @@ class _NamespaceEntry(BaseModel):
     updated_at: datetime
 
 
-class NamespaceListOutput(BaseModel):
+class NamespaceListOutput(AudienceEcho):
     # The org's registry rows matching the filters, in namespace-name order, but for the
     # collections and the restricted namespaces the caller cannot read.
     rows: list[_NamespaceEntry]
@@ -423,12 +423,12 @@ class NamespaceListOutput(BaseModel):
     truncated: bool = False
 
 
-class NamespaceGetInput(ReplyChars):
+class NamespaceGetInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
 
 
-class NamespaceGetOutput(BaseModel):
+class NamespaceGetOutput(AudienceEcho):
     # False when the namespace has no registry row; every other field is then None, or
     # 0 and false for the recording change time and the ownership fields.
     found: bool
@@ -578,7 +578,7 @@ class NamespaceDeleteOutput(BaseModel):
     sources_retired: list[str] = Field(default_factory=list)
 
 
-class NamespaceBrowseInput(ReplyChars):
+class NamespaceBrowseInput(ReplyChars, AudienceInput):
     org: str
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
@@ -619,7 +619,7 @@ class _BrowseEntry(BaseModel):
     guide_summary: Annotated[str, CONTENT] = ""
 
 
-class NamespaceBrowseOutput(BaseModel):
+class NamespaceBrowseOutput(AudienceEcho):
     # Joinable namespaces (public rows and code namespaces), most members first, each with
     # the caller's standing.
     rows: list[_BrowseEntry]
@@ -698,7 +698,7 @@ class NamespaceCancelRequestOutput(BaseModel):
     cancelled_at: datetime | None = None
 
 
-class NamespaceListMineInput(ReplyChars):
+class NamespaceListMineInput(ReplyChars, AudienceInput):
     org: str
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
@@ -763,7 +763,7 @@ class _CompletableEntry(BaseModel):
     description: Annotated[str, CONTENT] = ""
 
 
-class NamespaceListMineOutput(BaseModel):
+class NamespaceListMineOutput(AudienceEcho):
     # The caller's grant rows (newest first), then namespaces named only by the token
     # (role `jwt`), then those a client token reads through its creator.
     rows: list[_MineEntry]
@@ -934,7 +934,7 @@ class _SnapshotAuditRow(BaseModel):
     subject_json: Annotated[str, CONTENT]
 
 
-class NamespaceSnapshotInput(BaseModel):
+class NamespaceSnapshotInput(AudienceInput):
     """Freeze a namespace's curated state as a portable JSON payload.
 
     `include_embeddings=False` lets the target re-embed under its own model;
@@ -950,7 +950,7 @@ class NamespaceSnapshotInput(BaseModel):
     include_audit_tail_n: int = Field(default=1000, ge=0, le=100000)
 
 
-class NamespaceSnapshotOutput(BaseModel):
+class NamespaceSnapshotOutput(AudienceEcho):
     # A fresh UUID; `namespace.restore` uses it to skip a payload already restored.
     snapshot_id: str
     org: str

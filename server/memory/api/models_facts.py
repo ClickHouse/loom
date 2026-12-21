@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, Field
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.operations.reply_shape import ReplyChars
 
@@ -37,7 +37,7 @@ Relations = Annotated[list[str], AfterValidator(_named)]
 # ============================================================
 
 
-class FactsListInput(ReplyChars):
+class FactsListInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # Only triples with this subject, in any spelling a stored node can have for it
@@ -117,7 +117,7 @@ class SourceRef(BaseModel):
     status: str
 
 
-class FactsListOutput(OmitsEmptyIdentity):
+class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
     # The matching triples in `sort_by` order. Without `as_of`, only the triples a live
     # memory's current value states and whose interval has not ended.
     rows: list[FactRow]
@@ -140,7 +140,7 @@ class FactsListOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsRelatedInput(ReplyChars):
+class FactsRelatedInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # The entity whose neighbours to list, matched as subject or object in any spelling a
@@ -162,7 +162,7 @@ class _RelatedEntity(BaseModel):
     role: Literal["subject", "object", "both"]
 
 
-class FactsRelatedOutput(OmitsEmptyIdentity):
+class FactsRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
     # `entity` canonicalised like a write, or "" when it has no canonical form.
     entity: Annotated[str, CONTENT]
     # Its type among the namespace's accepted entity types: the one the most rows gave
@@ -184,7 +184,7 @@ class FactsRelatedOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsTraverseInput(ReplyChars):
+class FactsTraverseInput(ReplyChars, AudienceInput):
     """Walk the entity co-occurrence graph N hops out from a seed, one
     bounded query per hop. At each hop every frontier
     entity keeps its `top_k_per_hop` strongest unvisited neighbours and
@@ -312,7 +312,7 @@ class _TraversalNode(BaseModel):
     chain: list[_PathEdge] = Field(default_factory=list)
 
 
-class FactsTraverseOutput(OmitsEmptyIdentity):
+class FactsTraverseOutput(OmitsEmptyIdentity, AudienceEcho):
     # the first name of the seed's cluster with an edge, else its canonical form
     seed: Annotated[str, CONTENT]
     # Community of the seed in the latest community pass; `None` when unclustered.
@@ -337,7 +337,7 @@ class FactsTraverseOutput(OmitsEmptyIdentity):
 # ============================================================
 
 
-class FactsPathInput(ReplyChars):
+class FactsPathInput(ReplyChars, AudienceInput):
     """Find how two entities are connected: a bounded bidirectional
     breadth-first search over the same validity-filtered edge set
     `facts.traverse` walks, meeting in the middle. `max_hops` bounds the
@@ -369,7 +369,7 @@ class FactsPathInput(ReplyChars):
     labeled: bool = False
 
 
-class FactsPathOutput(OmitsEmptyIdentity):
+class FactsPathOutput(OmitsEmptyIdentity, AudienceEcho):
     entity_a: Annotated[str, CONTENT]  # canonical form searched
     # Canonical form searched for the other end.
     entity_b: Annotated[str, CONTENT]

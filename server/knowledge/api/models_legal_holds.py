@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.legal_holds import (
     MAX_REASON,
     MAX_TARGETS,
@@ -194,7 +195,7 @@ class HeldDocument(BaseModel):
     waiting_erasure: str | None = None
 
 
-class KnowledgeLegalHoldPlaceInput(BaseModel):
+class KnowledgeLegalHoldPlaceInput(AudienceInput):
     """Preserve a namespace's documents for a legal matter: the documents of each source
     target (now and while it writes, a mirrored source's copies in the namespace's mirror
     included), each document target and each repository's document set stay undeletable
@@ -221,14 +222,14 @@ class KnowledgeLegalHoldPlaceInput(BaseModel):
         return _matter(value)
 
 
-class KnowledgeLegalHoldPlaceOutput(BaseModel):
+class KnowledgeLegalHoldPlaceOutput(AudienceEcho):
     # The hold placed, or on a dry run the hold it would be (hold_id "").
     hold: Hold
     # False on a dry run.
     placed: bool
 
 
-class KnowledgeLegalHoldUpdateInput(BaseModel):
+class KnowledgeLegalHoldUpdateInput(AudienceInput):
     """Add or remove a hold's targets, or change its matter. When a removal lets
     deletions or erasures run, preview with `dry_run`, then send `confirm` equal to the
     hold id and the dry run's `preview_sha256`."""
@@ -260,7 +261,7 @@ class KnowledgeLegalHoldUpdateInput(BaseModel):
         return None if value is None else _matter(value)
 
 
-class KnowledgeLegalHoldUpdateOutput(BaseModel):
+class KnowledgeLegalHoldUpdateOutput(AudienceEcho):
     hold: Hold
     # What removing the targets lets run; empty fields when nothing waits.
     would_run: WouldRun
@@ -268,7 +269,7 @@ class KnowledgeLegalHoldUpdateOutput(BaseModel):
     changed: bool
 
 
-class KnowledgeLegalHoldReleaseInput(BaseModel):
+class KnowledgeLegalHoldReleaseInput(AudienceInput):
     """Release a legal hold: its documents can be deleted and moved again. When anything
     would run, preview with `dry_run`, then send `confirm` equal to the hold id and the
     dry run's `preview_sha256`."""
@@ -286,14 +287,14 @@ class KnowledgeLegalHoldReleaseInput(BaseModel):
     preview_sha256: str = Field(default="", max_length=64)
 
 
-class KnowledgeLegalHoldReleaseOutput(BaseModel):
+class KnowledgeLegalHoldReleaseOutput(AudienceEcho):
     # False when the hold was already released, and on a dry run.
     released: bool
     would_run: WouldRun
     hold: Hold
 
 
-class KnowledgeLegalHoldListInput(BaseModel):
+class KnowledgeLegalHoldListInput(AudienceInput):
     """A namespace's legal holds, newest first, with what each covers."""
 
     org: str
@@ -309,7 +310,7 @@ class KnowledgeLegalHoldListInput(BaseModel):
     cursor: str | None = None
 
 
-class KnowledgeLegalHoldListOutput(BaseModel):
+class KnowledgeLegalHoldListOutput(AudienceEcho):
     holds: list[Hold]
     # Pass as `cursor` for the next page; null on the last.
     next_cursor: str | None = None
@@ -321,7 +322,7 @@ class KnowledgeLegalHoldListOutput(BaseModel):
     placement: Placement
 
 
-class KnowledgeLegalHoldGetInput(BaseModel):
+class KnowledgeLegalHoldGetInput(AudienceInput):
     """One legal hold, released ones too, and with `documents` a page of the documents it
     covers."""
 
@@ -344,7 +345,7 @@ class KnowledgeLegalHoldGetInput(BaseModel):
     cursor: str | None = None
 
 
-class KnowledgeLegalHoldGetOutput(BaseModel):
+class KnowledgeLegalHoldGetOutput(AudienceEcho):
     hold: Hold
     # With `documents`: a page of the documents it covers, by address.
     documents: list[HeldDocument] = Field(default_factory=list)

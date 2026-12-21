@@ -7,10 +7,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 
 
-class InsightsQueryInput(ReplyChars):
+class InsightsQueryInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     sql: str = Field(
@@ -39,7 +40,7 @@ class AnalysisColumn(BaseModel):
     type: str
 
 
-class InsightsQueryOutput(BaseModel):
+class InsightsQueryOutput(AudienceEcho):
     # The statement's result columns, each with its ClickHouse type.
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail

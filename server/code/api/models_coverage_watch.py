@@ -17,11 +17,12 @@ from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeCommitCoverage
+from server.core.read_envelope import AudienceEcho, AudienceInput
 
 _INBOX_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]*$"
 
 
-class CodeCoverageWatchInput(_CodeIdentity):
+class CodeCoverageWatchInput(_CodeIdentity, AudienceInput):
     # A full 40-hex SHA, or a 7..39-hex abbreviation of a commit the index has reached;
     # a commit still to come is named in full.
     commit: str = Field(min_length=7, max_length=40, description="Merge commit SHA to watch.")
@@ -34,7 +35,7 @@ class CodeCoverageWatchInput(_CodeIdentity):
     )
 
 
-class CodeCoverageWatchOutput(BaseModel):
+class CodeCoverageWatchOutput(AudienceEcho):
     org: str
     namespace: str
     commit: str  # the full SHA

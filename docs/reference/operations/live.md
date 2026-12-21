@@ -16,6 +16,7 @@ Run approved live operations and get current rows from a namespace's live source
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `calls` | `list[LiveCallIn]` | required | The calls, run in parallel; at most live_query_max_calls. |
@@ -24,6 +25,7 @@ Run approved live operations and get current rows from a namespace's live source
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `coverage` | `Coverage \| None` |  |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
 | `truncated` | `bool` |  |
@@ -42,6 +44,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
@@ -63,6 +66,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` |  |
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
@@ -98,6 +102,7 @@ Approve a live source's pending spec by its digest.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
@@ -105,6 +110,7 @@ Approve a live source's pending spec by its digest.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` |  |
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
@@ -140,12 +146,14 @@ Run a live source's checklist again with its stored credential, and store what i
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` |  |
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
@@ -181,6 +189,7 @@ List the namespace's live sources.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `fields` | `list[str] \| None` | `None` |  |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
@@ -189,6 +198,7 @@ List the namespace's live sources.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `sources` | `list[LiveSourceRow]` |  |
 
 ## `live.source.remove`
@@ -220,6 +230,7 @@ Replace a live source's credential.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
@@ -228,6 +239,7 @@ Replace a live source's credential.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` |  |
 | `source_id` | `str` |  |
 | `engine` | `str` |  |

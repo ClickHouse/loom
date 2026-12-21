@@ -13,9 +13,10 @@ from server.core.naming import SENTINEL
 USER, GROUP, AGENT = "user:", "group:", "agent:"
 PRINCIPAL_PREFIXES = (USER, GROUP, AGENT)
 EVERYONE = "everyone"
-# Reserved for writes: no grant is written under it, no Loom token or trusted caller's
-# assertion carries it as its subject, and no sign-up takes it as a login handle. A row an
-# older account with that handle holds is still its own grant on every read.
+# The public principal: every caller holds it, as every caller holds `everyone`, but its
+# grant opens only the shared collection it names, at most to read (server/auth/sharing.py).
+# No grant is written under it but such a public grant, no Loom token or trusted caller's
+# assertion carries it as its subject, and no sign-up takes it as a login handle.
 PUBLIC = "public"
 SERVICE_ACCOUNT = "sa:"
 # How a receipt or a ledger row names an upstream user a trusted caller reported as no Loom

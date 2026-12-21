@@ -16,10 +16,11 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 
 
-class ObserveRecordInput(BaseModel):
+class ObserveRecordInput(AudienceInput):
     org: str
     namespace: str
     agent: str
@@ -57,7 +58,7 @@ class ObserveRecordInput(BaseModel):
     observed_at: str = Field(default="", max_length=64)
 
 
-class ObserveRecordOutput(BaseModel):
+class ObserveRecordOutput(AudienceEcho):
     # Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the
     # same call gets the same key.
     memory_key: str

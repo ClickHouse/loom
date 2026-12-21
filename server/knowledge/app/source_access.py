@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import reach
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
@@ -547,12 +548,15 @@ async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
 
 async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False) -> ReadPlan:
     """Read public registrations first, then bind one marked, fail-closed mirror plan.
-    `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`)."""
+    `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`). A
+    request cut to an audience gets the plain plan: a mirrored copy is checked for one
+    reader, never for an audience, so none is read."""
     plan = ReadPlan(org, keeps_stale=keeps_stale)
     auth = current_auth()
     plan._auth = auth
     if (
         auth is None
+        or reach.narrowed()
         or not settings.auth_actually_required()
         or any(is_reserved_name(ns) for ns in namespaces)
         or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))

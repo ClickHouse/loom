@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator
 from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLessons
 from server.code.api.models_search import QUERY_MAX_CHARS
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 
 # ============================================================
@@ -18,7 +19,7 @@ from server.operations.reply_shape import ReplyChars
 # ============================================================
 
 
-class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars):
+class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars, AudienceInput):
     # Indexed merged PR -> precomputed pack; 0 -> orientation map; unknown PR
     # -> explicit abstention. ge=0 because a negative number would reach
     # ClickHouse as a UInt32 bind and surface as a 500.
@@ -45,7 +46,7 @@ class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars):
     )
 
 
-class CodeContextPackOutput(_LessonsOut):
+class CodeContextPackOutput(_LessonsOut, AudienceEcho):
     # The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet.
     context: Annotated[str, CONTENT]
     # Estimated tokens of `context`.
@@ -63,14 +64,14 @@ class CodeContextPackOutput(_LessonsOut):
     _paths: list[str] = PrivateAttr(default_factory=list)
 
 
-class CodeMapInput(_CodeIdentity, ReplyChars):
+class CodeMapInput(_CodeIdentity, ReplyChars, AudienceInput):
     # Estimated-token cap on map entries; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Only modules and hubs under this repo-relative prefix; '' = the whole repository.
     module_prefix: str = ""
 
 
-class CodeMapOutput(BaseModel):
+class CodeMapOutput(AudienceEcho):
     # The repository map as Markdown: module cards and call-graph hubs, then the most-called
     # symbols when the fan-in stats exist. Only the header line means nothing matched.
     map: Annotated[str, CONTENT]
@@ -87,7 +88,7 @@ class CodeMapOutput(BaseModel):
 # ============================================================
 
 
-class CodeContextPacksInput(_CodeIdentity, ReplyChars):
+class CodeContextPacksInput(_CodeIdentity, ReplyChars, AudienceInput):
     # At most this many packs per page, newest first (1..200).
     limit: int = Field(default=50, ge=1, le=200)
     # Packs to skip before the page starts.
@@ -106,7 +107,7 @@ class CodeContextPackRow(BaseModel):
     merged_at: str = ""
 
 
-class CodeContextPacksOutput(BaseModel):
+class CodeContextPacksOutput(AudienceEcho):
     # Live packs, newest built first; title, author and merged_at are '' when the PR history
     # lacks the PR.
     rows: list[CodeContextPackRow]

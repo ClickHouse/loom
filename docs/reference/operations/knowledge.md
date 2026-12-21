@@ -34,6 +34,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it. |
@@ -59,6 +60,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
@@ -89,6 +91,7 @@ Batched ingestion: many documents in one CH round-trip.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entries` | `list[_KnowledgeBulkEntry]` | required | The documents to add (1-500), each chunked and embedded like a `knowledge.add`; each `source_uri` at most once, or the call is refused (422) with nothing written. |
@@ -99,6 +102,7 @@ Batched ingestion: many documents in one CH round-trip.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
@@ -133,6 +137,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace to read. |
@@ -145,6 +150,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `coverage` | `Coverage \| None` |  |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
 | `truncated` | `bool` |  |
@@ -162,6 +168,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
@@ -170,6 +177,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order. |
 | `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
@@ -183,6 +191,7 @@ Accept a change plan by its hash: each item is published as your own write, unde
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
@@ -190,6 +199,7 @@ Accept a change plan by its hash: each item is published as your own write, unde
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `correction` | `Correction` |  |
 | `outcomes` | `list[CorrectionOutcome]` | Each item's outcome, as the correction holds it. |
 | `reports` | `list[CorrectionReportLine]` | One line for each report the plan resolves, as this call left it. |
@@ -202,6 +212,7 @@ End an open correction, or reject the change plan of a closed one, with a reason
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
@@ -209,6 +220,7 @@ End an open correction, or reject the change plan of a closed one, with a reason
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `correction` | `Correction` |  |
 
 ## `knowledge.corrections.checkpoint`
@@ -219,6 +231,7 @@ Record one stage of an open correction you opened: what it inspected, what it re
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
@@ -232,6 +245,7 @@ Record one stage of an open correction you opened: what it inspected, what it re
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `correction` | `Correction` |  |
 
 ## `knowledge.corrections.close`
@@ -242,6 +256,7 @@ End an open correction you opened with a result.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
@@ -251,6 +266,7 @@ End an open correction you opened with a result.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `correction` | `Correction` |  |
 
 ## `knowledge.corrections.get`
@@ -261,12 +277,14 @@ One correction, for its opener or an admin of the namespace; anyone else is answ
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` |  |
 | `correction` | `Correction \| None` |  |
 
@@ -278,6 +296,7 @@ The namespace's corrections, newest change first: all of them for an admin of th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `states` | `list[Literal['open', 'closed', 'cancelled']] \| None` | `None` | Only corrections in one of these states; empty means any. |
@@ -289,6 +308,7 @@ The namespace's corrections, newest change first: all of them for an admin of th
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `items` | `list[CorrectionListItem]` |  |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page. |
 
@@ -300,6 +320,7 @@ Open a correction: the record of one investigation of doubtful shared knowledge,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -311,6 +332,7 @@ Open a correction: the record of one investigation of doubtful shared knowledge,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `correction` | `Correction` |  |
 | `resumed` | `bool` | True when this answer is the correction an earlier open stored. |
 
@@ -322,6 +344,7 @@ The sections that describe one file or one symbol of a repository.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The session namespace; the transport checks it as a read. |
@@ -333,6 +356,7 @@ The sections that describe one file or one symbol of a repository.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repo` | `str` | The repository's id (10 hex); the request's `repo` as read when it is unknown. |
 | `code_namespace` | `str` | Its trunk code namespace; '' when unknown or unreadable. |
 | `rows` | `list[CoveringRow]` | Nearest first: symbol anchors, file anchors, then globs (longest literal prefix first); inside each, marked sections first. |
@@ -347,6 +371,7 @@ Approve a dataset's schema, retyping the columns named: its rows are typed again
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The ingested source whose dataset is approved. |
@@ -356,6 +381,7 @@ Approve a dataset's schema, retyping the columns named: its rows are typed again
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the source or the dataset is not live; a later revision, or another approval that retyped the dataset, since the read is 409 PRECONDITION_FAILED (read it again). |
 | `dataset` | `DatasetOut \| None` | The dataset as approved; None when not found. |
 | `retyped` | `bool` | True when a retyped column made a new snapshot. |
@@ -368,6 +394,7 @@ The typed datasets an ingested file's tables became: their schemas, what needs a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -377,6 +404,7 @@ The typed datasets an ingested file's tables became: their schemas, what needs a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the source has no live document; `datasets` is then empty. |
 | `revision` | `int` | The live document's revision. |
 | `datasets` | `list[DatasetOut]` | The live revision's datasets, in the order of the file's tables. |
@@ -389,6 +417,7 @@ List cross-URI doc duplicates and (optionally) chunk-overlap clusters.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `50` | At most this many clusters of each kind (1-200). |
@@ -396,6 +425,7 @@ List cross-URI doc duplicates and (optionally) chunk-overlap clusters.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `doc_clusters` | `list[_KnowledgeDocCluster]` | Groups of documents under different URIs whose content hash is identical. |
 | `chunk_clusters` | `list[_KnowledgeChunkCluster]` | Groups of identical chunks across URIs; empty unless `include_chunk_clusters`. |
 
@@ -429,6 +459,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to soft-delete. |
@@ -436,6 +467,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
@@ -454,6 +486,7 @@ Publish or reject a document draft: an agent's edit held under Agent drafts.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document the draft changes. |
@@ -465,6 +498,7 @@ Publish or reject a document draft: an agent's edit held under Agent drafts.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'rejected']` |  |
 | `revision` | `int` | The document's live revision after the call; 0 when none is live. |
 | `draft` | `DraftOut` | The decided draft, without its text. |
@@ -514,12 +548,14 @@ The questions people keep asking in a namespace that nothing answers.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace whose gaps to list. |
 | `limit` | `int` | `50` | Gaps to return, at most; default 50. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `gaps` | `list[_KnowledgeGap]` | Most askers first, then most asks. |
 | `built_at` | `datetime \| None` | When the worker built this list; null before its first build, and while capturing is false. |
 | `capturing` | `bool \| None` | Whether capture is on for this namespace (its consent, or the deployment's capture level when it has not chosen), null while enabled is false; false records no miss and shows no gap. |
@@ -533,6 +569,7 @@ Fetch a single document by source_uri.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | The positions of the answer earlier pages served: for `knowledge.get`, characters of the span it reads. |
 | `reply_item_offset` | `int \| None` | `None` | The characters of a cut item earlier pages served. |
@@ -553,6 +590,7 @@ Fetch a single document by source_uri.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespace` | `str \| None` | The namespace the document is read in: for a mirrored copy, the reader's. |
 | `body_total` | `int \| None` | Characters in the whole text the read serves from: without the passages the original hid, or with them under `include_hidden`. |
 | `line_count` | `int \| None` | How many lines the whole text holds, split at each line feed. |
@@ -621,6 +659,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -636,6 +675,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lines` | `list[GrepLine]` | Matching lines in path order (namespace, then source_uri), then line order. |
 | `truncated` | `bool` | True when the call stopped before the end (its `limit`, or the time and bytes one call may spend): send `next_cursor` as `cursor` to go on; an empty page can be truncated. |
 | `scanned_documents` | `int` | Documents whose text this call examined; a document the caller cannot read is never counted. |
@@ -702,6 +742,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -709,6 +750,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no job of this id is in the namespace; every other field is then empty. |
 | `ingestion_id` | `str` | The job asked about. |
 | `source_uri` | `str` |  |
@@ -739,6 +781,7 @@ Report a namespace's documents, read-only.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -753,6 +796,7 @@ Report a namespace's documents, read-only.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the report started (UTC). |
@@ -784,6 +828,7 @@ One legal hold, released ones too, and with `documents` a page of the documents 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
@@ -795,6 +840,7 @@ One legal hold, released ones too, and with `documents` a page of the documents 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `hold` | `Hold` |  |
 | `documents` | `list[HeldDocument]` | With `documents`: a page of the documents it covers, by address. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
@@ -807,6 +853,7 @@ A namespace's legal holds, newest first, with what each covers.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespaces` | `list[str]` | *(computed)* | The namespaces to list, up to 50, each needing namespace admin; ["*"] lists every namespace an org admin may read. |
@@ -816,6 +863,7 @@ A namespace's legal holds, newest first, with what each covers.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `holds` | `list[Hold]` |  |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
 | `partial` | `bool` | True when `namespaces: ["*"]` left out restricted namespaces or collections you aren't a member of, so the list may not be complete; names none of them. |
@@ -829,6 +877,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
@@ -837,6 +886,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `hold` | `Hold` | The hold placed, or on a dry run the hold it would be (hold_id ""). |
 | `placed` | `bool` | False on a dry run. |
 
@@ -848,6 +898,7 @@ Release a legal hold: its documents can be deleted and moved again.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
@@ -857,6 +908,7 @@ Release a legal hold: its documents can be deleted and moved again.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `released` | `bool` | False when the hold was already released, and on a dry run. |
 | `would_run` | `WouldRun` |  |
 | `hold` | `Hold` |  |
@@ -869,6 +921,7 @@ Add or remove a hold's targets, or change its matter.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
@@ -881,6 +934,7 @@ Add or remove a hold's targets, or change its matter.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `hold` | `Hold` |  |
 | `would_run` | `WouldRun` | What removing the targets lets run; empty fields when nothing waits. |
 | `changed` | `bool` | False on a dry run and when nothing changed. |
@@ -893,6 +947,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -925,6 +980,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_KnowledgeListEntry]` | Documents in the request's `order`: newest first by `ingested_at`, or with `order: "recent"` by the date `since` compares; with `order: "stale_since"`, the oldest open mark first, and documents whose marks all sort last after the others. |
 | `prefixes` | `list[DirectoryPrefix]` | With `delimiter`: each next path segment under `uri_prefix`, in path order; empty otherwise. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this is the last page. |
@@ -959,6 +1015,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -969,6 +1026,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no live document has this `source_uri`; the rest is then empty. |
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 | `title` | `str` | Document title. |
@@ -994,6 +1052,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -1008,6 +1067,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `columns` | `list[QueryResultColumn]` | The result's columns, in order. |
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
@@ -1130,6 +1190,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -1137,6 +1198,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` |  |
 | `report` | `KnowledgeReportDetail \| None` |  |
 
@@ -1148,6 +1210,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -1165,6 +1228,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `reports` | `list[KnowledgeReport]` |  |
 | `targets` | `list[KnowledgeReportTarget]` | With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. |
 | `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`, or the read reached its scan cap before it saw every matching report; narrow the filters to see the rest. |
@@ -1365,6 +1429,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -1407,6 +1472,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_SearchHit]` | Hits best first (empty when nothing matched): when `reranked_by` is set, the reranked head in the reranker's order, then the rest by `score`; else by `score` (then similarity). |
 | `reranked_by` | `str` | The reranker that ordered `results`; empty when no reranker ran, it failed, it ran past its time limit, or it kept the fused order. |
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
@@ -1432,6 +1498,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace or collection the documents live in; a person's own (personal-…, single sign-on u-<name>-<hash>, col-me-…, or one claimed at sign-up) is refused. |
 | `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. |
@@ -1464,6 +1531,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
 | `name` | `str` | The registered source's name, normalised. |
 | `kind` | `str` | The source kind, normalised. |
@@ -1491,12 +1559,14 @@ Probe a registered document source with its stored credential or its owner's con
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` | The source checked. |
 | `reachable` | `bool` | False when the probe failed; `summary` says why. |
 | `documents` | `int` | Documents the source lists now: the first page, 1000 at most, of the folders, of each shared drive and of each filter, and each file item (gdrive); at most 1000 (recording); each project's first page (linear); the listed pages and the… |
@@ -1541,6 +1611,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source is registered in. |
 | `name` | `str` | required | The source name. |
@@ -1551,6 +1622,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `items` | `list[HeldItemOut]` | A list's held items of the documents' live revisions, at most 200. |
 | `next_cursor` | `str` | Send as `cursor` for the next page; '' on the last. |
 | `item_id` | `str` | The item a release or a purge acted on. |
@@ -1590,6 +1662,7 @@ One document source: its items, sync state, documents and who reads its copies.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
@@ -1597,6 +1670,7 @@ One document source: its items, sync state, documents and who reads its copies.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` | The source's name. |
 | `kind` | `str` | The source's kind. |
 | `credential_mode` | `str` | The registration's credential class; never the credential or account identity. |
@@ -1675,12 +1749,14 @@ A namespace's document sources, each with its sync state and who reads its copie
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
@@ -1695,6 +1771,7 @@ Read one selected resource through the caller's current worker connection.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection that owns the source. |
@@ -1703,6 +1780,7 @@ Read one selected resource through the caller's current worker connection.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `status` | `Literal['ok', 'denied', 'reconnect', 'overloaded', 'timeout', 'unavailable', 'unsupported']` | `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. |
 | `document` | `KnowledgeSourceLiveDocument \| None` | The document when `status` is `ok`. |
 
@@ -1842,6 +1920,7 @@ Replace a registered document source's credential.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
@@ -1849,6 +1928,7 @@ Replace a registered document source's credential.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
 | `name` | `str` | The source whose credential was replaced. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the new credential found. |
@@ -1897,6 +1977,7 @@ Add, preview, remove or cancel one source's exclusion rules.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
@@ -1909,6 +1990,7 @@ Add, preview, remove or cancel one source's exclusion rules.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` | The source name. |
 | `rules` | `list[RuleOut]` | The source's active rules after the call. |
 | `previews` | `list[RulePreview]` | One entry per added rule, then one per removed rule: a dry run's counts and samples; on a call that wrote, each added rule's id. |
@@ -1948,6 +2030,7 @@ Add items to a registered document source or remove them, change a gdrive source
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
@@ -1984,6 +2067,7 @@ Add items to a registered document source or remove them, change a gdrive source
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `crawl_proof` | `KnowledgeSourceCrawlProof \| None` | Crawl only: checked scope and keyed-subject proof; None for another credential mode. |
 | `name` | `str` | The source updated. |
 | `items` | `list[dict[str, Any]]` | The source's items as now stored. |
@@ -2446,6 +2530,7 @@ List or search the resources of the caller's own worker account; nothing is stor
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | Organization that owns the collection. |
 | `namespace` | `str` | required | Collection the account is linked in. |
 | `worker_id` | `UUID` | required | Worker of the approved profile. |
@@ -2456,6 +2541,7 @@ List or search the resources of the caller's own worker account; nothing is stor
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `status` | `Literal['ok', 'denied', 'reconnect', 'unsupported', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the page; `denied`: the caller cannot register a source here, or the connection is not the caller's own active account on that profile; `reconnect`: the account must be connected again; `unsupported`: the server does not list… |
 | `items` | `list[WorkerResourceChoice]` | The page's resources; empty unless `status` is `ok`. |
 | `next_cursor` | `str \| None` | Send it as `cursor` for the next page; none on the last page the server offers. |
@@ -2520,6 +2606,7 @@ One revision of a suite with its cases; the current one by default, and with it 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `suite` | `str` | required | The suite to read, by name. |
@@ -2527,6 +2614,7 @@ One revision of a suite with its cases; the current one by default, and with it 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the suite or the revision does not exist. |
 | `revision` | `int` | The revision read; 0 when it does not exist. |
 | `memory_keys` | `list[str]` | The exact memory keys the revision covers. |
@@ -2648,6 +2736,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
@@ -2662,6 +2751,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `answer` | `str` | The task's answer, citing chunks as `[source#idx]` and the calculation as `[knowledge.query#1]`; empty when it abstained. |
 | `windows` | `int` | How many windows were read (one LLM map call each). |
 | `chunks_read` | `int` | How many chunks the read windows covered. |
@@ -2686,6 +2776,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The live document to edit; an unknown or deleted one is a 404. |
@@ -2705,6 +2796,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
@@ -2734,6 +2826,7 @@ Same fields as knowledge.add.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; `get`, `upsert` and `delete` name it. |
@@ -2759,6 +2852,7 @@ Same fields as knowledge.add.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |

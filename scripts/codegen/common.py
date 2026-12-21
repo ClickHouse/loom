@@ -179,9 +179,11 @@ def applied_fields() -> dict[str, dict[str, str]]:
     each op is served, each field is one of its input's (`entries[].f` one of each
     entry's), each proof is one of its output's, and a field of each entry names a proof,
     since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so."""
+    first entry that is not so. Every content read (`Operation.returns_content`) gains the
+    row `"audience": "audience"`: its answer echoes the audience it was read for."""
     from server.operations.applied_fields import APPLIED_FIELDS
-    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.operations.content import returns_content
+    from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
     for name, fields in APPLIED_FIELDS.items():
         op = OPERATIONS_BY_NAME.get(name)
@@ -197,7 +199,11 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
-    return APPLIED_FIELDS
+    rows = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
+    for op in ALL_OPERATIONS:
+        if returns_content(op):
+            rows.setdefault(op.name, {})["audience"] = "audience"
+    return dict(sorted(rows.items()))
 
 
 def running_checkout() -> Path | None:

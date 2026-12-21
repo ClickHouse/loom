@@ -146,6 +146,17 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert set(body) == _WHOAMI_KEYS
     # No acting-for header: the bearer's own subject, acting for no one.
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
+    assert body["audience"] is None
+
+
+def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(subject="alice", org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-Audience": " Group:Finance "}
+    body = _client().get("/v1/whoami", headers=headers).json()
+    assert body["audience"] == "group:finance"
 
 
 _WHOAMI_KEYS = {
@@ -164,6 +175,7 @@ _WHOAMI_KEYS = {
     "effective_subject",
     "impersonated_by",
     "bot_flags",
+    "audience",
 }
 
 

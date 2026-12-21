@@ -16,6 +16,7 @@ from server.code.domain.bundle import (
 )
 from server.code.domain.units import TOKENIZER_NOTE
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 
 # not a setting: the request schema publishes this string length.
@@ -37,7 +38,7 @@ class CodeReadRangeInput(BaseModel):
     end_line: _SourceLine | None = None
 
 
-class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars):
+class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars, AudienceInput):
     # Inclusive one-based ranges as path:start-end strings, objects with path and line
     # bounds, or [start, end] pairs sharing the top-level path.
     ranges: (
@@ -154,7 +155,7 @@ class CountBlock(BaseModel):
     fits: bool
 
 
-class CodeReadOutput(_LessonsOut):
+class CodeReadOutput(_LessonsOut, AudienceEcho):
     # Empty for a bundle or a count.
     results: list[CodeReadRange]
     as_of: dict[str, Any]

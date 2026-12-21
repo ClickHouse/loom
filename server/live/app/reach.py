@@ -5,7 +5,8 @@ namespace or an operation's audience, checked at serve time for every leg.
 no live code assembles a digest of its own, so a later cache entry or stored page bound
 to it never crosses principals. A grant is never folded into it; `admits` reads the
 caller's role on each namespace through `authz.row_reach`, once per namespace and role
-for the request.
+for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
+does not read is refused as one the caller cannot read, before any grant is read.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from server.auth import authz
+from server.auth import reach as request_reach
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -37,6 +39,10 @@ class LiveReach:
     # Whom a mirrored item's current access list is checked for (`reader_subject`); ""
     # is a caller who reads no mirrored item.
     reader: str = ""
+    # The bound request's audience (`Audience.wire`), "" for the caller alone.
+    audience: str = ""
+    # The audience narrows the read: a leg runs only where the audience reads too.
+    narrowed: bool = False
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False
@@ -56,10 +62,18 @@ class LiveReach:
 
     async def _read(self, namespace: str, role: Role) -> bool | None:
         try:
+            if self.narrowed and not await self._audience_reads(namespace):
+                return False  # outside the audience: as a namespace the caller cannot read
             return await authz.row_reach(self.org, namespace, role)
         except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
             log.warning("live reach unreadable: %s", type(e).__name__)
             return None
+
+    async def _audience_reads(self, namespace: str) -> bool:
+        bound = request_reach.current()
+        if bound is None:
+            return False
+        return bool(await request_reach.audience_allows(self.org, [namespace], bound.audience))
 
     async def audience_admits(self, namespace: str, audience: Sequence[str]) -> bool | None:
         """Whether the caller is in an operation's `audience` on `namespace`: an empty

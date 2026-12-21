@@ -9,10 +9,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 
 
-class MemoryDemonstrateInput(ReplyChars):
+class MemoryDemonstrateInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"
@@ -41,7 +42,7 @@ class DemonstrationRow(BaseModel):
     similarity: float
 
 
-class MemoryDemonstrateOutput(BaseModel):
+class MemoryDemonstrateOutput(AudienceEcho):
     # The query, echoed.
     query: str
     # The labelled examples used, nearest first, at most `k`.

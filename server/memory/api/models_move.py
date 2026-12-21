@@ -20,11 +20,12 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_upstream import Relation
 
 
-class MemoryMoveInput(_Identity):
+class MemoryMoveInput(_Identity, AudienceInput):
     """Rename `from_key` to `to_key`, leaving the old key answering.
 
     The destination row takes the source's value, type, tags, entities,
@@ -102,7 +103,7 @@ class CarriedEdge(BaseModel):
     already_present: bool = False
 
 
-class MemoryMoveOutput(BaseModel):
+class MemoryMoveOutput(AudienceEcho):
     # Echo of the source key.
     from_key: str
     # Echo of the destination key.

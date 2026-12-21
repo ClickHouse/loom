@@ -2,7 +2,7 @@
 
 authn → early rate charge (`charge_call`) and one of the org's in-flight slots
 (`tenant_slot`; a call whose token names no org takes its slot once authorized)
-→ authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
+→ audience → authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
 class → namespace rate tier → what an admitted call leaves (`admitted`) → read scope →
 history policy → dispatch. HTTP and MCP
 each verify the token and render refusals in their own protocol (a status +
@@ -13,6 +13,11 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   the token check and the parse. A call refused before its handler gets its org
   token back (`server.core.ratelimit.CallerCharge`).
 
+- `audience`: the audience a content read names (its `audience` field, HTTP's
+  `X-Loom-Audience` header or the token's `aud_principal` claim), resolved into the
+  request's reach (`server.auth.reach`), which the transport binds from here to the
+  response: the gate then admits only what both the caller and the audience read, and
+  the answer echoes it (`handled`). Refused before anything is read for the call.
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
   the request's, else the code plane's for code.*, else the verified token's own
@@ -65,7 +70,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   row it acts on, or admits the caller on the namespace the call names, which asks
   the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
-  request), resolved once and bound for the handler's store reads.
+  request), resolved once and bound for the handler's store reads. Under a narrowed
+  audience it reads the rows of no one user (`user_id` `-`), and refuses a call that
+  names a user's rows or an op that cannot keep its answer inside that scope.
 - `scope_completes`: whether the request's read scope would pass `read_scope` on
   another op, which the transports hand the mentor so that a narrowed call is pointed
   only at an op it is served. It binds nothing.
@@ -92,7 +99,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import agents, bot_flags, org_host, tenancy
+from server.auth import agents, bot_flags, org_host, reach, tenancy
 from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     NoCodeNamespaceError,
@@ -105,6 +112,7 @@ from server.code.app.common import (
 )
 from server.core import fail_open, request_work
 from server.core.errors import (
+    AuthInsufficientError,
     BackendUnavailableError,
     IdentityIncompleteError,
     ProviderRefusedError,
@@ -458,6 +466,30 @@ def wildcard_refusal(op: Operation, target: Target) -> ValidationError | None:
     return None
 
 
+async def audience(
+    op: Operation, auth: AuthInfo | None, payload: Any, header: str | None, *, transport: str
+) -> reach.Reach:
+    """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
+    (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
+    an op that answers content; the caller alone for any other op, which names the field
+    in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
+    `AuthInsufficientError` counted in `loom.auth.refusals` too."""
+    from server.operations.content import returns_content
+
+    org = resolve_org(op, getattr(payload, "org", None), auth) or ""
+    try:
+        return await reach.resolve(
+            auth,
+            org,
+            field=getattr(payload, "audience", None),
+            header=header,
+            content=returns_content(op),
+        )
+    except AuthInsufficientError as e:
+        record_auth_refusal(e, transport=transport, surface="op")
+        raise
+
+
 async def authorize(
     op: Operation, auth: AuthInfo | None, target: Target, *, transport: str
 ) -> None:
@@ -652,10 +684,11 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
 async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
-    """The handler's answer. Once the handler has answered or failed, the call leaves
-    what its handler's own admission leaves (`_row_admitted`). A call a history rule
-    refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
-    too, as a call `policy` refuses has left what `admitted` wrote."""
+    """The handler's answer, with the audience a content read was served for. Once the
+    handler has answered or failed, the call leaves what its handler's own admission
+    leaves (`_row_admitted`). A call a history rule refuses in its handler, after the
+    handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses
+    has left what `admitted` wrote."""
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
@@ -665,7 +698,25 @@ async def handled(
         await _row_admitted(op, auth, target, transport=transport)
         raise
     await _row_admitted(op, auth, target, transport=transport)
-    return result
+    return _echoed(op, result)
+
+
+def _echoed(op: Operation, result: Any) -> Any:
+    """`result` with `audience` set to the spelling the request sent (`Audience.echo`) for
+    a content op, so a client tells an answer kept to its audience from one of a build
+    that read none; as it is when no audience was sent. A copy: a handler's answer may be
+    shared."""
+    from pydantic import BaseModel
+
+    from server.operations.content import returns_content
+
+    bound = reach.current()
+    echo = bound.audience.echo() if bound is not None else None
+    if echo is None or not returns_content(op):
+        return result
+    if isinstance(result, BaseModel) and "audience" in type(result).model_fields:
+        return result.model_copy(update={"audience": echo})
+    return {**result, "audience": echo} if isinstance(result, dict) else result
 
 
 async def _row_admitted(
@@ -828,6 +879,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
         narrowed = result.narrowed
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         result, narrowed = e, True
+    if reach.narrowed():
+        result = _audience_read_scope(op, auth, input_obj, result)
     bind_request_read_filters(auth, result)
     if narrowed and not honours_read_scope(op.name):
         raise AuthInsufficientError(
@@ -844,6 +897,40 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
         # Bound above: a memory read inside this op raises the same refusal or is not made.
         return input_obj
     return with_read_identity(input_obj, result)
+
+
+# Ops that refuse every audience themselves, with a next step of their own: the assistant
+# (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
+_REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
+
+
+def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, result: Any) -> Any:
+    """The read scope under a narrowed audience: the rows of no one user (`user_id` `-`),
+    which every reader of the namespace reads. A call that names a user's rows (a
+    `user_id`, a token pinned to a user, `own_session`) is refused, a scope the token's
+    own claims do not resolve stays refused, and so is an op that cannot keep its answer
+    inside that scope: fail closed."""
+    from server.identity.domain.read_scope import ReadFilters, honours_read_scope, pinned_user
+
+    user_id = getattr(input_obj, "user_id", None)
+    if (
+        user_id not in (None, "", SENTINEL)
+        or pinned_user(auth)
+        or (isinstance(result, ReadFilters) and result.scope == "own_session")
+    ):
+        raise AuthInsufficientError(
+            "an audience-scoped read serves shared rows only: send it without user_id, or "
+            "with the audience set to the reading person",
+            reason="audience_user_rows",
+        )
+    if isinstance(result, Exception):
+        raise result
+    if not honours_read_scope(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
+        raise AuthInsufficientError(
+            f"{op.name} cannot keep its answer to an audience; call it without one",
+            reason="audience_unsupported",
+        )
+    return ReadFilters(scope="own_user", user_id=SENTINEL, session_id=None)
 
 
 def _read_scope_error(op: Operation, e: Exception) -> Exception:

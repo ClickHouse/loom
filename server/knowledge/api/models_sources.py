@@ -19,6 +19,7 @@ from pydantic import (
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -531,7 +532,7 @@ class RuleOut(BaseModel):
     )
 
 
-class KnowledgeSourceSetRulesInput(BaseModel):
+class KnowledgeSourceSetRulesInput(AudienceInput):
     """Add, preview, remove or cancel one source's exclusion rules. A rule stops matching
     items before they are fetched, from the moment it is saved; it deletes the stored
     items it matches for good, an hour after the confirm (a `document` rule at once).
@@ -576,7 +577,7 @@ class KnowledgeSourceSetRulesInput(BaseModel):
     )
 
 
-class KnowledgeSourceSetRulesOutput(BaseModel):
+class KnowledgeSourceSetRulesOutput(AudienceEcho):
     name: str = Field(..., description="The source name.")
     rules: list[RuleOut] = Field(
         default_factory=list, description="The source's active rules after the call."
@@ -1428,7 +1429,7 @@ class KnowledgeSourceEntry(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceListInput(ReplyChars):
+class KnowledgeSourceListInput(ReplyChars, AudienceInput):
     """A namespace's document sources, each with its sync state and who reads its copies.
     Any reader of the namespace may list them; the credential is never returned."""
 
@@ -1455,7 +1456,7 @@ class KnowledgeSourceCopyCounts(BaseModel):
     )
 
 
-class KnowledgeSourceListOutput(BaseModel):
+class KnowledgeSourceListOutput(AudienceEcho):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
@@ -1543,7 +1544,7 @@ class KnowledgeSourceCrawlProof(BaseModel):
     members: int
 
 
-class KnowledgeSourceAddInput(BaseModel):
+class KnowledgeSourceAddInput(AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
     it reads (items and links, or a config). A namespace admin may with a shared
@@ -1691,7 +1692,7 @@ class KnowledgeSourceAddInput(BaseModel):
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
-class KnowledgeSourceAddOutput(BaseModel):
+class KnowledgeSourceAddOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The registered source's name, normalised.
@@ -1732,7 +1733,7 @@ class KnowledgeSourceAddOutput(BaseModel):
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
 
 
-class KnowledgeSourceUpdateInput(BaseModel):
+class KnowledgeSourceUpdateInput(AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
     (`mine_decisions`), a recording source's recording links (`recording_links`, turned
@@ -1935,7 +1936,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
     )
 
 
-class KnowledgeSourceUpdateOutput(BaseModel):
+class KnowledgeSourceUpdateOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source updated.
@@ -2027,7 +2028,7 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
     links: list[KnowledgeSourceParsedLink] = Field(default_factory=list)
 
 
-class KnowledgeSourceInspectInput(ReplyChars):
+class KnowledgeSourceInspectInput(ReplyChars, AudienceInput):
     """One document source: its items, sync state, documents and who reads its copies.
     The documents are the 200 most recently ingested. Any reader of the namespace may;
     the credential is never returned."""
@@ -2128,7 +2129,7 @@ class SourceDecisions(BaseModel):
     frozen: int = 0
 
 
-class KnowledgeSourceInspectOutput(BaseModel):
+class KnowledgeSourceInspectOutput(AudienceEcho):
     # The source's name.
     name: str
     # The source's kind.
@@ -2341,7 +2342,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
         return omit_none(handler(self), _ADMIN_FIELDS)
 
 
-class KnowledgeSourceCheckInput(BaseModel):
+class KnowledgeSourceCheckInput(AudienceInput):
     """Probe a registered document source with its stored credential or its owner's
     connection now (a check of every item, or of the 20 added last, and a listing),
     nothing written. A namespace admin may; a connected owner may also check their own
@@ -2354,7 +2355,7 @@ class KnowledgeSourceCheckInput(BaseModel):
     name: str = Field(..., description="The source name.")
 
 
-class KnowledgeSourceCheckOutput(BaseModel):
+class KnowledgeSourceCheckOutput(AudienceEcho):
     # The source checked.
     name: str
     # False when the probe failed; `summary` says why.
@@ -2390,7 +2391,7 @@ class KnowledgeSourceCheckOutput(BaseModel):
     missing_scope: str = ""
 
 
-class KnowledgeSourceRotateInput(BaseModel):
+class KnowledgeSourceRotateInput(AudienceInput):
     """Replace a registered document source's credential. A namespace admin may;
     the new credential is probed first, and a probe that fails stores nothing. A
     crawl credential requires current org and namespace administration and a
@@ -2407,7 +2408,7 @@ class KnowledgeSourceRotateInput(BaseModel):
     )
 
 
-class KnowledgeSourceRotateOutput(BaseModel):
+class KnowledgeSourceRotateOutput(AudienceEcho):
     # Crawl only: checked scope and keyed-subject proof; None for another credential mode.
     crawl_proof: KnowledgeSourceCrawlProof | None = None
     # The source whose credential was replaced.

@@ -56,6 +56,20 @@ async def scope(self, person: str, destination: str) -> list[str]:
 A destination the host cannot resolve, or one it does not know the person to be in,
 gets an empty scope and no search.
 
+When a destination's readers are a group of the org, the whole org or anyone, Loom can
+make the intersection instead. The host sends the read with `audience` (`group:<id>`,
+`everyone` or `public`; `user:<handle or email>` for one other person), as the op's
+field or the `X-Loom-Audience` header, and Loom serves only what both the person and
+that audience may read
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). Such a
+read leaves out the person's own collection, the rows of any one user, documents
+mirrored under one person's access and live reads of a connected account; a collection
+the person reads and the audience does not is refused as one that does not exist, and
+dropped from a read over many. The answer echoes `audience`. Rely on it once
+`ops.capabilities` reports `audience: enforced`, and check the echo on each answer: one
+without it was not narrowed. `assistant.ask` refuses an audience
+(`assistant_audience_unsupported`).
+
 ## 3. Bind the agent's tools to that scope
 
 The host exposes two tools, bound to one conversation. Their arguments are the whole
@@ -117,6 +131,7 @@ by this delivery: see [Limits](#limits).
 | Each collection a search names is one the person may read, else the call is 403 | Loom                                                         |
 | A personal collection opens to its own user only                                | Loom                                                         |
 | A revoked grant or a removed group member stops reading within the grant poll   | Loom ([consistency](../architecture/sharing.md#consistency)) |
+| A read sent with `audience` serves only what the audience may read too          | Loom                                                         |
 | Which collections a destination's readers share, and who is in the destination  | Host                                                         |
 | A shared request names the destination's collections instead of a wider search  | Host                                                         |
 | The agent's tool arguments cannot name a collection, a user or a search scope   | Host                                                         |
@@ -124,8 +139,8 @@ by this delivery: see [Limits](#limits).
 | A reply goes to the destination its context was chosen for                      | Host                                                         |
 | A reply is dropped when its destination gained a reader or lost a source        | Host                                                         |
 
-Loom has no principal for "who will read the answer". The second half of the table is
-a convention of the host, not a disclosure guarantee of the server: see
+Loom knows the audience a read names, never who is in a conversation. The second half of
+the table is a convention of the host, not a disclosure guarantee of the server: see
 [Limits](#limits).
 
 ## What the example checks
@@ -146,13 +161,12 @@ live one.
 
 ## Limits
 
-- **An end-user token cannot be held to a destination.** It carries no namespace claim
-  ([what it may name](../architecture/sharing.md#identity)), so a token signed for a
-  shared request reads everything its person reads, `@me` included. The narrowing is
-  the host's choice of `namespaces` on each call. Keep the token and the signing key in
-  the host: a tool environment that holds either one is not bound by this pattern. A
-  claim that caps an end-user token at named collections would move this check into
-  Loom; it is not part of the wire today.
+- **An end-user token cannot be held to a destination.** It carries no namespace or
+  audience claim ([what it may name](../architecture/sharing.md#identity)), so a token
+  signed for a shared request reads everything its person reads, `@me` included. The
+  narrowing is the host's choice of `namespaces` or `audience` on each call. Keep the
+  token and the signing key in the host: a tool environment that holds either one is not
+  bound by this pattern.
 - **A scoped Loom token is held to its collections, for a different identity.** A token
   minted with `loom mint-token --namespace-role <collection>=viewer` reads a collection
   only when its claim names it and its subject holds a grant there: a call that names

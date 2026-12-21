@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.link_suggestions import (
     DECIDE_IDS,
@@ -31,7 +32,7 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class MemorySuggestionsInput(ReplyChars):
+class MemorySuggestionsInput(ReplyChars, AudienceInput):
     """Pending link and kind suggestions in the caller's read scope, newest first.
 
     Those naming a row the caller cannot read, or one that changed or was deleted since the
@@ -123,7 +124,7 @@ class Suggestion(BaseModel):
     expires_at: datetime
 
 
-class MemorySuggestionsOutput(BaseModel):
+class MemorySuggestionsOutput(AudienceEcho):
     # The page, newest first.
     suggestions: list[Suggestion] = Field(default_factory=list)
     # The pending suggestions the filters match, whether or not the caller can read their

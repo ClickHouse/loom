@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.insights.domain.objectives import BurnState, ObjectiveName
 from server.operations.reply_shape import ReplyChars
 
@@ -40,7 +41,7 @@ class OpsHealthOutput(BaseModel):
     overall: Literal["ok", "warn", "fail"]
 
 
-class ProjectionFailureListInput(BaseModel):
+class ProjectionFailureListInput(AudienceInput):
     org: str
     namespace: str | None = None
     # Only failures of this projection (the derived table, such as `memory_chunks` or
@@ -73,7 +74,7 @@ class ProjectionFailureRow(BaseModel):
     resolved_at: str | None = None
 
 
-class ProjectionFailureListOutput(BaseModel):
+class ProjectionFailureListOutput(AudienceEcho):
     # The recorded failures matching the filters, newest first.
     rows: list[ProjectionFailureRow]
     # Number of rows returned (not the count beyond `limit`).
@@ -213,6 +214,13 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: whether every replica enforces bot flags; registering a read-only,
     # grants-only or strict bot waits for `enforced`.
     bot_flags: Literal["pending", "enforced"] = "pending"
+    # Additive: `enforced` once every live process narrows a content read to its audience
+    # and reads `public` as the public principal; `pending` before, or when that is unread.
+    # An audience-bound token and a grant to `public` wait for `enforced`.
+    audience: Literal["pending", "enforced"] = "pending"
+    # Whether the assistant answers under an audience; until enforced, assistant.ask and
+    # the chat route refuse one 403 assistant_audience_unsupported.
+    assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
 
 
 # ============================================================

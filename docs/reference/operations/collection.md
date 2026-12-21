@@ -100,6 +100,7 @@ List the collections the caller can read, by name.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `500` | Collections per page. |
@@ -108,6 +109,7 @@ List the collections the caller can read, by name.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `collections` | `list[_CollectionEntry]` | The collections the caller can read on this page, by name, with the caller's role and the collection's title and description. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; none on the last. |
 

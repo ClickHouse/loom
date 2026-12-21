@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from server.auth import org_host, sharing
+from server.auth import org_host, reach, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -555,9 +555,43 @@ async def _check_authorized_claims(
     namespace: str | None = None,
     **kw: Any,
 ) -> None:
-    """The one decision on `auth`'s access to (org, namespace) at `required_role`
-    (`_check_caller`); every request form reaches it."""
+    """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
+    caller's own (`_check_caller`), then the request's audience (`_audience_step`). Every
+    request form reaches it; an authority Loom keeps (`claims_reach`) takes the caller's
+    alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
+    await _audience_step(auth, required_role, org, namespace)
+
+
+async def _audience_step(
+    auth: AuthorizationClaims | None, required_role: Role, org: str | None, namespace: str | None
+) -> None:
+    """Under the request's narrowed audience (`reach`), refuse a namespace the audience
+    does not read, and a personal collection, in the words of a namespace the caller
+    cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
+    check, so what it withholds is always something the caller reads."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed or not org or not namespace:
+        return
+    if (
+        sharing.is_personal(namespace)
+        or await reach.audience_role(org, namespace, bound.audience) is None
+    ):
+        reach.note_withheld(namespace)
+        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+def _missing_words(
+    auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
+) -> str:
+    """The words the gate refuses `auth` a namespace in that does not exist: a
+    collection's, else the uncovered name's (`_unnamed_message`)."""
+    if auth is None:
+        return f"cannot access {quoted_scope(org, namespace)}"
+    if sharing.is_collection(namespace):
+        return str(sharing.missing(auth, required_role, org, namespace))
+    noted = wielding_admits(auth, required_role, org, namespace)
+    return unwielded_note(_unnamed_message(auth, required_role, org, namespace), noted, auth)
 
 
 async def _check_caller(
@@ -804,9 +838,8 @@ def _unnamed_message(
     if auth.creator:
         return _denied_message(auth, org, namespace)
     if auth.has_ns_roles():
-        return str(
-            _scoped_refusal(auth, required_role, org, namespace, None, cap=None, member_write=False)
-        )
+        # As for a claim that does not name it, whatever this claim names there.
+        return str(_scoped_claim_refusal(required_role, org, namespace, None))
     return _uncovered_message(auth, org, namespace)
 
 
@@ -1452,6 +1485,14 @@ def _scoped_refusal(
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
         return _write_claim_refusal(required_role, org, namespace, cap, member_repo=member_repo)
+    return _scoped_claim_refusal(required_role, org, namespace, own)
+
+
+def _scoped_claim_refusal(
+    required_role: Role, org: str, namespace: str, own: Role | None
+) -> PermissionError:
+    """A scoped token's refusal where its own role there, `own` (None: its claim does not
+    name the namespace), is below `required_role`."""
     # A grant never lifts a scoped token above its own role, and nor does a join, so the
     # refusal offers neither. A token minted anew is capped at the subject's grant there,
     # which a token that does not name the namespace never reads.
@@ -2022,7 +2063,9 @@ async def row_reach(org: str, namespace: str, required_role: Role = Role.VIEWER)
     return True
 
 
-_check_claims = marks_unverified(_check_authorized_claims)
+# An authority Loom keeps for an owner takes branch inheritance, never the request's
+# audience.
+_check_claims = marks_unverified(_check_caller)
 
 
 async def claims_reach(

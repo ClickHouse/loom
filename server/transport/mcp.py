@@ -388,6 +388,8 @@ async def _dispatch_request(
 
     if method in ("prompts/get", "resources/read") and auth and auth.bot_flags.grants_only:
         return _grants_only_err(req_id)
+    if method in ("prompts/get", "resources/read") and auth and auth.aud_principal:
+        return _audience_err(req_id)
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
@@ -414,6 +416,18 @@ def _grants_only_err(req_id: Any) -> dict[str, Any]:
     said = {"code": "AUTH_INSUFFICIENT", "message": NOT_ON_ROUTE, "reason": "grants_only"}
     data = classified(said, 403)
     return _err(req_id, SERVER_ERROR, NOT_ON_ROUTE, data)
+
+
+def _audience_err(req_id: Any) -> dict[str, Any]:
+    """An audience-bound token's refusal of a prompt or a resource, which render the
+    caller's own profile and routing and cannot keep to the audience: the HTTP routes'
+    403 `audience_unsupported`, counted alike."""
+    from server.auth.bearer import audience_unsupported
+    from server.observability.metrics import record_auth_refusal
+
+    refused = audience_unsupported()
+    record_auth_refusal(refused, transport="mcp")
+    return _err(req_id, SERVER_ERROR, refused.message, classified(refused.to_detail(), 403))
 
 
 async def _list_result(

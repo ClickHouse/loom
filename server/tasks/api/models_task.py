@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.core.webhook_secrets import (
     WEBHOOK_SECRET_PREFIX,
     webhook_secret_org_prefix,
@@ -143,7 +144,7 @@ class PolicyPayload(BaseModel):
 # ============================================================
 
 
-class InboxRegisterInput(_Caller):
+class InboxRegisterInput(_Caller, AudienceInput):
     """``namespace`` is the owner namespace (the caller must be its admin)."""
 
     # The inbox name, unique in the org; registering an existing name edits its settings.
@@ -195,14 +196,14 @@ class InboxRegisterInput(_Caller):
         return self
 
 
-class InboxRegisterOutput(BaseModel):
+class InboxRegisterOutput(AudienceEcho):
     # The inbox as written.
     inbox: InboxPayload
     # True when this call registered a new inbox; false for a settings edit.
     created: bool
 
 
-class InboxListInput(_Caller, ReplyChars):
+class InboxListInput(_Caller, ReplyChars, AudienceInput):
     """Inboxes the caller may see: those owned by ``namespace`` (the
     authorized namespace) plus, with ``mine_everywhere``, every inbox in the
     org the caller may post to: one whose owner namespace the caller can write,
@@ -217,7 +218,7 @@ class InboxListInput(_Caller, ReplyChars):
     limit: int = Field(default=200, ge=1, le=500)
 
 
-class InboxListOutput(BaseModel):
+class InboxListOutput(AudienceEcho):
     # The visible inboxes, ordered by name.
     inboxes: list[InboxPayload]
 
@@ -296,7 +297,7 @@ class InboxPolicyListOutput(BaseModel):
 # ============================================================
 
 
-class TaskCreateInput(_Caller):
+class TaskCreateInput(_Caller, AudienceInput):
     """``namespace`` is the poster's own namespace; ``inbox`` the target."""
 
     # The target inbox; one the caller may neither post to nor read answers 404.
@@ -330,7 +331,7 @@ class TaskCreateInput(_Caller):
     from_subject: str = Field(default="", max_length=256)
 
 
-class TaskCreateOutput(BaseModel):
+class TaskCreateOutput(AudienceEcho):
     # The task as stored, or the earlier one on an idempotent replay.
     task: TaskPayload
     # False when `idempotency_key` matched an earlier task.
@@ -344,7 +345,7 @@ class TaskCreateOutput(BaseModel):
     next: str = ""
 
 
-class TaskAcceptInput(_Caller):
+class TaskAcceptInput(_Caller, AudienceInput):
     # The `triage` task to accept; its poster may not accept it (403).
     task_id: str
     # Optional edits the approver makes while accepting.
@@ -356,7 +357,7 @@ class TaskAcceptInput(_Caller):
     note: str = Field(default="", max_length=4000)
 
 
-class TaskOutput(BaseModel):
+class TaskOutput(AudienceEcho):
     # The task after the transition.
     task: TaskPayload
     # The seq of the event this call wrote.
@@ -368,7 +369,7 @@ class TaskOutput(BaseModel):
 # ============================================================
 
 
-class TaskPullInput(_Caller):
+class TaskPullInput(_Caller, AudienceInput):
     """``namespace`` is the inbox's owner namespace; the caller must be a
     writer there. ``status`` = ``triage`` returns review items to the owner
     without claiming them (the bot's own triage pass)."""
@@ -387,7 +388,7 @@ class TaskPullInput(_Caller):
     status: Literal["todo", "triage"] = "todo"
 
 
-class TaskPullOutput(BaseModel):
+class TaskPullOutput(AudienceEcho):
     # The tasks claimed (or listed, for `triage`), by priority then age; empty when
     # nothing arrived in time.
     tasks: list[TaskPayload]
@@ -400,7 +401,7 @@ class TaskPullOutput(BaseModel):
     note: str = ""
 
 
-class TaskClaimInput(_Caller):
+class TaskClaimInput(_Caller, AudienceInput):
     # The `todo` task to claim; one whose `not_before` is still ahead answers 409.
     task_id: str
     # Lease length; None uses the inbox's `default_lease_seconds`.
@@ -416,38 +417,38 @@ class TaskFenceInput(_Caller):
     fence: int = Field(ge=0)
 
 
-class TaskHeartbeatInput(TaskFenceInput):
+class TaskHeartbeatInput(TaskFenceInput, AudienceInput):
     # Extend the lease this many seconds from now; None uses the inbox default.
     lease_seconds: int | None = Field(default=None, ge=30, le=86_400)
 
 
-class TaskProgressInput(TaskFenceInput):
+class TaskProgressInput(TaskFenceInput, AudienceInput):
     # Progress text recorded on a `progress` event; the lease is not extended.
     note: str = Field(min_length=1, max_length=8000)
 
 
-class TaskDeferInput(TaskFenceInput):
+class TaskDeferInput(TaskFenceInput, AudienceInput):
     # Why the task is parked; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # When the sweeper returns it to `todo`; None parks it until `task.resume`.
     resume_at: datetime | None = None
 
 
-class TaskBlockInput(TaskFenceInput):
+class TaskBlockInput(TaskFenceInput, AudienceInput):
     # Why the task cannot proceed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # Who must act: `sender` (the poster may then unblock it), `human` or `external`.
     blocked_on: BlockedOn = "human"
 
 
-class TaskCompleteInput(TaskFenceInput):
+class TaskCompleteInput(TaskFenceInput, AudienceInput):
     # The result as a JSON object, stored on the task.
     outcome: dict[str, Any] = Field(default_factory=dict)
     # Free text stored on the `done` event.
     note: str = Field(default="", max_length=8000)
 
 
-class TaskFailInput(TaskFenceInput):
+class TaskFailInput(TaskFenceInput, AudienceInput):
     # Why it failed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # Any partial result as a JSON object, stored on the task.
@@ -459,7 +460,7 @@ class TaskFailInput(TaskFenceInput):
 # ============================================================
 
 
-class TaskReasonInput(_Caller):
+class TaskReasonInput(_Caller, AudienceInput):
     """A transition anyone entitled may make, with a reason; ``fence`` is
     required only when the caller is the current owner of an in_progress task."""
 
@@ -473,7 +474,7 @@ class TaskReasonInput(_Caller):
     fence: int | None = None
 
 
-class TaskResumeInput(_Caller):
+class TaskResumeInput(_Caller, AudienceInput):
     """A deferred task back to ``todo`` now, ahead of its ``resume_at``."""
 
     # The `deferred` task to return to `todo`.
@@ -482,14 +483,14 @@ class TaskResumeInput(_Caller):
     note: str = Field(default="", max_length=4000)
 
 
-class TaskUnblockInput(_Caller):
+class TaskUnblockInput(_Caller, AudienceInput):
     # The `blocked` task to return to `todo`.
     task_id: str
     # Free text stored on the `unblocked` event.
     note: str = Field(default="", max_length=4000)
 
 
-class TaskUpdateInput(_Caller):
+class TaskUpdateInput(_Caller, AudienceInput):
     """Edit the brief. ``if_match_version`` must equal the current row's
     version or the write is refused with the current row (409)."""
 
@@ -516,7 +517,7 @@ class TaskUpdateInput(_Caller):
     note: str = Field(default="", max_length=4000)
 
 
-class TaskUpdateOutput(BaseModel):
+class TaskUpdateOutput(AudienceEcho):
     # The task after the edit.
     task: TaskPayload
     # The seq of the `updated` event.
@@ -525,7 +526,7 @@ class TaskUpdateOutput(BaseModel):
     conflict: bool = False
 
 
-class TaskReassignInput(_Caller):
+class TaskReassignInput(_Caller, AudienceInput):
     # The unfinished task to move; it is cancelled in its current inbox.
     task_id: str
     # The destination; the caller must be able to post to it (as for task.create), it
@@ -536,7 +537,7 @@ class TaskReassignInput(_Caller):
     reason: str = Field(min_length=1, max_length=2000)
 
 
-class TaskReassignOutput(BaseModel):
+class TaskReassignOutput(AudienceEcho):
     # The original task, now `cancelled`.
     task: TaskPayload
     # The new task in `to_inbox`; its `parent_task_id` is the original.
@@ -548,19 +549,19 @@ class TaskReassignOutput(BaseModel):
 # ============================================================
 
 
-class TaskGetInput(_Caller, ReplyChars):
+class TaskGetInput(_Caller, ReplyChars, AudienceInput):
     # The task to read.
     task_id: str
 
 
-class TaskGetOutput(BaseModel):
+class TaskGetOutput(AudienceEcho):
     # False when the task does not exist or the caller may not read it.
     found: bool
     # The task; null when not found.
     task: TaskPayload | None = None
 
 
-class TaskListInput(_Caller, ReplyChars):
+class TaskListInput(_Caller, ReplyChars, AudienceInput):
     """Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks
     the caller posted anywhere in the org."""
 
@@ -590,7 +591,7 @@ class TaskListInput(_Caller, ReplyChars):
     for_me: bool = False
 
 
-class TaskListOutput(BaseModel):
+class TaskListOutput(AudienceEcho):
     # One object per task, by priority then age unless `newest_first`.
     tasks: Annotated[list[dict[str, Any]], CONTENT]
     # True when more tasks matched than `limit`.
@@ -643,21 +644,21 @@ class TaskCountsOutput(BaseModel):
     question_namespaces_read: list[str] = Field(default_factory=list)
 
 
-class TaskHistoryInput(_Caller, ReplyChars):
+class TaskHistoryInput(_Caller, ReplyChars, AudienceInput):
     # The task whose events to read.
     task_id: str
     # At most this many events, 1-1000, oldest first.
     limit: int = Field(default=200, ge=1, le=1000)
 
 
-class TaskHistoryOutput(BaseModel):
+class TaskHistoryOutput(AudienceEcho):
     # False when the task does not exist or the caller may not read it.
     found: bool
     # The task's events in seq order.
     events: list[TaskEventPayload]
 
 
-class TaskUpdatesInput(_Caller, ReplyChars):
+class TaskUpdatesInput(_Caller, ReplyChars, AudienceInput):
     """The sender's cursor: events on tasks this caller posted (or, with
     ``inbox``, every event in an inbox the caller owns) after ``since_seq``."""
 
@@ -675,7 +676,7 @@ class TaskUpdatesInput(_Caller, ReplyChars):
     from_subject: str = Field(default="", max_length=256)
 
 
-class TaskUpdatesOutput(BaseModel):
+class TaskUpdatesOutput(AudienceEcho):
     # Events in seq order; the last few seconds are held back so a row still landing
     # on another replica is not skipped.
     events: list[TaskEventPayload]

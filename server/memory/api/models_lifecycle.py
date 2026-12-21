@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
@@ -94,7 +94,7 @@ class MemoryDemoteOutput(BaseModel):
 # ============================================================
 
 
-class MemoryDefinitionsListInput(BaseModel):
+class MemoryDefinitionsListInput(AudienceInput):
     """The namespace's shared definitions and whether each is governed.
 
     The most recently promoted come first, with why a lapsed one lapsed and the names a
@@ -128,7 +128,7 @@ class DefinitionEntry(BaseModel):
     lost: list[LostName] = Field(default_factory=list)
 
 
-class MemoryDefinitionsListOutput(BaseModel):
+class MemoryDefinitionsListOutput(AudienceEcho):
     # How many live shared definitions the namespace holds, capped ones included.
     count: int
     # `memory_shared_definitions_max`.
@@ -144,7 +144,7 @@ class MemoryDefinitionsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryDefinitionsDisputesInput(ReplyChars):
+class MemoryDefinitionsDisputesInput(ReplyChars, AudienceInput):
     """Names whose current definitions differ; none is preferred, so show both or ask which applies.
 
     Each name comes with the definitions that disagree. Only live definitions saved for
@@ -273,7 +273,7 @@ class DefinitionDispute(BaseModel):
     confirmations: list[DefinitionConfirmation] = Field(default_factory=list)
 
 
-class MemoryDefinitionsDisputesOutput(BaseModel):
+class MemoryDefinitionsDisputesOutput(AudienceEcho):
     # By each dispute's first name.
     disputes: list[DefinitionDispute]
     # Live namespace-wide definitions whose names were compared.
@@ -430,7 +430,7 @@ class MemoryCopyToOutput(BaseModel):
 # ============================================================
 
 
-class MemoryEvidenceInput(_Identity, ReplyChars):
+class MemoryEvidenceInput(_Identity, ReplyChars, AudienceInput):
     """List the source turns a memory was extracted from, with the supporting
     span and whether each link was cited by the extractor, matched lexically,
     or fell back to the whole window."""
@@ -470,7 +470,7 @@ class MemoryEvidenceItem(BaseModel):
     recorded: bool | None = None
 
 
-class MemoryEvidenceOutput(DecisionTrustOptional):
+class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
     # False when no live row has the key under the caller's identity (or a wildcard lookup).
     found: bool
     # The requested key, echoed; empty when not found.
@@ -493,7 +493,7 @@ class MemoryEvidenceOutput(DecisionTrustOptional):
     derived: int = 0
 
 
-class MemoryProvenanceInput(_Identity, ReplyChars):
+class MemoryProvenanceInput(_Identity, ReplyChars, AudienceInput):
     """Resolve a memory's origin for user-facing provenance."""
 
     memory_key: str = Field(..., description="The memory to trace.")
@@ -515,7 +515,7 @@ class MemoryProvenanceLink(BaseModel):
     run_id: str = ""
 
 
-class MemoryProvenanceOutput(BaseModel):
+class MemoryProvenanceOutput(AudienceEcho):
     # False when no live row has the key under the caller's identity; the rest is then empty.
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
@@ -564,7 +564,7 @@ class MemoryProvenanceOutput(BaseModel):
 # ============================================================
 
 
-class MemoryStackInput(_Identity, ReplyChars):
+class MemoryStackInput(_Identity, ReplyChars, AudienceInput):
     """Compose a token-budgeted recall bundle for agent wake-up.
 
     Returns profile (profile.render), top pinned memories, recent-recall
@@ -634,7 +634,7 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
         return without_unset_trust(data, self)
 
 
-class MemoryStackOutput(BaseModel):
+class MemoryStackOutput(AudienceEcho):
     # Profile, pinned, recent_recall, procedure, knowledge entries, in that section order.
     entries: list[_StackEntry]
     # Estimated tokens the returned entries use (chars / 4 each).

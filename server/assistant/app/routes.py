@@ -124,8 +124,12 @@ def _internal(e: Exception, request_id: str) -> LoomServerError:
 async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
+    # `route`: an audience-bound token is refused in `runtime.authorize`, with its outcome.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        surface="op",
+        audience="route",
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
@@ -147,8 +151,11 @@ async def _identified(request: Request) -> tuple[AuthInfo, str]:
 class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
-    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
+    def __init__(
+        self, auth: AuthInfo, org: str, namespace: str, request_id: str, audience: str = ""
+    ) -> None:
         self.auth, self.org = auth, org
+        self.audience = audience  # the request's X-Loom-Audience
         # `sent` is the header as it arrived. The row is filed under it only within the
         # bound a call may send, so the row of no refusal holds a name past it.
         self.sent = namespace
@@ -174,7 +181,7 @@ class _Row:
         )
 
     async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
-        await runtime.authorize(auth, org, namespace)
+        await runtime.authorize(auth, org, namespace, audience_header=self.audience)
         # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
         # answer that ends, once, under this org.
         self.work.admitted = (org, namespace)
@@ -359,7 +366,13 @@ async def chat_completions(request: Request) -> Any:
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
+    row = _Row(
+        bearer,
+        org_seen,
+        request.headers.get("X-Loom-Namespace") or "",
+        request_id,
+        request.headers.get("X-Loom-Audience") or "",
+    )
     slots = contextlib.ExitStack()
     try:
         try:

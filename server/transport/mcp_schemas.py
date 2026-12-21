@@ -211,13 +211,15 @@ def _shape_schema(schema: Any) -> Any:
 # session_id/consumer are trace attribution with server defaults. Repeating
 # them as properties on every listed tool cost thousands of listing tokens
 # per turn for fields an agent should never set. The wire keeps accepting them.
-_HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer")
+# `audience` is the caller's choice of who reads the answer, which the integration
+# sets, never the model; listed on every content tool it would cost the same.
+_HIDDEN_IDENTITY_PROPS = ("org", "agent", "user_id", "session_id", "consumer", "audience")
 
 
 def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
     """Relax identity-tuple fields on MCP input schemas.
 
-    1. ``org``/``agent``/``user_id``/``session_id``/``consumer`` removed
+    1. ``org``/``agent``/``user_id``/``session_id``/``consumer``/``audience`` removed
        from properties + required: the server resolves them (the org from
        the token, the caller's defaults or the op's plane,
        `mcp_identity.acting_org`; the rest from the clientInfo slug and the

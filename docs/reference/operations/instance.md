@@ -16,11 +16,13 @@ One part of a stored bundle's tar, base64 (platform admin).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `transfer_id` | `str` | required | The transfer's id. |
 | `seq` | `int` | required | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `transfer_id` | `str` | The transfer's id. |
 | `seq` | `int` | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
 | `parts` | `int` | The bundle's part count. |

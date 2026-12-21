@@ -40,6 +40,7 @@ ENVELOPE_TYPES: dict[str, Any] = {
     "ignored_args": list[str],
     "namespaces_unread_count": int,
     "set_changed": bool,
+    "audience": str,
 }
 # A hit's own continuation, checked one level into each list of models.
 HIT_TYPES: dict[str, Any] = {"next": NextCall}

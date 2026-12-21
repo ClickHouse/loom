@@ -13,7 +13,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Envelope, SourceState
+from server.core.read_envelope import AudienceInput, Envelope, SourceState
 from server.knowledge.domain.catalog_card import (
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
@@ -431,7 +431,7 @@ class CatalogCard(BaseModel):
     rate: KnowledgeSourceRate | None = None
 
 
-class KnowledgeCatalogInput(ReplyChars):
+class KnowledgeCatalogInput(ReplyChars, AudienceInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is. A mirrored item shows only to readers its copies admit."""
 

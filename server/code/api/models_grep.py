@@ -29,6 +29,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -41,7 +42,7 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyChars):
+class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyChars, AudienceInput):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.
@@ -255,7 +256,7 @@ class RelatedGrepEvidence(BaseModel):
         return data
 
 
-class CodeGrepOutput(_LessonsOut):
+class CodeGrepOutput(_LessonsOut, AudienceEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
     lessons_left_out: int = 0
     _match_commits: dict[tuple[str, int], str] = PrivateAttr(default_factory=dict)
@@ -391,7 +392,7 @@ class CodeGrepOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeFilesInput(_CodeIdentity, ReplyChars):
+class CodeFilesInput(_CodeIdentity, ReplyChars, AudienceInput):
     """Which indexed files have this NAME — an rg-style glob
     (`tests/queries/0_stateless/05138_*`, `**/*Parquet*.cpp`), a basename stem
     (`05138_with_fill` matches the stem exactly or as its leading prefix:
@@ -412,7 +413,7 @@ class CodeFilesInput(_CodeIdentity, ReplyChars):
     limit: int = Field(default=50, ge=1, le=500)
 
 
-class CodeFilesOutput(BaseModel):
+class CodeFilesOutput(AudienceEcho):
     # {path, lang, size_bytes, loc, indexed_commit}; exact stem matches first, then path
     # order. A stateless TEST row also carries `reference`: the path of its indexed
     # expectation file (`<stem>.reference` / `.reference.j2`) or null; the fixtures are

@@ -16,6 +16,7 @@ List (memory_key, memory_key) pairs marked as known-non-conflicting so the confl
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -23,6 +24,7 @@ List (memory_key, memory_key) pairs marked as known-non-conflicting so the confl
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_AllowlistRow]` | Live allowed key pairs (`memory_key_a` sorts before `memory_key_b`), newest first. |
 
 ## `conflicts.allowlist_remove`
@@ -72,6 +74,7 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -84,6 +87,7 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first, without a row whose listed version was gone before its value was read; empty on a `count_only` or `keys_only` call. |
 | `next_before_version` | `int \| None` | The version of the last row the page listed, in `rows` or left out: pass it as `before_version` for the next page; null on the last page. |
 | `total` | `int \| None` | The live conflicted rows of the namespace; set on a count_only call. |
@@ -100,6 +104,7 @@ Return non-destructive revise/contract/allow suggestions.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -108,6 +113,7 @@ Return non-destructive revise/contract/allow suggestions.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when the memory, or every row it names, is not live in `namespace`. |
 | `memories` | `list[_ConflictCandidateMemory]` | The target first (`local_id` 1), then its live peers, newest first. |
 | `suggestions` | `list[_ConflictRevisionSuggestion]` | At most one suggested `conflicts.resolve`, by local id: revise when the target is pinned or shares a peer's key, contract when a peer is pinned, else allow. |

@@ -30,7 +30,14 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Applied, Coverage, CoverageView, NextCall
+from server.core.read_envelope import (
+    Applied,
+    AudienceEcho,
+    AudienceInput,
+    Coverage,
+    CoverageView,
+    NextCall,
+)
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
@@ -51,7 +58,7 @@ from server.operations.reply_shape import ReplyChars
 SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker"]
 
 
-class SearchInput(ReplyChars):
+class SearchInput(ReplyChars, AudienceInput):
     """Search every plane of the caller's Loom content in one call.
 
     Knowledge hits under the similarity floor are counted in
@@ -277,7 +284,7 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
     error: str
 
 
-class SearchOutput(BaseModel):
+class SearchOutput(AudienceEcho):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.

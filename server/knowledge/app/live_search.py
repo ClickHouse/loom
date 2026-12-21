@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, overload
 
+from server.auth import reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
@@ -255,10 +256,12 @@ def _expired(deadline: float) -> bool:
 
 def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
     """Why this request gets no live search: `not_served` when the deployment, the token
-    or the request cannot carry one, `not_declared` when only the client's session
-    protection declaration is missing, '' when nothing refuses."""
+    or the request cannot carry one (a connected account reads as one person, never for
+    an audience), `not_declared` when only the client's session protection declaration
+    is missing, '' when nothing refuses."""
     if (
         auth is None
+        or reach.narrowed()
         or auth.org != org
         or not settings.auth_actually_required()
         or not settings.knowledge_mirrored_sources_enabled

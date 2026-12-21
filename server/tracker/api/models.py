@@ -20,7 +20,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 from server.tracker.domain.current import CurrentRule
@@ -49,7 +49,7 @@ class _TrackerIdentity(BaseModel):
     namespace: str
 
 
-class TrackerItemInput(_TrackerIdentity, ReplyChars):
+class TrackerItemInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """The tracker record of up to ten issue / PR numbers: component, severity,
     bisect verdict and branches still affected, test presence, CI result,
     reviewers, backport lineage, and the fixes / backports / caused_by graph."""
@@ -58,7 +58,7 @@ class TrackerItemInput(_TrackerIdentity, ReplyChars):
     numbers: list[int] = Field(min_length=1, max_length=10)
 
 
-class TrackerItemOutput(BaseModel):
+class TrackerItemOutput(AudienceEcho):
     # One entry per known number: kind, state, title, author, dates, url, the tracker record
     # (`tracker`), a one-line summary (`line`) and the files each `fixed_by` PR touched.
     items: Annotated[list[dict[str, Any]], CONTENT]
@@ -70,7 +70,7 @@ class TrackerItemOutput(BaseModel):
     tracker_unavailable: bool = False
 
 
-class TrackerReleaseInput(_TrackerIdentity, ReplyChars):
+class TrackerReleaseInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """Release readiness for one version (`26.3`): the blocker rows with
     their status and the latest health snapshot."""
 
@@ -78,7 +78,7 @@ class TrackerReleaseInput(_TrackerIdentity, ReplyChars):
     version: str = Field(min_length=3, max_length=16)
 
 
-class TrackerReleaseOutput(BaseModel):
+class TrackerReleaseOutput(AudienceEcho):
     # Echo of the requested version.
     version: str
     # The release's rows: `ref`, `status`, `issue_state`, `fix_version` and `active`
@@ -95,7 +95,7 @@ class TrackerReleaseOutput(BaseModel):
     tracker_unavailable: bool = False
 
 
-class TrackerComponentInput(_TrackerIdentity, ReplyChars):
+class TrackerComponentInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """One component's risk snapshot and its open issues, most severe first."""
 
     # Component name, matched exactly as the tracker spells it.
@@ -104,7 +104,7 @@ class TrackerComponentInput(_TrackerIdentity, ReplyChars):
     limit: int = Field(default=10, ge=1, le=50)
 
 
-class TrackerComponentOutput(BaseModel):
+class TrackerComponentOutput(AudienceEcho):
     # Echo of the requested component.
     component: str
     # The component's current risk snapshot row (the source's columns, its `computed_at` as
@@ -121,7 +121,7 @@ class TrackerComponentOutput(BaseModel):
     tracker_unavailable: bool = False
 
 
-class TrackerFlakyInput(_TrackerIdentity, ReplyChars):
+class TrackerFlakyInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """Is this test a known flaky? The flaky-test issues that name it. With
     `include_signal`, the answer also carries the test's own CI history read
     (`tracker.test_signal`) beside the issue verdict — a read of
@@ -137,7 +137,7 @@ class TrackerFlakyInput(_TrackerIdentity, ReplyChars):
     window_days: int = Field(default=0, ge=0, le=90)
 
 
-class TrackerFlakyOutput(BaseModel):
+class TrackerFlakyOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_absent_signal(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # without `include_signal` the payload is byte for byte the shape without `signal`
@@ -164,7 +164,7 @@ class TrackerFlakyOutput(BaseModel):
     signal: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
-class TrackerTestSignalInput(_TrackerIdentity, ReplyChars):
+class TrackerTestSignalInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """Flaky, regression or infrastructure? One test's own CI history from
     the `checks` table: runs, fail rate, flip rate, outcome
     entropy, same-commit rerun flips, the last failure on a branch head, the
@@ -193,7 +193,7 @@ class TrackerTestSignalInput(_TrackerIdentity, ReplyChars):
     include_smells: bool = True
 
 
-class TrackerTestSignalOutput(BaseModel):
+class TrackerTestSignalOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_absent_candidates(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # A known test's answer keeps its original shape, byte for byte
@@ -260,7 +260,7 @@ class TrackerTestSignalOutput(BaseModel):
     resolved_from: Annotated[str, CONTENT] = ""
 
 
-class TrackerAnswerInput(_TrackerIdentity, ReplyChars):
+class TrackerAnswerInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """Answer a tracker question in prose — or from an artefact's
     anchors — by running the catalogue's templates: escalation / incident
     context, a customer across channels, incidents / escalations / customers in a
@@ -287,7 +287,7 @@ class TrackerAnswerInput(_TrackerIdentity, ReplyChars):
     # the namespace gate
 
 
-class TrackerAnswerOutput(BaseModel):
+class TrackerAnswerOutput(AudienceEcho):
     # What the planner read the question as (e.g. `release_readiness`); "" when unclear.
     intent: str = ""
     # The anchors the plan used: the prose's merged with the ones passed in.
@@ -339,7 +339,7 @@ class TrackerBindingOutput(BaseModel):
     templates: list[str] = Field(default_factory=list)
 
 
-class TrackerSimilarInput(_TrackerIdentity, ReplyChars):
+class TrackerSimilarInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """The reports that already say it: duplicate and
     related issues / PRs for a pasted report (`text`), an existing item
     (`issue_number` — its own title, body, component, versions and error
@@ -392,7 +392,7 @@ class TrackerSimilarInput(_TrackerIdentity, ReplyChars):
         return v
 
 
-class TrackerSimilarOutput(BaseModel):
+class TrackerSimilarOutput(AudienceEcho):
     # [{kind, number, title, state, state_reason, score, why: [lexical|frames|
     #   mentions|vector, component, version, error_code, duplicate_of|
     #   references|fixed_by], relation: duplicate_of|references|fixed_by|none
@@ -421,7 +421,7 @@ class TrackerSimilarOutput(BaseModel):
     namespaces: list[str] = Field(default_factory=list)
 
 
-class TrackerDuplicateCheckInput(_TrackerIdentity, ReplyChars):
+class TrackerDuplicateCheckInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """Does this draft already exist? Give the draft as a
     reporter would file it — `title`, `body`, the crash's `frames`, the
     `component`, the `version` (`X.Y`), the issue numbers it `mentions` —
@@ -507,7 +507,7 @@ class TrackerLegStatus(BaseModel):
     namespace: str = ""
 
 
-class TrackerDuplicateCheckOutput(BaseModel):
+class TrackerDuplicateCheckOutput(AudienceEcho):
     # duplicate_of | related | none — `none` carries no items (file it)
     verdict: str = "none"
     # [{kind, number, repo, url, title, state, state_reason, component, created_at,
@@ -769,7 +769,7 @@ class TemplateReadiness(BaseModel):
     inputs: list[str] = Field(default_factory=list)
 
 
-class TrackerContractInput(ReplyChars):
+class TrackerContractInput(ReplyChars, AudienceInput):
     """The record contract as the register page shows it before anyone
     connects: every table loom reads, required or optional,
     each column's family, the type a view writes, whether a default is safe,
@@ -798,7 +798,7 @@ class CurrentRuleView(CurrentRule):
     text: str
 
 
-class TrackerContractOutput(BaseModel):
+class TrackerContractOutput(AudienceEcho):
     # The database name the templates use (the placeholder `<database>` when none valid
     # was given).
     database: str
@@ -996,7 +996,7 @@ class TrackerSourceRemoveOutput(BaseModel):
     namespaces_under_legal_hold: list[str] = Field(default_factory=list)
 
 
-class TrackerLinksInput(_TrackerIdentity, ReplyChars):
+class TrackerLinksInput(_TrackerIdentity, ReplyChars, AudienceInput):
     """Which PR probably fixed this issue — or which issue this PR probably
     fixed — when nobody wrote the link down. Candidates
     computed daily by the `tracker_links` pass: the merged trunk PRs of the
@@ -1018,7 +1018,7 @@ class TrackerLinksInput(_TrackerIdentity, ReplyChars):
     include_record: bool = True
 
 
-class TrackerLinksOutput(BaseModel):
+class TrackerLinksOutput(AudienceEcho):
     # {kind: issue | pr, number}
     subject: dict[str, Any] = Field(default_factory=dict)
     # candidates | none | not_computed — none: a list was computed and holds

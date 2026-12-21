@@ -6,15 +6,16 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 from server.tasks.api.models_run import LinkedRun
 
 
-class CodePrCheckInput(_CodeIdentity, ReplyChars):
+class CodePrCheckInput(_CodeIdentity, ReplyChars, AudienceInput):
     """A PR draft asks whether a PR like it already exists. Every field is
     defaulted; the handler raises ValidationError after the gate when
     neither a title, changed paths nor an issue number is given."""
@@ -36,7 +37,7 @@ class CodePrCheckInput(_CodeIdentity, ReplyChars):
     top_k: int = Field(default=5, ge=1, le=20)
 
 
-class CodePrCheckOutput(BaseModel):
+class CodePrCheckOutput(AudienceEcho):
     # duplicate_of | related | none — `none` carries no items (open it)
     verdict: str = "none"
     # [{pr_number, state: open|merged|closed, title, author, opened_at, merged_at,
@@ -62,7 +63,7 @@ class CodePrCheckOutput(BaseModel):
 # ============================================================
 
 
-class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars):
+class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars, AudienceInput):
     """A merged PR's review brief: the point read of what the ingest built at merge —
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and
@@ -129,7 +130,7 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars):
     order: Literal["stored", "reading"] = "stored"
 
 
-class CodeReviewBriefOutput(BaseModel):
+class CodeReviewBriefOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = _drop_unset_overlay(handler(self))

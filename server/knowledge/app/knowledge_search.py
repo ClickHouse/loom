@@ -14,7 +14,7 @@ import logging
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
-from server.auth import sharing
+from server.auth import reach, sharing
 from server.auth.fanout import namespaces_to_search
 from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
@@ -25,6 +25,7 @@ from server.core.read_envelope import (
     Applied,
     Coverage,
     LegCoverage,
+    audience_marked,
     coverage_add_leg,
     fanout_leg,
     finish_coverage,
@@ -373,13 +374,14 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     )
     live = output.live.results if output.live is not None else []
     return present_coverage(
-        [leg],
+        [audience_marked(leg, reach.audience_cut())],
         sources=output._sources,
         withheld=coverage_tally.withheld(),
         trimmed={"archived": output._archived_trimmed} if output._archived_trimmed else None,
         empty=not output.results and not live,
         view=input.coverage,
         notes=output._coverage_notes,
+        narrowed=reach.narrowed(),
     )
 
 

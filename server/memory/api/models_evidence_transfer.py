@@ -8,6 +8,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.reply_shape import ReplyChars
 
@@ -53,7 +54,7 @@ class EvidenceEdge(BaseModel):
     created_at: str = ""
 
 
-class MemoryExportEvidenceInput(ReplyChars):
+class MemoryExportEvidenceInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # `edges` pages the namespace's live operator_edges.
@@ -67,7 +68,7 @@ class MemoryExportEvidenceInput(ReplyChars):
     include_high: bool = False
 
 
-class MemoryExportEvidenceOutput(BaseModel):
+class MemoryExportEvidenceOutput(AudienceEcho):
     # `kind: chunks`: live chunks ordered by session then chunk index, each with its links.
     chunks: list[EvidenceChunk] = Field(default_factory=list)
     # `kind: digests`: the latest live digest per session, ordered by session id.

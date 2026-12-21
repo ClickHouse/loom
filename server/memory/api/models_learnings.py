@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.reply_shape import ReplyChars
 
 LearningStatus = Literal["pending", "promoted", "rejected"]
@@ -19,7 +20,7 @@ ReviewDecision = Literal["promote", "reject", "rewrite"]
 ListedDecision = Literal["", "promoted", "rejected", "rewritten"]
 
 
-class LearningsListInput(ReplyChars):
+class LearningsListInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     status: LearningStatus | None = None  # None = pending
@@ -71,7 +72,7 @@ class _LearningEntry(BaseModel):
     memory_id: str = ""
 
 
-class LearningsListOutput(BaseModel):
+class LearningsListOutput(AudienceEcho):
     # Candidates with the requested status in `namespace`, newest proposal first.
     rows: list[_LearningEntry]
 

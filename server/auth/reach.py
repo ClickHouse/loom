@@ -1,0 +1,464 @@
+"""A request's effective reach: whom it reads as, and who will read its answer.
+
+A content read (`Operation.returns_content`) may name an audience: the people its answer
+will reach, by the `audience` field, the `X-Loom-Audience` header or the token's
+`aud_principal` claim. `resolve` turns it into the request's `Reach`, and the transports
+`bound` it around the gate and the handler. Every request form of the gate
+(`authz.check_authorized`, `row_reach`, `row_in_scope`, `CachedGate`) then admits a
+namespace only when the caller passes its own check and the audience reads the namespace
+too (`audience_namespaces`), so the answer holds only what both may read. An audience
+only narrows: a namespace the audience reads and the caller does not stays refused.
+
+What an audience reads, from the cached grant maps and the directory, never per
+namespace:
+
+- `user:P`: the person's own reach: their direct grants, the collections they, their
+  groups, everyone and the public principal read, and the org-readable repositories;
+- `group:G`: the collections the group, everyone and the public principal read, and the
+  org-readable repositories;
+- `everyone`: the collections everyone and the public principal read, and the
+  org-readable repositories;
+- `public`: the collections the public principal reads.
+
+The public principal reads a collection its grant names and none of its children. A
+repository branch that takes its trunk's readers is read by an audience that reads the
+trunk. Under a narrowed reach (an audience that is not the reading person) a read also
+leaves out personal collections, rows of one user, mirrored documents and live reads of a
+connected account.
+
+Nothing outside a request binds a reach, so a worker never narrows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import re
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, Literal
+
+from server.core.errors import (
+    AudienceRequestError,
+    AuthInsufficientError,
+    LoomServerError,
+    ValidationError,
+)
+from server.core.principals import EVERYONE, PUBLIC, SERVICE_ACCOUNT, is_principal_id
+from server.core.read_envelope import AUDIENCE_MAX_CHARS
+from server.operations.base import Role
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthorizationClaims
+
+log = logging.getLogger(__name__)
+
+# schemas/migrations/325_audience_gate.sql: once every live process runs it, every replica
+# narrows a content read by its audience and reads `public` as the public principal, so
+# an audience-bound token and a grant to the public principal may be issued.
+AUDIENCE_MIGRATION: Final = 325
+AUDIENCE_HEADER: Final = "X-Loom-Audience"
+# The longest address a person audience names.
+_ADDRESS_MAX_CHARS: Final = 254
+_ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
+
+AudienceKind = Literal["self", "user", "group", "everyone", "public"]
+Mode = Literal["own", "delegated", "strict", "attribution"]
+
+# The words of a request whose audience does not resolve, by what it names; one
+# wording whether the name is unknown, held by another org or could not be read.
+_UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
+_NO_GROUP = "no group of this org with that name has members"
+_NO_PERSON = "no person of this org with that name"
+
+
+@dataclass(frozen=True, slots=True)
+class Audience:
+    """Who an answer will reach. `sent` is the spelling the request carried, lower-cased
+    and stripped: the answer echoes it. `name` is the group id, or the person's login
+    handle once resolved."""
+
+    kind: AudienceKind
+    name: str = ""
+    sent: str = ""
+
+    def wire(self) -> str:
+        """The one principal string the ledger, the receipts and the principal digest
+        record: `user:<handle>`, `group:<id>`, `everyone`, `public`; '' for the caller
+        alone."""
+        if self.kind in ("user", "group"):
+            return f"{self.kind}:{self.name}"
+        return "" if self.kind == "self" else self.kind
+
+    def echo(self) -> str | None:
+        """What the answer echoes: the spelling sent, None for the caller alone."""
+        return self.sent or None
+
+    def principals(self) -> tuple[str, ...]:
+        """The grant subjects whose collections the audience reads; a person's are read
+        from the directory (`audience_namespaces`)."""
+        if self.kind == "group":
+            return (f"group:{self.name}", EVERYONE, PUBLIC)
+        if self.kind == "everyone":
+            return (EVERYONE, PUBLIC)
+        return (PUBLIC,) if self.kind == "public" else ()
+
+
+SELF: Final = Audience("self")
+
+
+@dataclass(frozen=True, slots=True)
+class Reach:
+    """Whom a request reads as, and for whom: `mode` `own` for a caller reading for
+    itself, `delegated` for a bot holding a person's delegation token, `strict` or
+    `attribution` for a trusted bot acting for a person; `bot` the bot's subject, `person`
+    the person read as (by login handle once a person audience is compared with it),
+    `reader` the person mirrored documents are read as."""
+
+    org: str
+    mode: Mode = "own"
+    bot: str = ""
+    person: str = ""
+    audience: Audience = SELF
+    delegation_id: str = ""
+    reader: str = ""
+
+    @property
+    def narrowed(self) -> bool:
+        """Whether the audience cuts what the caller reads: any audience but the caller
+        alone or the reading person."""
+        if self.audience.kind == "self":
+            return False
+        return not (
+            self.audience.kind == "user" and self.person and self.audience.name == self.person
+        )
+
+
+class AudienceWithheld(PermissionError):
+    """The caller passed and the audience did not: a single-namespace op answers as for a
+    namespace the caller cannot read, and a multi-namespace read drops it. A plain
+    `PermissionError`, so no reason tells it apart from that refusal."""
+
+
+def _unresolved(message: str = _UNRESOLVED) -> ValidationError:
+    return ValidationError(message, reason="audience_unresolved", field="audience")
+
+
+def _refused[E: LoomServerError](error: E) -> E:
+    """`error`, counted and logged as a refused audience. The log names the reason, never
+    the audience, which can name a person."""
+    from server.observability.metrics import record_read_audience
+
+    record_read_audience("refused")
+    log.info("audience refused: %s", error.extra.get("reason"))
+    return error
+
+
+def parse_audience(text: str) -> Audience:
+    """The audience `text` names, read for its syntax only: '' for the caller alone,
+    `everyone`, `public`, `group:<id>`, `user:<handle>` or `user:<address>`, after
+    stripping and lower-casing. Anything else raises 422 `audience_unresolved`."""
+    value = text.strip().lower()
+    if not value:
+        return SELF
+    if len(value) > AUDIENCE_MAX_CHARS:
+        raise _unresolved()
+    if value in (EVERYONE, PUBLIC):
+        return Audience(value, sent=value)  # type: ignore[arg-type]
+    kind, _, name = value.partition(":")
+    if kind == "group" and is_principal_id(name):
+        return Audience("group", name=name, sent=value)
+    if kind == "user" and (
+        ("@" not in name and is_principal_id(name))
+        or (len(name) <= _ADDRESS_MAX_CHARS and _ADDRESS.fullmatch(name))
+    ):
+        return Audience("user", name=name, sent=value)
+    raise _unresolved()
+
+
+def _is_person(subject: str, auth: AuthorizationClaims) -> bool:
+    from server.core.principals import PRINCIPAL_PREFIXES
+
+    return not auth.is_service_account and not subject.startswith(
+        (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
+    )
+
+
+def _base(auth: AuthorizationClaims | None, org: str) -> Reach:
+    """Whom the request reads as, from the token alone."""
+    from server.auth.reader_identity import reader_subject
+
+    if auth is None:
+        return Reach(org=org)
+    mode: Mode = "own"
+    bot = auth.subject if auth.subject.startswith(SERVICE_ACCOUNT) else ""
+    if auth.act:
+        mode, bot = "delegated", auth.act
+    elif auth.impersonated_by:
+        strict = auth.bot_flags.acting_for == "strict"
+        mode, bot = ("strict" if strict else "attribution"), auth.impersonated_by
+    return Reach(
+        org=org,
+        mode=mode,
+        bot=bot,
+        person=auth.subject if _is_person(auth.subject, auth) else "",
+        delegation_id=auth.delegation_id,
+        reader=reader_subject(auth),  # type: ignore[arg-type]
+    )
+
+
+async def resolve(
+    auth: AuthorizationClaims | None,
+    org: str,
+    *,
+    field: str | None,
+    header: str | None,
+    content: bool,
+) -> Reach:
+    """The request's reach. `content`: whether the op answers content (the op gate), or
+    the download route; any other op reads for the caller alone, and its `audience`
+    field is named in `ignored_args`. Raises, before anything is read for the request:
+    400 `audience_conflict` when the field and the header name different audiences, 403
+    `audience_bound` when the token's `aud_principal` names another, and 422
+    `audience_unresolved` for an audience that names nothing, no group of the org with a
+    member, no person of the org, or one whose membership cannot be read (the same words
+    as the absent case of its kind, so a client never retries into a read). Each is
+    counted in `loom.read.audience`."""
+    base = _base(auth, org)
+    if not content:
+        return base
+    try:
+        requested = parse_audience(field or "")
+        in_header = parse_audience(header or "")
+    except ValidationError as e:
+        raise _refused(e) from None
+    if requested.sent and in_header.sent and requested.sent != in_header.sent:
+        raise _refused(
+            AudienceRequestError(
+                "audience field and X-Loom-Audience header name different audiences",
+                reason="audience_conflict",
+                field="audience",
+            )
+        )
+    requested = requested if requested.sent else in_header
+    # The claim parsed when the token was verified.
+    claim = parse_audience(auth.aud_principal) if auth is not None else SELF
+    if claim.sent:
+        if requested.sent and requested.sent != claim.sent:
+            raise _refused(
+                AuthInsufficientError(
+                    "this token reads only for its bound audience", reason="audience_bound"
+                )
+            )
+        requested = claim
+    if not requested.sent:
+        return base
+    return await _resolved(base, requested)
+
+
+async def _resolved(base: Reach, audience: Audience) -> Reach:
+    from server.auth import aliases, sharing
+
+    org = base.org
+    try:
+        if audience.kind == "group":
+            if f"group:{audience.name}" not in await sharing.groups_with_members(org):
+                raise _refused(_unresolved(_NO_GROUP))
+        elif audience.kind == "user":
+            handle = await aliases.verified_owner(org, audience.name)
+            if handle is None:
+                raise _refused(_unresolved(_NO_PERSON))
+            audience = dataclasses.replace(audience, name=handle)
+            person = base.person
+            if person and "@" in person:
+                person = await aliases.canonical_subject(org, person)
+            base = dataclasses.replace(base, person=person)
+    except ValidationError:
+        raise
+    except Exception as e:
+        from server.observability.metrics import record_read_audience
+
+        record_read_audience("unreadable")
+        log.warning("audience membership unreadable: %s", type(e).__name__)
+        raise _unresolved(_NO_GROUP if audience.kind == "group" else _NO_PERSON) from e
+    return dataclasses.replace(base, audience=audience)
+
+
+@dataclass(slots=True)
+class _Bound:
+    """One request's reach and what its reads noted, shared by its child tasks."""
+
+    reach: Reach
+    namespaces: asyncio.Future[frozenset[str]] | None = None
+    withheld: set[str] = field(default_factory=set)
+    unlisted: bool = False
+
+
+_BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
+
+
+@contextmanager
+def bound(reach: Reach) -> Iterator[None]:
+    """`reach` for the request inside the block: `current` answers it, and the gate
+    narrows by its audience. A narrowed request ticks `loom.read.audience` once, `served`
+    or `withheld` (a namespace was cut)."""
+    from server.observability.metrics import record_read_audience
+
+    state = _Bound(reach)
+    token = _BOUND.set(state)
+    try:
+        yield
+    except BaseException:
+        if reach.narrowed and (state.withheld or state.unlisted):
+            record_read_audience("withheld")
+        raise
+    else:
+        if reach.narrowed:
+            record_read_audience("withheld" if state.withheld or state.unlisted else "served")
+    finally:
+        _BOUND.reset(token)
+
+
+def current() -> Reach | None:
+    """The bound request's reach; None outside a bound request."""
+    state = _BOUND.get()
+    return state.reach if state is not None else None
+
+
+def narrowed() -> bool:
+    """Whether the bound request's audience narrows what it reads."""
+    state = _BOUND.get()
+    return state is not None and state.reach.narrowed
+
+
+async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
+    """Every namespace `audience` reads in `org` (the module's table), each inheriting
+    branch of a repository it reads included. Read once per bound request; a read that
+    fails raises, and the request refuses."""
+    state = _BOUND.get()
+    if state is None or state.reach.org != org or state.reach.audience != audience:
+        return await _namespaces(org, audience)
+    if state.namespaces is None:
+        state.namespaces = asyncio.ensure_future(_namespaces(org, audience))
+    return await asyncio.shield(state.namespaces)
+
+
+async def audience_role(org: str, namespace: str, audience: Audience) -> Role | None:
+    """VIEWER on a namespace the audience reads, else None; ADMIN for the caller alone,
+    which narrows nothing."""
+    if audience.kind == "self":
+        return Role.ADMIN
+    return Role.VIEWER if namespace in await audience_namespaces(org, audience) else None
+
+
+async def audience_allows(
+    org: str, namespaces: Iterable[str], audience: Audience
+) -> frozenset[str]:
+    """Those of `namespaces` the audience reads; all of them for the caller alone."""
+    names = frozenset(namespaces)
+    if audience.kind == "self":
+        return names
+    return names & await audience_namespaces(org, audience)
+
+
+async def _namespaces(org: str, audience: Audience) -> frozenset[str]:
+    from server.auth import sharing
+    from server.auth.directory import directory
+
+    if audience.kind == "self":
+        raise ValueError("the caller alone reads what the caller reads")
+    if audience.kind == "user":
+        found = await _person_reach(org, audience.name)
+    else:
+        found = await sharing.audience_collections(org, audience.principals())
+        if audience.kind != "public":
+            found |= directory().org_readable_code_namespaces(org)
+    for trunk in list(found):
+        found.update(directory().inheriting_branches(org, trunk))
+    return frozenset(found)
+
+
+async def _person_reach(org: str, handle: str) -> set[str]:
+    """What the person `handle` reads, but their personal collection: their direct
+    grants, the collections they, their groups (none past
+    `knowledge_identity_max_groups_per_reader`), everyone and the public principal read,
+    and the org-readable repositories."""
+    from server.auth import aliases, sharing
+    from server.auth.directory import directory
+    from server.core import grant_cache
+    from server.observability.metrics import record_read_audience
+    from server.settings import settings
+
+    spellings = await aliases.verified_spellings(org, handle)
+    groups = sorted({g for s in spellings for g in await sharing.groups_of(org, s)})
+    if len(groups) > settings.knowledge_identity_max_groups_per_reader:
+        record_read_audience("groups_capped")
+        groups = []
+    found = await sharing.audience_collections(org, [*spellings, *groups, EVERYONE, PUBLIC])
+    for ns, rank in (await grant_cache.grant_map(org, handle)).ranks.items():
+        if rank > 0 and ns and not sharing.collection_kind(ns):
+            found.add(ns)
+    return found | directory().org_readable_code_namespaces(org)
+
+
+def note_withheld(namespace: str) -> None:
+    """Note a namespace the caller reads and the audience cut."""
+    state = _BOUND.get()
+    if state is not None:
+        state.withheld.add(namespace)
+
+
+def note_unlisted() -> None:
+    """Note that a read's scope cut namespaces the audience does not read without
+    naming them (an org-wide read's inclusion term)."""
+    state = _BOUND.get()
+    if state is not None:
+        state.unlisted = True
+
+
+def withheld_namespaces() -> frozenset[str]:
+    """The namespaces the bound request's audience cut, each one the caller reads."""
+    state = _BOUND.get()
+    return frozenset(state.withheld) if state is not None else frozenset()
+
+
+def audience_cut() -> bool:
+    """Whether the bound request's audience cut anything it would have read."""
+    state = _BOUND.get()
+    return state is not None and bool(state.withheld or state.unlisted)
+
+
+async def state() -> Literal["pending", "enforced"]:
+    """`enforced` once every live replica runs `AUDIENCE_MIGRATION` or later, so each
+    narrows a content read by its audience; `pending` before, and when the fleet cannot
+    be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later
+    call."""
+    from server.auth import machines
+
+    return "enforced" if await machines.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
+
+
+__all__ = [
+    "AUDIENCE_HEADER",
+    "AUDIENCE_MIGRATION",
+    "SELF",
+    "Audience",
+    "AudienceWithheld",
+    "Reach",
+    "audience_allows",
+    "audience_cut",
+    "audience_namespaces",
+    "audience_role",
+    "bound",
+    "current",
+    "narrowed",
+    "note_unlisted",
+    "note_withheld",
+    "parse_audience",
+    "resolve",
+    "state",
+    "withheld_namespaces",
+]

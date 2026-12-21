@@ -9,11 +9,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.operations.reply_shape import ReplyChars
 
 
-class NamespaceGuideGetInput(ReplyChars):
+class NamespaceGuideGetInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # A past revision to read; 0 (the default) reads the current guide.
@@ -23,7 +23,7 @@ class NamespaceGuideGetInput(ReplyChars):
     known_as_of: datetime | None = None
 
 
-class NamespaceGuideGetOutput(BaseModel):
+class NamespaceGuideGetOutput(AudienceEcho):
     # False when the revision read does not exist or cleared the guide.
     found: bool
     # The revision read, the current one being what `namespace.guide_set` takes as
@@ -52,7 +52,7 @@ class NamespaceGuideGetOutput(BaseModel):
 GUIDE_MAX_CHARS = 32_000  # not a setting: the wire limit both the write and a draft follow
 
 
-class NamespaceGuideSetInput(BaseModel):
+class NamespaceGuideSetInput(AudienceInput):
     org: str
     namespace: str
     # The whole new guide in Markdown, at most 32,000 characters; "" clears it.
@@ -67,7 +67,7 @@ class NamespaceGuideSetInput(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
-class NamespaceGuideSetOutput(BaseModel):
+class NamespaceGuideSetOutput(AudienceEcho):
     # True when this call wrote a new revision.
     written: bool
     # True when the guide moved past `expected_revision` and this save's text differs
@@ -80,7 +80,7 @@ class NamespaceGuideSetOutput(BaseModel):
     current: NamespaceGuideGetOutput | None = None
 
 
-class NamespaceGuideHistoryInput(ReplyChars):
+class NamespaceGuideHistoryInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # Newest revisions to list, at most 200.
@@ -102,6 +102,6 @@ class _GuideRevision(BaseModel):
     chars: int
 
 
-class NamespaceGuideHistoryOutput(BaseModel):
+class NamespaceGuideHistoryOutput(AudienceEcho):
     # Newest first; read one whole with `namespace.guide_get` and its `revision`.
     revisions: list[_GuideRevision]

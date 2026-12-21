@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.naming import named
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
@@ -377,7 +377,7 @@ class ConversationUndoImportOutput(BaseModel):
     more: bool = False
 
 
-class ConversationGetInput(ReplyChars):
+class ConversationGetInput(ReplyChars, AudienceInput):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 
     A thread read returns the thread's metadata and, on request, its messages. A `ref` read
@@ -456,7 +456,7 @@ class _SessionTurn(BaseModel):
     truncated: bool = False
 
 
-class ConversationGetOutput(BaseModel):
+class ConversationGetOutput(AudienceEcho):
     # False when the thread has neither a thread row nor any live message; on a `ref`
     # read, when the ref's turn cannot be read.
     found: bool
@@ -499,7 +499,7 @@ class ConversationGetOutput(BaseModel):
     deletable: bool = False
 
 
-class ConversationListInput(ReplyChars):
+class ConversationListInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
@@ -514,7 +514,7 @@ class ConversationListInput(ReplyChars):
     cursor: str | None = None  # opaque (ts, msg_id)
 
 
-class ConversationListOutput(BaseModel):
+class ConversationListOutput(AudienceEcho):
     # The page of messages in chronological order.
     rows: list[_ConversationEntry]
     # Pass as `cursor` for the next page; None when this is the last page. Read with "*",
@@ -523,7 +523,7 @@ class ConversationListOutput(BaseModel):
     next_cursor: str | None = None
 
 
-class ConversationSearchInput(ReplyChars):
+class ConversationSearchInput(ReplyChars, AudienceInput):
     """Find past-session user and assistant turns by words, phrase or meaning.
 
     Turns come from the recorded conversations and from the turns kept for memory
@@ -647,7 +647,7 @@ class _ConversationHit(BaseModel):
     deletable: bool = False
 
 
-class ConversationSearchOutput(BaseModel):
+class ConversationSearchOutput(AudienceEcho):
     # Matching turns, best first (newest first under order "recent"); a meaning-only hit
     # clears the similarity floor.
     hits: list[_ConversationHit]
@@ -662,7 +662,7 @@ class ConversationSearchOutput(BaseModel):
     empty_note: str = ""
 
 
-class ConversationSearchSavedMessagesInput(ReplyChars):
+class ConversationSearchSavedMessagesInput(ReplyChars, AudienceInput):
     """Hybrid search over only the messages one user saved with
     conversation.save_message, not the whole transcript.
 
@@ -696,11 +696,11 @@ class _SavedMessageHit(ProjectedRow):
     ts: datetime
 
 
-class ConversationSearchSavedMessagesOutput(BaseModel):
+class ConversationSearchSavedMessagesOutput(AudienceEcho):
     hits: list[_SavedMessageHit]
 
 
-class ConversationListSavedMessagesInput(ReplyChars):
+class ConversationListSavedMessagesInput(ReplyChars, AudienceInput):
     """Page through the messages a user saved, newest first, with no query: the
     first view of a "Saved" panel before anything is typed."""
 
@@ -739,7 +739,7 @@ class ConversationSavedStatusOutput(BaseModel):
     saved: list[str]
 
 
-class ConversationListSavedMessagesOutput(BaseModel):
+class ConversationListSavedMessagesOutput(AudienceEcho):
     # The page, most recently saved first.
     rows: list[_SavedMessageHit]
     # Pass as `cursor` for the next page; None when this is the last page.
@@ -748,7 +748,7 @@ class ConversationListSavedMessagesOutput(BaseModel):
 
 # conversation.threads — recent thread list (grouped over loom.conversations),
 # for the Conversations page's no-query "what threads exist" entry point.
-class ConversationThreadsInput(ReplyChars):
+class ConversationThreadsInput(ReplyChars, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"  # "*" or "-" lists every agent's threads
@@ -777,7 +777,7 @@ class ConversationThreadSummary(ProjectedRow):
     title: str = ""
 
 
-class ConversationThreadsOutput(BaseModel):
+class ConversationThreadsOutput(AudienceEcho):
     # Threads, most recently active first, each with its count and last message excerpt.
     threads: list[ConversationThreadSummary]
 

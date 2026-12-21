@@ -16,6 +16,7 @@ Record that two names are the same entity, that they are not, or that a name is 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `decision` | `Literal['same', 'different', 'not_entity', 'revoke']` | required | `same`: `entity` and `other` are one entity; `different`: `entity` leaves the cluster of `other`; `not_entity`: `entity` is hidden from every read; `revoke`: a decision in force is undone, named by `decision_id` or by its names. |
@@ -30,6 +31,7 @@ Record that two names are the same entity, that they are not, or that a name is 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `dry_run` | `bool` | The `dry_run` of the request, echoed: read `applied` with it. |
 | `decision_id` | `str \| None` | The decision: null on a dry run of one the commit would create; the existing one's on a repeat and on a dry run of one already in force; the revoked one's on a revoke. |
 | `applied` | `bool` | True when this call wrote: false on a dry run and on a repeat. |
@@ -55,6 +57,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -71,6 +74,7 @@ A name's cluster, the decisions people made and the automatic joins: by name (`e
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `entity` | `EntityView \| None` | With `entity`: the name's cluster. |
 | `matches` | `list[NameMatch] \| None` | With `prefix`: up to 20 stored names, whole-name matches first, then by graph degree. |
 | `decisions` | `list[DecisionView]` | Person decisions, newest first with `entity`, else by name. |

@@ -160,6 +160,13 @@ class IdentityDirectory:
             namespace for entry_org, namespace in configured_restricted_pairs() if entry_org == org
         }
 
+    def org_readable_code_namespaces(self, org: str) -> set[str]:
+        return {
+            cfg.namespace
+            for cfg in repos.config_entries()
+            if cfg.org == org and cfg.classification != "restricted" and cfg.org_readable
+        }
+
     async def trunk_of(self, org: str, namespace: str) -> str:
         if not inheritance_state.applied():
             return ""
