@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.identity.app import code_refs
 from server.identity.app import ontology_refs as refs
 from server.identity.app.code_refs import ResolvedRef
@@ -24,6 +25,8 @@ from tests.unit.ontology_refs_fake import CNS, NS, ORG, RID, T0, Entries, Leases
 A = f"{RID}:models/customer.py#Customer"
 B = f"{RID}:models/account.py#Account"
 C = f"{RID}:models/plan.py"
+# The store's own delete: the `table` fixture stands a fake in its place.
+DELETE_CODE_NAMESPACE = store.delete_code_namespace
 
 
 @pytest.fixture
@@ -410,6 +413,39 @@ async def test_only_a_retired_repositorys_rows_are_deleted(
     assert [r["code_namespace"] for r in table.final()] == ["code-absent"]
     assert plane["forgot"] == [(ORG, ["code-gone"])]
     assert result.retired_repositories == 1
+
+
+async def test_a_retired_repositorys_deletes_run_inside_the_removal_that_recorded_it(
+    plane: dict[str, Any], leases: Leases, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both tables hold content, so the guard refuses a delete outside a removal path.
+    cursors = "loom.code_index_state"
+    monkeypatch.setattr(governance_journal, "_census", frozenset({store.TABLE, cursors}))
+    sent: list[str] = []
+
+    class Client:
+        async def execute(self, sql: str, _params: Any = None) -> None:
+            governance_journal.observe_statement(sql)  # as CHClient.execute reports it
+            sent.append(sql)
+
+    async def delete_code_namespace(org: str, cns: str) -> None:
+        await DELETE_CODE_NAMESPACE(org, cns, ch=Client())  # type: ignore[arg-type]
+
+    async def forget_owed(_org: str, _cnss: list[str]) -> int:
+        await Client().execute(f"DELETE FROM {cursors} WHERE state_key IN {{keys:Array(String)}}")
+        return 1
+
+    monkeypatch.setattr(store, "delete_code_namespace", delete_code_namespace)
+    monkeypatch.setattr(refs, "forget_owed", forget_owed)
+    plane["listed"], plane["retired"] = [(ORG, "code-gone")], {"code-gone"}
+    result = refs.RefsReconcileResult()
+    await refs._retired(result, [])
+    assert [sql.split(" WHERE ")[0] for sql in sent] == [
+        f"DELETE FROM {store.TABLE}",
+        f"DELETE FROM {cursors}",
+    ]
+    assert result.retired_repositories == 1
+    assert governance_journal.scope_tables() == frozenset()  # the path ends with the delete
 
 
 async def test_an_unanswered_lease_or_an_erasure_under_it_deletes_nothing(
