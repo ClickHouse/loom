@@ -4002,3 +4002,29 @@ def test_sources_moved_reads_each_project_a_reference_reaches_under_its_own_opti
     _commit(tmp_path, "head")
     added = ["packages/lib/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], projects, paths=rewrite) is True
+
+
+def test_sources_moved_takes_a_config_the_rewrite_patches_as_patched(tmp_path: Path) -> None:
+    """`app` extends `@x/config/base.json`, whose `exports` map sends the entry to the file
+    its path names, so the rewrite reads the chain and writes `app` the alias of `@x/lib`,
+    which no link reaches: adding `src/index.ts` before the `src/index/index.ts` the alias
+    named moves it."""
+    exports = {"exports": {"./base.json": "./base.json"}}
+    _write(
+        tmp_path,
+        "node_modules/@x/config/package.json",
+        json.dumps({"name": "@x/config", **exports}),
+    )
+    _write(tmp_path, "node_modules/@x/config/base.json", json.dumps({"compilerOptions": {}}))
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    lib = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
+    _write(tmp_path, "packages/lib/src/index/index.ts", "export const b = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    app = {"extends": "@x/config/base.json", "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(app))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.ts", "export const b = 2;\n")
+    _commit(tmp_path, "head")
+    added = ["packages/lib/src/index.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], ["packages/app"], paths=True) is True

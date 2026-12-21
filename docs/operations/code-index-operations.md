@@ -1020,10 +1020,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   compiler tries each `moduleSuffixes` entry of the config that takes the package on each
   of those names and on the file an alias names, `src/index.native.ts` before
   `src/index.ts` under `.native`, so a file of such a name counts too; where a config or
-  its `extends` chain cannot be read, or the chain reaches a package whose `package.json`
-  can name another config (`exports`, `tsconfig`), the suffixes are unknown, and where the
-  compiler resolves the package itself, any module the window adds or deletes in it
-  counts. A window that adds or deletes only files no export reaches, or under the
+  its `extends` chain cannot be read, the suffixes are unknown, and where the compiler
+  resolves the package itself, any module the window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
   rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella

@@ -2231,8 +2231,7 @@ def sources_moved(
         for pkg in rewrite.received(config, seen):
             if pkg[1] not in real:  # a stub exports nothing
                 continue
-            through = _linked(root, config, pkg[0], pkg[1])
-            if left and not through:
+            if left and not _linked(root, config, pkg[0], pkg[1]):
                 continue
             aliased[pkg[1]] = pkg
             if left:

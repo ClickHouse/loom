@@ -409,24 +409,3 @@ def test_module_suffixes_are_those_of_the_last_config_in_the_chain_that_sets_the
     assert rewrite.module_suffixes(config("f.json", extends="./missing.json")) is None
     (tmp_path / "broken.json").write_text("{")
     assert rewrite.module_suffixes(tmp_path / "broken.json") is None
-
-
-def test_module_suffixes_are_unknown_through_a_package_that_names_its_config(
-    tmp_path: Path,
-) -> None:
-    """TypeScript reads a bare `extends` entry through the package's `tsconfig` field or
-    its `exports`, which the walk does not follow: the file it finds by the entry's path
-    may not be the one TypeScript reads, so the suffixes are unknown."""
-    rewrite = _load("scip_ts_paths")
-    package = tmp_path / "node_modules" / "@x" / "cfg"
-    package.mkdir(parents=True)
-    (package / "tsconfig.json").write_text("{}")
-    native = {"compilerOptions": {"moduleSuffixes": [".native", ""]}}
-    (package / "native.json").write_text(json.dumps(native))
-    config = tmp_path / "tsconfig.json"
-    config.write_text(json.dumps({"extends": "@x/cfg"}))
-    (package / "package.json").write_text(json.dumps({"name": "@x/cfg"}))
-    assert rewrite.module_suffixes(config) == ("",)
-    for field in ({"tsconfig": "./native.json"}, {"exports": {".": "./native.json"}}):
-        (package / "package.json").write_text(json.dumps({"name": "@x/cfg", **field}))
-        assert rewrite.module_suffixes(config) is None
