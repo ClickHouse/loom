@@ -458,6 +458,23 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     }
 
 
+@me_router.get("/v1/me/aliases")
+async def me_aliases(request: Request) -> dict[str, object]:
+    """The caller's own email aliases, pending and verified, for the dashboard's Settings →
+    Connected accounts, where the person confirms a pending one: a person's own sign-in
+    session only. A bot, a service token, a token a person minted and a delegated or
+    acting-for call get an empty list."""
+    from server.auth import alias_proof, alias_rows
+    from server.identity.app.person_aliases import entry
+
+    info = await me_callers.require_authed_info(request)
+    subject = alias_proof.person_of(info)
+    if not subject:
+        return {"aliases": []}
+    rows = await alias_rows.own(info.org, await me_callers.lowered_aliases(info.org, subject))
+    return {"aliases": [entry(r).model_dump(mode="json") for r in rows]}
+
+
 def attach(app: Any) -> None:
     """Mount the caller API on the FastAPI app. Both routers declare whole
     paths and are included with no prefix: the ledger row and the query tag of

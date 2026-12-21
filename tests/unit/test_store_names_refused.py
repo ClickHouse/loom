@@ -294,7 +294,7 @@ def test_the_migration_refuses_while_a_namespace_of_the_form_holds_rows() -> Non
     with pytest.raises(RuntimeError) as refused:
         check(_server(*rows))
     assert "crs-<24 hex> are reserved for code stores" in str(refused.value)
-    named = re.search(rf"o/{STORE} \(([^)]*)\)", str(refused.value))
+    named = re.search(rf"'o/{STORE}' \(([^)]*)\)", str(refused.value))
     assert named, refused.value
     assert sorted(named.group(1).split(", ")) == sorted(prechecks._LIVE_ROWS)
 
@@ -671,17 +671,20 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # erasure steps that pair a name with the mirrors the registry holds, the legal holds that
 # keep a mirror's copies through its namespace's, the model-call check that holds a
 # mirror's copies as restricted, the document store that keeps access lists in mirrors
-# alone, and the helpers themselves. Any other module that reads
-# a name's form reads both forms.
+# alone, the access explanation that looks for a copy where a mirrored source keeps it,
+# and the helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
-    "server/core/schema/prechecks.py",  # the checks of migrations 097 and 307
+    "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
+    "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
+    "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
     "server/knowledge/app/legal_holds.py",
+    "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers

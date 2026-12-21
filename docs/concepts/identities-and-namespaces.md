@@ -245,13 +245,13 @@ them) and the ones the cap left out in `namespaces_skipped`.
 
 The caller's own namespaces depend on the token:
 
-| Token                                                       | Namespaces `all_mine` adds                                                                     |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Flat (most tokens; `loom mint-token`, self-signup)          | The namespaces the token names, plus every namespace the subject holds a grant on              |
-| Scoped (`ns_roles`; a token for _Only what you choose_)     | Exactly the namespaces the token lists, in that order; grants added later do not join          |
-| Delegated with `*` (a token for _Everything you belong to_) | The creator's live grants, so a namespace the person joins later is searched too               |
-| Delegated naming namespaces                                 | The ones it names where the creator still holds a grant                                        |
-| None, auth off (`single-user`)                              | The namespaces the single user holds a grant on: the default one and every one they registered |
+| Token                                                       | Namespaces `all_mine` adds                                                                                                               |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Flat (most tokens; `loom mint-token`, self-signup)          | The namespaces the token names, plus every namespace the subject holds a grant on                                                        |
+| Scoped (`ns_roles`; a token for _Only what you choose_)     | Exactly the namespaces the token lists, in that order; grants added later do not join                                                    |
+| Delegated with `*` (a token for _Everything you belong to_) | The creator's live grants, so a namespace the person joins later is searched too                                                         |
+| Delegated naming namespaces                                 | The ones it names where the creator still holds a grant                                                                                  |
+| None, auth off (`single-user`)                              | The namespaces the single user holds a grant on: the default one and every one they registered, by a first write or `namespace.register` |
 
 Then the list is narrowed:
 
@@ -819,7 +819,13 @@ name is refused before it is authorized
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
 otherwise gives `gateway`. A non-loopback bind with sign-up open also needs `trust-network`
-set explicitly. [Deployment](../operations/deployment.md#identity-modes) lists
+set explicitly. Under any mode but `single-user`, the server fills no org into an op call
+without a token (auth off with another mode set, or
+[`LOOM_MCP_AUTH_MODE=open`](../reference/mcp.md#authentication)); a `code.*` call takes
+`LOOM_CODE_ORG` when it is set. Such a call that names a namespace but no org is refused, so
+no row is written under an empty org: with `VALIDATION_FAILED` naming `org` where the op
+requires one and the call leaves it out, and with `IDENTITY_INCOMPLETE` otherwise (an
+optional org, or one sent blank or `-`). Over MCP either comes as an error result. [Deployment](../operations/deployment.md#identity-modes) lists
 each mode's settings.
 
 ## Related

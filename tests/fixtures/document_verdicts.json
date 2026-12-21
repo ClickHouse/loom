@@ -608,6 +608,34 @@
       ]
     },
     {
+      "name": "a held value's purge of the older versions",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:30Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "held_purge",
+            "pass_id": "0123456789abcdef01234567",
+            "older_versions": true,
+            "mechanism": "held_purge"
+          }
+        }
+      ],
+      "sentence": "Older versions of it were deleted for good by the purge of a held value on {when}, pass 0123456789abcdef01234567.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "ana@acme.com",
+          "cause": "held value purged",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
       "name": "a speaker erasure's rewrite, then its purge of the older versions",
       "rows": [
         {

@@ -49,6 +49,9 @@ monotonic deadline and the caller's reach:
 `broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
 namespace is admitted, the context's principal is `service`, the rows are
 `live.service_run`, and the results stay out of the request's record.
+`broker.run_service(org, namespace, source, operation, params, deadline)` runs one approved
+operation by name through it, always from the source; parameters its declaration refuses
+read `refused` and send nothing.
 
 ## Deadlines
 
@@ -147,6 +150,21 @@ A cached answer, and one [shared](#shared-calls) with an identical leg, leaves t
 `live_op` and `live_item` [read receipts](read-receipts.md#live-legs) as the leg whose call
 read the upstream, though what they stand for may be up to the leg's serve bound old: the
 receipts name the call an answer served, not when the upstream answered it.
+
+## Result bytes
+
+Each process holds at most a 32nd of its memory share of live rows across its requests
+(`result_bytes_per_process`), at least 8 MiB and at most 128 MiB of row JSON (about eight
+times that in Python objects); with no limit to read, 128 MiB. A run holds its rows' bytes
+under a lease, reserved 1 MiB at a time as an engine reads them, and gives them all back
+when it returns: `run`, `run_service_legs` and `run_service` open one when none is open,
+and a `live.query` request opens one around all its calls, so its rows count until its
+handler returns; the reply the transport then serializes from them is not counted. A
+[shared call](#shared-calls) reserves under a lease of its own, given back when
+it ends, and each leg that answers with its rows then counts their bytes under its own
+lease, past the bound, since the rows exist. A call that finds the bound held reads
+`skipped: budget` when it kept no row, and `cut_off: bytes` with the rows it kept
+otherwise.
 
 ## Shared calls
 
@@ -252,18 +270,112 @@ raises, makes every leg read `unavailable: reach_unverified`, and no upstream is
 
 ## Private work
 
-A request that reads a mirrored or connected source runs as private work, which keeps
-what it read out of logs, spans and metrics ([the mirror](document-sources.md#the-mirror)).
-Every connected source's native search runs so. A leg run under private work records no
-metric, opens no span, sends no `traceparent`, and its failure and breaker log lines are
-dropped. Its `live.leg` audit row is its only record, and it names the registration and
-the operation alone. The leg's state, reason, counts and time say what a person's own
-account answered: [the mirror rule](document-sources.md#access-follows-the-source) keeps a
-marked request's work figures and outcome from every reader of the namespace, an
-administrator included, so the row holds none of them, and the breaker's transitions,
-which say the same, leave no row. What the row keeps is what readers already see: the
-actor and time a marked request's own event row shows, and the source, which
-`knowledge.source.list` lists to every reader of its namespace.
+Work that reads a mirrored or connected source, or a person's own account, runs as
+private work, which keeps what it read out of logs, spans and metrics ([the
+mirror](document-sources.md#the-mirror)). This is all of it
+(`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
+source's sync turn and backfill, the retirement pass, `loom rechunk` over a mirror and a
+source worker's upload into a mirror):
+
+- source access's own reads of a namespace's mirrored registrations and access evidence
+  (`source_access.prepare` and its checks), and of the mirrors and their publication
+  checks, for every read that prepares a plan on a namespace that holds an active
+  mirrored source; for some, such as `knowledge.corrections.open`,
+  `knowledge.reports.request_removal` and `knowledge.inspect`'s `finding` form, they are
+  the only private part;
+- a read whose plan source access marks, because a namespace it reads holds an active
+  mirrored source or its registrations cannot be read, from the plan on:
+  `knowledge.synthesize`, `knowledge.inspect`'s namespace report,
+  `knowledge.source.inspect`, the whole `memory.ask` answer, `memory.stack`,
+  `context.pack` and the repository docs; the `search.query` sections;
+  `knowledge.search`'s search and the page it renders, while the read of its sources'
+  states beside it, its coverage and its metrics run outside it; and `knowledge.list`
+  from its row reads on, its copy-freshness stamps and its `stale` and `mine` selection
+  read first, outside it;
+- the response of a marked `search.query`, built from its sections: one whose plan is
+  marked, or a session-protected `live: true` search, which its live leg marks;
+- a read that reaches a mirror's copy or counts runs that part alone: `knowledge.get`,
+  `outline` and `download` look up and admit a mirror's copy when the namespace holds no
+  document at the address (a download then serves the copy's bytes there too), and the
+  report reads (`knowledge.reports.submit`, `get`, `list`, a resolve through `update`, and
+  `run.revision_runs` naming a report) look up or admit a report's target or filed copy
+  the same way when it is a mirror's copy; the rest of each read runs outside it, for
+  `knowledge.get` the namespace's own document and the marks, discussion, drafts and holds
+  it serves included; in `knowledge.catalog` that part is the read of a mirror's item
+  counts, before which it marks the request itself when its plan was not marked and the
+  caller administers the source's items;
+- a mirrored source's private sync pass and its turn backfill, and `loom rechunk` over a
+  mirror's documents;
+- the write of a source worker's upload whose copy lands in the namespace's mirror
+  (`knowledge.source.worker.put`);
+- the source retirement pass (`knowledge_source_retire`), an assigned source's copy-age
+  scan and retirement included;
+- a connected source: adding, checking and updating it, every native search of it, and a
+  fresh re-read of a mirrored copy or of a connected account;
+- connecting an account: the OAuth callback and the source worker's finish step;
+- the [MCP source worker](mcp-source-worker.md)'s enrollment, setup, credential,
+  authorization, approval and read operations;
+- adding, checking, rotating and updating a crawl source;
+- the owner and access checks `knowledge.source.list` and `knowledge.source.inspect`
+  make, and the owner check `knowledge.source.update` makes before it sets a connected
+  source's rate;
+- `knowledge.access.explain`'s reading of an item's copies, their access lists and the
+  person's grants;
+- the native assistant's answer on a namespace that holds an active mirrored source,
+  with its cost check and the slot, token and caller line it takes before it streams;
+- the commit of a marked request's own event row.
+
+A leg run under private work records no metric, opens no span, sends no `traceparent`, and
+its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
+record, and it names the registration and the operation alone. The leg's state, reason,
+counts and time say what a person's own account answered: [the mirror
+rule](document-sources.md#access-follows-the-source) keeps a marked request's work figures
+and outcome from every reader of the namespace, an administrator included, so the row
+holds none of them, and the breaker's transitions, which say the same, leave no row. What
+the row keeps is what readers already see: the actor and time a marked request's own event
+row shows, and the source, which `knowledge.source.list` lists to every reader of its
+namespace.
+
+A model call made under private work skips the embedding, query-entity and verb-synonym
+caches, and a `memory.ask` whose plan is marked also bypasses the LLM response cache
+(`llm.cache.bypass`) and writes no precedent. Otherwise a call is judged as one outside
+it: [the switch, the customer and the endpoint
+check](llm-architecture.md#the-customer-of-a-model-call) read the org the request was
+admitted for or, in a worker pass or `loom rechunk`, the org `customer.for_org` names.
+Provider health, the `providers` block of `/v1/health`, counts its outcome as any other
+call's, except for work under `private_sync.scope` (above), which records none; of the
+work a request does, only a source worker's upload into a mirror runs there. A record
+keeps each provider's label, when it last answered and last failed, and a failure's error
+kind and HTTP status, never the text the call carried or the org it was for.
+
+### Marked requests
+
+A request that touches a mirror or a person's own account is marked
+(`request_work.mark_mirrored`), as [the mirror](document-sources.md#the-mirror) requires,
+whether or not anything was admitted. These mark it:
+
+- a read whose plan source access marks (above), and `knowledge.catalog`'s read of a
+  mirror's item counts;
+- a `search.query` live leg, a native search of a connected source, and a fresh re-read
+  of a mirrored copy or of a connected account;
+- connecting an account, and the MCP source worker's resource setup and protected reads;
+- a source worker's upload whose copy lands in the namespace's mirror;
+- an operation on a connected, crawl or worker source that checks its owner or operator,
+  such as adding, checking, updating, rotating, pausing, removing or syncing it;
+- `knowledge.source.list` and `knowledge.source.inspect` when a source they show is
+  connected or a crawl source, whatever the caller's role, or when they show a worker
+  registration to its owner or an administrator, and `knowledge.source.inspect` of a
+  shared source whose readers are checked against its permissions, whatever the caller's
+  role, on a deployment that requires sign-in;
+- the native assistant's admission of an answer on a namespace that holds an active
+  mirrored source, or whose sources cannot be checked.
+
+Some of these are not private work themselves. From the mark on, the rest of that HTTP
+request, a later entry of an MCP batch included, fails the check private work fails
+(`public_diagnostics`): its log lines are dropped, as are the metrics, egress rows and
+host labels that check gates, and a span that ends after the mark, the request's own
+included, is not exported, nor is a Langfuse score posted. A log line or metric written
+before the mark is kept.
 
 ## Fresh reads
 

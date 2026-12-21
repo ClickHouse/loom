@@ -22,7 +22,7 @@ import re
 from collections.abc import Mapping
 from typing import Final, Literal
 
-from server.core.document_formats import extension_of, format_of, media_type_of
+from server.core.document_formats import extension_of, media_type_of, read_format
 
 ContentClass = Literal["prose", "code", "tables", "chat", "transcript", "cjk"]
 CONTENT_CLASSES: Final[tuple[ContentClass, ...]] = (
@@ -51,13 +51,6 @@ _CODE_FORMATS: Final = frozenset({"sql", "toml"})
 _TABLE_FORMATS: Final = frozenset({"csv", "xlsx", "parquet"})
 _CODE_MEDIA = re.compile(r"text/x-(?!markdown)[\w.+-]+|application/(x-)?(javascript|typescript)")
 _KIND_CLASS: Final[Mapping[str, ContentClass]] = {"chat": "chat", "meeting": "transcript"}
-
-
-def _format(name: str, mime_type: str) -> str:
-    try:
-        return format_of(name, mime_type)
-    except ValueError:  # a legacy Office name: no format to judge by
-        return ""
 
 
 def _json_shaped(sample: str, text: str) -> bool:
@@ -94,7 +87,7 @@ def structural_class(
     format, file extension or media type, `tables` by table rows, else `prose`."""
     if kind in _KIND_CLASS:
         return _KIND_CLASS[kind]
-    fmt = _format(name, mime_type)
+    fmt = read_format(name, mime_type)  # '' for a legacy Office name: no format to judge by
     sample = text[:SAMPLE_CHARS]
     if fmt in _TABLE_FORMATS or _json_shaped(sample, text):
         return "tables"

@@ -99,7 +99,7 @@ Authentication, tokens and identity providers.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_PLATFORM_ADMINS` | `str` | `''` |  | Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role. |
-| `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, a call without one acts as the single user, and so does the dashboard. identity_provider=single-user forces auth off regardless. |
+| `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. An op call without one acts as the single user under the single-user identity provider, which auth off infers; under another, it names its org. identity_provider=single-user forces auth off regardless. |
 | `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | Where an auth-off call that names no namespace lands, and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected. |
 | `LOOM_OAUTH_ENABLED` | `bool` | `False` |  | MCP one-click connect: dynamic client registration and /oauth/authorize on top of the sign-in routes (device grant, token, revoke) every auth-on deployment serves. Opt-in: anyone can register a client. |
 | `LOOM_OAUTH_ISSUER` | `str` | `''` |  | Public base URL used in OAuth discovery and redirects; empty derives it from each request. Required when `oauth_login_provider` is "oidc" (the IdP callback URL is built from it). |
@@ -383,7 +383,7 @@ One code namespace indexes one repository. No repository is configured by defaul
 | `LOOM_CODE_REPOS_JSON` | `str` | *(unset)* |  | Multi-repo: JSON array of repo configs (code/domain/index/repos.py); an empty array configures no entry and is no error, while unset reads the scalar single-repo settings. Missing per-entry fields fall back to the scalars. |
 | `LOOM_CODE_SELF_SERVICE_ENABLED` | `bool` | `True` |  | Repositories added from the Repositories page (loom.code_repos) merge with the configured entries (`code_repos_json` and the scalar entry); a configured entry for a namespace a member added from the page is skipped. Off = the operator's JSON is the only source. |
 | `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` | `bool` | `False` |  | True leaves code.repo.remote_branches, code.repo.add and code.repo.add_branch to a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False: each op's own role decides. |
-| `LOOM_CODE_REPOS_ROOT` | `str` | `'var/code_repos/self'` |  | Where the code ingest worker clones a self-service entry's bare mirror (one per GitHub repository, shared by its branches). |
+| `LOOM_CODE_REPOS_ROOT` | `str` | `'var/code_repos/self'` |  | Where the code ingest worker clones a self-service entry's bare mirror (one per repository of an org, shared by its branches) and keeps its compiler-tier checkout (one per entry). |
 | `LOOM_CODE_REPOS_SHARED_GID` | `int \| None` | `None` |  | Numeric gid of the prepared var/code_repos: mirror and checkout directories in it 2770, locks 0660, server and `loom code` umask 007. Unset: 0700, 0600, the caller's umask. |
 | `LOOM_CODE_SELF_SERVICE_MAX_REPOS` | `int` | `20` |  | Active self-service entries per org (branches count); past it the add refuses with a message. |
 | `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` | `int` | `400` |  | Files indexed per pass while a new entry's initial index builds; the cursor persists in code_index_state (400 ≈ 1 min at the live rate). |
@@ -417,7 +417,7 @@ Resource limits (rlimits) for each process of a sandboxed repository job (clone,
 | `LOOM_CODE_SANDBOX_MEMORY_MB` | `int` | `16384` |  | Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed repository job may use, in MiB. Not address space: node reserves far more of that than it uses. Linux only: macOS refuses to lower the limit. |
 | `LOOM_CODE_SANDBOX_MAX_PIDS` | `int` | `2048` |  | Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's user namespace, so other jobs and the server do not count; Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes beyond those the uid runs when the job starts, at most half of what its limit (the server's soft RLIMIT_NPROC, no higher than kern.maxprocperuid) leaves; a job is refused when its share is under 64 (or under this value, when it is lower). |
 | `LOOM_CODE_SANDBOX_REQUIRED` | `bool` | `False` |  | Set by deployments that ship the sandbox profiles: a repository job refuses to run rather than run unsandboxed, and /v1/health reports the missing sandbox as an error. False: without the sandbox, jobs fall back to plain processes as "Without the sandbox" in code-index-operations.md says. |
-| `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` | `bool` | `False` |  | True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. Refused at load without code_self_service_platform_admin_only, where a request can carry no principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False: such an entry needs the sandbox. |
+| `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` | `bool` | `False` |  | True lets a host without the sandbox add and fetch a self-service entry with a network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and it gets no compiler tier. It also lets that host add a branch of an operator entry whose remote is a path on the server; what such a branch runs there, under either value, is in "Without the sandbox" in code-index-operations.md. Refused at load without code_self_service_platform_admin_only, where a request can carry no principal (auth off, or mcp_auth_mode open), and with code_sandbox_required. False: an entry with a network remote needs the sandbox, and so does adding any entry. |
 | `LOOM_CODE_SANDBOX_MAX_FILE_MB` | `int` | `32768` |  | Largest file one process of a sandboxed repository job may write, in MiB (a pack or index.scip). |
 
 ### Mirror fetch
@@ -904,6 +904,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_COVERAGE_CONTROL_TTL_S` | `float` | `300.0` | live | Seconds the coverage control's answer is kept per (org, namespace). The control is one read per namespace, not one per claim. The brief builder makes a claim per touched function, and each would re-run the same `arrayJoin` grep over the tests tree (176 MB a statement on the ClickHouse namespace). Its answer — is the tests corpus measurable from here — holds for a namespace across a brief, so it is kept, in this process only. |
 | `LOOM_CODE_EGRESS_HALF_CLOSE_TIMEOUT_S` | `float` | `10.0` | live | Seconds a repository job's egress tunnel may move no byte after its client's EOF before it is closed; while bytes still wait for the client, the idle timeout applies. |
 | `LOOM_CODE_EGRESS_IDLE_TIMEOUT_S` | `float` | `300.0` | live | Seconds a repository job's egress tunnel may move no byte before it is closed. |
+| `LOOM_CODE_EGRESS_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a repository job's egress tunnel may reach on a loopback or private address, such as a self-hosted git server or package registry (never a link-local or instance-metadata address); "" = none. The tunnel's ports still apply. |
 | `LOOM_CODE_EGRESS_SLOT_WAIT_S` | `float` | `5.0` | live | Seconds a repository job's connection waits for a free egress tunnel slot. |
 | `LOOM_CODE_EMBED_RECOVERY_CHAIN_BUDGET_S` | `float` | `20.0` | live | Seconds one embed-recovery pass may spend chaining scans before it stops for the next pass. |
 | `LOOM_CODE_FORK_UPSTREAM_BUDGET_S` | `float` | `1.5` | live | Seconds the lookup of a repository's fork upstream may take. |
@@ -1134,7 +1135,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all. |
+| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). A list or fold at an address named without its kind reads up to this many of each kind, then keeps this many. ClickHouse-only reads all. |
+
+### Knowledge corrections
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_CORRECTIONS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole. |
 
 ### Chunking
 
@@ -1154,7 +1161,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. |
+| `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once. |
 | `LOOM_KNOWLEDGE_UPLOAD_TTL_SECONDS` | `int` | `86400` |  | Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after. |
 | `LOOM_KNOWLEDGE_INGEST_ENABLED` | `bool` | `True` |  | The worker that runs ingestion jobs: extract, chunk, embed, publish. |
 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `int` | `0` |  | Seconds between ingestion passes while jobs wait; 0 takes the next job as soon as one ends, so the queue drains at the speed of its jobs. |
@@ -1163,6 +1170,16 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` | `int` | `5` |  | Attempts a job gets after a transient failure (a provider or store outage) before it fails for good. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS` | `int` | `20000` | live | Most chunks one source may publish; a larger extraction fails with `too_large` rather than flood the embedder. |
 | `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` | `float` | `0.6` | live | Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored. |
+| `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` | `int` | `14400` | live | Longest audio or video a job transcribes, in seconds; longer fails too_long. The bound that holds is the lower of this and the transcriber's max_media_seconds. |
+| `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` | `int` | `2147483648` | live | Largest audio or video a job transcribes, in bytes; larger fails too_large before the call. An upload is bound first by knowledge_upload_max_bytes. |
+| `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` | `int` | `2` | live | Transcription calls running at once across the deployment; more jobs wait their turn. |
+| `LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR` | `float` | `1.0` | live | A call's deadline: the longest media transcribed times this, plus 300 s; a call past it is cut and retried. |
+| `LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS` | `int` | `86400` | live | Audio seconds one namespace may transcribe in any 24 hours; past it jobs wait over_quota, and 0 transcribes nothing. |
+| `LOOM_KNOWLEDGE_STT_CAP_SHARE` | `float` | `0.5` | live | Share of a namespace's daily spend cap transcription may use; past it jobs wait over_budget. |
+| `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` | `float \| None` | `None` | live | USD per audio minute of a remote transcription route; unset, a remote route is not called and its jobs fail stt_unpriced. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED` | `bool` | `True` |  | The worker that transcribes audio and video jobs, beside the ingest worker. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` | `int` | `5` |  | Seconds between transcribe passes, and between the fills of a running pass. |
+| `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
 
@@ -1236,6 +1253,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY` | `int` | `1` |  | Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `int` | `21600` | live | Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens. |
+| `LOOM_KNOWLEDGE_IDENTITY_ALIAS_MAX_PER_PERSON` | `int` | `10` | live | Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between bounded channel-renewal pages; channels renew a day before expiry. |
@@ -1293,6 +1311,10 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
 | `LOOM_LIVE_CACHE_TTL_MAX_S` | `float` | `300.0` | live | Seconds a live result may be served from a process's cache at most; an operation's cache time and the registration's permission lag only shorten it. 0 caches nothing, and each identical read calls the source itself. |
 | `LOOM_LIVE_CACHE_MAX_ENTRIES` | `int` | `10000` | live | Live results one process keeps cached at most; the least recently used leaves first. |
+| `LOOM_LIVE_QUERY_DEADLINE_S` | `float` | `30.0` | live | Seconds a live.query request waits for its calls when it names no deadline_ms. At most live_query_deadline_max_s. |
+| `LOOM_LIVE_QUERY_DEADLINE_MAX_S` | `float` | `120.0` | live | Most seconds a live.query request may wait; a longer deadline_ms is lowered to this and named in applied. At most 600, the shipped proxy's read timeout, which is also the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK timeout raised. |
+| `LOOM_LIVE_QUERY_MAX_CALLS` | `int` | `16` | live | Most calls one live.query request may hold; more is refused with 422 naming this setting. At most 256, the wire bound of calls. |
+| `LOOM_LIVE_RESULT_MAX_BYTES` | `int` | `67108864` | live | Most bytes of row JSON Loom reads for one live call; reading stops there and the call reads cut_off: bytes. A call also stops at its process's bound on the live rows it holds, a 32nd of the process's memory share. |
 | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
@@ -1309,6 +1331,7 @@ The MCP transport: tool listing, lean results, session runs.
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_SOFT_SIMILARITY` | `float` | `0.3` |  | Cosine floor of loom_search's profile leg for a question about the user only (the soft tier). |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_MARGIN` | `float` | `0.08` |  | Lead a profile section must have over the namespace's runner-up to pass loom_search's soft tier. |
 | `LOOM_MCP_LOOM_SEARCH_TRACKER_TIMEOUT_S` | `float` | `3.0` | live | Seconds loom_search's tracker leg (similar issues and PRs) may take before the answer goes without it. |
+| `LOOM_MCP_REPLY_MAX_CHARS` | `int` | `48000` | live | Most characters one MCP tool reply holds (8,000 to 1,000,000); `reply_chars` only lowers it. Common MCP clients move a text over 50,000 characters to a file, and the Codex config `loom install` writes allows a tool reply about 25,000 tokens, so it cuts a reply past about 100,000 characters. |
 | `LOOM_MCP_LOOM_SEARCH_FLOOR_MODE` | `'drop' \| 'readmit' \| 'ids_only'` | `'drop'` |  | Sub-floor rows in loom_search: "drop" serves only what clears the floor; "readmit" (the memory.search default) pads top_k with below-threshold rows the reader is told to ignore; "ids_only" pads with empty bodies. |
 | `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` | `float` | `-1.0` |  | Precision floor for loom_search memory hits. Negative = auto (midpoint of the embedder's calibrated noise floor and question→fact p25); 0 disables. |
 | `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` | `float` | `0.08` |  | Extra margin over the precision floor for hits from another namespace. |
@@ -1978,9 +2001,9 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` | `bool` | `True` |  | A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER. A first write into a new name of another alphabet than lowercase letters, digits and hyphens, with no rows stored under it, answers 422; with this off, a write registers nothing, so that refusal does not apply. |
+| `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` | `bool` | `True` |  | A principal's first write into a namespace with no loom.namespaces row inserts one: owner = the person whose own token wrote (none on a name already in use, for a service account's or delegated token, or from a token of another org; on a single-user server, a write without a token names the single user, granted admin), `kind = 'bench'` under a bench prefix for a token's write (never without one), `retention_days = 0` (never a TTL). No ALTER. A first write into a new name of another alphabet than lowercase letters, digits and hyphens, with no rows stored under it, answers 422; with this off, a write registers nothing, so that refusal does not apply. |
 | `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` | `str` | `'namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,…` |  | Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into it, the code plane (registers `kind = 'code'` itself), and the operator planes. Their writes are not refused for a new name's alphabet either. |
-| `LOOM_NAMESPACE_BENCH_PREFIXES` | `str` | `'lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,…` |  | Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` by `namespace.register` (when no kind is given) and auto-register, and scanned by `namespaces-gc`. |
+| `LOOM_NAMESPACE_BENCH_PREFIXES` | `str` | `'lme-,mb-,td-,locomo-,kcurve-,wpath-,bench-,ma-verbatim-,…` |  | Comma-separated name prefixes of throwaway harness namespaces: stamped `kind = 'bench'` by `namespace.register` (when no kind is given) and a token's first write, and scanned by `namespaces-gc`. |
 | `LOOM_NAMESPACE_GC_WORKER_ENABLED` | `bool` | `True` |  | namespace_gc: `kind = 'bench'` namespaces with live memory and no write for `namespace_gc_idle_hours` are purged by one list-scoped erasure saga per batch, at most `namespace_gc_sagas_per_pass` a pass, kept to loom tables. |
 | `LOOM_NAMESPACE_GC_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between namespace GC passes. |
 | `LOOM_NAMESPACE_GC_IDLE_HOURS` | `int` | `24` |  | Hours without a write before a bench namespace is purged. |

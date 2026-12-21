@@ -3697,10 +3697,13 @@ def _link_repo(
     seen: dict[str, list[str]] = {"symbol": [], "writer": [], "list": []}
 
     def trunk(org, repo):
-        # acme/bare: a repository with no remote to tag rows with
+        # acme/bare: a repository with no remote to tag rows with, which the two values
+        # after it find too
         known = {
             "acme/widgets": (TRUNK, REPO_TAG),
             "acme/bare": (TRUNK, ""),
+            "git@git.example:acme/api.git": (TRUNK, ""),
+            "/team/acme/api": (TRUNK, ""),
             "acme/gadgets": ("code-gadgets", "repo:9999999999"),
         }
         return known.get(repo, ("", ""))
@@ -3840,6 +3843,23 @@ async def test_a_row_extracted_before_the_repo_tag_is_revised_to_carry_it(monkey
             {"repo": "acme/bare"},
             set(),
             "repository 'acme/bare' has no remote to tag its rows with; use --into repo",
+        ),
+        # A refusal names a repository as an op's does: a remote as its host/owner/name,
+        # and a value that names none by no reference.
+        (
+            {"repo": "git@git.example:acme/api.git"},
+            set(),
+            "repository 'git.example/acme/api' has no remote to tag its rows with; use --into repo",
+        ),
+        (
+            {"repo": "/team/acme/api"},
+            set(),
+            "the repository --repo names has no remote to tag its rows with; use --into repo",
+        ),
+        (
+            {"repo": "ci@git.example:acme/api"},
+            set(),
+            "no repository 'git.example/acme/api' you may read is configured in o",
         ),
     ],
 )

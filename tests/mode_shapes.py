@@ -128,6 +128,11 @@ _DOCUMENT_READERS = (
 _USER_ERASURE = "erasure.request.user_id"
 # A decision writes its statement as a memory row, then its record.
 _DECISION = "decision.record"
+# A correction's accept writes the memory rows its plan names, and its close with a plan
+# first runs each item's write dry: the reads of a memory update. The close case sends
+# no plan, so only the closes of the accept case's setup send them.
+_ACCEPT = "knowledge.corrections.apply"
+_PLAN_CLOSE = "knowledge.corrections.close"
 
 # The changes that take statements off the path, with the release each lands in.
 _HEADS = ("document heads in Postgres", "N+2")
@@ -163,13 +168,13 @@ P_KEPT: tuple[Kept, ...] = (
     # candidates, and the namespace's identity key, which says whether to read the
     # candidates' decisions sequentially.
     *_kept(
-        (*_SET, _PROPOSED, *_UPDATE, _DECISION),
+        (*_SET, _PROPOSED, *_UPDATE, _DECISION, _ACCEPT),
         ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
     # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
     *_kept(
-        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote"),
+        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _ACCEPT),
         ["final:memory_embeddings"],
         _VECTORS,
     ),
@@ -217,9 +222,15 @@ P_KEPT: tuple[Kept, ...] = (
     # The verdict's peers, the triples a revision links, a batch's keepers, and the
     # chunks, datasets and supersessions of a document.
     *_kept(
-        (*_SET, _PROPOSED, _DECISION),
+        (*_SET, _PROPOSED, _DECISION, _ACCEPT),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
+    ),
+    *_kept(
+        (_PLAN_CLOSE,),
+        _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
+        _VECTORS,
+        sent_by="some_request",
     ),
     *_kept(
         _UPDATE, _seq("memory.app.update._update_conflict_check", "memory_embeddings"), _VECTORS
@@ -243,7 +254,7 @@ P_KEPT: tuple[Kept, ...] = (
         sent_by="raced",
     ),
     *_kept(
-        ("memory.set.if_match", "memory.pin", *_UPDATE),
+        ("memory.set.if_match", "memory.pin", *_UPDATE, _ACCEPT),
         _seq(
             "memory.app.triple_projections.linked_triples", "entity_triple_rows", "entity_triples"
         ),
@@ -370,6 +381,10 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
         sent_by="some_request",
     ),
+    # A report's evidence names runs that exist.
+    *_kept(
+        ("knowledge.reports.evidence",), _seq("tasks.app.run.run_exists", "agent_runs"), _CH_ROWS
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -428,9 +443,11 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
-    # The operator edges of the rows a read serves, read for their upstream notes, and the
-    # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
-    *_kept((*_GET, "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
+    # The operator edges of the rows a read serves, read for their upstream notes, the
+    # watched edges out of a decision's key (`upstream_settle.check_depends_on`), and the
+    # edges of the key a correction's plan item writes.
+    *_kept((*_GET, "memory.search", _DECISION, _ACCEPT), ["final:operator_edges"], _CH_FINAL),
+    *_kept((_PLAN_CLOSE,), ["final:operator_edges"], _CH_FINAL, sent_by="some_request"),
     # A thread's turns, the projection's tombstones that leave its compacted turns out,
     # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(

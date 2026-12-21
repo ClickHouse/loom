@@ -477,7 +477,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     assert not family.protected
     async with _request(native.auth):
         output = await indexed.handle_search(request)
-        answer = _search_answer(call, output)
+        answer = await _search_answer(call, output)
     assert output.live is not None
     assert search_query_keys(request, output) == []
     assert json.loads(answer["content"][0]["text"]) == {"mirrored": True}

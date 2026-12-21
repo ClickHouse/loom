@@ -147,7 +147,10 @@ class _World:
         )
 
     async def query_all(self, query: str, params: dict[str, Any], **_kw: Any):
-        assert "FROM loom.namespaces" in query and params["org"] == "team"
+        if "FROM loom.namespaces" not in query:  # the person holds no email alias
+            assert "FROM loom.person_aliases" in query and params["org"] == "team"
+            return []
+        assert params["org"] == "team"
         self.directory_reads += 1
         return [
             {

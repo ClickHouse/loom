@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -101,6 +102,25 @@ async def test_mirror_outside_the_self_service_root_is_never_deleted(tmp_path, m
     mine.mkdir(parents=True)
     cfg2 = SimpleNamespace(org=ORG, namespace="code-w", git_dir=str(mine), label="w")
     assert await retire.remove_mirror_if_orphaned(cfg2, [cfg2]) is True and not mine.exists()
+
+
+def test_a_removed_entry_s_mirror_goes_while_another_org_keeps_its_own(
+    tmp_path, monkeypatch
+) -> None:
+    """A mirror is one org's: removing an entry removes its mirror when no other active
+    entry of that org and repository names it, and another org's mirror of the same
+    repository stays."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    mine, theirs = (
+        reg.row_to_config({"org": org, "namespace": "code-api", "repo": "acme/api"})
+        for org in ("org-a", "org-b")
+    )
+    for cfg in (mine, theirs):
+        os.makedirs(cfg.git_dir, exist_ok=True)
+    assert asyncio.run(retire.remove_mirror_if_orphaned(mine, [mine, theirs])) is True
+    assert not os.path.exists(mine.git_dir) and os.path.isdir(theirs.git_dir)
 
 
 @pytest.fixture
@@ -200,6 +220,47 @@ def plane(monkeypatch):
     yield ch
     set_current_auth(None)
     reg.reset_for_tests()
+
+
+def _erasures(monkeypatch, rows: list[dict[str, Any]]) -> None:
+    from server.erasure.app import ledger_reads
+
+    async def _reaching(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return rows
+
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _reaching)
+
+
+def _erasure(erasure_id: str, namespace: str = "code-gone") -> dict[str, Any]:
+    scope = json.dumps({"namespaces": [namespace], "external": False})
+    return {"erasure_id": erasure_id, "scope_type": "namespace_list", "scope_value": scope}
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_remove_names_the_unfinished_erasure_of_a_retired_entry(
+    plane, monkeypatch
+) -> None:
+    user = {"erasure_id": "era-6", "scope_type": "user_id", "scope_value": "bob"}
+    _erasures(monkeypatch, [user, _erasure("era-8", "code-x"), _erasure("era-7")])
+    out = await admin.handle_code_repo_remove(
+        CodeRepoRemoveInput(org=ORG, namespace="code-gone", confirm="code-gone")
+    )
+    assert out.erasure_id == "era-7" and not out.registry_deactivated
+    assert plane.sagas == [] and plane.inserted == []  # nothing started, nothing recorded
+
+
+@pytest.mark.asyncio
+async def test_a_remove_of_a_name_no_unfinished_erasure_names_is_not_a_repo(
+    plane, monkeypatch
+) -> None:
+    user = {"erasure_id": "era-6", "scope_type": "user_id", "scope_value": "bob"}
+    _erasures(monkeypatch, [user, _erasure("era-8", "code-x")])
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-gone", confirm="code-gone")
+        )
+    assert ei.value.to_detail()["code"] == "NOT_A_REPO"
+    assert plane.sagas == []
 
 
 @pytest.mark.asyncio

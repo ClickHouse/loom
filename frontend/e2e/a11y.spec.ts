@@ -1011,6 +1011,25 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    test("a source's Access section with an Explain access answer", async ({ page }) => {
+      await installApi(page, {
+        knowledgeRows: 4,
+        knowledgeSources: sources,
+        accessExplain: { reads: true, codes: ["namespace_grant", "listed_email"] },
+      });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const explain = page.getByRole("dialog", { name: "design-docs" }).getByRole("form", { name: "Explain access" });
+      await explain.getByLabel("Item").fill("docs/runbook.md");
+      await explain.getByLabel("Person").fill("ana@example.com");
+      await explain.getByRole("button", { name: "Explain", exact: true }).click();
+      await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a namespace's settings on each tab", async ({ page }) => {
       await installApi(page);
       const info = {

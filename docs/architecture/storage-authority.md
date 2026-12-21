@@ -2902,7 +2902,12 @@ the org it picks, in org order, and probes `knowledge_jobs_open` for each due jo
 earlier open job of its source, and again for each of the picked org's due jobs. When one
 org has a job to offer, or none does, that is every open job of the cell, and each probe of
 a due job waiting behind its source's oldest open job (leased or waiting out a retry) also
-reads the oldest job's row. Every job is Postgres's: no status, cancel, queue or run reads a
+reads the oldest job's row. The transcribe worker's queue reads the same way, but only the
+open audio and video jobs still waiting for their transcript (the transcribe lane,
+`ingestions.Lane`), through the partial index `knowledge_jobs_transcribe_open`
+(`schemas/pg_migrations/135_knowledge_jobs_transcribe_open.sql`), which holds only those
+jobs; the ingest worker's queue reads every other open job.
+Every job is Postgres's: no status, cancel, queue or run reads a
 job from ClickHouse, except that `knowledge.ingest_status` and `knowledge.ingest_cancel`
 read `loom.knowledge_ingestions` for an id Postgres does not hold and answer from it only
 for an ended job, one that ended before the deployment moved to this authority. An open row

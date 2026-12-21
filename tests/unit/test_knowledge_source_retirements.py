@@ -17,17 +17,19 @@ from uuid import UUID
 
 import pytest
 
+from server.core import diagnostics
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import source_push, source_sync, sources
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain.assigned_source import assigned_prefix
+from server.knowledge.domain.assigned_source import assigned_prefix, default_bound_s
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_controls import Change, removal_change
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
     KnowledgeSource,
     WorkerSourceHistory,
     turn_lease_name,
@@ -1592,6 +1594,82 @@ def test_a_failed_pass_declares_what_it_counted(
     assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 0}
 
 
+def _scanned(n: int, *, access: str = MIRRORED_ACCESS, paused: bool = False, bound: int = 0) -> Any:
+    """A source of the copy age scan's page in namespace `team`."""
+    return store.AssignedRow(
+        "acme", "team", f"s{n}", str(UUID(int=n)), ops.START, "0" * 64, paused, access, bound
+    )
+
+
+def test_the_scan_counts_the_mirrored_sources_whose_lists_are_past_their_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy age scan counts a namespace source, a paused one or one with no
+    stale copy, judges a list by another bound than the one its assignment states (the
+    deployment's default when it states none), reads anything for a namespace with no
+    mirrored source, or stops on a count that fails instead of counting none."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    rows = [
+        _scanned(1, bound=7200),
+        _scanned(2),
+        _scanned(3, paused=True),
+        _scanned(4, access=NAMESPACE_ACCESS),
+        _scanned(5),
+    ]
+    asked: list[dict[str, datetime]] = []
+    failures: list[str] = []
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        assert (org, namespace) == ("acme", "team")
+        return "acl-" + "c" * 24
+
+    async def stale(org: str, mirror: str, cutoffs: dict[str, datetime]) -> dict[str, int]:
+        asked.append(cutoffs)
+        return {rows[0].source_id: 2, rows[1].source_id: 1, rows[4].source_id: 0}
+
+    monkeypatch.setattr(cleanup, "utc_now", lambda: now)
+    monkeypatch.setattr(cleanup.mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(cleanup.store, "count_stale_lists", stale)
+    monkeypatch.setattr(cleanup.pass_context, "note_failure", lambda e, what: failures.append(what))
+    assert asyncio.run(cleanup._stale_lists("acme", "team", rows)) == 2
+    default = now - timedelta(seconds=default_bound_s())
+    assert asked == [
+        {
+            rows[0].source_id: now - timedelta(seconds=7200),
+            rows[1].source_id: default,
+            rows[4].source_id: default,
+        }
+    ]
+    asked.clear()
+    assert asyncio.run(cleanup._stale_lists("acme", "team", rows[2:4])) == 0
+    assert asked == []
+
+    async def unread(*_: Any) -> dict[str, int]:
+        raise OSError("the count did not answer")
+
+    monkeypatch.setattr(cleanup.store, "count_stale_lists", unread)
+    assert asyncio.run(cleanup._stale_lists("acme", "team", rows)) == 0
+    assert failures == ["source retirement"]
+
+
+def test_the_pass_records_its_stale_sources_outside_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass does not add the stale sources its scan counted to
+    `loom.knowledge.access.stale_sources`, or adds them inside its private scope, where
+    every public metric is dropped."""
+    added: list[int] = []
+
+    async def scan(found: cleanup.Expired) -> None:
+        assert not diagnostics.public_diagnostics()
+        found.stale_lists = 3
+
+    monkeypatch.setattr(cleanup, "_run_once", scan)
+    monkeypatch.setattr(cleanup.metrics, "_access_stale_sources", SimpleNamespace(add=added.append))
+    asyncio.run(cleanup.run_once())
+    assert added == [3]
+
+
 def _pass_in(ctx: Any) -> None:
     """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
     assert cleanup.pass_context.current() is ctx
@@ -1663,8 +1741,10 @@ def test_an_entry_of_a_removal_for_good_removes_its_copies_for_privacy(
     work.removals[item.source_id] = _removal_change(item)
     calls: list[tuple[str, str, bool]] = []
 
-    async def for_good(src: Any, change: Any, *, decided: Decided, assigned: bool, run: Any) -> Any:
-        assert decided.mechanism == "source_removed"
+    async def for_good(
+        src: Any, change: Any, *, decided: Decided, assigned: bool, uploaded: bool, run: Any
+    ) -> Any:
+        assert decided.mechanism == "source_removed" and not uploaded
         calls.append((src.mirror, change.change_id, assigned))
         work.docs[(item.org, item.home, "source-id:" + item.source_id)].clear()
         return cleanup.ForGood(done=True, removed=1)
@@ -1672,6 +1752,46 @@ def test_an_entry_of_a_removal_for_good_removes_its_copies_for_privacy(
     monkeypatch.setattr(cleanup, "remove_for_good", for_good)
     asyncio.run(cleanup.run_once())
     assert calls == [(item.home, "pc_9", False)] and work.retired == []
+    assert work.cleared == [item.source_id] and work.failures == []
+
+
+@pytest.mark.parametrize(
+    ("active", "after_s", "for_good"),
+    [(False, 60, True), (True, 60, False), (False, -60, False)],
+)
+def test_a_switch_s_entry_takes_a_removal_for_good_written_after_it(
+    work: Any, monkeypatch: pytest.MonkeyPatch, active: bool, after_s: int, for_good: bool
+) -> None:
+    """Fails when the copies a switch of access left at the source's previous home are
+    retired restorably once the source was removed for good after the switch: the
+    removal's own entry is at the other home, or none was queued for want of a mirror.
+    Or when they are removed for good while the source is still active (a removal for
+    good that failed before it retired the source), or for a removal before the switch."""
+    item = dataclasses.replace(_item(), reason=queue.ACCESS_CHANGED, queued_at=_ago(600))
+    _put(work, item, "address#id")
+    work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
+        item.source(), active=active, pending_delete=not active
+    )
+    switched_at = datetime.fromisoformat(item.queued_at)
+    work.removals[item.source_id] = _removal_change(
+        item, now=switched_at + timedelta(seconds=after_s)
+    )
+    calls: list[str] = []
+
+    async def removed_for_good(
+        src: Any, change: Any, *, decided: Decided, assigned: bool, uploaded: bool, run: Any
+    ) -> Any:
+        assert decided.mechanism == "source_removed"
+        calls.append(change.change_id)
+        work.docs[(item.org, item.home, "source-id:" + item.source_id)].clear()
+        return cleanup.ForGood(done=True, removed=1)
+
+    monkeypatch.setattr(cleanup, "remove_for_good", removed_for_good)
+    asyncio.run(cleanup.run_once())
+    if for_good:
+        assert calls == ["pc_9"] and work.retired == []
+    else:
+        assert calls == [] and [uri for _, uri in work.retired] == ["address#id"]
     assert work.cleared == [item.source_id] and work.failures == []
 
 
@@ -1845,6 +1965,9 @@ def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorabl
         removed.append(list(uris))
         return SimpleNamespace(removed=list(uris), deferred=[])
 
+    async def no_mirror(org: str, namespace: str) -> str:
+        return ""
+
     monkeypatch.setattr(cleanup.legal_holds, "held_set", no_holds)
     monkeypatch.setattr(cleanup.document_removals, "removals_where", deferred)
     monkeypatch.setattr(cleanup.store, "assigned_copies", no_live)
@@ -1852,6 +1975,7 @@ def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorabl
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", records)
     monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
     monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
+    monkeypatch.setattr(cleanup.mirrors, "live_mirror", no_mirror)
     decided = Decided("source_removed")
     out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided, assigned=True))
     assert (out.done, out.removed, out.held) == (True, 1, 0)
@@ -1859,6 +1983,75 @@ def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorabl
     [kw] = asked
     assert (kw["prefix"], kw["tag"]) == (prefix, "")
     assert datetime.now(UTC) - kw["since"] > cleanup.RESTORE_WINDOW - timedelta(minutes=1)
+
+
+@pytest.mark.parametrize("access", [NAMESPACE_ACCESS, MIRRORED_ACCESS])
+def test_a_removal_for_good_of_an_assigned_source_purges_both_of_its_homes(
+    monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    """Fails when a removal with the documents of a source assigned to a worker subject
+    leaves, at the home a switch of its access moved it from, a live copy or one the
+    switch's retirement deleted restorably: the mirror's after a widening, the
+    namespace's after a narrowing. Each home is read in the source's own key range."""
+    mirror = "acl-" + "b" * 24
+    source_id = str(UUID(int=3))
+    prefix = assigned_prefix(source_id)
+    src = KnowledgeSource(
+        org="acme", namespace="team", name="notes", kind="mcp", source_id=source_id, access=access
+    )
+    homes = ("team", mirror)
+    live = {ns: f"{prefix}{ns}-live" for ns in homes}
+    gone = {ns: f"{prefix}{ns}-gone" for ns in homes}
+    removed: dict[str, list[str]] = {}
+
+    async def no_holds(org: str, namespace: str) -> HeldSet:
+        return HeldSet({}, {})
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        assert namespace == "team"
+        return mirror
+
+    async def assigned_copies(org: str, namespace: str, sid: str, after: str, n: int) -> list[str]:
+        assert sid == source_id
+        return [uri for uri in [live[namespace]] if uri > after][:n]
+
+    async def tagged(*_: Any, **__: Any) -> list[str]:
+        raise AssertionError("an assigned source's copies read by a tag")
+
+    async def deleted(org: str, namespace: str, **kw: Any) -> list[tuple[str, str]]:
+        assert (kw["tag"], kw["prefix"]) == ("", prefix)
+        return [(gone[namespace], f"d-{namespace}")][: kw["limit"]] if not kw["after"] else []
+
+    async def no_records(*_: Any) -> dict[str, list[Any]]:
+        return {}
+
+    async def privacy_remove(org: str, namespace: str, uris: list[str], **kw: Any) -> Any:
+        removed.setdefault(namespace, []).extend(uris)
+        return SimpleNamespace(removed=list(uris), deferred=[])
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_set", no_holds)
+    monkeypatch.setattr(cleanup.document_removals, "removals_where", nothing)
+    monkeypatch.setattr(cleanup.mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(cleanup.store, "assigned_copies", assigned_copies)
+    monkeypatch.setattr(cleanup.gov_store, "stored_addresses", tagged)
+    monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
+    monkeypatch.setattr(cleanup.document_removals, "removed_records_of", no_records)
+    monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
+    monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
+    out = asyncio.run(
+        cleanup.remove_for_good(
+            src,
+            _removal_change(_item(home="team")),
+            decided=Decided("source_removed"),
+            assigned=access == NAMESPACE_ACCESS,
+            uploaded=True,
+        )
+    )
+    assert (out.done, out.removed) == (True, 4)
+    assert removed == {ns: [live[ns], gone[ns]] for ns in homes}
 
 
 @pytest.mark.parametrize("registered", [timedelta(hours=1), timedelta(days=400)])

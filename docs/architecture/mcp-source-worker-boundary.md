@@ -369,6 +369,27 @@ page's Markdown source and then the page, sends the rest at the reader's own pac
 rate limit of the upstream ends the turn, and its last commit carries the upstream's
 answer to Loom as a status and its rate-limit headers alone.
 
+**Qualification.** A profile may hold a `conformance` block: the capability words its
+reader claims, of the thirteen the
+[source contract](source-contract.md#capability-words) names, the absolute directory of
+the fixtures recorded from its upstream, their digest and the scopes its credential was
+granted. The block is part of the profile, so its digest moves the profile's. A claim
+answered by a server that lists `contract_v2` in its `server_features` may name
+`qualify` on the turn. The worker then runs the conformance harness on the bound profile
+before the listing, on its fixtures and then against its upstream, within the turn and a
+bound of its own. A replayed reader's profile sends through the recording, credential
+included, so no request of the fixture stage reaches the upstream. Each call of a live
+check is a step of the turn's share. A rate limit the upstream answers, a stop and a lost
+claim end the turn once the report is made, as at any step, and no live check calls the
+upstream after one. The turn's last commit carries the report as `qualification`:
+per word an outcome, a reason that is a code and the fixture directory's name, never
+upstream text. The commit answers `stored`, `other_digest` for a report of another
+profile, or nothing from a server of the release before, which names the field in
+`ignored_args`; the worker logs the answer. A harness that fails fails each claimed word
+`harness_error` and costs the turn nothing, and a worker that sees no `contract_v2`
+sends no report. How the server reads a stored report is in
+[qualification](source-contract.md#qualification).
+
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
 for ends at once, and a turn that is reading its upstream goes on until its next op,

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from loom import cli_output
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session
+from loom.cli_output import utc_minute
 from loom.errors import LoomError, NotFound
 
 SET_RULES: Final = "knowledge.source.set_rules"
@@ -232,15 +233,6 @@ def _plural(n: object, one: str, many: str = "") -> str:
     return f"{count} {one}" if count == 1 else f"{count} {many or one + 's'}"
 
 
-def _when(value: object) -> str:
-    try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return _line(value)
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
-
-
 def rule_label(rule: Mapping[str, Any]) -> str:
     """A rule in words, as the dashboard's `ruleLabel` says it."""
     kind = str(rule.get("kind") or "")
@@ -378,7 +370,7 @@ def _sample_lines(preview: Mapping[str, Any]) -> list[str]:
     for s in preview.get("sample") or []:
         if not isinstance(s, Mapping):
             continue
-        when = f" · {_when(s.get('item_time'))}" if s.get("item_time") else ""
+        when = f" · {utc_minute(s.get('item_time'))}" if s.get("item_time") else ""
         field = _line(s.get("matched_field") or "")
         text = _line(s.get("matched_text") or "")
         out.append(f'    {_line(s.get("title") or "")}{when}     matched {field} "{text}"')
@@ -494,7 +486,7 @@ def add_preview_lines(
     expires = ""
     if deletes(answer):
         flags += ["--confirm", name, "--preview-sha256", str(would.get("preview_sha256") or "")]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
     lines.append(f"  {rules_command('add', namespace, name, args, *flags)}")
     return lines
@@ -534,8 +526,9 @@ def add_answer_lines(
         cancel = rules_command(
             "cancel", namespace, name, args, "--cancel-pending", str(change.get("id") or "")
         )
+        deletes_at = utc_minute(change.get("deletes_at"))
         return [
-            f"Added rule {rule_id}. {noun} will be deleted at {_when(change.get('deletes_at'))} "
+            f"Added rule {rule_id}. {noun} will be deleted at {deletes_at} "
             f"(pending change {_line(change.get('id'))}).",
             f"To stop the deletion: {cancel}",
         ]

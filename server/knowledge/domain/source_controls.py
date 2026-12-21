@@ -27,6 +27,11 @@ SOURCE_CONTROLS_MIGRATION = 254
 # the screen's hidden reasons, held rows and a source's policy are written only once every
 # live replica runs it (schemas/migrations/309_document_screening.sql).
 SCREEN_MIGRATION = 306
+# The first build whose purge of a document's older versions keeps a held value's
+# released or purged row: `knowledge.source.held` stores a decision only once every live
+# replica runs it, since an older build's purge deletes it
+# (schemas/migrations/312_held_decisions_gate.sql).
+HELD_DECISIONS_MIGRATION = 312
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract

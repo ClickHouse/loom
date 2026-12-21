@@ -54,7 +54,8 @@ for each part on standard error, with the number of calls that carried it:
 `degraded: <entry> (in <n> calls)`.
 Exit 1 means the target could not be read or a write, link, delete, evidence batch or
 `--verify` failed; exit 2 means the import refused before any request: a lint finding, a
-prune guard, a path that is not a directory, or a missing `--agent`, token or org.
+prune guard, a path that is not a directory, a missing `--agent`, a token that names no
+org with no `--org`, or an agent's run without a token.
 
 ## Guards
 
@@ -149,8 +150,8 @@ the default), and replace the Secret. Prune deletes only rows its token's actor 
 (`process:<subject>` for a service account, `human:<subject>` for a user token), so a
 token with another subject or kind leaves the earlier copies in place (the last line
 counts them as kept); `loom revoke-token` retires a leaked one. On a server with
-authentication off no row carries an actor, so prune deletes nothing and counts every
-candidate as kept.
+authentication off, a row written without a token carries no actor: a run without a token
+prunes only such rows, and a run with one counts them as kept.
 
 - On the public Loom, the job's token is the only writer on the namespace. Its readers
   (a bot in public CI) hold `viewer` tokens.

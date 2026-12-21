@@ -50,7 +50,7 @@ from server.core import (
     scim_tokens,
     shielded,
 )
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.logging_config import log_value
@@ -256,7 +256,9 @@ async def any_deactivated(emails: list[str], *, org: str) -> bool:
                     part, scope, own[start : start + _IDS_PER_READ]
                 )
             else:
-                with own_write_reads():  # a deactivation may have landed a moment ago elsewhere
+                # A deactivation may have landed a moment ago elsewhere, and the answer
+                # refuses a sign-in: a decision statement.
+                with own_write_reads(), decision_reads():
                     row = await get_client().query_one(
                         f"SELECT 1 AS x FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}} "
                         "AND active = 0 LIMIT 1",

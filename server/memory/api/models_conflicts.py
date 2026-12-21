@@ -23,13 +23,14 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
+from server.operations.reply_shape import ReplyChars
 
 # What settles a marked conflict; `conflicts.propose_revision` suggests only these.
 SettleDecision = Literal["revise", "contract", "allow"]
 ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
-class ConflictsListInput(BaseModel):
+class ConflictsListInput(ReplyChars):
     org: str
     namespace: str
     # At most this many rows, 1-500, newest version first.
@@ -232,7 +233,7 @@ class ConflictsBulkAcceptOutput(BaseModel):
     failed: int
 
 
-class ConflictsProposeRevisionInput(BaseModel):
+class ConflictsProposeRevisionInput(ReplyChars):
     org: str
     namespace: str
     # The conflicted memory to advise on (an org-wide id).
@@ -271,7 +272,7 @@ class ConflictsProposeRevisionOutput(BaseModel):
     note: str = "No changes were applied."
 
 
-class ConflictsAllowlistListInput(BaseModel):
+class ConflictsAllowlistListInput(ReplyChars):
     org: str
     namespace: str
     # At most this many pairs, 1-1000, newest first.

@@ -3,8 +3,9 @@ get (docs/architecture/source-contract.md). Pure: no I/O and no settings; caller
 bounds they read.
 
 A capability word is proven only by a qualification report run against the source's
-current spec digest. No report, an unreadable one or one for another digest proves
-nothing, so no word a reader merely declares lifts its mode.
+current spec digest, or for a native kind by its release (`native_proof`). No report, an
+unreadable one or one for another digest proves nothing, so no word a reader merely
+declares lifts its mode.
 """
 
 from __future__ import annotations
@@ -53,7 +54,9 @@ class WordState:
     proven: bool
     proven_at: datetime | None  # the proving report's run; None when unproven
     # '' when proven or not declared; else no_report, unreadable, other_digest,
-    # not_claimed or failed:<rule>; partial when proven with a limit
+    # not_claimed, failed:<rule>, live_pending (an offline report only) or
+    # no_release_proof (a native kind's release does not prove it); partial when proven
+    # with a limit
     reason: str = ""
 
 

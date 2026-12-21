@@ -122,6 +122,16 @@ def test_a_chat_row_keeps_each_turns_author_and_a_bots_flag() -> None:
     assert turn_map_of(row, with_turns=False).participants == _chat().participants
 
 
+def test_an_edit_credited_to_another_author_round_trips_and_is_written_only_when_set() -> None:
+    edited = replace(_chat().participants[0], edits_unattributed=True)
+    tm = replace(_chat(), participants=(edited, _chat().participants[1]))
+    row = turn_row(_doc(), tm, version=1)
+    people = json.loads(row["participants"])
+    assert people[0]["edits_unattributed"] is True
+    assert "edits_unattributed" not in people[1]
+    assert turn_map_of(row, with_turns=True) == tm
+
+
 def test_participants_without_a_bot_are_written_as_before() -> None:
     row = turn_row(_doc(), _map(), version=1)
     assert row["participants"] == (

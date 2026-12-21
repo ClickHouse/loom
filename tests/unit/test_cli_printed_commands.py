@@ -1254,7 +1254,7 @@ def test_a_command_with_its_own_http_client_reads_no_location_of_a_redirect(
     assert (code, out.out, out.err) == (1, "", "  ✗ memory.search returned HTTP 302 Found\n")
 
     async def listed() -> None:
-        async with okf._Client("http://loom.example", "t") as client:
+        async with okf._Client(argparse.Namespace(server_url="http://loom.example"), "t") as client:
             await client.post("memory.list", {})
 
     with pytest.raises(RuntimeError) as refused:

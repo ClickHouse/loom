@@ -14,7 +14,7 @@ import pytest
 
 from server.auth import namespace_rows
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, pg, ttl_cache
+from server.core import grant_cache, pg, registry_snapshots, ttl_cache
 from server.core.grant_cache import NAMESPACES
 from server.core.ttl_cache import MISS
 from server.identity.app import directory, namespace_autoregister
@@ -69,9 +69,9 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """One manual clock for the caches and for consent's stamp of a read's start."""
+    """One manual clock for the caches and for the stamp of a read's start."""
     c = ManualClock(t=10_000.0)
-    for mod in (ttl_cache, capture_consent):
+    for mod in (ttl_cache, registry_snapshots):
         monkeypatch.setattr(mod, "time", c)
     return c
 
@@ -292,6 +292,8 @@ def _person() -> AuthInfo:
 async def test_under_postgres_note_registered_puts_nothing_and_drops_the_entry(
     seams: Seams, postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Signed in, so only the Postgres authority keeps the class out of the cache.
+    monkeypatch.setattr("server.auth.context.current_auth", _person)
     # Another process re-tagged the row after this one's write, and this process heard it.
     seams.rows = [{"kind": "memory", "tags": [], "capture_generation_io": None}]
     assert await reg.registry_class(ORG, "ns") == "production"
@@ -429,6 +431,8 @@ async def test_under_clickhouse_only_entries_live_their_ttl(
     assert await capture_consent.resolve(ORG, "ns") == "all"
     capture_consent.invalidate()
     assert not _consent_cached(ORG, "ns")
+    # A signed-in register: a call without a token never caches its class.
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: object())
     reg.note_registered(ORG, "ns", {"kind": "bench", "tags": []})
     assert reg.cached_class(ORG, "ns") == "bench"
     reg.forget_all()

@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.reply_shape import ReplyChars
+
 PatternType = Literal["substring", "regex"]
 Scope = Literal["namespace", "org", "global"]
 
@@ -74,7 +76,7 @@ class BlacklistSweepOutput(BaseModel):
     error: str = ""
 
 
-class BlacklistListInput(BaseModel):
+class BlacklistListInput(ReplyChars):
     org: str
     namespace: str
     # scope=None returns every pattern that applies to this (org, namespace),

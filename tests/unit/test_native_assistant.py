@@ -98,6 +98,7 @@ def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
             "include_examples": False,
             "lead": False,
             "token_budget": settings.assistant_max_tool_result_chars // 8,
+            "reply_chars": settings.assistant_max_tool_result_chars,
             "org": "org",
         },
     )
@@ -656,7 +657,12 @@ def test_model_followup_is_adaptive_and_bounded(
     assert state.receipts[-1].origin == "model_tool"
     assert offline[-1] == (
         "loom_memory_get",
-        {"memory_key": "policy", "org": "org", "namespace": "ns"},
+        {
+            "memory_key": "policy",
+            "reply_chars": settings.assistant_max_tool_result_chars,
+            "org": "org",
+            "namespace": "ns",
+        },
     )
 
 

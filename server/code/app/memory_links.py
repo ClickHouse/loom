@@ -350,10 +350,38 @@ async def file_candidates(
 ) -> list[Definition]:
     """`candidates` defined in `path`, read from that file's rows alone: a bare name the
     whole repository defines costs what its definitions in `path` cost."""
+    found = await indexed_file_definitions(
+        org, namespace, path, names=names, qualified_names=qualified_names
+    )
+    return [d for d, _ in found]
+
+
+# not a setting: the stored signature of a definition, its overloads' together
+SIGNATURE_CHARS = 500
+
+
+async def indexed_file_definitions(
+    org: str, namespace: str, path: str, *, names: list[str], qualified_names: list[str]
+) -> list[tuple[Definition, str]]:
+    """`file_candidates` with each definition's signature: the signatures of the name's
+    overloads in `path` in line order, joined by a newline and cut at `SIGNATURE_CHARS`,
+    so the same rows give the same text on every read."""
     rows = await CodeRepo().file_parser_definitions(
         org, namespace, path, names=names, qualified_names=qualified_names
     )
-    return _definitions(rows)
+    signatures: dict[str, list[str]] = {}
+    for r in rows:
+        signatures.setdefault(str(r["qualified_name"]), []).append(str(r.get("signature") or ""))
+    return [
+        (d, "\n".join(signatures[d.qualified_name])[:SIGNATURE_CHARS]) for d in _definitions(rows)
+    ]
+
+
+async def names_in_file(org: str, namespace: str, path: str, *, limit: int) -> list[str]:
+    """The names of the live symbols `path` defines, each once, in name order, from at
+    most `limit` rows."""
+    rows = await CodeRepo().symbol_names_for_paths(org, namespace, [path], limit=limit)
+    return list(dict.fromkeys(str(r["name"]) for r in rows))
 
 
 def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:

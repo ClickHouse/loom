@@ -14,8 +14,8 @@ request, in this order, and published on a request-scoped ContextVar:
        `traffic_class:<value>` tag, else `kind = 'bench'` → bench, any other registered kind
        → production;
     3. the request's own hint — a `traffic_class` field, a
-       `traffic_class:<value>` tag, a bench-prefixed namespace (the class the
-       first-write hook would register it as), or a `consumer` that names a
+       `traffic_class:<value>` tag, a bench-prefixed namespace (the class a
+       token's first write registers it as), or a `consumer` that names a
        bench;
     4. `interactive`.
 

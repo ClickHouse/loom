@@ -318,6 +318,9 @@ async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residu
     before = datetime.now(UTC) - timedelta(minutes=1)
     user = await steps_pg.pg_residue(org, "user_id", "bo", spellings=["bo"])
     assert user["pg:loom.knowledge_schema_checks"] == 2
+    # A user id Postgres cannot store is counted through the user's other spellings.
+    user = await steps_pg.pg_residue(org, "user_id", "bo\x00", spellings=["bo\x00", "Bo"])
+    assert user["pg:loom.knowledge_schema_checks"] == 2
     namespace = await steps_pg.pg_residue(org, "namespace", NS)
     assert namespace["pg:loom.knowledge_schema_checks"] == 3
     assert await steps_pg.pg_holds_namespace(org, NS)

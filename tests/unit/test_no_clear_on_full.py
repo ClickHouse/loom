@@ -189,10 +189,12 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/grep.py::_ORG_SLOTS": _IN_FLIGHT,
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
+    "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/revalidation.py::_REGISTRY": "code-keyed: at most one revalidator per source kind of KINDS, registered at import",
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
+    "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
     "server/llm/traits.py::_TRAITS": _CODE_KEYED,
@@ -292,6 +294,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/knowledge/app/turn_backfill.py::state.failures": (
         "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
         " a dropped one starts its tries again"
+    ),
+    "server/live/app/engines/clickhouse.py::self._held": (
+        "the live ClickHouse runner's clients, at most CLIENTS_MAX: an evicted one is retired"
+        " and closes once no read still holds it"
     ),
 }
 

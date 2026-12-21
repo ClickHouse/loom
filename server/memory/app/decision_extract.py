@@ -521,9 +521,12 @@ async def _target(
     namespace, and the rows go there (`into="repo"`) or stay beside the document tagged
     with the repository (`into="source"`, the default unless the document is in a code
     namespace). The caller must read the document and the repository and write where the
-    rows go (read, for a dry run); with no auth context (the CLI) the operator may."""
+    rows go (read, for a dry run); with no auth context (the CLI) the operator may. A
+    refusal names the repository as `written_ref` reads it, as a quoted name, and by no
+    reference where that reading is empty."""
     from server.code.app.index.repo_registry import refresh_db_repos, registry_read
     from server.code.app.repo_scope import repo_trunk, trunk_namespace_of
+    from server.code.domain.index.remote import written_ref
     from server.code.domain.index.repos import repo_for_namespace
 
     # A repository added from the dashboard is known once the snapshot is read; a run
@@ -543,9 +546,12 @@ async def _target(
         target = Target(namespace, namespace, namespace)
     else:
         trunk, tag = repo_trunk(org, repo)
+        # The command names a repository as the ops do: a remote as its host/owner/name.
+        named = written_ref(repo)
         # One answer for a repository that is not there and one the caller may not read.
         if not trunk or not await _may(org, trunk, Role.VIEWER):
-            return f"no repository {repo!r} you may read is configured in {org}"
+            shown = quoted_name(named) if named else "of that name"
+            return f"no repository {shown} you may read is configured in {org}"
         if into is None:
             into = "repo" if repo_for_namespace(org, namespace) else "source"
         home = trunk_namespace_of(org, namespace)
@@ -554,7 +560,8 @@ async def _target(
             return "the document is in another repository's code namespace; use --into repo"
         target = Target(namespace, trunk, trunk if into == "repo" else namespace, tag)
         if not tag and target.rows_namespace != trunk:
-            return f"repository {repo!r} has no remote to tag its rows with; use --into repo"
+            which = f"repository {quoted_name(named)}" if named else "the repository --repo names"
+            return f"{which} has no remote to tag its rows with; use --into repo"
     # The document's namespace and the trunk were read-checked above; a dry run writes nothing.
     if not dry_run and not await _may(org, target.rows_namespace, Role.WRITER):
         return f"not allowed to write {org}/{target.rows_namespace}"

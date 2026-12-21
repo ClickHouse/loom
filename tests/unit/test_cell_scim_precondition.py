@@ -314,3 +314,35 @@ async def test_missing_provisioning_does_not_borrow_authentication_memo(provisio
         await run.check_beats("refuse")
     assert "unprovisioned accounts subject" in str(refused.value)
     assert people.writes == []
+
+
+async def test_the_census_reads_are_decision_statements(provisioned_run, monkeypatch):
+    """Every statement the census sends is built inside `ch.decision_reads()` and carries
+    `use_query_condition_cache = 0`: the three pages, a session's state read and a person's
+    decision reads. A census block that leaves `ch.decision_reads()` out fails it, and so
+    does a census statement sent outside the block."""
+    run, people, _native = provisioned_run
+    people.accounts = [("o", "person@example.test", "person@example.test", True)]
+    people.sessions = [("", "refresh-id", "o", "handle", "person@example.test", "family", 0, 1)]
+    people.session_states["family:family"] = "0:refresh-id"
+    people.provision("person@example.test")
+    seen = []
+
+    def recording(read):
+        async def recorded(sql, params=None):
+            cache = ch.statement_settings(sql, None).get("use_query_condition_cache")
+            seen.append((" ".join(sql.split()), cache, ch.decision_reads_var.get()))
+            return await read(sql, params)
+
+        return recorded
+
+    monkeypatch.setattr(people, "query_one", recording(people.query_one))
+    monkeypatch.setattr(people, "query_all", recording(people.query_all))
+    assert (await _accepted(run)).scim is True
+    assert sum("AS identity_bytes" in sql for sql, _cache, _inside in seen) == 3
+    assert any("loom.oauth_signin_state" in sql for sql, _cache, _inside in seen)
+    assert any("loom.scim_users" in sql for sql, _cache, _inside in seen)
+    plain = [
+        (sql[:80], cache, inside) for sql, cache, inside in seen if (cache, inside) != (0, True)
+    ]
+    assert plain == [], plain

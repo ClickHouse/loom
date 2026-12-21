@@ -77,8 +77,15 @@ def test_a_namespace_without_a_resolvable_org_is_refused(monkeypatch: pytest.Mon
     op = OPERATIONS_BY_NAME["code.search"]
     with pytest.raises(IdentityIncompleteError):
         gates.authz_target(op, org="", namespace="code-x", auth=_principal("a", org="*"))
-    # auth off authorizes nothing, so there is nothing to refuse
+    # Without a token on a single-user server nothing is authorized, so nothing is refused;
+    # under another identity provider nothing fills the org, and a row would land under none.
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
     assert gates.authz_target(op, org="", namespace="code-x", auth=None).org is None
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+    with pytest.raises(IdentityIncompleteError, match="put `org` in the request"):
+        gates.authz_target(op, org="-", namespace="code-x", auth=None)
+    assert gates.authz_target(op, org="acme", namespace="code-x", auth=None).org == "acme"
 
 
 def test_a_self_service_op_names_no_authz_namespace_but_registers_one() -> None:

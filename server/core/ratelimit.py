@@ -60,6 +60,9 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # Up to a statement's time cap of ClickHouse each: its own bucket, so analysis
     # never spends the budget of the ops filed under default.
     "insights.query": "insights.query",
+    # One call runs up to live_query_max_calls statements on other databases: its own
+    # bucket, so live reads never spend the budget of the ops filed under default.
+    "live.query": "live.query",
     # One model-backed answer each, its tool calls a handful of reads: its own bucket,
     # so answers never spend the budget of the ops filed under default.
     "assistant.ask": "assistant.ask",
@@ -115,16 +118,18 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # the whole namespace (knowledge.dedup_list groups every live document, and on request
 # every live chunk, by content hash), so the tight bucket bounds it. knowledge.grep stays
 # there too: it scans the text of the documents of the namespaces it names. Every op named
-# here is `read_only` except eleven that change nothing and read above the viewer floor:
+# here is `read_only` except twelve that change nothing and read above the viewer floor:
 # the three knowledge.suites reads, knowledge.gaps.list, knowledge.query_history.list,
-# knowledge.source.worker_profiles, knowledge.source.push_status and
-# knowledge.source.worker_assign_preview (admin); knowledge.corrections.get and
+# knowledge.source.worker_profiles, knowledge.source.push_status,
+# knowledge.source.worker_assign_preview and knowledge.access.explain, which an admin
+# asks of one person after another (admin); knowledge.corrections.get and
 # knowledge.corrections.list (writer); and knowledge.source.worker_resources (writer),
 # where a person pages and searches an account several times in a row, and the worker
 # channel's four slots bound each call. With the preview here, a dialog that previews
 # before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
+        "knowledge.access.explain",
         "knowledge.catalog",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
@@ -208,6 +213,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     "code": Limit(capacity=60, rate=10),  # ~600/min
     # One SQL statement per call, each up to the analysis time cap.
     "insights.query": Limit(capacity=20, rate=3),  # ~180/min
+    # Up to live_query_max_calls upstream statements per call, each bounded by its live
+    # source's limits and the target's own quota.
+    "live.query": Limit(capacity=20, rate=3),  # ~180/min
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min

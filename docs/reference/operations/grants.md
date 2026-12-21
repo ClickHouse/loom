@@ -119,6 +119,7 @@ List active grants on a namespace — who has access, at which role.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100` | Rows per page, one per person, newest grant first; 1 to 500. |
@@ -158,6 +159,7 @@ The pending requests the caller can decide, newest first.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `500` | At most this many requests, newest first; 1 to 2,000. |
 

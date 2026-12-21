@@ -526,6 +526,10 @@ def _directory(monkeypatch: pytest.MonkeyPatch, address: str, revoked: str) -> N
 
     class _Directory:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if (
+                "SELECT person, address FROM loom.person_aliases" in sql
+            ):  # the person holds no email alias
+                return []
             assert "FROM loom.namespaces FINAL" in sql
             row = {"owner_email": "person", "contact_email": address}
             named = params["org"] == "team" and params["sub"].lower() in row.values()

@@ -1020,12 +1020,14 @@ async def test_a_transcription_past_its_deadline_is_unavailable(
     assert not isinstance(e.value, extractors.ExtractorBusy)
 
 
-async def test_a_media_name_without_a_declared_format_is_read_as_before(
+async def test_a_media_name_without_a_declared_format_goes_to_no_service(
     hosts: _Hosts, settings_override: Any
 ) -> None:
+    """Audio and video are sent only as the format a caller declared, with the bound the
+    call carries: a name alone sends no byte to any service."""
     _with_transcriber(hosts, settings_override, lambda r: Response())
-    assert format_of("talk.mp3") == "text"
+    assert format_of("talk.mp3") == "audio"
     with pytest.raises(extractors.ExtractionFailed) as e:
         await extractors.extract(b"ID3\x04\x00", name="talk.mp3", media_type="audio/mpeg")
-    assert e.value.code == "unsupported_format", "the default extractor read it as text"
-    assert ("stt", "/v1/extract") not in hosts.calls
+    assert e.value.code == "unsupported_format"
+    assert not [call for call in hosts.calls if call[1] == "/v1/extract"]

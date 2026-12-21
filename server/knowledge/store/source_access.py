@@ -115,7 +115,9 @@ async def active_sources(
     """The active mirrored registrations: the native ones and those assigned to a worker
     subject (a row with a `worker_subject`), and with `workers` the worker rows whose
     stored registration names an owner-only copy mode too, each worker row decoded by the
-    caller before it trusts one. A live worker row has no copy, so it is left out here."""
+    caller before it trusts one. A live worker row has no copy, so it is left out here.
+    Each row's `discover_org_wide` is whether its stored options set the switch to true,
+    as `sources.discovers_org_wide` reads it; the rest of the options is not read."""
     if not namespaces:
         return []
     if pg.enabled():
@@ -135,7 +137,9 @@ async def active_sources(
     )
     return await (ch or _default_client()).query_all(
         "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
-        "owner_subject, worker_subject FROM loom.knowledge_sources FINAL "
+        "owner_subject, worker_subject, "
+        "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide "
+        "FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
         f"AND active AND access = 'mirrored' AND {rows} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},

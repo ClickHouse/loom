@@ -704,11 +704,12 @@ reporter's reports when the caller names one, else the assignee's, the reports a
 address, the open reports, and otherwise the whole queue (for a fold, its targeted reports).
 A page's walk reads in the page's order, so a page cut at the cap holds the newest changes
 of the walk's range; an address named without its kind is walked one kind at a time, each in
-its index's order. A walk that stopped at the cap with rows left in its range answers
-`truncated`, and a fold's counts are then floors. A filter the walk's index leads with, such
-as `reporter`, narrows the range the cap applies to, so such a read stops at the cap only
-when that filter alone matches more reports. The reads of the open reports below read the
-partial indexes of the open reports alone, so their cost follows the reports that are open.
+its index's order and at most the cap of each, and their union is cut at the cap. A walk
+that stopped at the cap with rows left in its range answers `truncated`, and a fold's counts
+are then floors. A filter the walk's index leads with, such as `reporter`, narrows the range
+the cap applies to, so such a read stops at the cap only when that filter alone matches more
+reports. The reads of the open reports below read the partial indexes of the open reports
+alone, so their cost follows the reports that are open.
 
 A removal request stores what it asks in `remove_what` and what was done in
 `resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
@@ -851,17 +852,19 @@ ClickHouse step, a page per transaction that holds the org's report lock
 (`pg.REPORTS_LOCK_KEY`) alone; a caller of the table's writes
 (`server/knowledge/store/pg_reports.py`) must hold it shared. A page stops at
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, so such a
-writer waits for one bounded page. A user's pages read only the reports that name the user,
+writer waits for one bounded page. A user's pages, and the residue census and
+`loom reconcile` when they count a user's reports, read only the reports that name the user,
 through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
-assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. A user
-erasure clears names in place and keeps the version, so a writer builds its change from a
-head it read after it started: the version of an earlier read cannot show that it is stale.
-The ClickHouse steps take no write fence under that authority: no build writes the
-ClickHouse table there, so the rows they reach are the frozen ones the first boot copied.
-Deleting a memory, a document or a source deletes no report: a report copies nothing from
-its target, which then reads as gone, so only the reporter reads the report's words. A
-reference to the deleted item stays too: its kind, key, agent and revision are served as
-stored, since nothing reads the item again.
+assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. The
+read stays on that index whatever share of the table names the user. A user erasure clears
+names in place and keeps the version, so a writer builds its change from a head it read
+after it started: the version of an earlier read cannot show that it is stale. The
+ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
+table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
+memory, a document or a source deletes no report: a report copies nothing from its target,
+which then reads as gone, so only the reporter reads the report's words. A reference to the
+deleted item stays too: its kind, key, agent and revision are served as stored, since
+nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,

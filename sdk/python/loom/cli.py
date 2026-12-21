@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions | parity`:
+rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
+git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -59,8 +59,8 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 with `--kind` one kind's rows, then how many join requests wait for you
 (`loom worklist --help`).
 
-`loom erasure speaker preview` lists where one person's words are in a namespace's
-meetings and chats and what an erasure would change, and changes nothing in the sources;
+`loom erasure speaker preview` lists where one person's words and items are across a
+namespace's sources and what an erasure would change, and changes nothing in the sources;
 `loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
 status` and `list` follow the erasures (`loom erasure --help`).
 
@@ -236,6 +236,7 @@ from loom import (
     cli_lookup,
     cli_memory,
     cli_namespace,
+    cli_ontology,
     cli_output,
     cli_parity,
     cli_pr_decisions,
@@ -300,6 +301,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("lookup", cli_lookup),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
+    ("ontology", cli_ontology),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),

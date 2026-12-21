@@ -6,7 +6,8 @@ A statement whose answer decides access, erasure or existence sends
 statement outside the block, a caller's own value that turns the cache back on inside it,
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
-its funnel to `FUNNELS`.
+its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
+case in `tests/unit/test_cell_scim_precondition.py`.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, revocation, scim_people
+from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
@@ -31,9 +33,10 @@ from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import namespace_classification
+from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
-from server.knowledge.app import source_access, source_search
+from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
+from server.knowledge.app import access_explain, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -43,8 +46,13 @@ from server.knowledge.store import (
     source_controls,
     source_governance,
     source_retirements,
+    transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
+
+# Imported before the unit suite's stand-in replaces the module's function for every read
+# of copy stamps (`_no_assigned_sources`).
+from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
@@ -202,6 +210,55 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
     assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
 
 
+async def _access_explanation(client: _SettingsRecorder) -> None:
+    """An admin's explanation of why a person can or cannot read an item: the registry,
+    the namespace's mirror, the copy, the person's verified identity, grant and org admin
+    row, the source's listing and its group evidence."""
+    record = client.query_all
+    mirror = "acl-" + "1" * 24
+    answers = {
+        "FROM loom.knowledge_sources": {
+            "namespace": "docs",
+            "name": "notes",
+            "credential_mode": "shared",
+            "source_id": "s1",
+            "owner_subject": "",
+            "worker_subject": "",
+        },
+        "FROM loom.knowledge_mirrors": {"mirror": mirror, "namespace": "docs"},
+        "FROM loom.documents": {
+            "namespace": mirror,
+            "source_uri": "kb://acme/notes.md#s1",
+            "superseded_at": None,
+            "access_json": to_json(AccessList(groups=("eng@example.com",))),
+        },
+        "s.hosted_domain": {
+            "namespace": "ada",
+            "owner_email": "ada",
+            "contact_email": "ada@example.com",
+            "password_hash": "",
+            "hosted_domain": "",
+            "issuer": "",
+        },
+    }
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return [row for marker, row in answers.items() if marker in sql] or rows
+
+    body = KnowledgeAccessExplainInput(
+        org="acme", namespace="docs", item="kb://acme/notes.md", principal="ada"
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr("server.core.org_admins.get_client", lambda: client)
+        await access_explain.handle_knowledge_access_explain(body)
+    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any("loom.org_admins" in sql for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded."""
 
@@ -281,6 +338,15 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
     assert "loom.sso_links" in client.sent[-1][0]
 
 
+async def _scim_deactivation(client: _SettingsRecorder) -> None:
+    """The SCIM deactivation check of one address under the ClickHouse authority, whose
+    row refuses the address."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scim.pg, "enabled", lambda: False)
+        assert await scim.any_deactivated(["ada@example.com"], org="acme")
+    assert "loom.scim_users" in client.sent[-1][0]
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -323,8 +389,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker release runner": _speaker_release,
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
+    # The grants a widening's confirm hashes.
+    "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # The spellings naming a person, verified aliases too, whether one admits them, and the
+    # check an alias write runs.
+    "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
+    "alias claim check": lambda c: alias_rows.check(
+        "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
+    ),
+    # The addresses a user erasure takes as the user's, which find the aliases it deletes.
+    "erased user's alias addresses": lambda c: alias_rows.addresses_of(
+        "acme", ["ada", "ada@example.com"], c
+    ),
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
+    "scim deactivation check": _scim_deactivation,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -338,8 +418,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
+        "acme", ["docs", "wiki"], limit=5, ch=c
+    ),
     "removal copy page": lambda c: source_governance.stored_addresses(
         "acme",
         "docs",
@@ -365,6 +449,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "transcription quota read": lambda c: transcribed_audio.seconds_today(
+        "acme",
+        "docs",
+        operation="worker.knowledge_transcribe",
+        private=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "control state read": lambda c: control_state.KeeperControlState(c).read("f:k"),
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
@@ -450,6 +541,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "kb://acme/notes.md",
         ch=c,  # type: ignore[arg-type]
     ),
+    # A namespace admin releases or purges the held row this answers, and a purge keeps
+    # the document's decisions these read.
+    "held item an admin decides": lambda c: held_items.item(
+        "acme",
+        "docs",
+        "wiki",
+        "0123456789abcdef01234567",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held decisions a purge keeps": lambda c: held_items.carry_decisions(
+        "acme",
+        "docs",
+        {"kb://acme/notes.md": 3},
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A person erasure judges each decision by these two.
     "decision version read": lambda c: decision_versions_read.versions(
         "acme", "team", ["decision:" + "a" * 32], with_proposals=True
@@ -466,7 +572,12 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _SettingsRecorder()
-    for module in ("server.core.ch", "server.core.idempotency"):
+    for module in (
+        "server.core.ch",
+        "server.core.idempotency",
+        "server.auth.scim",
+        "server.auth.alias_rows",
+    ):
         monkeypatch.setattr(f"{module}.get_client", lambda: client)
     await FUNNELS[funnel](client)
     assert client.sent, "the funnel sent no statement"

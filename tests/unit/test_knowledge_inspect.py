@@ -1560,6 +1560,7 @@ _PINNED_REFS = {
         "LOOM_DOCUMENT_EXTRACTOR_URL",
         "LOOM_DOCUMENT_EXTRACTORS_JSON",
         "LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S",
+        "settings.set knowledge_stt_price_per_minute_usd",
         "ingestions.extractor_configured",
         "pending",
         "format_unavailable",
