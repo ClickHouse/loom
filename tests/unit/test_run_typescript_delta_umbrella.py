@@ -406,39 +406,64 @@ def test_an_added_earlier_source_of_an_export_rebuilds_every_member_without_the_
     assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == ["packages/lib"]
 
 
-_RESOLUTIONS = {
+_CJS_EXPORT = {"exports": {".": {"import": "./src/import.js", "require": "./src/index.js"}}}
+# (manifest, the package's files, the window's change, a file no resolution reaches)
+_RESOLUTIONS: dict[str, tuple[dict[str, Any], dict[str, str], dict[str, str | None], str]] = {
     # a CommonJS app takes the `require` export, which `src/index.ts` now answers
     "condition": (
-        {"exports": {".": {"import": "./src/import.js", "require": "./src/index.js"}}},
+        _CJS_EXPORT,
         {"src/import.ts": "export const b = 1;\n", "src/index.js": "exports.b = 2;\n"},
-        "src/index.ts",
+        {"src/index.ts": "export const b = 3;\n"},
+        "src/helper.ts",
+    ),
+    # and once `src/index.ts` is gone, `src/index.js` does
+    "condition-deleted": (
+        _CJS_EXPORT,
+        {
+            "src/import.ts": "export const b = 1;\n",
+            "src/index.js": "exports.b = 2;\n",
+            "src/index.ts": "export const b = 3;\n",
+        },
+        {"src/index.ts": None},
+        "src/helper.ts",
     ),
     # the compiler reads a declaration beside the JavaScript file an export names
     "declaration": (
         {"exports": {".": "./src/index.js"}},
         {"src/index.js": "exports.b = 2;\n"},
-        "src/index.d.ts",
+        {"src/index.d.ts": "export declare const b: number;\n"},
+        "src/helper.ts",
     ),
     # `typesVersions` sends every path of the package below `alt/`
     "types-versions": (
         {"main": "./src/index.js", "typesVersions": {"*": {"*": ["alt/*"]}}},
         {"src/index.js": "exports.b = 2;\n"},
-        "alt/src/index.ts",
+        {"alt/src/index.ts": "export const b = 3;\n"},
+        "src/helper.ts",
+    ),
+    # a pattern export's `require` target takes any module below `src/`, though the
+    # rewrite expands the `import` one
+    "pattern": (
+        {"exports": {"./*": {"import": "./mjs/*.js", "require": "./src/*.js"}}},
+        {"mjs/feature.js": "export const b = 1;\n", "src/feature.ts": "export const b = 2;\n"},
+        {"src/deep/nested.ts": "export const n = 1;\n"},
+        "tools/helper.ts",
     ),
 }
 
 
 @pytest.mark.parametrize("case", sorted(_RESOLUTIONS))
-def test_an_added_file_another_resolution_takes_rebuilds_every_member_without_the_rewrite(
+def test_a_window_that_moves_another_resolution_rebuilds_every_member_without_the_rewrite(
     tmp_path: Path, case: str
 ) -> None:
     """With the paths rewrite off, the CommonJS `app` resolves `@x/lib` through the
     workspace's link `node_modules/@x/lib` by the compiler's own rules: the export's
     condition the importing file takes, a declaration beside the file it names, a
-    `typesVersions` redirect. A window that adds a file one of them takes moves `app`'s
-    import, though the export the rewrite reads stays as it was: the window rebuilds every
-    member. An added file no resolution reaches rebuilds `lib` alone."""
-    manifest, sources, added = _RESOLUTIONS[case]
+    `typesVersions` redirect, any entry below a pattern's root. A window that adds or
+    deletes a file one of them takes moves `app`'s import, though the export the rewrite
+    reads stays as it was: the window rebuilds every member. An added file no resolution
+    reaches rebuilds `lib` alone."""
+    manifest, sources, change, unreached = _RESOLUTIONS[case]
     repo = _lib_workspace(tmp_path, {})
     lib = repo / "packages/lib"
     (lib / "package.json").write_text(json.dumps({"name": "@x/lib", **manifest}))
@@ -453,15 +478,20 @@ def test_an_added_file_another_resolution_takes_rebuilds_every_member_without_th
     (repo / "node_modules/@x").mkdir(parents=True)
     (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
     base = _commit(repo, "resolve through the workspace link")
-    (lib / added).parent.mkdir(parents=True, exist_ok=True)
-    (lib / added).write_text("export const b = 3;\n")
+    for rel, text in change.items():
+        if text is None:
+            (lib / rel).unlink()
+            continue
+        (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lib / rel).write_text(text)
     head = _commit(repo, "a file another resolution takes")
     env = {"SCIP_TS_PATHS": "0"}
     members = ["packages/app", "packages/lib"]
     assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
-    (lib / "src/helper.ts").write_text("export const h = 1;\n")
-    helper = _commit(repo, "helper")
-    assert _targets(_runs(_run(tmp_path, repo, head, helper, env))) == ["packages/lib"]
+    (lib / unreached).parent.mkdir(parents=True, exist_ok=True)
+    (lib / unreached).write_text("export const h = 1;\n")
+    window = _commit(repo, "a file no resolution reaches")
+    assert _targets(_runs(_run(tmp_path, repo, head, window, env))) == ["packages/lib"]
 
 
 def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_member(

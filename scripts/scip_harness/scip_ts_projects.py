@@ -2154,12 +2154,14 @@ def sources_moved(
     workspace rewrite writes into the configs of the members (`scip_ts_paths.py`) through
     a file it adds or deletes, the manifests' fields left as they are (`exports_moved`
     reads those). Without the rewrite (not `paths`) the compiler resolves a package a
-    member reaches through a link in node_modules (`_linked`) to the first source of its
-    export's forms as the rewrite does, `src/index.ts` before `src/index.tsx` for
-    `./src/index.js` under NodeNext, so the window moves an import of such a package
-    alone. The rewrite maps a package's export to the first file it finds of the
-    forms the export's target can have, `src/index.ts` before `src/index/index.ts` for
-    `./dist/index.js`, and a pattern export to each entry of its target's source root
+    member reaches through a link in node_modules (`_linked`) by the importing file's
+    conditions, so the window moves an import of such a package alone, where it adds or
+    deletes any file the compiler can take for it or changes a link on the way to one
+    (`_resolution_moved`), `src/index.ts` or `src/index.d.ts` beside the `src/index.js`
+    of a `require` export the rewrite does not read among them. The rewrite maps a
+    package's export to the first file it finds of the forms the export's target can
+    have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and a pattern
+    export to each entry of its target's source root
     (`scip_ts_paths.package_sources`), so moving `src/index.ts` to `src/index/index.ts`
     moves the import of each member that names the package, though the window changes
     none of its files. Each package of the checkout (`workspace_packages`) that a config
@@ -2176,8 +2178,8 @@ def sources_moved(
     (`_relinked_at`), a link retargeted, added or deleted, or a file turned into a link or
     back, moves an alias where a read of the sources the rewrite takes at the head passes
     it (`_reads_through`): the files the base resolved through it are not read here. Any
-    other edit adds or deletes nothing, and a file no resolution reaches, or one it reaches
-    after the file it takes, moves no alias."""
+    other edit adds or deletes nothing, and a file no resolution reaches, or under the
+    rewrite one it reaches after the file it takes, moves no alias."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
@@ -2210,8 +2212,8 @@ def sources_moved(
             return True
     at_base = _FilesAtBase(root, added, deleted)
     if not paths:
-        found = [rewrite.resolution_candidates(d, data) for _name, d, data in aliased.values()]
-        if _resolution_moved(root, found, at_base, added | deleted, relinked):
+        touched = added | deleted
+        if _resolution_moved(root, rewrite, aliased.values(), at_base, touched, relinked):
             return True
     return any(
         rewrite.package_sources(name, pkg_dir, data)
@@ -2222,28 +2224,34 @@ def sources_moved(
 
 def _resolution_moved(
     root: Path,
-    found: Iterable[tuple[list[Path], list[Path]]],
+    rewrite: Any,
+    packages: Iterable[tuple[str, Path, dict[str, Any]]],
     at_base: _FilesAtBase,
     touched: frozenset[str],
     relinked: frozenset[str],
 ) -> bool:
     """Whether a window that adds or deletes `touched` and relinks `relinked` moves an
-    import the compiler resolves to a package with no alias, by the files it can take for
-    each package and the directories a pattern target's entries lie in (`found`,
-    `scip_ts_paths.resolution_candidates`): a file it can take, under any condition, the
-    importing file's or another's, a declaration beside the file a target names, or where
-    `typesVersions` sends it, is one the base lacks or holds and the checkout does not, or
-    a link the window changes lies on the way to it; or the window adds or deletes a path
-    below such a directory. The rewrite's one target per export (`package_sources`) leaves
-    out the others a consumer can take."""
-    files = [path for got, _ in found for path in got]
-    roots = [path for _, below in found for path in below]
+    import the compiler resolves to one of `packages` with no alias, by the files it can
+    take for each and the directories a pattern target's entries lie in
+    (`scip_ts_paths.resolution_candidates`, of the module `rewrite`): a file it can take,
+    under any condition, the importing file's or another's, a declaration beside the file
+    a target names, or where `typesVersions` sends it, is one the base lacks or holds and
+    the checkout does not, or a link the window changes lies on the way to it; or the
+    window adds or deletes a module below such a directory. The rewrite's one target per
+    export (`package_sources`) leaves out the others a consumer can take."""
+    files: list[Path] = []
+    roots: list[Path] = []
+    for _name, pkg_dir, data in packages:
+        got, below = rewrite.resolution_candidates(pkg_dir, data)
+        files += got
+        roots += below
     if relinked and _reads_through(root, relinked, [*files, *roots]):
         return True
     if any(path.is_file() != at_base.is_file(path) for path in files):
         return True
     names = {name for path in roots for name in _reported_names(path, root, root)}
-    return any(p.startswith(f"{n}/") for p in touched for n in names)
+    modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
+    return any(p.startswith(f"{n}/") for p in modules for n in names)
 
 
 def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
@@ -3035,7 +3043,8 @@ def main(argv: list[str] | None = None) -> int:
                     # node_modules by the exports the rewrite reads, so with or without it
                     moved = exports_moved(args.checkout, args.base, changed)
                 if not moved:
-                    # the compiler resolves a linked package's export as the rewrite does
+                    # the files the rewrite, or without it the compiler, can resolve a
+                    # linked package's export to
                     moved = sources_moved(
                         args.checkout,
                         args.base,

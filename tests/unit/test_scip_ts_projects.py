@@ -3376,6 +3376,42 @@ def test_sources_moved_counts_a_link_the_window_changes_in_place(tmp_path: Path)
     assert _MOD.sources_moved(tmp_path, base, ["packages/lib/v2/other.ts"], []) is False
 
 
+def test_sources_moved_without_the_rewrite_counts_a_link_on_the_way_to_a_redirect(
+    tmp_path: Path,
+) -> None:
+    """With the rewrite off, `app` reaches `@x/lib` through `node_modules/@x/lib`, whose
+    `typesVersions` sends `src/index.js` below `alt`, a link to `v1`, which holds
+    `src/index.ts`: retargeting the link to `v2`, which holds only `src/other.ts`, moves
+    the import, though git lists the link as changed, not added or deleted, and the
+    rewrite reads nothing below `alt`. Where no link leads `app` to the package, or the
+    window retargets a link no resolution passes, it moves none."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    redirect = {"*": {"*": ["alt/*"]}}
+    data = {"name": "@x/lib", "main": "./src/index.js", "typesVersions": redirect}
+    _write(lib, "package.json", json.dumps(data))
+    _write(lib, "src/index.js", "exports.b = 1;\n")
+    _write(lib, "v1/src/index.ts", "export const b = 1;\n")
+    _write(lib, "v2/src/other.ts", "export const o = 1;\n")
+    (lib / "alt").symlink_to("v1")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/current").symlink_to("../packages/lib/v1")
+    _write(tmp_path, ".gitignore", "node_modules/\n")  # installed, as a checkout's is
+    base = _commit(tmp_path, "base")
+    (lib / "alt").unlink()
+    (lib / "alt").symlink_to("v2")
+    head = _commit(tmp_path, "retarget")
+    changed = ["packages/lib/alt"]
+    assert _MOD.sources_moved(tmp_path, base, changed, [], paths=False) is False
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    assert _MOD.sources_moved(tmp_path, base, changed, [], paths=False) is True
+    (tmp_path / "docs/current").unlink()
+    (tmp_path / "docs/current").symlink_to("../packages/lib/v2")
+    _commit(tmp_path, "retarget the docs")
+    assert _MOD.sources_moved(tmp_path, head, ["docs/current"], [], paths=False) is False
+
+
 def test_sources_moved_reads_a_pattern_export_through_a_linked_source_root(
     tmp_path: Path,
 ) -> None:

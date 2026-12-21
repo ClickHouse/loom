@@ -212,7 +212,7 @@ def package_sources(
 
 
 # the extensions the compiler tries for a module, declarations among them
-_RESOLVED_EXTS = (
+RESOLVED_EXTS = (
     *(".ts", ".tsx", ".d.ts", ".mts", ".d.mts", ".cts", ".d.cts"),
     *(".js", ".jsx", ".mjs", ".cjs", ".json"),
 )
@@ -282,8 +282,8 @@ def resolution_candidates(pkg_dir: Path, data: dict[str, Any]) -> tuple[list[Pat
             continue
         files.append(pkg_dir / rel)
         for form in forms:
-            files += [pkg_dir / f"{form}{ext}" for ext in _RESOLVED_EXTS]
-            files += [pkg_dir / form / f"index{ext}" for ext in _RESOLVED_EXTS]
+            files += [pkg_dir / f"{form}{ext}" for ext in RESOLVED_EXTS]
+            files += [pkg_dir / form / f"index{ext}" for ext in RESOLVED_EXTS]
     return list(dict.fromkeys(files)), list(dict.fromkeys(roots))
 
 

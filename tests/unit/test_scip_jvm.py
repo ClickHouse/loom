@@ -1341,6 +1341,7 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
         ("code_symbols", "scip"),
     ]
     assert all(row["tombstoned_at"] is not None for _, row in repo.inserted)
+    assert repo.recorded == {f"scip_dropped:jvm:{path}": "c" * 40}  # the build's record
 
 
 # ---- Kotlin -------------------------------------------------------------------------------

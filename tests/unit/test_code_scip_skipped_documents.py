@@ -101,7 +101,7 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
-            # deleted with no rows: a late delta reads it as this build's
+            # deleted: a late delta reads it as this build's
             "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
@@ -162,7 +162,7 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
             "scip_stale:clang:src/lost.cpp": "c" * 40,
             "scip_stale:clang:src/b.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
-            # deleted with no rows: a late delta reads it as this build's
+            # deleted: a late delta reads it as this build's
             "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
@@ -181,22 +181,30 @@ async def test_an_apply_that_marks_and_clears_nothing_writes_nothing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rowed", [False, True], ids=["no-rows", "rows"])
-async def test_an_empty_document_is_recorded_whether_its_file_holds_rows_or_not(
-    monkeypatch: pytest.MonkeyPatch, rowed: bool
+@pytest.mark.parametrize("document", ["empty", "deleted-with-rows", "deleted-with-none"])
+async def test_an_empty_document_or_a_deletion_is_recorded_whether_its_file_holds_rows_or_not(
+    monkeypatch: pytest.MonkeyPatch, document: str
 ) -> None:
     """A document with no symbol or edge writes no row, and the build records it as it does
-    a deletion (`scip_dropped:`), so a late batch of an older commit leaves the file.
-    Where the file holds rows the apply retires them too, but a retirement is no record
-    where the file's last row moved to another file: a merge can leave that row alone."""
+    a deletion (`scip_dropped:`), so a late batch of an older commit leaves the file,
+    with no read of the file's rows. A deletion is recorded where the file holds rows,
+    which the apply retires, as a retirement is no record where the file's last row moved
+    to another file (a merge can leave that row alone), and where it holds none, which
+    the apply leaves out."""
     applied = AsyncMock()
     monkeypatch.setattr(scip_delta, "_apply_files", applied)
     repo = AsyncMock()
     repo.scip_stale_marks.return_value = set()
-    repo.scip_rowed_paths.return_value = {"src/a.cpp"} if rowed else set()
-    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    repo.scip_rowed_paths.return_value = {"src/a.cpp"} if document == "deleted-with-rows" else set()
+    if document == "empty":
+        delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    else:
+        delta = ScipDelta(commit="c" * 40, deleted_files=["src/a.cpp"])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
-    assert [f.path for f in applied.await_args.args[4]] == ["src/a.cpp"]
+    if document == "empty":
+        repo.scip_rowed_paths.assert_not_awaited()
+    applies = [f.path for call in applied.await_args_list for f in call.args[4]]
+    assert applies == ([] if document == "deleted-with-none" else ["src/a.cpp"])
     dropped = {"scip_dropped:clang:src/a.cpp": "c" * 40}
     repo.set_states.assert_awaited_once_with("o", "n", dropped)
 
