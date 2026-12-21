@@ -452,23 +452,24 @@ and its held documents are the copies its namespace's source targets cover.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
-that name the user as publisher, protector or hidden-passage reviewer. A held document of
-another writer that both stores name the user on keeps the name in both while its hold is
-in force. Where a run of the erasure recorded a wait for it, the release blanks the name.
-Where the erasure holds no wait for it, `loom erasure-re-verify --completed-since` with
-`--resume`, run after the release, counts it and rewrites the name
-([erasure](../operations/maintenance.md#erasure)). The code ingest pass copies no setting to the document a file gets
-under a new repository id from a repository's document that was under legal hold when
-the pass read the namespace's holds, or from one whose erasure a released hold still
-owes (a `waiting` row of `loom.erasure_hold_waits`), so a name the hold keeps stays at
-the held address, where the release blanks it. `knowledge.move` leaves a document where
-it is while a `waiting` row names its address or the address it would take in the
-namespace it goes to, answering `erased` unless a hold refuses the call first (423): the
-release leg runs the erasure at the waiting address alone, so a copy moved away would
-keep what the leg rewrites there, and a document moved in would be deleted with what the
-leg deletes. The move reads the waiting rows where it reads the erasure ledger
-([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the leg
-has written the row `done`.
+that name the user as publisher, protector or hidden-passage reviewer. A held document
+of another writer that both stores name the user on keeps the name in both while its
+hold is in force. Where a run of the erasure recorded a wait for it, the release blanks
+the name. Where the erasure holds no wait for it,
+`loom erasure-re-verify --completed-since` with `--resume`, run after the release,
+counts it and rewrites the name ([erasure](../operations/maintenance.md#erasure)). The
+code ingest pass copies no setting to the document a file gets under a new repository id
+from a repository's document that was under legal hold when the pass read the
+namespace's holds, or from one whose erasure a released hold still owes (a `waiting` row
+of `loom.erasure_hold_waits`), so a name the hold keeps stays at the held address, where
+the release blanks it. `knowledge.move` leaves a document where it is while a `waiting`
+row names its address or the address it would take in the namespace it goes to,
+answering `erased` unless a hold refuses the call first (423): the release leg runs the
+erasure at the waiting address alone, so a copy moved away would keep what the leg
+rewrites there, and a document moved in would be deleted with what the leg deletes. The
+move reads the waiting rows where it reads the erasure ledger
+([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the
+leg has written the row `done`.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
