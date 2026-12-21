@@ -64,6 +64,21 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
     return across, {}, "" if across.watch.unfinished else across.watch.head
 
 
+async def _ask_llm(input: CodeAskInput, org: str, ns: str) -> Any:
+    """The model a `code.ask` call synthesizes with: LOOM_CODE_ASK_LLM_MODEL's where set,
+    else the default client; None without synthesis or with the namespace over its cost
+    cap. The caller asks only while server-side LLM jobs are on."""
+    if not input.synthesize:
+        return None
+    from server.llm.client import get_llm_client, get_llm_client_for_model
+    from server.observability.budget import namespace_over_cap
+
+    if await namespace_over_cap(org, ns, user_id=input.user_id or ""):
+        return None
+    override = settings.code_ask_llm_model
+    return get_llm_client_for_model(override) if override else get_llm_client()
+
+
 async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     require_code_intel()
     if input.synthesize:
@@ -83,15 +98,8 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         logger.warning("code.ask embedding provider unavailable: %s", error_kind(exc))
         embedder = None
 
-    llm = None
     llm_off = input.synthesize and settings.llm_disabled()
-    if input.synthesize and not llm_off:
-        from server.llm.client import get_llm_client, get_llm_client_for_model
-        from server.observability.budget import namespace_over_cap
-
-        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
-            override = settings.code_ask_llm_model
-            llm = get_llm_client_for_model(override) if override else get_llm_client()
+    llm = None if llm_off else await _ask_llm(input, org, ns)
 
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
