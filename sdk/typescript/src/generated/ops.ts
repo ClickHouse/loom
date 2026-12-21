@@ -18380,6 +18380,9 @@ export interface NamespaceTuneInput {
   max_category_proposals?: number;
   max_ontology_proposals?: number;
   draft_entity_types?: boolean;
+  sources?: Array<"memories" | "code">;
+  max_code_proposals?: number;
+  code_repos?: string[];
 }
 
 export interface TuneProposal {
@@ -18410,6 +18413,16 @@ export interface TuneEvidence {
   supporting?: FindingEvidence[];
   counter_count?: number | null;
   documents?: string[];
+  code_symbols?: TuneCodeSymbol[];
+  code_only?: boolean;
+}
+
+export interface TuneCodeSymbol {
+  repo: string;
+  path: string;
+  qualified_name: string;
+  kind: string;
+  uses: number;
 }
 
 export interface ChunkingPreview {
@@ -18443,6 +18456,11 @@ export interface ChunkingSample {
   current: ChunkStats;
 }
 
+export interface TuneCodeSkip {
+  reason: "rollout_incomplete" | "no_repository" | "repository_unknown" | "not_indexed" | "all_taken" | "none_qualify";
+  repo?: string;
+}
+
 export interface NamespaceTuneOutput {
   org: string;
   namespace: string;
@@ -18454,6 +18472,7 @@ export interface NamespaceTuneOutput {
   extraction_policy_unavailable?: string;
   chunking?: ChunkingSample | null;
   skipped?: string[];
+  code_skipped?: TuneCodeSkip[];
   model_used?: boolean;
 }
 
@@ -24182,7 +24201,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.snapshot", group: "namespace", method: "snapshot", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "namespace.summary", group: "namespace", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
-  { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
+  { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"code_repos": "", "max_code_proposals": "", "sources": ""} },
   { name: "namespace.tune_apply", group: "namespace", method: "tuneApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"upstream_key": ""} },

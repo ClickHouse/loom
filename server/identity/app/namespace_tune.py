@@ -22,6 +22,12 @@ The document drafts (the window of the documents' main content class, an extract
 per format) come from `server.knowledge.app.tune`, which cuts a sample of the documents
 again in process.
 
+`sources` chooses where drafts come from: "memories", every draft above, and "code",
+entity types with code refs from the domain types in the namespace's indexed repositories
+(`server.identity.app.namespace_tune_code`, no model). With "code" alone the audit and
+every read the memory drafts make are skipped; the code drafts read only extraction's
+writers, whom they name as affected.
+
 Each section is guarded: one that cannot be read lands in `skipped` and drafts nothing.
 
 `guide_and_category_drafts` computes the guide and category drafts for `namespace.tune`
@@ -776,6 +782,18 @@ async def handle_namespace_tune(input: NamespaceTuneInput) -> NamespaceTuneOutpu
 
 async def _tune(input: NamespaceTuneInput, run: TuneRun) -> NamespaceTuneOutput:
     out = NamespaceTuneOutput(org=input.org, namespace=input.namespace, computed_at=naive_utc_now())
+    if "memories" in input.sources:
+        await _memory_drafts(input, run, out)
+    # Imported here: the code drafts build on this module's run, as the ontology drafts do.
+    from server.identity.app.namespace_tune_code import code_drafts
+
+    out.proposals += await code_drafts(run, out)
+    out.skipped = run.skipped
+    return out
+
+
+async def _memory_drafts(input: NamespaceTuneInput, run: TuneRun, out: NamespaceTuneOutput) -> None:
+    """The drafts from the namespace's rows, audit, entity graph and documents."""
     org, ns = input.org, input.namespace
 
     agent_rows = await run.guarded(
@@ -829,5 +847,3 @@ async def _tune(input: NamespaceTuneInput, run: TuneRun) -> NamespaceTuneOutput:
         p.id = proposal_id(p.target, p.proposed)
     out.proposals += documents.proposals
     out.chunking = documents.chunking
-    out.skipped = run.skipped
-    return out

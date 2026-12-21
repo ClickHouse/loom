@@ -2929,6 +2929,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("namespace.list_ontology", &[("names", "")]),
     (
+        "namespace.tune",
+        &[
+            ("code_repos", ""),
+            ("max_code_proposals", ""),
+            ("sources", ""),
+        ],
+    ),
+    (
         "knowledge.source.add",
         &[
             ("repo", ""),
@@ -91354,6 +91362,16 @@ pub enum TuneProposalTarget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TuneCodeSymbol {
+    pub repo: String,
+    pub path: String,
+    pub qualified_name: String,
+    pub kind: String,
+    pub uses: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TuneEvidence {
     #[serde(default = "default_tune_evidence_finding_codes")]
     pub finding_codes: Vec<String>,
@@ -91365,6 +91383,10 @@ pub struct TuneEvidence {
     pub counter_count: Option<Integer>,
     #[serde(default = "default_tune_evidence_documents")]
     pub documents: Vec<String>,
+    #[serde(default = "default_tune_evidence_code_symbols")]
+    pub code_symbols: Vec<TuneCodeSymbol>,
+    #[serde(default = "default_tune_evidence_code_only")]
+    pub code_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91447,6 +91469,31 @@ pub struct ChunkingSample {
     pub current: ChunkStats,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TuneCodeSkipReason {
+    #[serde(rename = "rollout_incomplete")]
+    RolloutIncomplete,
+    #[serde(rename = "no_repository")]
+    NoRepository,
+    #[serde(rename = "repository_unknown")]
+    RepositoryUnknown,
+    #[serde(rename = "not_indexed")]
+    NotIndexed,
+    #[serde(rename = "all_taken")]
+    AllTaken,
+    #[serde(rename = "none_qualify")]
+    NoneQualify,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TuneCodeSkip {
+    pub reason: TuneCodeSkipReason,
+    #[serde(default = "default_tune_code_skip_repo")]
+    pub repo: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceTuneOutput {
@@ -91467,8 +91514,19 @@ pub struct NamespaceTuneOutput {
     pub chunking: Option<ChunkingSample>,
     #[serde(default = "default_namespace_tune_output_skipped")]
     pub skipped: Vec<String>,
+    #[serde(default = "default_namespace_tune_output_code_skipped")]
+    pub code_skipped: Vec<TuneCodeSkip>,
     #[serde(default = "default_namespace_tune_output_model_used")]
     pub model_used: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceTuneInputSourcesItem {
+    #[serde(rename = "memories")]
+    Memories,
+    #[serde(rename = "code")]
+    Code,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91528,6 +91586,24 @@ pub struct NamespaceTuneInput {
         deserialize_with = "present_value"
     )]
     pub draft_entity_types: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sources: Option<Vec<NamespaceTuneInputSourcesItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_code_proposals: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub code_repos: Option<Vec<String>>,
 }
 impl Default for NamespaceTuneInput {
     fn default() -> Self {
@@ -91546,6 +91622,9 @@ impl NamespaceTuneInput {
             max_category_proposals: None,
             max_ontology_proposals: None,
             draft_entity_types: None,
+            sources: None,
+            max_code_proposals: None,
+            code_repos: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -91586,6 +91665,18 @@ impl NamespaceTuneInput {
     }
     pub fn draft_entity_types(mut self, draft_entity_types: bool) -> Self {
         self.draft_entity_types = Some(draft_entity_types);
+        self
+    }
+    pub fn sources(mut self, sources: Vec<NamespaceTuneInputSourcesItem>) -> Self {
+        self.sources = Some(sources);
+        self
+    }
+    pub fn max_code_proposals(mut self, max_code_proposals: impl Into<Integer>) -> Self {
+        self.max_code_proposals = Some(max_code_proposals.into());
+        self
+    }
+    pub fn code_repos(mut self, code_repos: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.code_repos = Some(code_repos.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -127766,6 +127857,12 @@ fn default_tune_evidence_counter_count() -> Option<Integer> {
 fn default_tune_evidence_documents() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_tune_evidence_code_symbols() -> Vec<TuneCodeSymbol> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tune_evidence_code_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_tune_proposal_affected_agents() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -127818,6 +127915,12 @@ fn default_namespace_tune_output_chunking() -> Option<ChunkingSample> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_tune_output_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tune_code_skip_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_tune_output_code_skipped() -> Vec<TuneCodeSkip> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_tune_output_model_used() -> bool {

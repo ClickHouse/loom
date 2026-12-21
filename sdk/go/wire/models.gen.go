@@ -17841,6 +17841,9 @@ type NamespaceTuneInput struct {
 	MaxCategoryProposals *int64          `json:"max_category_proposals,omitempty"`
 	MaxOntologyProposals *int64          `json:"max_ontology_proposals,omitempty"`
 	DraftEntityTypes     *bool           `json:"draft_entity_types,omitempty"`
+	Sources              *[]string       `json:"sources,omitempty"`
+	MaxCodeProposals     *int64          `json:"max_code_proposals,omitempty"`
+	CodeRepos            *[]string       `json:"code_repos,omitempty"`
 }
 
 // NamespaceTuneOutput is the response from namespace.tune.
@@ -17859,6 +17862,7 @@ type NamespaceTuneOutput struct {
 	ExtractionPolicyUnavailable *string                  `json:"extraction_policy_unavailable,omitempty"`
 	Chunking                    Optional[ChunkingSample] `json:"chunking,omitempty"`
 	Skipped                     *[]string                `json:"skipped,omitempty"`
+	CodeSkipped                 *[]TuneCodeSkip          `json:"code_skipped,omitempty"`
 	ModelUsed                   *bool                    `json:"model_used,omitempty"`
 }
 
@@ -24336,6 +24340,21 @@ type TuneApplyResult struct {
 	Undo     Optional[TuneUndo] `json:"undo,omitempty"`
 }
 
+// TuneCodeSkip is a model used by Loom operations.
+type TuneCodeSkip struct {
+	Reason string  `json:"reason"`
+	Repo   *string `json:"repo,omitempty"`
+}
+
+// TuneCodeSymbol is a model used by Loom operations.
+type TuneCodeSymbol struct {
+	Repo          string `json:"repo"`
+	Path          string `json:"path"`
+	QualifiedName string `json:"qualified_name"`
+	Kind          string `json:"kind"`
+	Uses          int64  `json:"uses"`
+}
+
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence struct {
 	FindingCodes    *[]string          `json:"finding_codes,omitempty"`
@@ -24343,6 +24362,8 @@ type TuneEvidence struct {
 	Supporting      *[]FindingEvidence `json:"supporting,omitempty"`
 	CounterCount    Optional[int64]    `json:"counter_count,omitempty"`
 	Documents       *[]string          `json:"documents,omitempty"`
+	CodeSymbols     *[]TuneCodeSymbol  `json:"code_symbols,omitempty"`
+	CodeOnly        *bool              `json:"code_only,omitempty"`
 }
 
 // TuneProposal is a model used by Loom operations.

@@ -420,6 +420,9 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     person = drafts[0]
     assert person.apply.args["kind"] == "entity_type" and person.reject is not None
     assert person.reject.args["status"] == "tombstoned" and person.evidence.supporting_count == 5
+    # A rejected draft keeps what was drafted, so a restore from Structure brings it back.
+    assert person.reject.args["description"] == "A human who works here."
+    assert "code_refs" not in person.apply.args and "code_refs" not in person.reject.args
     assert (
         "`alice`, `bob`, `carol`, `dave`, `erin`" in person.rationale
         and "zed" not in person.rationale

@@ -23,6 +23,26 @@ const TARGET_LABEL: Record<TuneTarget, string> = {
 // change, not memories, and their evidence cites source URIs.
 const DOCUMENT_TARGETS = new Set<TuneTarget>(["settings.knowledge_chunking", "settings.document_extractors_json"]);
 
+/** The entry name an ontology draft registers, which its controls are named by; `proposed`
+ *  for any other draft. */
+export const draftName = (p: TuneProposal) => String(p.apply.args.name ?? p.proposed);
+
+const places = (n: number) => `${fmtInt(n)} ${n === 1 ? "place" : "places"}`;
+
+/** When agents are told an entity type drafted from code once it is accepted: its refs make
+ *  it deliverable at once, and a common-word name (an `orders` table drafts `order`) only
+ *  when a prompt writes it as code. */
+function deliveryNote(p: TuneProposal): string {
+  const name = draftName(p);
+  if (!p.evidence.code_only) return "Accepting tells agents this description when the term comes up.";
+  const Name = name.charAt(0).toUpperCase() + name.slice(1);
+  return (
+    `${name} is a common word: accepting tells agents this description when a prompt writes it as code ` +
+    `(\`${name}\`, ${Name} mid-sentence, ${name}.id) or the agent opens one of its files. To match it in plain ` +
+    "prose, add an alias of two or more words in Structure after accepting."
+  );
+}
+
 /** The drafts namespace.tune returned. Each is a proposal only: each names the write and guard
  *  a person would make, and nothing here applies one; `actions` are the person's own controls
  *  for a draft (the tune card's: views/assistant/cards/TuneBody.tsx). */
@@ -202,6 +222,9 @@ function ProposalCard({ proposal: p, actions }: { proposal: TuneProposal; action
   // the same, so the card's own prefix keeps it unique in the conversation.
   const head = `${prefix}-proposal-${p.id}`;
   const more = p.affected_agents_total === null ? 0 : Math.max(0, p.affected_agents_total - p.affected_agents.length);
+  const description = String(p.apply.args.description ?? "");
+  // The definitions an entity type drafted from code names; none for any other draft.
+  const symbols = (p.evidence.code_symbols?.length ?? 0) > 0 ? p.evidence.code_symbols : undefined;
   return (
     <li className="pane-card space-y-2 text-sm" aria-labelledby={head} data-proposal={p.id} data-target={p.target}>
       <div className="flex flex-wrap items-center gap-2">
@@ -230,13 +253,45 @@ function ProposalCard({ proposal: p, actions }: { proposal: TuneProposal; action
             <figcaption className="text-xs text-text-muted">Proposed</figcaption>
             <CodeBlock side="proposed">{p.proposed}</CodeBlock>
           </figure>
+          {p.target === "namespace.ontology" && (
+            <figure className="@md:col-span-2">
+              <figcaption className="text-xs text-text-muted">Description</figcaption>
+              <p className={description ? "text-text break-words" : "text-text-muted"}>
+                {description || "No description drafted"}
+              </p>
+            </figure>
+          )}
         </div>
       </div>
       <p className="text-xs text-text-muted">
         Evidence: {p.evidence.finding_codes.length > 0 && `${p.evidence.finding_codes.join(", ")} · `}
-        {fmtInt(p.evidence.supporting_count)} supporting
+        {symbols
+          ? `${fmtInt(p.evidence.supporting_count)} ${p.evidence.supporting_count === 1 ? "symbol" : "symbols"} in code`
+          : `${fmtInt(p.evidence.supporting_count)} supporting`}
         {p.evidence.counter_count !== null && ` · ${counterText(p.target, p.evidence.counter_count)}`}
       </p>
+      {symbols && (
+        <>
+          <ul className="space-y-1" aria-label={`Symbols in code for ${draftName(p)}`}>
+            {symbols.map((c) => (
+              <li
+                key={`${c.repo}:${c.path}#${c.qualified_name}`}
+                className="flex flex-wrap items-center gap-1.5 text-xs"
+              >
+                <Badge text={c.kind} state="neutral" size="sm" />
+                <span className="font-mono break-all">{c.qualified_name}</span>
+                <span className="font-mono text-text-muted break-all">
+                  {c.repo} {c.path}
+                </span>
+                <span className="text-text-muted">used from {places(c.uses)} outside tests</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-text" data-testid="delivery-note">
+            {deliveryNote(p)}
+          </p>
+        </>
+      )}
       {p.preview && <ChunkPreview title={p.title} before={p.preview.before} after={p.preview.after} />}
       {(p.evidence.documents?.length ?? 0) > 0 && (
         <ul className="space-y-0.5" aria-label={`Documents cited for ${p.title}`}>

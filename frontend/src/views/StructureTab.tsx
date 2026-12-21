@@ -45,7 +45,8 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { callReason } from "../lib/callReason";
+import { callReason, roleReason } from "../lib/callReason";
+import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
@@ -675,6 +676,35 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * retire or a reject with an Undo. When a row leaves the list under the focus, the focus
  * goes to the row after it, else the one before, else the heading.
  */
+/** Draft from code: the Assistant opens on a tune card of entity types drafted from the
+ *  domain types in the namespace's indexed repositories alone, read with no model call, its
+ *  controls offering the memories' drafts too. The server drafts for an admin of the
+ *  namespace, so the button is an admin's, as the card's own toggle is. The card's code
+ *  loads with the panel's, not with this page. */
+function DraftFromCode() {
+  const namespace = useIdentity().namespace;
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(namespace);
+  // While an answer comes in, no card joins the conversation.
+  const answering = useDock((s) => s.working);
+  const reason =
+    roleReason("admin", roleRead, whoami, namespace) ?? (answering ? "An answer is still coming in." : null);
+  const start = () =>
+    void import("./assistant/cards/cardStore")
+      .then((m) => {
+        m.startCodeDrafts(namespace, roleRead, whoami);
+        openAssistantSoon();
+      })
+      .catch((e: unknown) => toastError("Couldn't open the Assistant", e));
+  return (
+    <Unavailable reason={reason} tip={docsText("ui.structure.draft_from_code_tip")}>
+      <Button type="secondary" htmlType="button" onClick={start}>
+        {docsText("ui.structure.draft_from_code")}
+      </Button>
+    </Unavailable>
+  );
+}
+
 function Vocabulary({ registerReason }: { registerReason: Reason }) {
   const identity = useIdentity();
   const { data, error, refresh } = useSection<OntologyEntry[]>((signal) => listOntology(identity, { signal }));
@@ -843,6 +873,7 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
             {docsText("ui.structure.add")}
           </Button>
         </Unavailable>
+        <DraftFromCode />
       </div>
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       <p role="status" className="m-0 mt-2 text-sm text-text-muted">

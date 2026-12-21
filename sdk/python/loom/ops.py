@@ -8214,6 +8214,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list_mine": {"include_review_counts": ""},
     "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
     "namespace.list_ontology": {"names": ""},
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -33208,6 +33209,9 @@ class NamespaceTuneInput(TypedDict, total=False):
     max_category_proposals: NotRequired[int]
     max_ontology_proposals: NotRequired[int]
     draft_entity_types: NotRequired[bool]
+    sources: NotRequired[list[Literal["memories", "code"]]]
+    max_code_proposals: NotRequired[int]
+    code_repos: NotRequired[list[str]]
 
 
 class NamespaceTuneBody(TypedDict, total=False):
@@ -33222,6 +33226,9 @@ class NamespaceTuneBody(TypedDict, total=False):
     max_category_proposals: NotRequired[int]
     max_ontology_proposals: NotRequired[int]
     draft_entity_types: NotRequired[bool]
+    sources: NotRequired[list[Literal["memories", "code"]]]
+    max_code_proposals: NotRequired[int]
+    code_repos: NotRequired[list[str]]
 
 
 class NamespaceTuneOutput(TypedDict, total=False):
@@ -33235,6 +33242,7 @@ class NamespaceTuneOutput(TypedDict, total=False):
     extraction_policy_unavailable: NotRequired[str]
     chunking: NotRequired[Optional["ChunkingSample"]]
     skipped: NotRequired[list[str]]
+    code_skipped: NotRequired[list["TuneCodeSkip"]]
     model_used: NotRequired[bool]
 
 
@@ -33277,6 +33285,18 @@ class TuneEvidence(TypedDict, total=False):
     supporting: NotRequired[list["FindingEvidence"]]
     counter_count: NotRequired[Optional[int]]
     documents: NotRequired[list[str]]
+    code_symbols: NotRequired[list["TuneCodeSymbol"]]
+    code_only: NotRequired[bool]
+
+
+class TuneCodeSymbol(TypedDict, total=False):
+    "One definition a draft from code names, which its code refs point at."
+
+    repo: Required[str]
+    path: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    uses: Required[int]
 
 
 class ChunkingPreview(TypedDict, total=False):
@@ -33314,6 +33334,20 @@ class ChunkingSample(TypedDict, total=False):
     input_token_limit: NotRequired[Optional[int]]
     classes: NotRequired[dict[str, int]]
     current: Required["ChunkStats"]
+
+
+class TuneCodeSkip(TypedDict, total=False):
+    reason: Required[
+        Literal[
+            "rollout_incomplete",
+            "no_repository",
+            "repository_unknown",
+            "not_indexed",
+            "all_taken",
+            "none_qualify",
+        ]
+    ]
+    repo: NotRequired[str]
 
 
 class NamespaceTuneApplyInput(TypedDict, total=False):
