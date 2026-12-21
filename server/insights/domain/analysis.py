@@ -392,8 +392,8 @@ def _pads(key: bytes) -> tuple[bytes, bytes]:
     return bytes(b ^ 0x36 for b in padded), bytes(b ^ 0x5C for b in padded)
 
 
-# key_spellings and policy_spellings serve the log checks (the isolation
-# tests and the mixed-version gate), kept beside the pads they spell.
+# key_spellings serves the log checks (the isolation tests and the
+# mixed-version gate), kept beside the pads it spells.
 def key_spellings(key: bytes) -> list[str]:
     """The hex spellings of `key` and its HMAC pads, and the printable runs
     of 0x36 ('6') and 0x5C ('\\') its zero padding XORs to."""
@@ -403,16 +403,6 @@ def key_spellings(key: bytes) -> list[str]:
 # A hex literal in a policy's text, as written or TSV-escaped: the key and
 # its pads are spelled so.
 KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)\\?'\)")
-
-
-def policy_spellings(select_filter: str) -> list[str]:
-    """The spellings of the key a policy filter holds; the filter may be
-    TSV-escaped."""
-    literals = KEY_LITERAL.findall(select_filter)
-    key = next((h for h in literals if len(h) == 64), None)
-    if key is None:
-        raise ValueError("the policy holds no 32-byte key literal")
-    return key_spellings(bytes.fromhex(key))
 
 
 def _hmac_sql(key: bytes, payload: str) -> str:

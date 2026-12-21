@@ -219,7 +219,7 @@ def test_ch_setup_refuses_over_a_newer_builds_entities(
     monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
-    monkeypatch.setattr(app, "_opened", lambda _: SECRETS)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: SECRETS)
     newer = boundary.Stored(boundary.ENTITY_VERSION + 1, "theirs")
     monkeypatch.setattr(app.store, "stored_entities", _returns(newer))
     monkeypatch.setattr(app.store, "write_entities", lambda s, **_: written.append(s))
@@ -887,7 +887,7 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app.store, "analyst_user_absent", _returns(False))
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("not-a-sealed-value"))
-    monkeypatch.setattr(app, "_opened", lambda _: None)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: None)
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
     assert ready_now is False and "does not open with LOOM_JWT_SECRET" in problem
@@ -1171,6 +1171,27 @@ def test_a_drawn_password_has_every_character_class() -> None:
         assert re.search(character_class, password), character_class
 
 
+def test_the_stored_row_opens_to_the_secrets_a_draw_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The log checks read the scope key from the row, so it must be the key the policies hold.
+    rows: list[str] = []
+
+    async def store_secrets(sealed: str) -> None:
+        rows.append(sealed)
+
+    async def sealed_secrets() -> str | None:
+        return rows[-1] if rows else None
+
+    monkeypatch.setattr(app, "_loaded", None)
+    monkeypatch.setattr(app.store, "store_secrets", store_secrets)
+    monkeypatch.setattr(app.store, "sealed_secrets", sealed_secrets)
+    asyncio.run(app.load_secrets(may_draw=True))
+    assert app.opened_secrets(rows[0]) == app._secrets()
+    for unopened in (None, "", "not-a-sealed-value"):
+        assert app.opened_secrets(unopened) is None
+
+
 def test_the_prefix_is_probed_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # A refusal after the probe, here an unopenable row, must not probe again.
     probes = []
@@ -1320,7 +1341,7 @@ def test_reprobe_moves_to_a_new_key_only_once_its_canary_reads(
         raise RuntimeError(_REFUSED_LOGIN)
 
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
-    monkeypatch.setattr(app, "_opened", lambda _: new)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: new)
     monkeypatch.setattr(app.store, "run_statement", run)
     monkeypatch.setattr(app, "_probe", _returns(("", False, "")))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
