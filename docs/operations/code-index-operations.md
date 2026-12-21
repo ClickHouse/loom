@@ -956,11 +956,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   to `src/index/index.ts` moves each other package's imports of that package. Only a
   package whose aliases the rewrite writes into another package's or member's config
   counts, so the one package of a checkout counts for none. Without the rewrite only a
-  package a `node_modules/<name>` in a member's directory or above it leads to counts, as
-  the compiler resolves such a package's export to the first of the same forms,
-  `src/index.ts` before `src/index.tsx` for `./src/index.js` under NodeNext. A window
-  that adds or deletes only files no export reaches, or reaches after the file it takes, converts the
-  files it changed. Such a rebuild lists as deleted each tracked file it no longer
+  package a `node_modules/<name>` in a member's directory or above it leads to counts,
+  and the compiler resolves it by the importing file's conditions, so the window moves
+  its imports where it adds or deletes any file the compiler can take for the package, or
+  changes a link on the way to one: of each export target under every condition, and of
+  its `types`, `typings`, `module`, `main` and `index`, each where `typesVersions` sends it
+  too, the same forms with each extension the compiler tries, `src/index.ts` and
+  `src/index.d.ts` beside `src/index.js` among them, or any path below a pattern target's
+  source root. A window that adds or deletes only files no export reaches, or under the
+  rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella
   root one whose owning members (the most specific ones whose directory holds it, and the

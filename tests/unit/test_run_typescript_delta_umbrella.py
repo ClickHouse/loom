@@ -406,6 +406,64 @@ def test_an_added_earlier_source_of_an_export_rebuilds_every_member_without_the_
     assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == ["packages/lib"]
 
 
+_RESOLUTIONS = {
+    # a CommonJS app takes the `require` export, which `src/index.ts` now answers
+    "condition": (
+        {"exports": {".": {"import": "./src/import.js", "require": "./src/index.js"}}},
+        {"src/import.ts": "export const b = 1;\n", "src/index.js": "exports.b = 2;\n"},
+        "src/index.ts",
+    ),
+    # the compiler reads a declaration beside the JavaScript file an export names
+    "declaration": (
+        {"exports": {".": "./src/index.js"}},
+        {"src/index.js": "exports.b = 2;\n"},
+        "src/index.d.ts",
+    ),
+    # `typesVersions` sends every path of the package below `alt/`
+    "types-versions": (
+        {"main": "./src/index.js", "typesVersions": {"*": {"*": ["alt/*"]}}},
+        {"src/index.js": "exports.b = 2;\n"},
+        "alt/src/index.ts",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_RESOLUTIONS))
+def test_an_added_file_another_resolution_takes_rebuilds_every_member_without_the_rewrite(
+    tmp_path: Path, case: str
+) -> None:
+    """With the paths rewrite off, the CommonJS `app` resolves `@x/lib` through the
+    workspace's link `node_modules/@x/lib` by the compiler's own rules: the export's
+    condition the importing file takes, a declaration beside the file it names, a
+    `typesVersions` redirect. A window that adds a file one of them takes moves `app`'s
+    import, though the export the rewrite reads stays as it was: the window rebuilds every
+    member. An added file no resolution reaches rebuilds `lib` alone."""
+    manifest, sources, added = _RESOLUTIONS[case]
+    repo = _lib_workspace(tmp_path, {})
+    lib = repo / "packages/lib"
+    (lib / "package.json").write_text(json.dumps({"name": "@x/lib", **manifest}))
+    for rel, text in sources.items():
+        (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lib / rel).write_text(text)
+    node = {"module": "NodeNext", "moduleResolution": "NodeNext", "allowJs": True}
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"compilerOptions": node, "include": ["src"]})
+    )
+    (repo / ".gitignore").write_text("node_modules/\n")  # installed, as a checkout's is
+    (repo / "node_modules/@x").mkdir(parents=True)
+    (repo / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(repo, "resolve through the workspace link")
+    (lib / added).parent.mkdir(parents=True, exist_ok=True)
+    (lib / added).write_text("export const b = 3;\n")
+    head = _commit(repo, "a file another resolution takes")
+    env = {"SCIP_TS_PATHS": "0"}
+    members = ["packages/app", "packages/lib"]
+    assert _targets(_runs(_run(tmp_path, repo, base, head, env))) == members
+    (lib / "src/helper.ts").write_text("export const h = 1;\n")
+    helper = _commit(repo, "helper")
+    assert _targets(_runs(_run(tmp_path, repo, head, helper, env))) == ["packages/lib"]
+
+
 def test_a_window_that_moves_the_source_of_a_package_export_rebuilds_every_member(
     tmp_path: Path,
 ) -> None:

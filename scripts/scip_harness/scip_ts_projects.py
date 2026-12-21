@@ -2209,11 +2209,41 @@ def sources_moved(
         if _reads_through(root, relinked, read.asked):
             return True
     at_base = _FilesAtBase(root, added, deleted)
+    if not paths:
+        found = [rewrite.resolution_candidates(d, data) for _name, d, data in aliased.values()]
+        if _resolution_moved(root, found, at_base, added | deleted, relinked):
+            return True
     return any(
         rewrite.package_sources(name, pkg_dir, data)
         != rewrite.package_sources(name, pkg_dir, data, at_base)
         for name, pkg_dir, data in aliased.values()
     )
+
+
+def _resolution_moved(
+    root: Path,
+    found: Iterable[tuple[list[Path], list[Path]]],
+    at_base: _FilesAtBase,
+    touched: frozenset[str],
+    relinked: frozenset[str],
+) -> bool:
+    """Whether a window that adds or deletes `touched` and relinks `relinked` moves an
+    import the compiler resolves to a package with no alias, by the files it can take for
+    each package and the directories a pattern target's entries lie in (`found`,
+    `scip_ts_paths.resolution_candidates`): a file it can take, under any condition, the
+    importing file's or another's, a declaration beside the file a target names, or where
+    `typesVersions` sends it, is one the base lacks or holds and the checkout does not, or
+    a link the window changes lies on the way to it; or the window adds or deletes a path
+    below such a directory. The rewrite's one target per export (`package_sources`) leaves
+    out the others a consumer can take."""
+    files = [path for got, _ in found for path in got]
+    roots = [path for _, below in found for path in below]
+    if relinked and _reads_through(root, relinked, [*files, *roots]):
+        return True
+    if any(path.is_file() != at_base.is_file(path) for path in files):
+        return True
+    names = {name for path in roots for name in _reported_names(path, root, root)}
+    return any(p.startswith(f"{n}/") for p in touched for n in names)
 
 
 def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:

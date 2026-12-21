@@ -34,7 +34,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -209,6 +209,82 @@ def package_sources(
         if src is not None:
             sources[name if key == "." else name + key[1:]] = src
     return sources
+
+
+# the extensions the compiler tries for a module, declarations among them
+_RESOLVED_EXTS = (
+    *(".ts", ".tsx", ".d.ts", ".mts", ".d.mts", ".cts", ".d.cts"),
+    *(".js", ".jsx", ".mjs", ".cjs", ".json"),
+)
+_MODULE_EXT = re.compile(r"\.d\.[mc]?ts$|\.[mc]?[jt]s$|\.[jt]sx$")
+
+
+def _leaves(target: Any) -> Iterator[str]:
+    """Each target an `exports` value names, under any condition or in a fallback list."""
+    if isinstance(target, str):
+        yield target
+    elif isinstance(target, (dict, list)):
+        for value in target.values() if isinstance(target, dict) else target:
+            yield from _leaves(value)
+
+
+def _star_of(pattern: str, rel: str) -> str | None:
+    """What the `*` of `pattern` matches in `rel`, '' where `pattern` holds none and is
+    `rel`; None where it does not match."""
+    head, star, tail = pattern.partition("*")
+    if not star:
+        return "" if rel == pattern else None
+    if len(rel) < len(head) + len(tail) or not (rel.startswith(head) and rel.endswith(tail)):
+        return None
+    return rel[len(head) : len(rel) - len(tail)]
+
+
+def _redirected(target: str, data: dict[str, Any]) -> list[str]:
+    """`target`, relative to its package, and each path a `typesVersions` mapping of the
+    package's `package.json` (`data`) sends it to, under any version range."""
+    rel = target[2:] if target.startswith("./") else target.lstrip("/")
+    out = [rel]
+    versions = data.get("typesVersions")
+    for mapping in versions.values() if isinstance(versions, dict) else ():
+        for pattern, sent in mapping.items() if isinstance(mapping, dict) else ():
+            if (part := _star_of(pattern, rel)) is None:
+                continue
+            for to in sent if isinstance(sent, list) else [sent]:
+                if isinstance(to, str):
+                    out.append(to.replace("*", part).removeprefix("./"))
+    return out
+
+
+def resolution_candidates(pkg_dir: Path, data: dict[str, Any]) -> tuple[list[Path], list[Path]]:
+    """The files the compiler can resolve an import of the package whose `package.json`, in
+    `pkg_dir`, holds `data`, to with no `paths` alias, whatever the importing file's
+    conditions: for each target of its `exports`, under every condition, and its `types`,
+    `typings`, `module` and `main`, and the `index` an import of none takes, each where
+    `typesVersions` sends it too, the forms it can be emitted from (`_source_for`) with
+    each extension the compiler tries, declarations among them, and an `index` below each
+    form. Also the directories a pattern target's entries lie in, at each of those forms,
+    as the compiler can take any entry below one (`_expand_pattern`)."""
+    named = [*_leaves(data.get("exports")), "index"]
+    named += [
+        v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
+    ]
+    files: list[Path] = []
+    roots: list[Path] = []
+    for rel in (r for target in named for r in _redirected(target, data)):
+        head, star, _ = rel.partition("*")
+        stem = head.rpartition("/")[0] if star else _MODULE_EXT.sub("", rel)
+        segs = stem.split("/") if stem else []
+        forms = [stem]
+        if segs and segs[0] in _BUILD_DIRS:
+            forms += ["/".join(["src", *segs[1:]]), "/".join(segs[1:])]
+        if star:
+            roots += [pkg_dir / form for form in forms]
+            continue
+        files.append(pkg_dir / rel)
+        for form in forms:
+            files += [pkg_dir / f"{form}{ext}" for ext in _RESOLVED_EXTS]
+            files += [pkg_dir / form / f"index{ext}" for ext in _RESOLVED_EXTS]
+    return list(dict.fromkeys(files)), list(dict.fromkeys(roots))
 
 
 def paths_for(
