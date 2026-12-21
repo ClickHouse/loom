@@ -1,4 +1,5 @@
-"""BEIR passage retrieval through `knowledge.search`: nDCG@10, recall@10/100, MRR@10.
+"""BEIR passage retrieval through `knowledge.search`, or the knowledge section of
+`search.query` (`--op`): nDCG@10, recall@10/100, MRR@10.
 
 A BEIR dataset is a corpus of passages, a set of queries and graded relevance
 judgements (qrels). Each passage is ingested as one document (`beir:<doc id>`,
@@ -38,7 +39,8 @@ never fired, and an arm whose reranker did not run as it says
 (`check_reranked`), fail. `--op search.query` scores the knowledge section of
 `search.query` instead, as `knowledge_retrieval.py --op search.query` does: under the
 similarity floor, with that op's own defaults, its knobs only, and the deployment's
-default reranker.
+default reranker. On either op, `literal_ran` counts the queries whose literal
+passes ran, and a query whose passes failed fails the run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
@@ -249,7 +251,7 @@ def search(
     op: str = "knowledge.search",
 ) -> dict:
     rows = []
-    reranked = lexical_fired = 0
+    reranked = lexical_fired = literal_ran = 0
     sent = sent_params(op, params)
     # Each document is scored once already; `search.query` takes no such field.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
@@ -263,9 +265,10 @@ def search(
             "query": text,
             "top_k": DEPTH,
         }
-        hits, was_reranked = search_hits(post, op, body)
+        hits, was_reranked, passes_ran = search_hits(post, op, body)
         reranked += was_reranked
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
+        literal_ran += passes_ran
         ranked = ranked_docs(hits, qid)
         metrics = {**score(ranked, qrels[qid]), "depth": float(len(ranked))}
         rows.append({"id": qid, "cluster": qid, "metrics": metrics})
@@ -283,6 +286,7 @@ def search(
         "metrics": means,
         "reranked": reranked,
         "lexical_fired": lexical_fired,
+        "literal_ran": literal_ran,
         "queries": rows,
     }
 

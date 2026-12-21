@@ -13700,7 +13700,11 @@ in ClickHouse as before.
      on each replica; a call that sends `literal` is served as it asks by every build
      that knows the field. `knowledge.search` keeps `off` on both builds. A cursor's
      digest holds no `literal` (rule 560), so a page of a `search.query` ordered by date
-     continues on either build. A rollback needs no step.
+     that sends no `literal` continues on either build. Against an N-1 that digests
+     `literal` when it is not `off`, each build refuses with `CURSOR_FILTERS_CHANGED` a
+     cursor the other issued under `literal: "auto"`, of a `knowledge.search` or of a
+     `search.query` listing that sent it, and the caller runs the search again. A
+     rollback needs no step.
      `tests/unit/test_loom_search_literal.py` checks N's default, and the mixed-version
      gate does not check this rule.
 

@@ -460,3 +460,35 @@ def test_a_knowledge_section_that_was_not_searched_fails_the_run(section: dict) 
     ]
     with pytest.raises(SystemExit, match="not searched"):
         search(lambda path, body: {"knowledge": section}, "o", "n", queries, {}, "search.query")
+
+
+def _answer(op: str, hits: list[dict], literal: str | None) -> dict:
+    """An answer of `op` holding `hits`, whose knowledge leg reads `literal`."""
+    leg = {"leg": "knowledge", "state": "searched", **({"literal": literal} if literal else {})}
+    coverage = {"legs": [{"leg": "memory", "state": "skipped"}, leg]}
+    if op == "search.query":
+        return {"knowledge": {"results": hits}, "coverage": coverage}
+    return {"results": hits, "coverage": coverage}
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+def test_literal_ran_counts_the_queries_whose_passes_ran_and_a_failed_pass_fails(op: str) -> None:
+    """Fails when the report does not count the queries whose literal passes ran, as the
+    knowledge leg of the answer's full coverage names them, or scores a query whose
+    passes failed as a ranking without them."""
+    queries = [
+        {"id": q, "query": q, "gold": [["a.md", "y"]], "kind": "context", "cluster": q}
+        for q in ("first", "none", "no-identifier")
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    passes = {"first": "first", "none": "none", "no-identifier": None}
+    sent: list[dict] = []
+
+    def post(path: str, body: dict) -> dict:
+        sent.append(body)
+        return _answer(op, [hit], passes[body["query"]])
+
+    report = search(post, "o", "n", queries, {"literal": "auto"}, op)
+    assert report["literal_ran"] == 2 and {b["coverage"] for b in sent} == {"full"}
+    with pytest.raises(SystemExit, match="literal passes failed"):
+        search(lambda path, body: _answer(op, [hit], "dropped"), "o", "n", queries, {}, op)

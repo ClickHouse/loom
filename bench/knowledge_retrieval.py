@@ -1,4 +1,5 @@
-"""Document retrieval quality of `knowledge.search` on a small labelled corpus.
+"""Document retrieval quality of `knowledge.search`, or of the knowledge section of
+`search.query` (`--op`), on a small labelled corpus.
 
 The fixture (`bench/fixtures/knowledge_retrieval/`) is synthetic: handbooks of
 four fictional products that share one heading layout, runbooks keyed by error
@@ -44,7 +45,9 @@ that section's hits, as an agent gets them: under the similarity floor and with
 `literal` at that op's default unless the arm sets it. Its arms set the knobs
 `search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` among them. It takes
 no reranker, so its section reranks as the deployment does by default, which the
-report counts in `reranked`.
+report counts in `reranked`. On either op, `literal_ran` counts the queries whose
+literal passes ran (the knowledge leg's `literal` in `coverage`), and a query whose
+passes failed (`dropped`) fails the run.
 
 Reports recall@1/5/10 (a query counts when any relevant passage is in the top k,
 so a query listing two accepted passages counts either), MRR, all-gold recall@10
@@ -389,21 +392,29 @@ def sent_params(op: str, params: dict) -> dict:
     return {**params, "rerank": params.get("rerank") or "none"}
 
 
-def search_hits(post: SyncPost, op: str, body: dict[str, Any]) -> tuple[list[dict], bool]:
-    """The hits of the search `body` asks through `op`, best first, and whether a
-    reranker ordered them: the answer's own on `knowledge.search`, the knowledge
-    section's on a `search.query` asked for that section alone. An answer that ignored an
-    argument, or a section that failed, was cut off or was skipped, fails the run: the
-    arm did not run as sent."""
+def search_hits(post: SyncPost, op: str, body: dict[str, Any]) -> tuple[list[dict], bool, bool]:
+    """The hits of the search `body` asks through `op`, best first, whether a reranker
+    ordered them and whether its literal passes ran: the answer's own on
+    `knowledge.search`, the knowledge section's on a `search.query` asked for that section
+    alone. The passes ran when the knowledge leg of the answer's coverage reads `literal`
+    `first` or `none`; none run under `literal: "off"` or for a query that names no
+    identifier. An answer that ignored an argument, a section that failed, was cut off or
+    was skipped, and literal passes that failed (`dropped`) fail the run: the arm did not
+    run as sent."""
     if op == "search.query":
         body = {**body, "sections": ["knowledge"]}
-    out = post(f"/v1/{op}", body)
+    # The full view: the summary one may cut the leg to its state, `literal` with it.
+    out = post(f"/v1/{op}", {**body, "coverage": "full"})
     if out.get("ignored_args"):
         raise SystemExit(f"{op} ignored {out['ignored_args']}: the arm did not run")
     answer = out["knowledge"] if op == "search.query" else out
     if unsearched := answer.get("error") or answer.get("cut_off") or answer.get("skipped"):
         raise SystemExit(f"the knowledge section was not searched: {unsearched}")
-    return answer["results"], bool(answer.get("reranked_by"))
+    legs = (out.get("coverage") or {}).get("legs", ())
+    literal = next((leg.get("literal") for leg in legs if leg["leg"] == "knowledge"), None)
+    if literal == "dropped":
+        raise SystemExit("the literal passes failed on a query: the arm did not run as sent")
+    return answer["results"], bool(answer.get("reranked_by")), literal in ("first", "none")
 
 
 def search(
@@ -417,6 +428,7 @@ def search(
     rows, top_answerable, top_unanswerable = [], [], []
     any_hits = False
     lexical_fired = 0  # queries with a hit the lexical leg scored
+    literal_ran = 0  # queries whose literal passes ran
     reranked = 0
     sent = sent_params(op, params)
     no_hits = {"answerable": 0, "unanswerable": 0}
@@ -429,8 +441,9 @@ def search(
             "query": q["query"],
             "top_k": TOP_K,
         }
-        hits, was_reranked = search_hits(post, op, body)
+        hits, was_reranked, passes_ran = search_hits(post, op, body)
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
+        literal_ran += passes_ran
         reranked += was_reranked
         if not hits:
             no_hits["answerable" if q["gold"] else "unanswerable"] += 1
@@ -463,6 +476,7 @@ def search(
             "no_hits": no_hits,
         },
         "lexical_fired": lexical_fired,
+        "literal_ran": literal_ran,
         "reranked": reranked,
         "misses@5": [r["id"] for r in rows if not r["metrics"]["recall@5"]],
         "queries": rows,

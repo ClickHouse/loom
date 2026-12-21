@@ -256,13 +256,16 @@ def test_the_ingest_adds_only_what_the_namespace_lacks_in_tagged_batches(monkeyp
 
 def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_fields() -> None:
     """Fails when an arm through `search.query` sends `collapse_sections` or a reranker,
-    which that op does not take, or scores anything but its knowledge section."""
+    which that op does not take, scores anything but its knowledge section, does not
+    count the queries whose literal passes ran, or scores one whose passes failed."""
     sent: list[tuple[str, dict]] = []
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
+    literal = "first"
 
     def post(path: str, body: dict) -> Any:
         sent.append((path, body))
-        return {"knowledge": {"results": hits}}
+        leg = {"leg": "knowledge", "state": "searched", "literal": literal}
+        return {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
 
     params = {"literal": "auto"}
     report = bk.search(post, "o", "beir-x", {"q1": "x"}, {"q1": {"d1": 1}}, params, "search.query")
@@ -270,6 +273,10 @@ def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_
     assert path == "/v1/search.query" and body["sections"] == ["knowledge"]
     assert not {"collapse_sections", "rerank"} & set(body) and body["top_k"] == bk.DEPTH
     assert report["params"] == params and report["metrics"]["ndcg@10"] == 1.0
+    assert report["literal_ran"] == 1 and body["coverage"] == "full"
+    literal = "dropped"
+    with pytest.raises(SystemExit, match="literal passes failed"):
+        bk.search(post, "o", "beir-x", {"q1": "x"}, {"q1": {"d1": 1}}, params, "search.query")
     with pytest.raises(SystemExit, match="not a ranking knob"):
         bk.arm_params(["collapse_sections=true"], "search.query")
 

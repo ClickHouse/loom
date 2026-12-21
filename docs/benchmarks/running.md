@@ -590,7 +590,10 @@ alone and scores that section's hits as an agent gets them: under the similarity
 and with `literal` at that op's default unless the arm sets it. An arm sets only the
 knobs `search.query` takes, its floor `min_similarity` among them. The op takes no
 reranker, so the section reranks as the deployment does by default, and the report counts
-the reranked answers in `reranked`. A default of `search.query`, such as `literal`, is
+the reranked answers in `reranked`. On either op the report counts in `literal_ran` the
+queries whose literal passes ran (the knowledge leg's `literal` in `coverage` reads `first`
+or `none`), and a query whose passes failed (`dropped`) fails the run, so no report scores
+a failed pass as a ranking without one. A default of `search.query`, such as `literal`, is
 judged on two such reports of one ingest (SciFact holds 300 judged test queries):
 
 ```bash
