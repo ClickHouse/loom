@@ -912,7 +912,9 @@ def _until_exit(
 
 def _banner(settings: Any, url: str, health: dict[str, Any], *, ephemeral: bool = False) -> None:
     build_commit = str(health.get("build_commit") or "unknown")
-    if not settings.auth_actually_required():
+    # The server fills a call without a token only under this provider, whatever the
+    # auth setting.
+    if settings.effective_identity_provider() == "single-user":
         print_connect(
             base_url=url,
             mode="single-user",

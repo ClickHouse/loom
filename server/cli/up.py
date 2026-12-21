@@ -505,8 +505,8 @@ def print_connect(
     print(f"\n✓ Loom is up at {base_url} (build {build_commit}, {mode} mode)")
     if mode == "single-user":
         print(
-            "  No login and no token: a memory or search call that names no namespace "
-            f"uses {filled}."
+            "  No login and no token: a call such as memory.set or memory.search that names "
+            f"no namespace uses {filled}."
         )
         print("  Never expose single-user mode to a network — it is a laptop mode.")
     else:
@@ -635,7 +635,8 @@ def _resolve_identity(args: argparse.Namespace, env: dict[str, str]) -> tuple[st
 
 def _server_scope(env: dict[str, str]) -> tuple[str, str]:
     """The org and namespace the server gives a call without a token that names none,
-    from the .env it starts with: --org and --namespace change only the snippets."""
+    from the .env it starts with: --org and --namespace change what `loom up` prints
+    and mints, never this."""
     org = env.get("LOOM_SELF_SIGNUP_ORG", "").strip() or "dev"
     return org, env.get("LOOM_DEFAULT_NAMESPACE", "").strip() or "local"
 
