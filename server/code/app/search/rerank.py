@@ -43,7 +43,7 @@ async def _rerank_stage(
     if not rerank_endpoint:
         return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
-    # builtin:local search, whose inference ends by then too (`_rerank_units`), still
+    # builtin:local search, whose slot deadline is this cut (`_rerank_units`), still
     # waiting for its inference slot is cut here too, as the request's deadline
     # (`partial_reason`), not as a busy reranker.
     budget = result.budget
@@ -200,8 +200,8 @@ async def _rerank_units(
                 candidates=candidates,
                 org=org,
                 excerpt_chars=excerpt_chars,
-                # builtin:local's slot judges its turn by when its inference must end
-                # (`_Turns.admit`): judged by a later time than the stage's cut, a search
+                # builtin:local's slot judges its turn by its deadline (`_Turns.admit`),
+                # this stage's cut when that is sooner: judged by a later time, a search
                 # the stage then cuts could take the wait from another
                 left_s=left_s,
             )

@@ -1033,13 +1033,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   - **Before the wait, by when the running inference should end.** That end is the
     running inference's start plus its text at its alias's last rate; while that alias
     has no rate there is none, and the rate check below counts from now. A search whose
-    rerank timeout ends before then keeps its order at once, even when its own alias has
-    no rate yet: with both aliases served, the first search of one can answer `busy`
+    deadline (below) comes before then keeps its order at once, even when its own alias
+    has no rate yet: with both aliases served, the first search of one can answer `busy`
     while the other's inference runs. A search of another org than the running
-    inference's also keeps its order at once when its `search.query` section deadline,
-    less 500 ms, comes before then; only its own waits on providers or live sources move
-    that deadline. Waiting on that chance, it would keep the wait from the next search
-    of the inference's org, which cannot take it back.
+    inference's also keeps its order at once when its caller's cut (below), less 500 ms,
+    comes before then; only a `search.query` section's own waits on providers or live
+    sources move that cut. Waiting on that chance, it would keep the wait from the next
+    search of the inference's org, which cannot take it back.
   - **The rate.** A search that finds the slot taken keeps its order, before its wait or
     after it, when it has less time left than the alias's last finished inference took
     for as much text. Before the wait, what is left counts from when the running
@@ -1047,18 +1047,23 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     can still keep its order; waiting on that chance, it would keep other searches from
     the wait. A search the rate refuses starts no inference, which would end past its
     deadline and hold the slot from the next search. A search that finds the slot free
-    starts its inference whatever the rate, so an alias slower than the rerank timeout
-    fails as such and its rate stays current, unless the time spent before the inference
-    is what leaves it too little: its text at the rate fits the rerank timeout but not
-    the time left to its deadline (below). It then starts none and names
+    starts its inference whatever the rate, so the finished inference keeps the rate
+    current: an alias slower than the rerank timeout fails as such, and a `code.search`
+    whose earlier stages left the rerank stage less time than its text takes at the rate
+    starts and is cut with that stage. Only the checks it makes before the inference
+    stop it: when its text at the rate fits the time from the rerank's call to its
+    deadline (below) but not the time left to it, it starts none and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`,
     which counts no provider failure.
   - **The cut.** A search's deadline is its rerank timeout from the rerank's call, so
     the checks it makes before the inference count against it, or in `code.search` what
     `deadline_ms` leaves the stage when that ends first, which cuts the rerank as it
-    cuts any stage, named in `partial_reason`. A waiting search keeps its order when its
-    deadline passes or its `search.query` section deadline comes within 500 ms. A search
-    whose deadline passes before the inference starts none and names
+    cuts any stage, named in `partial_reason` with no provider failure. A waiting search
+    keeps its order when its deadline passes or its caller's cut comes within 500 ms:
+    the deadline of a `search.query` section or of a `context.pack`, the wall budget of
+    memory search's read-your-writes re-read and iterative retry, or the end of an
+    assistant answer whose tool call runs the search. A search whose deadline passes
+    before the inference starts none and names
     `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,

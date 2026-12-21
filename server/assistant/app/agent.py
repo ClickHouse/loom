@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
+import math
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -15,6 +17,7 @@ from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
 from server.code.app.history import holds_tracker_records
+from server.core import cut_deadline
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
@@ -37,6 +40,8 @@ class State:
     carried: set[tuple[str, str]] = field(default_factory=set)
     # The provider citation spans of the answer's turns, unchecked until its checks run.
     spans: list[models.CitationSpan] = field(default_factory=list)
+    # The loop time the answer is cut at (`runtime._stream`), declared to its tool calls.
+    ends: float = math.inf
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -242,7 +247,12 @@ async def _call(
     from server.assistant.app.runtime import _afford
 
     await _afford(tools.org, tools.namespace)
-    with provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget:
+    loop = asyncio.get_running_loop()
+    with (
+        provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget,
+        # the answer's cut, so a search's wait for the local reranker's slot ends before it
+        cut_deadline.cut_by(lambda: state.ends - loop.time()),
+    ):
         try:
             receipt = await tools.call(op, args, origin=origin)
         finally:

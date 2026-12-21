@@ -116,8 +116,8 @@ class Busy(Exception):
 
 
 class Spent(Exception):
-    """No inference on a free slot, for want of the time spent before the call
-    (`_Turns.admit` says when): a kept order, not a failed call."""
+    """No inference on a free slot, for want of the time the checks between the call and
+    the inference took (`_Turns.admit` says when): a kept order, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} has too little of its timeout left")
@@ -173,18 +173,20 @@ class _Turns:
         self.ends = None if rate is None else asyncio.get_running_loop().time() + rate * chars
 
     async def admit(
-        self, alias: str, deadline: float, chars: int, org: str, *, timeout_s: float
+        self, alias: str, deadline: float, chars: int, org: str, *, since: float
     ) -> None:
         """Take the slot for `org`'s inference of `alias` over `chars` characters (as `rate`
-        counts them) that must end by `deadline`, in loop time, in a rerank whose configured
-        timeout is `timeout_s`; it is held on return.
+        counts them) that must end by `deadline`, in a rerank called at `since`, both in loop
+        time; it is held on return.
 
         Raises Spent, holding nothing, when the slot is free and `alias`'s last finished
         inference here, at its rate, says one over `chars` started now ends past `deadline`
-        but takes no longer than `timeout_s`: the time spent before the call (the checks
-        before the inference, a caller's earlier stages) is what leaves it too little. A free
-        slot is otherwise taken whatever the estimate, so a model slower than the timeout
-        fails as such and the estimate stays current.
+        but started at `since` would have ended by it: the checks before the inference took
+        the time it lacks. A free slot is otherwise taken whatever the estimate, so the
+        finished inference keeps the rate current: a model slower than the time from the
+        call to `deadline` fails as such, and a caller whose earlier stages left that time
+        short (code.search's stage, `deadline_ms`) cuts the inference itself, with no
+        provider failure.
 
         Raises Busy, holding nothing:
         - the slot is free but the caller's cut is due;
@@ -216,10 +218,10 @@ class _Turns:
             # may still answer before that check.
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
-            # Started, it would be cut for the time spent before the call alone, holding the
-            # slot for scores nobody reads.
+            # Started, it would be cut for the checks' time alone, holding the slot for
+            # scores nobody reads.
             rate = self.rate.get(alias)
-            if rate is not None and deadline - loop.time() < rate * chars <= timeout_s:
+            if rate is not None and deadline - loop.time() < rate * chars <= deadline - since:
                 raise Spent(alias)
             await self.slot.acquire()  # free: returns without suspending
             self._hold(alias, chars, org)
@@ -340,22 +342,22 @@ class LocalReranker:
         raise Unready(self.alias)
 
     async def scores(
-        self, query: str, passages: list[str], *, deadline: float, timeout_s: float, org: str
+        self, query: str, passages: list[str], *, deadline: float, since: float, org: str
     ) -> list[float]:
-        """One score per passage, in input order, by `deadline`, in loop time, for the wait
-        for the slot and the inference, in a rerank whose configured timeout is `timeout_s`;
-        only the inference is a provider wait. Raises Unready while the model is not loaded,
-        Busy when the search, which addresses `org`, gets no turn at the slot, Spent when it
-        starts none for want of the time spent before the call (both `_Turns.admit`), and
-        TimeoutError when `deadline` passes during the inference, which keeps the slot until
-        it ends. The caller's cut does not bound the inference (`BudgetDeadline`)."""
+        """One score per passage, in input order, by `deadline`, for the wait for the slot
+        and the inference, in a rerank called at `since`, both in loop time; only the
+        inference is a provider wait. Raises Unready while the model is not loaded, Busy
+        when the search, which addresses `org`, gets no turn at the slot, Spent when it
+        starts none for want of the time the checks before it took (both `_Turns.admit`),
+        and TimeoutError when `deadline` passes during the inference, which keeps the slot
+        until it ends. The caller's cut does not bound the inference (`BudgetDeadline`)."""
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
         chars = sum(len(query) + len(p) + PAIR_CHARS for p in passages)
         loop = asyncio.get_running_loop()
         turns = _turns()
-        await turns.admit(self.alias, deadline, chars, org, timeout_s=timeout_s)
+        await turns.admit(self.alias, deadline, chars, org, since=since)
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
         started = loop.time()
