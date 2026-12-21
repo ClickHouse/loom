@@ -441,7 +441,10 @@ async def _probe_new(
     starts with: a slack source's channels stamped and its workspace in its config. A
     slack source of private channels (`private`) is probed as one."""
     if kind != "slack":
-        probe, items = await _probe_items(kind, items, config, input.credential)
+        # A recording probe reads the config as sent, so a user it refuses is named by the
+        # index the request gave it; every add of the kind sends one.
+        probed = input.config if kind == "recording" and input.config is not None else config
+        probe, items = await _probe_items(kind, items, probed, input.credential)
         return probe, items, config, {}
     from server.knowledge.app import slack_sources
 
@@ -2410,7 +2413,11 @@ async def _check(
         return KnowledgeSourceCheckOutput(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
-    except BadConfigError as e:  # a recording scope's user the store no longer knows
+    except BadConfigError as e:
+        # A recording scope's user the store no longer knows answers, as an unreachable
+        # store does; any other refusal is the caller's.
+        if e.extra.get("reason") != "unknown_user":
+            raise
         return KnowledgeSourceCheckOutput(
             name=src.name,
             reachable=False,
@@ -2672,7 +2679,8 @@ async def _config_change(
         recording_scope.stored_or_none(src.config), after
     ):
         notice = await _recording_notice(input.org, input.namespace, after, notified, dry_run=False)
-    probe, _ = await _probe_items(src.kind, [], config, _stored_credential(src))
+    # Probed as sent, as an add's is.
+    probe, _ = await _probe_items(src.kind, [], input.config, _stored_credential(src))
     return _ConfigChange(config, probe, notice)
 
 

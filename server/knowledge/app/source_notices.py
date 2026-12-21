@@ -56,13 +56,19 @@ def notice_sha256(notice: str) -> str:
     return sha256_text(notice) if notice else ""
 
 
+def notice_required(notice: str, *, message: str, reason: str) -> BadConfigError:
+    """The refusal of a write that needs `notice` given first: BAD_CONFIG `reason`, with the
+    notice in `detail.notice`."""
+    return BadConfigError(message, reason=reason, notice=notice)
+
+
 def require_notified(
     notice: str, *, attested: bool, dry_run: bool, message: str, reason: str
 ) -> None:
-    """BAD_CONFIG `reason` with the notice in `detail.notice` for a write that is not
-    attested; a dry run passes, since it answers the notice itself."""
+    """`notice_required` for a write that is not attested; a dry run passes, since it
+    answers the notice itself."""
     if not (attested or dry_run):
-        raise BadConfigError(message, reason=reason, notice=notice)
+        raise notice_required(notice, message=message, reason=reason)
 
 
 async def recording_notice(org: str, namespace: str, rs: RecordingScope, *, attested: bool) -> str:
@@ -78,6 +84,7 @@ __all__ = [
     "NOTICE_REQUIRED",
     "attested_title",
     "namespace_title",
+    "notice_required",
     "notice_sha256",
     "recording_notice",
     "require_notified",

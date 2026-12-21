@@ -3779,9 +3779,11 @@ people, not of named meetings. Every recording option goes in `config`, none in
 ```
 
 - `users`: up to 500 store user ids or emails. `exclude_users`: up to 500 left out of the
-  walk. `backfill_days`: how many days back the source reads, 1 to 3,650, default 30.
-  An `ids` scope (the default, `{"provider": "zoom", "ids": [...]}`) reads its last 30
-  days and takes none of these keys.
+  walk, each matching a user named the same way. `backfill_days`: how many days back the
+  source reads, 1 to 3,650, default 30. The stored config lists the people sorted and
+  each once, so the same people sent in another order change nothing. An `ids` scope
+  (the default, `{"provider": "zoom", "ids": [...]}`) reads its last 30 days and takes
+  none of these keys.
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
@@ -3799,9 +3801,9 @@ The source lists in windows of at most 30 days, newest first: each window for ev
 person before the next older one, so the newest meetings of everyone come first. It
 records where it is after each person's window, at most every 30 seconds and at each
 window's end, and the next turn goes on from there after a rate limit or a pass that ran
-out of time. Once the first full listing is done, each turn lists from two days before
-the last listing that finished to today, and the periodic full listing walks every
-window again. A person the store answers as unknown is counted in `users_not_found`;
+out of time. Once the first full listing is done, each listing reaches from two days
+before the start of the last one that finished to the day it starts, and the periodic
+full listing walks every window again. A person the store answers as unknown is counted in `users_not_found`;
 their stored copies stay, and they are asked about again at the next full listing. A
 page token the store answers as expired starts that person's window again, up to three
 times, after which the turn ends `page_token_expired`. Every recording source on the
@@ -3813,12 +3815,14 @@ same store account and app shares one [upstream budget](../architecture/upstream
 `window_end`, `window_advanced_at` (when a window was last listed to its end; the alert
 [`LoomRecordingDiscoveryStalled`](../operations/alerts.md#loomrecordingdiscoverystalled)
 reads it), `page_token_expired` and `users_not_found`. The probe looks up the first 20
-people, refusing `BAD_CONFIG` reason `unknown_user` with `detail.index` for one the
-store does not know, then lists the newest month of the first person: `documents`
-counts that month and `users` how many people the source reads.
+people the source reads, exclusions skipped, refusing `BAD_CONFIG` reason
+`unknown_user` with `detail.index`, the person's position in `config.users` as sent
+(as stored for a check), for one the store does not know; it then lists the newest
+month of the first person: `documents` counts that month and `users` how many people
+the source reads.
 
-A recording copy's source date is the meeting's start, and its last change the time its
-transcript was finished. A search with `since` or `until` and no `date` compares each
+A recording copy is created at the meeting's start and last changed when its transcript
+was finished. A search with `since` or `until` and no `date` compares each
 document's own kind of date: a meeting's start for a recording copy, the last change for
 every other document; `date: "modified"` compares the last change of every document, and
 `date: "created"` when each was created at its source. The Library's **Dates by** control

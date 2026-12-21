@@ -198,12 +198,8 @@ async def require_attested(
         retention_days=retention_days,
         audience=audience,
     )
-    source_notices.require_notified(
-        notice,
-        attested=False,
-        dry_run=False,
-        message=MEMBERS_NOT_NOTIFIED,
-        reason="members_not_notified",
+    raise source_notices.notice_required(
+        notice, message=MEMBERS_NOT_NOTIFIED, reason="members_not_notified"
     )
 
 

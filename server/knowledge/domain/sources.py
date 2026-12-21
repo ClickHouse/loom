@@ -28,6 +28,7 @@ from typing import Any, Literal, NamedTuple
 from server.core.errors import BadConfigError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
@@ -73,7 +74,6 @@ MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough
 
 # Zoom recording registrations use numeric meeting ids.
 RECORDING_ID_RE = recording_scope.ID_RE
-MAX_RECORDING_IDS = recording_scope.MAX_IDS
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
 LISTING_TITLE_RE = re.compile(
@@ -323,21 +323,6 @@ class KnowledgeSource:
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
     mirror: str = ""
-
-
-def shown(value: Any) -> str:
-    """A refused value as a message quotes it: at most 40 characters of it, quoted, a cut
-    one marked, so a refusal never grows with what a caller sent."""
-    if isinstance(value, str):
-        return repr(value) if len(value) <= 40 else f"{value[:40]!r}…"
-    text = repr(value)
-    return text if len(text) <= 40 else f"{text[:40]}…"
-
-
-def unknown_keys(keys: list[str]) -> str:
-    """Unknown keys as a refusal names them: the first, quoted, and how many more."""
-    more = f" and {len(keys) - 1} more" if len(keys) > 1 else ""
-    return f"key {shown(keys[0])}{more}"
 
 
 def normalize_name(name: str) -> str:
@@ -1488,7 +1473,6 @@ __all__ = [
     "MAX_ITEMS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
-    "MAX_RECORDING_IDS",
     "MAX_SLACK_CHANNELS",
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",

@@ -6,9 +6,11 @@ newest first, and each window for every user in `user_key` order before the next
 user's window is listed whole, every page of its chain, before any of its meetings is
 written, so a page token the store refuses (`PageTokenExpired`) walks the window again from
 its first page and never writes a meeting twice; after PAGE_RESTARTS restarts the turn ends
-`page_token_expired`. Once the walk completes, incremental listings read from SETTLE_S before
-the last complete one to today, and a full listing starts again when one is asked for or
-due, when the source was paused past a window, and when its config changed.
+`page_token_expired`. Once the walk completes, each incremental listing reads from SETTLE_S
+before the start of the last complete one to the day it starts, however many turns it
+takes; it lists every user before it writes, so it reads the stored copies at what it
+listed once. A full listing starts again when one is asked for after the last full walk
+began, or is due, when the source was paused past a window, and when its config changed.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -34,6 +36,7 @@ from typing import Any
 
 from server.clients import recording, upstream_draw
 from server.core.ch import query_tag
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import sync_health
@@ -78,6 +81,10 @@ def _iso(at: datetime) -> str:
     return at.replace(microsecond=0).isoformat()
 
 
+# One user's listed meetings in a window, as listing items, by the user's key.
+_Listed = tuple[str, list[dict[str, Any]]]
+
+
 class _Walk:
     """One turn's walk: its windows, users and position, and what it records of them."""
 
@@ -94,26 +101,31 @@ class _Walk:
         cursor = recording_scope.decoded(detail.get("window_cursor"))
         gone = detail.get("users_gone")
         self.gone = {k for k in gone if isinstance(k, str)} if isinstance(gone, list) else set()
+        # The meetings handed to the pass this turn, each once.
+        self.seen: set[str] = set()
         self.digest = recording_scope.config_sha256(rs)
         changed = detail.get("config_sha256") != self.digest
-        full_asked = bool(detail.get("full")) or sync.full_due(detail)
+        window: tuple[date, date] | None = None
+        if cursor is not None and cursor.phase == "incremental":
+            if not (cursor.window or cursor.user_key):
+                # An incremental listing that has listed no user yet starts with this turn.
+                cursor = replace(cursor, started_at=now)
+            # It ends on the day it started, so a user it lists in a later turn is listed
+            # to the day the next one reaches back from.
+            window = incremental_window(cursor.listed_to or cursor.started_at, cursor.started_at)
         if (
             cursor is None
             or changed
-            or (cursor.phase == "incremental" and (full_asked or _incremental(cursor, now) is None))
+            or (cursor.phase == "incremental" and (window is None or _full_asked(detail)))
         ):
             # A changed config lists as a first listing does, so the people it adds read
             # as a backfill; every full listing asks once more the users the store did not
             # know.
             kept = None if cursor is None or changed else cursor.listed_to
-            cursor = WindowCursor("full", now, 0, "", kept)
+            cursor, window = WindowCursor("full", now, 0, "", kept), None
             self.gone = set()
         self.cursor = cursor
-        self.windows: list[tuple[date, date]] = (
-            plan_windows(cursor.started_at, rs.backfill_days)
-            if cursor.phase == "full"
-            else [_incremental(cursor, now) or (now.date(), now.date())]
-        )
+        self.windows = [window] if window else plan_windows(cursor.started_at, rs.backfill_days)
         self.order = walk_order(src.source_id, rs.users, rs.exclude_users)
         result.full = cursor.phase == "full"
         result.kind_state |= {
@@ -146,16 +158,25 @@ class _Walk:
         self.advance()
 
     def walked(self) -> None:
-        """The whole listing is walked: a full one hands over to incremental listings from
-        its start, an incremental one moves the start of the next to this turn's."""
+        """The whole listing is walked. A full one records when it began: the next full
+        listing is due from then, and a full request made before it is served. It hands
+        over to incremental listings from there, and an incremental one's start is where
+        the next one reaches back from."""
+        start = self.cursor.started_at
         if self.cursor.phase == "full":
-            self.cursor = WindowCursor("incremental", self.now, 0, "", self.cursor.started_at)
+            # The walk's own record: its last turn may end short of complete (a meeting
+            # that failed, a cut listing), and such a turn records no full listing.
+            self.result.kind_state |= {
+                "full_listed_at": _iso(start),
+                "full_walked_from": start.isoformat(),
+            }
+            self.cursor = WindowCursor("incremental", self.now, 0, "", start)
             oldest = self.windows[-1][0]
             self.result.waits = {
                 k: v for k, v in self.result.waits.items() if not _older(v, oldest)
             }
         else:
-            self.cursor = replace(self.cursor, listed_to=self.now, window=0, user_key="")
+            self.cursor = replace(self.cursor, listed_to=start, window=0, user_key="")
         self.advance()
 
     async def checkpoint(self) -> None:
@@ -178,8 +199,14 @@ class _Walk:
             raise sync.SourceGone(sync._cursor_of(self.src))
 
 
-def _incremental(cursor: WindowCursor, now: datetime) -> tuple[date, date] | None:
-    return incremental_window(cursor.listed_to or cursor.started_at, now)
+def _full_asked(detail: dict[str, Any]) -> bool:
+    """Whether a full listing is asked for or due. A request counts only when it was made
+    after the last full walk began: one whose last turn ended short leaves the request it
+    served standing."""
+    walked = parse_iso_aware(detail.get("full_walked_from"))
+    asked = parse_iso_aware(detail.get("requested_at"))
+    requested = bool(detail.get("full")) and (walked is None or asked is None or asked > walked)
+    return requested or sync.full_due(detail)
 
 
 def _older(wait: object, oldest: date) -> bool:
@@ -214,43 +241,77 @@ async def _turn(
     walk = _Walk(src, rs, detail, result, _now(), source.session.token)
     sync.start_waits(result, detail)
     stored = await sync.stored_copies_with_room(src, result) if result.full else {}
-    seen: set[str] = set()
     saved = _monotonic()
     for w in range(walk.cursor.window, len(walk.windows)):
-        for key, user in walk.order:
-            if key <= walk.cursor.user_key:
-                continue  # listed in this window by an earlier turn
-            pass_context.check_stop()
-            if bound := run.cut_by():
-                result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
-                return
-            entries = await _listed(src, walk, key, user, w)
-            if entries is None:
-                return
-            if not result.full and entries:
-                stored |= await sync.stored_copies_with_room(
-                    src, result, listed=[f["uri"] for f in entries]
-                )
-            for f in entries:
-                if f["id"] in seen:
-                    continue  # listed under another user too
-                seen.add(f["id"])
-                source.listed[f["id"]] = f
-                meta = listing_meta(f)
-                prior = stored.get(f["id"])
-                write = functools.partial(
-                    fetch_and_write, src, source, f, meta, run, result, new=prior is None
-                )
-                if not await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta):
+        users = [(k, u) for k, u in walk.order if k > walk.cursor.user_key]
+        # A full listing writes each user's window once it is listed, against the copies
+        # it read at its start. An incremental one, a few days long, lists every user
+        # first, then reads the copies at the addresses listed, once.
+        for batch in [[one] for one in users] if result.full else [users]:
+            listed = await _list(src, walk, run, batch, w)
+            if not result.full and (uris := [f["uri"] for _, fs in listed for f in fs]):
+                stored = await sync.stored_copies_with_room(src, result, listed=uris)
+            for key, entries in listed:
+                if not await _write(src, walk, run, source, entries, stored):
                     return  # this user's window is not done
-            walk.user_done(key)
-            if _monotonic() - saved >= CHECKPOINT_EVERY_S:
-                await walk.checkpoint()
-                saved = _monotonic()
+                walk.user_done(key)
+                if _monotonic() - saved >= CHECKPOINT_EVERY_S:
+                    await walk.checkpoint()
+                    saved = _monotonic()
+            if len(listed) < len(batch):
+                return  # the listing ended the turn
         walk.window_done(w)
         await walk.checkpoint()
         saved = _monotonic()
     walk.walked()
+
+
+async def _list(
+    src: KnowledgeSource, walk: _Walk, run: sync.Pass, batch: list[tuple[str, str]], w: int
+) -> list[_Listed]:
+    """Each user of `batch` with their meetings in window `w`, in order, up to the user
+    whose listing ended the turn (its failure recorded) or the pass bound."""
+    listed: list[_Listed] = []
+    for key, user in batch:
+        pass_context.check_stop()
+        if bound := run.cut_by():
+            walk.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+            break
+        entries = await _listed(src, walk, key, user, w)
+        if entries is None:
+            break
+        listed.append((key, entries))
+    return listed
+
+
+async def _write(
+    src: KnowledgeSource,
+    walk: _Walk,
+    run: sync.Pass,
+    source: Any,
+    entries: list[dict[str, Any]],
+    stored: dict[str, dict[str, str]],
+) -> bool:
+    """Hand one user's listed meetings to the pass, each once a turn, and count them; False
+    when the turn must stop."""
+    result = walk.result
+    for f in entries:
+        if f["id"] in walk.seen:
+            continue  # listed under another user too
+        walk.seen.add(f["id"])
+        result.documents_seen += 1
+        result.newest = max(result.newest, sync.capped(f["modifiedTime"], walk.now))
+        meta = listing_meta(f)
+        prior = stored.get(f["id"])
+        write = functools.partial(
+            fetch_and_write, src, source, f, meta, run, result, new=prior is None
+        )
+        source.listed[f["id"]] = f  # what `describe` reads, held only while it is handled
+        handled = await sync.sync_item(src, f, f["uri"], prior, run, result, write, meta=meta)
+        del source.listed[f["id"]]
+        if not handled:
+            return False
+    return True
 
 
 async def _listed(
@@ -307,16 +368,20 @@ async def _walk_window(
 ) -> recording.Listing:
     """One user's window, its chain walked again from its first page up to PAGE_RESTARTS
     times when the store refuses a page token; PageTokenExpired past that."""
-    for restart in range(PAGE_RESTARTS + 1):
+    listing = functools.partial(
+        recording.user_recordings,
+        token,
+        user,
+        start=window[0],
+        end=window[1],
+        max_pages=MAX_WINDOW_PAGES,
+    )
+    for _ in range(PAGE_RESTARTS):
         try:
-            return await recording.user_recordings(
-                token, user, start=window[0], end=window[1], max_pages=MAX_WINDOW_PAGES
-            )
+            return await listing()
         except recording.PageTokenExpired:
-            if restart == PAGE_RESTARTS:
-                raise
             result.kind_state["page_token_expired"] += 1
-    raise AssertionError("unreachable")
+    return await listing()  # one more refusal ends the turn
 
 
 def listing_entry(entry: dict[str, Any], *, user_key: str) -> dict[str, Any] | None:

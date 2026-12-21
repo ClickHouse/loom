@@ -115,6 +115,10 @@ def test_a_first_full_listing_walks_month_windows_newest_first_for_every_user(
     detail = _detail(world, NAME)
     assert (detail["status"], detail["days_listed"], detail["days_total"]) == ("ok", 0, 90)
     assert recording_scope.window_shown(detail["window_cursor"])["window_phase"] == "incremental"
+    # Every listed meeting is seen, and the stamp is the newest listed start.
+    listed = [m["start_time"] for ms in store.meetings.values() for m in ms]
+    assert detail["documents_seen"] == 9
+    assert world.states[NAME]["state_value"] == max(listed)
 
 
 def test_a_quiet_turn_sends_the_stated_number_of_requests(
@@ -331,6 +335,84 @@ def test_a_source_paused_past_a_window_lists_in_full(
     assert len(store.listings()) == 3 * len(USERS)
 
 
+def _with_detail(world: _World, **changes: Any) -> None:  # noqa: F811
+    """The source's stored sync state with `changes` merged into its detail."""
+    state = world.states[NAME]
+    world.states[NAME] = {**state, "detail": json.dumps(json.loads(state["detail"]) | changes)}
+
+
+def test_a_full_walk_whose_last_turn_ends_short_is_not_walked_again(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """A meeting whose transcript does not read leaves the walk's last turn incomplete, and
+    the full request it served standing; the walk records its full listing all the same,
+    so the next turn lists incrementally. A request made after the walk began asks for
+    another."""
+    world.sources = [_scoped()]
+    store.add_meeting(ORDER[0], store.meeting("m-broken", _days_ago(3)))
+    store.broken.add("m-broken")
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = _detail(world, NAME)
+    assert (detail["status"], detail["full"]) == ("failed", True)
+    assert _cursor(world).phase == "incremental"
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == len(USERS)  # one incremental window, not window 0 again
+    _with_detail(world, full=True, requested_at=datetime.now(UTC).isoformat())
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(store.listings()) == 3 * len(USERS)
+
+
+def test_an_incremental_listing_resumed_days_later_lists_to_the_day_it_started(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+) -> None:
+    """The users an incremental listing reaches in a later turn are listed to the day it
+    started, and the next listing reaches back from that start, so no meeting of the users
+    listed before the gap goes unlisted."""
+    world.sources = [_scoped()]
+    asyncio.run(source_sync.run_sync())
+    started = datetime.now(UTC) - timedelta(days=5)
+    listed_to = started - timedelta(days=1)
+    cursor = recording_scope.WindowCursor("incremental", started, 0, KEYS[0], listed_to)
+    _with_detail(world, window_cursor=cursor.encoded())
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    settle = timedelta(seconds=recording_scope.SETTLE_S)
+    first = (listed_to - settle).date().isoformat()
+    assert [(user, a, b) for user, a, b, _ in store.listings()] == [
+        (user, first, started.date().isoformat()) for user in ORDER[1:]
+    ]
+    assert _cursor(world).listed_to == started
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert {a for _, a, _, _ in store.listings()} == {(started - settle).date().isoformat()}
+
+
+def test_an_incremental_turn_reads_the_stored_copies_at_what_it_listed_once(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.sources = [_scoped()]
+    asyncio.run(source_sync.run_sync())
+    for n, user in enumerate(ORDER):
+        store.add_meeting(user, store.meeting(f"m-new-{n}", _days_ago(0.1)))
+    reads: list[Any] = []
+    real = source_sync.stored_copies_with_room
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        reads.append(kwargs.get("listed"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(source_sync, "stored_copies_with_room", counted)
+    asyncio.run(source_sync.run_sync())
+    assert len(reads) == 1 and len(reads[0]) == len(USERS)
+    assert _written(world) == [f"m-new-{n}" for n in range(len(USERS))]
+
+
 def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_end(
     world: _World,  # noqa: F811
     store: RecordingStore,
@@ -445,7 +527,7 @@ def test_the_probe_looks_up_twenty_people_eight_at_once_and_names_an_unknown_one
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     monkeypatch.setattr(recording, "get_client", lambda: client)
-    config = recording_scope.stored(_scope_of(users=people))
+    config = _scoped(users=people).config
     with pytest.raises(BadConfigError) as refused:
         asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
     detail = refused.value.to_detail()
@@ -454,6 +536,26 @@ def test_the_probe_looks_up_twenty_people_eight_at_once_and_names_an_unknown_one
     lookups = [r for r in store.requests if r.url.path.count("/") == 3 and "/users/" in r.url.path]
     assert len(lookups) == source_probes.PROBE_USERS
     assert 1 < flight["most"] <= 8
+
+
+def test_the_probe_names_an_unknown_user_by_their_index_as_sent_and_skips_excluded_ones(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    draw_scope: Any,
+) -> None:
+    """A user named twice before the unknown one, and an excluded one, move the index of
+    no user: it is the position in the list the request sent. An excluded user is never
+    looked up."""
+    from server.core.errors import BadConfigError
+    from server.knowledge.app import source_probes
+
+    sent = [USERS[0], USERS[0].upper(), "left@example.com", USERS[1], "stranger@example.com"]
+    config = _scoped(users=sent, exclude_users=["left@example.com"]).config
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert refused.value.to_detail()["index"] == 4
+    looked = [r.url.path for r in store.requests if r.url.path.count("/") == 3]
+    assert len(looked) == 3 and not any("left" in path for path in looked)
 
 
 def _scope_of(**config: Any) -> recording_scope.RecordingScope:

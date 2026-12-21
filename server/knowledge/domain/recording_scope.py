@@ -29,6 +29,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.refusal_text import shown, unknown_keys
 
 WINDOW_DAYS = 30  # not a setting: the store lists at most one month a request
 # How long after a meeting the store may still finish its transcript: an incremental
@@ -140,19 +141,13 @@ def _time(raw: object) -> datetime | None:
     return at if at.tzinfo is not None else None
 
 
-def _shown(value: Any) -> str:
-    text = repr(value)
-    return text if len(text) <= 40 else f"{text[:40]}…"
-
-
 def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     """The scope a recording config asks for, and whether it states that the notice was
     given (`participants_notified`). BadConfigError naming the field, in this order: an
     unknown key, the provider, the scope, the ids, the users, the excluded users, the
     backfill window, the statement."""
     if unknown := sorted(set(config) - KEYS):
-        more = f" and {len(unknown) - 1} more" if len(unknown) > 1 else ""
-        raise BadConfigError(f"unknown config key {_shown(unknown[0])}{more}")
+        raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
     provider = config.get("provider")
     if not isinstance(provider, str) or provider not in ID_RE:
         raise BadConfigError("config.provider: one of " + ", ".join(ID_RE))
@@ -190,7 +185,7 @@ def _ids(provider: str, raw: object) -> tuple[str, ...]:
         # A meeting id may come as a JSON number; a bool is no id.
         value = str(one) if isinstance(one, int) and not isinstance(one, bool) else one
         if not isinstance(value, str) or not ID_RE[provider].fullmatch(value):
-            raise BadConfigError(f"config.ids: {_shown(one)} is not a meeting id (digits)")
+            raise BadConfigError(f"config.ids: {shown(one)} is not a meeting id (digits)")
         if value not in ids:
             ids.append(value)
     if len(ids) > MAX_IDS:
@@ -234,11 +229,12 @@ def _person(raw: object) -> str | None:
 
 
 def stored(rs: RecordingScope) -> dict[str, Any]:
-    """The config a row keeps: every key at its default left out, and the statement never
-    kept. An ids scope is exactly `{provider, ids}`, which a build before the scope reads."""
+    """The config a row keeps: every key at its default left out, the people sorted, so the
+    same people sent in another order change nothing, and the statement never kept. An ids
+    scope is exactly `{provider, ids}`, which a build before the scope reads."""
     if rs.scope == "ids":
         return {"provider": rs.provider, "ids": list(rs.ids)}
-    out: dict[str, Any] = {"provider": rs.provider, "scope": rs.scope, "users": list(rs.users)}
+    out: dict[str, Any] = {"provider": rs.provider, "scope": rs.scope, "users": sorted(rs.users)}
     if rs.exclude_users:
         out["exclude_users"] = sorted(rs.exclude_users)
     if rs.backfill_days != DEFAULT_BACKFILL_DAYS:
@@ -286,11 +282,23 @@ def user_key(source_id: str, user: str) -> str:
     return hashlib.sha256(f"{source_id}\n{user}".encode()).hexdigest()[:16]
 
 
+def first_named(config: Mapping[str, Any], rs: RecordingScope) -> list[tuple[int, str]]:
+    """The users `rs` reads, in the order `config` (the config it was parsed from) names
+    them, each with the index in `config.users` it is first named at: excluded users left
+    out."""
+    first: dict[str, int] = {}
+    for n, raw in enumerate(config.get("users") or ()):
+        if (person := _person(raw)) is not None:
+            first.setdefault(person, n)
+    return [(n, user) for user, n in first.items() if user not in rs.exclude_users]
+
+
 def walk_order(
     source_id: str, users: Iterable[str], excluded: frozenset[str]
 ) -> list[tuple[str, str]]:
     """The users a walk reads, each as (user_key, user), by key: excluded users left out,
-    a user named by its id or its email alike."""
+    an exclusion matching a user named the same way (an id excludes no user named by
+    email)."""
     keep = (u for u in users if u not in excluded)
     return sorted(((user_key(source_id, u), u) for u in keep), key=lambda p: p[0])
 
@@ -409,6 +417,7 @@ __all__ = [
     "audit_config",
     "config_sha256",
     "decoded",
+    "first_named",
     "gate_of",
     "incremental_window",
     "is_id_list",

@@ -9,8 +9,9 @@ here is invented.
     client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer))
 
 A test makes the store refuse: `gone` users answer 404 on their listing, `expire` counts
-the page tokens a user's listing refuses with 400, and `rate_limited` names the (user,
-first day) listings that answer 429 with `Retry-After`. `listings` reads the request log
+the page tokens a user's listing refuses with 400, `rate_limited` names the (user,
+first day) listings that answer 429 with `Retry-After`, and `broken` the meetings whose
+transcript download answers 500. `listings` reads the request log
 back as (user, from, to, page token) tuples."""
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ class RecordingStore:
     gone: set[str] = field(default_factory=set)
     expire: dict[str, int] = field(default_factory=dict)
     rate_limited: set[tuple[str, str]] = field(default_factory=set)
+    broken: set[str] = field(default_factory=set)
     # Every page token the store handed out, which no state or log may hold.
     tokens: list[str] = field(default_factory=list)
     _pages: dict[str, tuple[str, int]] = field(default_factory=dict)
@@ -127,6 +129,8 @@ class RecordingStore:
         if host == "zoom.us" and path.endswith("/token"):
             return httpx.Response(200, json={"access_token": "account-token", "scope": self.scopes})
         if host == "files.zoom.us":
+            if path.rsplit("/", 1)[-1] in self.broken:
+                return httpx.Response(500)
             return httpx.Response(200, text=self.vtt)
         if host != "api.zoom.us":
             return httpx.Response(404)

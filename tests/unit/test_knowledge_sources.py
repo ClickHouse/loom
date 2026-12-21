@@ -4982,7 +4982,12 @@ def test_a_widening_update_needs_the_statement_and_a_narrowing_one_does_not(
     assert out.notice == "" and fake.rows[(ORG, NS, "calls")].config == narrower
     attested = wider | {"participants_notified": True}
     out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
-    assert out.notice == _scope_notice(wider) and fake.rows[(ORG, NS, "calls")].config == wider
+    stored = wider | {"users": sorted(wider["users"])}
+    assert out.notice == _scope_notice(wider) and fake.rows[(ORG, NS, "calls")].config == stored
+    # The same people in another order change nothing.
+    reordered = stored | {"users": stored["users"][::-1]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update_calls(config=reordered)))
+    assert out.config == stored and fake.rows[(ORG, NS, "calls")].config == stored
 
 
 def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:
@@ -5013,3 +5018,27 @@ def test_a_scoped_check_says_how_many_people_it_reads(
         checked.summary
         == "reads the meetings of 3 people; 4 documents in the newest month of the first of them"
     )
+
+
+def test_a_check_answers_a_user_the_store_does_not_know_and_raises_any_other_refusal(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(BY_SCOPE | {"participants_notified": True}))
+    )
+    refusal = {
+        "raised": BadConfigError(
+            "config.users[1] is not a user of this account", reason="unknown_user", index=1
+        )
+    }
+
+    async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        raise refusal["raised"]
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert not checked.reachable and "config.users[1]" in checked.summary
+    refusal["raised"] = BadConfigError("config.provider: one of zoom")
+    with pytest.raises(BadConfigError, match="config.provider"):
+        asyncio.run(app.handle_knowledge_source_check(check))

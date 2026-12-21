@@ -335,7 +335,7 @@ async def _probe_recording(
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
         else:
-            found, lost = await _probe_users(session.token, rs), []
+            found, lost = await _probe_users(session.token, config, rs), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
@@ -357,10 +357,14 @@ async def _probe_recording(
     )
 
 
-async def _probe_users(token: str, rs: recording_scope.RecordingScope) -> list[dict[str, Any]]:
-    """A users scope's probe: the store looks up each of the first PROBE_USERS users named,
-    _PROBE_AT_ONCE at a time, and lists the newest window of the first one read. A user the
-    store does not know refuses BAD_CONFIG `unknown_user` with its index, never its value."""
+async def _probe_users(
+    token: str, config: dict[str, Any], rs: recording_scope.RecordingScope
+) -> list[dict[str, Any]]:
+    """A users scope's probe: the store looks up each of the first PROBE_USERS users the
+    source reads, in the order `config` names them, _PROBE_AT_ONCE at a time, and lists the
+    newest window of the first. A user the store does not know refuses BAD_CONFIG
+    `unknown_user` with its index in `config.users`, never its value: an add's and an
+    update's probe read the config as sent, a check's the stored one."""
     from server.clients import recording
     from server.knowledge.app.recording_discovery import listing_entry
 
@@ -370,27 +374,28 @@ async def _probe_users(token: str, rs: recording_scope.RecordingScope) -> list[d
         async with gate:
             return await recording.get_user(token, user) is not None
 
-    named = rs.users[:PROBE_USERS]
+    read = recording_scope.first_named(config, rs)
+    looked = read[:PROBE_USERS]
     try:
-        with upstream_draw.step(batch=len(named)):
+        with upstream_draw.step(batch=len(looked)):
             async with asyncio.TaskGroup() as group:
-                lookups = [group.create_task(known(u)) for u in named]
+                lookups = [group.create_task(known(u)) for _, u in looked]
     except ExceptionGroup as failed:
         raise failed.exceptions[0] from None
-    if (unknown := next((i for i, t in enumerate(lookups) if not t.result()), None)) is not None:
+    unknown = next((n for (n, _), t in zip(looked, lookups, strict=True) if not t.result()), None)
+    if unknown is not None:
         raise BadConfigError(
             f"config.users[{unknown}] is not a user of this account",
             reason="unknown_user",
             index=unknown,
         )
-    read = [u for u in rs.users if u not in rs.exclude_users]
     if not read:
         return []
     window = recording_scope.plan_windows(datetime.now(UTC), rs.backfill_days)[0]
     pages = -(-PROBE_DOCUMENTS // recording_scope.LISTING_PAGE) + 1
     try:
         listing = await recording.user_recordings(
-            token, read[0], start=window[0], end=window[1], max_pages=pages
+            token, read[0][1], start=window[0], end=window[1], max_pages=pages
         )
     except recording.UserGone:
         return []  # a user past the ones looked up: each sync pass counts it

@@ -116,6 +116,20 @@ def test_a_users_scope_keeps_its_people_once_and_drops_defaults_and_the_statemen
     }
     assert not rs.is_id_list(rs.stored(wide))
     assert rs.stored_or_none({"provider": "zoom", "scope": "later"}) is None
+    # The same people in another order are the same config, with the same digest.
+    turned = _scope(users=USERS[::-1])
+    assert rs.stored(turned) == rs.stored(_scope()) and turned.users == tuple(USERS[::-1])
+    assert rs.config_sha256(turned) == rs.config_sha256(_scope())
+
+
+def test_the_users_read_are_named_by_their_first_index_as_sent() -> None:
+    config = {
+        "provider": "zoom",
+        "scope": "users",
+        "users": ["u-grace", "Ada@Example.com", "u-grace", "left@example.com", "ada@example.com"],
+        "exclude_users": ["Left@example.com"],
+    }
+    assert rs.first_named(config, rs.parse(config)[0]) == [(0, "u-grace"), (1, "ada@example.com")]
 
 
 def test_the_gate_is_the_highest_marker_of_the_keys_sent() -> None:
