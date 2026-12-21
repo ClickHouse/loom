@@ -246,9 +246,10 @@ async def run_all(
     slots = asyncio.Semaphore(fanout_cap())
     loop = asyncio.get_running_loop()
     ends = loop.time() + max(0.001, timeout_ms / 1000.0)
-    # The members are cut at `ends`, and the cut is declared to them (`cut_deadline`), so
-    # a member's wait for the local reranker's slot ends before it.
-    with stops_when_cut(), cut_deadline.cut_by(lambda: ends - loop.time()):
+    # The members are cut at `ends`, a fixed cut declared to them (`cut_deadline`): a
+    # member's wait for the local reranker's slot ends before it, and no wait is taken for
+    # an inference that would end past it.
+    with stops_when_cut(), cut_deadline.cut_at(ends):
         tasks = {
             ns: asyncio.ensure_future(bounded(slots, partial(search, ns))) for ns in namespaces
         }

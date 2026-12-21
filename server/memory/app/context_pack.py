@@ -2274,10 +2274,11 @@ async def _sections_by(
     """Each section's result at loop time `until`, in the dict's order. A section still
     running then yields None and is named in `cut`, and its task is cancelled; an inference
     thread or a ClickHouse statement it started is not stopped with it. The sections are
-    started with that cut declared (`cut_deadline`), so a search's wait for the local
-    reranker's slot ends before it."""
+    started with that cut declared, a fixed one (`cut_deadline`): a search's wait for the
+    local reranker's slot ends before it, and no wait is taken for an inference that would
+    end past it."""
     loop = asyncio.get_running_loop()
-    with cut_deadline.cut_by(lambda: until - loop.time()):
+    with cut_deadline.cut_at(until):
         tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
         left = max(0.0, until - loop.time())

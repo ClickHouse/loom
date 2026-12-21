@@ -3172,6 +3172,118 @@ async def test_a_code_search_fan_out_member_takes_no_seat_its_fan_out_would_cut(
     assert [docs for _, docs in stub_model.calls] == [["h 1"], ["s 1"]]
 
 
+@pytest.mark.asyncio
+async def test_a_code_search_fan_out_member_takes_no_seat_for_an_inference_its_fan_out_would_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fan-out member with time to wait is judged by when its own inference would end,
+    against the fan-out's deadline, which does not move: org b's inference should end in
+    2 s and b's waiter is seated; org a's member, two pairs that take 4 s with 30 s to its
+    rerank deadline, runs under a 2.8 s fan-out. Its wait would end 2.3 s away, after b's
+    inference, but its own inference would end at 6 s. It keeps its order as busy at once
+    and answers, and b's waiter keeps the seat."""
+    from server.code.app import search_fanout
+
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 2.0 / pair  # a pair takes 2 s
+    stub_model.hold = threading.Event()
+    member = _cands("m 1", "m 2")
+
+    async def _single(sub: CodeSearchInput) -> Any:
+        return await _local(member, timeout_s=30, org="a")
+
+    inp = CodeSearchInput(org="a", namespace="n1", namespaces=["n1"], query="q")
+    try:
+        held, waiting = await _held_with_seat(reranker, "b", "b")
+        degradations.begin()
+        answered, dropped = await asyncio.wait_for(
+            search_fanout.run_all(inp, ["n1"], _single, timeout_ms=2800), 5
+        )
+        assert list(answered) == ["n1"] and answered["n1"][0] is member and dropped == []
+        assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+        seat = turns.seat
+        assert seat is not None and seat.org == "b" and not waiting.done()
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0] and await waiting == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_a_search_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fixed cut (`cut_deadline.cut_at`) bounds the inference a search would wait for, not
+    only its wait: org a's inference should end in 2 s and a's waiter is seated; org b's
+    search, a pair that takes 2 s with 30 s to its deadline, runs under a cut 2.8 s away.
+    Its wait would end 2.3 s away, after a's inference, but its own inference would end at
+    4 s, past the cut less CUT_RESERVE_S. It keeps its order as busy at once, and a's
+    waiter keeps the seat and runs."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 2.0 / pair  # a pair takes 2 s
+    stub_model.hold = threading.Event()
+    try:
+        held, waiting = await _held_with_seat(reranker, "a", "a")
+        seat = turns.seat
+        with cut_deadline.cut_at(asyncio.get_running_loop().time() + 2.8):
+            with pytest.raises(local_rerank.Busy):
+                await asyncio.wait_for(reranker.scores("q", ["o 1"], org="b", **_within(30)), 0.1)
+        assert turns.seat is seat and seat is not None and not seat.displaced
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0] and await waiting == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_a_search_of_the_holders_org_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder's org is judged by its fixed cut too, not by its deadline alone: org a's
+    inference should end in 2 s, and a's next search, a pair that takes 2 s with 30 s to its
+    deadline, runs under a cut 2.8 s away, which a's inference does not move. It keeps its
+    order as busy at once and takes no seat. So does a's search of another alias, with no
+    rate to judge its own inference by, under a cut whose 500 ms reserve falls before a's
+    inference should end."""
+    await _loaded()
+    other = next(
+        a for a in sorted(catalog.LOCAL_RERANK_MODELS) if a != catalog.DEFAULT_LOCAL_RERANK_MODEL
+    )
+    await _loaded(other)
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 2.0 / pair  # a pair takes 2 s
+    stub_model.hold = threading.Event()
+    loop = asyncio.get_running_loop()
+    try:
+        held = asyncio.create_task(reranker.scores("q", ["h 1"], org="a", **_within(30)))
+        await _until(lambda: len(stub_model.calls) == 1)
+        with cut_deadline.cut_at(loop.time() + 2.8):
+            with pytest.raises(local_rerank.Busy):
+                await asyncio.wait_for(reranker.scores("q", ["s 1"], org="a", **_within(30)), 0.1)
+        assert turns.seat is None
+        assert other not in turns.rate
+        with cut_deadline.cut_at(loop.time() + 2.3):
+            with pytest.raises(local_rerank.Busy):
+                await asyncio.wait_for(
+                    local_rerank.reranker(other).scores("q", ["s 1"], org="a", **_within(30)), 0.1
+                )
+        assert turns.seat is None
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0]
+
+
 @pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
 def test_code_search_s_stage_cuts_a_running_inference_with_no_provider_failure(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
