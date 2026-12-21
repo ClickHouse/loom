@@ -305,9 +305,12 @@ class _Turns:
             # may still answer before that check.
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
-            await self.slot.acquire()  # free: returns without suspending
+            # read before the slot is taken, so nothing between taking it and the return
+            # can raise and leave it held
             n = max(1, self.fits(alias, deadline, heads))
-            self._hold(alias, heads[n - 1], org)
+            chars = heads[n - 1]
+            await self.slot.acquire()  # free: returns without suspending
+            self._hold(alias, chars, org)
             return n
         # Before the seat: a search likely to wait only to be refused would keep other
         # searches from the wait meanwhile, a seated one of the holder's org included. The

@@ -1044,23 +1044,23 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     Waiting on that chance, it would keep the wait from the next search of the
     inference's org, which cannot take it back.
   - **The rate.** Once an inference of the alias has finished in the process, a search
-    scores only the run of first candidates that the last one's rate says ends within
-    what is left of its rerank timeout when it takes the slot, keeps the rest after them
-    in fused order, and names `partly_reranked` with the count in `degraded`. A search
-    that finds the slot free scores at least its first candidate, so the rate stays
-    current. One that finds the slot taken and fits none, before its wait or after it,
-    keeps its order as `busy`: it starts no inference, which would end past its deadline
-    and hold the slot from the next search. Before the wait, what is left counts from
-    when the running inference should end, so a search that would fit were the running
-    inference faster can still keep its order; waiting on that chance, it would keep
-    other searches from the wait.
+    scores only the run of first candidates that the last one's rate says, started when
+    it takes the slot, ends 50 ms before its rerank timeout, the time its scores take to
+    reach it; it keeps the rest after them in fused order and names `partly_reranked`
+    with the count in `degraded`. A search that finds the slot free scores at least its
+    first candidate, so the rate stays current. One that finds the slot taken and fits
+    none, before its wait or after it, keeps its order as `busy`: it starts no inference,
+    which would end past its deadline and hold the slot from the next search. Before the
+    wait, what is left counts from when the running inference should end, so a search
+    that would fit were the running inference faster can still keep its order; waiting
+    on that chance, it would keep other searches from the wait.
   - **The stop.** An inference that runs slower than the last rate, as on denser text or
     a busier CPU, or the first after a load, which has none, stops between batches before
-    one that would end past the rerank timeout at the slowest seconds per character of
-    the batches it ran, and keeps the scores it has, named as `partly_reranked` too. A
-    long candidate prices only its own batch. A batch that runs past the timeout all the
-    same ends the rerank, the search keeps its fused order, and the inference stops after
-    that batch.
+    one that would end later than 50 ms before the rerank timeout at the slowest seconds
+    per character of the batches it ran, and keeps the scores it has, named as
+    `partly_reranked` too. A long candidate prices only its own batch. A batch that runs
+    past the timeout all the same ends the rerank, the search keeps its fused order, and
+    the inference stops after that batch.
   - **The cut.** A waiting search keeps its order when its rerank timeout passes or its
     `search.query` section deadline comes within 500 ms. In `code.search` the head fits
     the rerank timeout or what `deadline_ms` leaves the stage, whichever ends first, and

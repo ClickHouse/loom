@@ -2238,22 +2238,23 @@ async def test_a_long_pair_first_prices_only_its_own_batch(
 def test_a_batch_slow_for_its_size_prices_the_batches_after_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch that runs slow for its size, as on a busier CPU, prices the batches after
-    it, not the run's average: of five pairs of one size, one at a time, the third takes 3
-    s where the others take 1 s. After it, at 5 s, the next pair is priced at 3 s and would
-    end at 8 s, past 7 s, so the run stops at three; the run's average, 1.67 s a pair, would
-    let it score a fourth."""
+    """A batch that runs slow for its size, as on a busier CPU, prices every batch after
+    it, not only the next: of five pairs of one size, one at a time, the second takes 3 s
+    where the others take 1 s, with a stop time of 7.4 s. After the third, at 5 s, the
+    next pair is still priced at 3 s and would end at 8 s, so the run stops at three;
+    priced at the latest batch's 1 s it would score all five, and at the run's average,
+    1.67 s, four."""
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
 
-    class _ThirdSlow:
+    class _SecondSlow:
         def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
             for i, text in enumerate(documents):
-                clock.advance(3.0 if i == 2 else 1.0)  # run as its score is read
+                clock.advance(3.0 if i == 1 else 1.0)  # run as its score is read
                 yield float(text.rsplit(" ", 1)[-1])
 
     passages = ["a 1", "b 2", "c 3", "d 4", "e 5"]
-    assert local_rerank.score(_ThirdSlow(), "q", passages, 1, 7.0) == [1.0, 2.0, 3.0]
+    assert local_rerank.score(_SecondSlow(), "q", passages, 1, 7.4) == [1.0, 2.0, 3.0]
     assert clock.t == 5.0
 
 
@@ -2374,6 +2375,43 @@ async def test_a_search_that_waited_scores_the_head_that_fits_the_time_it_has_le
     assert handed[1] == ["a 1"]
     assert [c.content_excerpt for c in out] == ["a 1", "b 2", "c 3"]
     assert degradations.current() == ["rerank:local: partly_reranked (first 1 of 3 scored)"]
+    await holder
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_waited_stops_its_inference_by_the_time_it_has_left(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop counts from the deadline too, not from the call: a search that waited 3 s of
+    its 8 s is fitted four pairs at the last rate's 1 s a pair, and each takes 2 s on a
+    clock the loop and the inference share. With 5 s left the run stops after two, at
+    7 s, where a third would end at 9 s, past its deadline, and the search serves the two
+    it scored. The holder's inference fails, so it records no rate of its own."""
+    await _loaded()
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    turns = local_rerank._turns()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    handed = _handed(monkeypatch)
+    stub_model.hold = threading.Event()
+    stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
+    holder = asyncio.create_task(_local(_cands("h 1"), timeout_s=30))
+    await _until(lambda: len(stub_model.calls) == 1)
+    stub_model.fail = None
+    stub_model.clock, stub_model.pair_s = clock, 2.0
+    texts = ["a 1", "b 2", "c 3", "d 4", "e 5"]
+    degradations.begin()
+    waiter = asyncio.create_task(_local(_cands(*texts), timeout_s=8))
+    await _until(lambda: turns.seat is not None)
+    turns.rate[alias] = _pair_rate("a 1", 1.0)
+    clock.advance(3.0)
+    stub_model.hold.set()
+    out = await waiter
+    assert handed[1] == texts[:4] and stub_model.calls[1] == ("q", texts[:2])
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1", "c 3", "d 4", "e 5"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 5 scored)"]
+    assert clock.t == 7.0
     await holder
 
 
