@@ -3150,8 +3150,6 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
   kind_options: "the source's options",
-  archived_on: "the archive date",
-  preferred_sources: "the preferred sources",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
 };

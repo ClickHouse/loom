@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { readCardClocks, type CatalogCard, type SourceCardSummary } from "../../api/catalog";
 import { CardClocks, Word } from "../../components/CardClocks";
 import { Chip, MetaList, MetaRow, SectionHeading } from "../../components/ui";
-import { AUTHORITY_WORDS, TIER_WORDS, wordsOf } from "../../lib/catalogCard";
+import { AUTHORITY_WORDS, EDIT_CARD, TIER_WORDS, wordsOf } from "../../lib/catalogCard";
 import { errorRequestId } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -94,7 +94,7 @@ export function CardBlock({
       )}
       {edit && (
         <Button type="secondary" htmlType="button" onClick={onEdit}>
-          Edit card…
+          {EDIT_CARD}
         </Button>
       )}
     </section>

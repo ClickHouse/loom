@@ -38,11 +38,7 @@
             "days": null,
             "ttl_s": null
           },
-          "admin_choice": {
-            "name": "rolling",
-            "days": 28,
-            "ttl_s": null
-          },
+          "admin_choice": null,
           "missing": ["list_changes"]
         },
         "quality_tier": "rolling",
@@ -97,11 +93,7 @@
                 "days": null,
                 "ttl_s": null
               },
-              "admin_choice": {
-                "name": "rolling",
-                "days": 28,
-                "ttl_s": null
-              },
+              "admin_choice": null,
               "missing": ["list_changes"]
             }
           }
@@ -234,7 +226,11 @@
         "items": [],
         "pending_notice": [],
         "tags_pending": null,
-        "lifecycle": null,
+        "lifecycle": {
+          "status": "current",
+          "archived_on": null,
+          "preferred": []
+        },
         "card_lint": null,
         "examples": [],
         "probe": null,
@@ -325,11 +321,7 @@
             "days": null,
             "ttl_s": null
           },
-          "admin_choice": {
-            "name": "rolling",
-            "days": 28,
-            "ttl_s": null
-          },
+          "admin_choice": null,
           "missing": ["list_changes"]
         },
         "quality_tier": "rolling",
@@ -384,11 +376,7 @@
                 "days": null,
                 "ttl_s": null
               },
-              "admin_choice": {
-                "name": "rolling",
-                "days": 28,
-                "ttl_s": null
-              },
+              "admin_choice": null,
               "missing": ["list_changes"]
             }
           }
@@ -537,7 +525,11 @@
             "bound_s": 3600,
             "state": "current"
           },
-          "discoverability": null,
+          "discoverability": {
+            "at": null,
+            "bound_s": 0,
+            "state": "not_applicable"
+          },
           "deletion": {
             "at": null,
             "bound_s": 259200,
@@ -573,12 +565,23 @@
           }
         ],
         "tags_pending": null,
-        "lifecycle": null,
+        "lifecycle": {
+          "status": "current",
+          "archived_on": null,
+          "preferred": []
+        },
         "card_lint": [],
         "examples": [],
         "probe": null,
         "missing_fields": [],
-        "rate": null,
+        "rate": {
+          "state": "unknown",
+          "declared_rps": null,
+          "learned_rps": null,
+          "rate_rps": null,
+          "paused_until": "",
+          "rate_limited_24h": 0
+        },
         "cost_30d": {
           "embedding_usd": 0.0034,
           "extraction_usd": 0.0,

@@ -122,7 +122,8 @@ export interface CardLifecycle {
 export interface CostView {
   embedding_usd: number;
   extraction_usd: number;
-  /** False when the spend on a mirrored source's copies is left out: a platform admin's. */
+  /** False on a mirrored source for a namespace admin: its copies' spend is counted for
+   *  platform admins alone. */
   includes_mirrors: boolean;
   window_days: number;
 }
@@ -251,6 +252,21 @@ export async function readSourceItems(
     items: read.pages.flatMap((p) => p.sources.filter((c) => c.name === name).flatMap((c) => c.items)),
     cut: read.cut,
   };
+}
+
+/** The card of a repository's document set (`repo:<id>`) in the namespace its documents
+ *  go to, for the repository's documents form; null while the catalogue lists no such set,
+ *  which it does once the set's documents are counted. */
+export async function readRepositorySetCard(
+  scope: Scope,
+  tag: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<CatalogCard | null> {
+  const read = await pages(
+    { org: scope.org, namespace: scope.namespace, kinds: ["repository"], fields: ["items"], include_items: false },
+    opts.signal,
+  );
+  return read.pages.flatMap((p) => p.repository_sets).find((c) => c.name === tag) ?? null;
 }
 
 /** One source's clocks and mode (which carries its tier), for its Overview; null when the

@@ -45,6 +45,19 @@ describe("CatalogueCard", () => {
     expect(card).toHaveTextContent("Discoverability: Does not apply");
   });
 
+  // Fails when a card with no archive date, which every source card the server sends
+  // carries as a current lifecycle, shows an archive row, or a set or reached date shows
+  // none.
+  it("shows an archive row only for an archive date", () => {
+    expect(PRIVATE.lifecycle).toEqual({ status: "current", archived_on: null, preferred: [] });
+    expect(show(PRIVATE)).not.toHaveTextContent(/Archived/);
+    cleanup();
+    expect(show(RUNBOOKS)).toHaveTextContent("Archived on2027-01-31. Use eng/handbook.");
+    cleanup();
+    const archived = { status: "archived" as const, archived_on: "2026-11-30", preferred: [] };
+    expect(show({ ...RUNBOOKS, lifecycle: archived })).toHaveTextContent("ArchivedArchived on 2026-11-30.");
+  });
+
   // Fails when a tier's or a clock's word is shown without what it means.
   it("titles the tier and each clock state", async () => {
     const card = show(PRIVATE);

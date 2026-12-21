@@ -2071,9 +2071,9 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   admin's cards add the spend over 30 days, the upstream rate and the card's lint
   findings, and **Edit card…** on a source's card; the tab shows only what the answer
   carries, so a reader sees what the API answers them. With no source it names
-  `knowledge.source.add`; past 20 pages of cards it says more exist and names `loom
-sources catalog`; a failed read shows the error with its request id, and a server
-  without the catalogue has no Catalogue tab.
+  `knowledge.source.add`; past 20 pages of cards it says more exist and names
+  `loom sources catalog`; a failed read shows the error with its request id, and a
+  server without the catalogue has no Catalogue tab.
 - **Live** says what it will show once the server serves it, and reads nothing.
 
 All documents, **My files** and a repository's trunk have no document sources of their
@@ -4017,10 +4017,12 @@ routes serve the dashboard; they are not an integration surface.
   dialog saves with it, and its **Apply to child collections** calls it once per child
   the person administers that lacks a rule ([document rules](#document-rules-and-protection)).
 - `knowledge.catalog`: the Document sources' **Catalogue** tab reads its pages, up to
-  20, each time the tab opens, at **Refresh** and when an Edit card dialog it opened closes,
-  with the viewer role on the namespace and, for a namespace admin, the card lint. A
-  source's details read its card's clocks and tier with it when they open, and the Edit
-  card dialog its items, both for that one source.
+  20, each time the tab opens, at **Refresh** and when an Edit card dialog it opened
+  closes, with the viewer role on the namespace and, for a namespace admin, the card
+  lint. A source's details read its card's clocks and tier with it when they open, and
+  the Edit card dialog its items, both for that one source. A repository's **Markdown
+  files as documents** reads its document set's card when **Description and tags…**
+  opens.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

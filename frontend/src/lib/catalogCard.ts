@@ -101,6 +101,10 @@ export const ADVICE_WORDS: Readonly<Record<string, string>> = {
   missing_limits: "Does not say where it stops",
 };
 
+/** The button that opens a source's Edit card dialog, on its Overview and its catalogue
+ *  card. */
+export const EDIT_CARD = "Edit card…";
+
 /** The words of each card field the Edit card dialog sends, for a save a server a release
  *  behind ignored. */
 export const CARD_FIELD_LABELS: Readonly<Record<string, string>> = {

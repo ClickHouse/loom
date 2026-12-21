@@ -23,7 +23,7 @@ async def cost_views(
     """{source id: its spend} of `namespace`'s `sources` for an admin, {} for anyone else,
     who reads none. None when the ledger did not answer, noted `cost_unread` on `op`: the
     line reads null, never a partial figure."""
-    if not (viewer.namespace_admin or viewer.platform_admin) or not sources:
+    if not viewer.admin or not sources:
         return {}
     mirrored = (
         [s.source_id for s in sources if s.access != NAMESPACE_ACCESS]

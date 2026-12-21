@@ -9,6 +9,7 @@ import {
   cardHeadline,
   CLOCK_WORDS,
   costLine,
+  EDIT_CARD,
   ITEMS_SHOWN,
   MIRRORED_SPEND_NOTE,
   probeLine,
@@ -20,7 +21,6 @@ import { fmtInt } from "../lib/format";
 import { rateWords } from "../lib/knowledgeSources";
 import { ARCHIVED, ARCHIVED_ON_LABEL, archivedText } from "../lib/sourceArchive";
 
-export const EDIT_CARD = "Edit card…";
 export const DESCRIPTION_WITHHELD = "Description withheld: it fails the card lint (see findings).";
 export const TAGS_PENDING = "Tags are being applied to copies.";
 
@@ -92,7 +92,8 @@ export function CatalogueCard({
   const probe = probeLine(card, admin);
   const words = wordLines(card.capabilities);
   const rate = card.rate ? rateWords(card.rate) : null;
-  const lifecycle = card.lifecycle;
+  // Every source card carries a lifecycle; only an archive date, set or reached, has a row.
+  const lifecycle = card.lifecycle?.archived_on ? card.lifecycle : null;
   return (
     <Panel as="section" aria-labelledby={id} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

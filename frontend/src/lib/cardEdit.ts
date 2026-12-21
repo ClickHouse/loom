@@ -1,9 +1,35 @@
 // A source card as its namespace admin edits it in the Edit card dialog: the stored card,
 // the draft the fields hold, and the change a save sends. Pure: no request, no view.
-import type { SourceCardSummary } from "../api/catalog";
+import type { CardLintFinding, SourceCardSummary } from "../api/catalog";
 import type { KnowledgeSourceUpdateChanges } from "../api/knowledgeSources";
 import { EXAMPLES_MAX } from "./catalogCard";
+import { ApiError } from "./errors";
+import { isRecord } from "./guards";
 import { preferredEntries } from "./sourceArchive";
+
+/** The refusals of a card write whose findings are listed under the server's words. */
+const CARD_REFUSALS = new Set([
+  "description_lint",
+  "tag_syntax",
+  "reserved_prefix",
+  "too_many_tags",
+  "item_not_taggable",
+  "too_many_items",
+]);
+
+const isFinding = (f: unknown): f is CardLintFinding =>
+  isRecord(f) && typeof f.rule === "string" && typeof f.field === "string" && typeof f.detail === "string";
+
+/** "Saved with 2 advisory findings". */
+export const savedWithAdvice = (n: number) => `Saved with ${n} advisory ${n === 1 ? "finding" : "findings"}.`;
+
+/** A card write's refusal by the card lint: the server's sentence and its findings; null
+ *  for any other failure. */
+export function cardRefusal(e: unknown): { message: string; findings: CardLintFinding[] } | null {
+  if (!(e instanceof ApiError) || e.status !== 422 || !CARD_REFUSALS.has(String(e.detail.reason))) return null;
+  const findings = Array.isArray(e.detail.findings) ? e.detail.findings.filter(isFinding) : [];
+  return { message: e.serverMessage, findings };
+}
 
 /** The card's text fields as stored, each with its empty value for none. */
 export interface StoredCard {

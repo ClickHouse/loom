@@ -7,9 +7,18 @@ import { inspectKnowledgeSource, updateKnowledgeSource } from "../api/knowledgeS
 import { Alert, Chip, ChoiceGroup, Loading, SectionHeading } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
-import { afterSave, cardChanges, draftOf, storedCard, type CardDraft, type StoredCard } from "../lib/cardEdit";
+import { CardFindings } from "../components/CardFindings";
 import {
-  adviceWords,
+  afterSave,
+  cardChanges,
+  cardRefusal,
+  draftOf,
+  savedWithAdvice,
+  storedCard,
+  type CardDraft,
+  type StoredCard,
+} from "../lib/cardEdit";
+import {
   AUTHORITY_WORDS,
   CARD_FIELD_LABELS,
   DESCRIPTION_MAX,
@@ -18,10 +27,9 @@ import {
   tagProblem,
   taggable,
 } from "../lib/catalogCard";
-import { ApiError, errorRequestId } from "../lib/errors";
+import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
-import { isRecord } from "../lib/guards";
 import { useAbortableEffect } from "../lib/hooks";
 import { notApplied, NotAppliedError, requireApplied } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -30,27 +38,11 @@ import { SourceArchiveFields } from "./SourceArchiveFields";
 /** The item rows a page of the dialog shows. */
 export const ITEM_PAGE = 50;
 
-/** The refusals of a card write whose findings the dialog lists under the server's words. */
-const CARD_REFUSALS = new Set([
-  "description_lint",
-  "tag_syntax",
-  "reserved_prefix",
-  "too_many_tags",
-  "item_not_taggable",
-  "too_many_items",
-]);
-
 const AUTHORITY_OPTIONS = Object.entries(AUTHORITY_WORDS).map(([value, w]) => ({
   value,
   label: w.word,
   hint: w.title,
 }));
-
-const isFinding = (f: unknown): f is CardLintFinding =>
-  isRecord(f) && typeof f.rule === "string" && typeof f.field === "string" && typeof f.detail === "string";
-
-/** "Saved with 2 advisory findings". */
-export const savedWithAdvice = (n: number) => `Saved with ${n} advisory ${n === 1 ? "finding" : "findings"}.`;
 
 /** A read's failure in words, with its request id in mono when the words do not say it. */
 function ReadFailure({ lead, error }: { lead: string; error: unknown }) {
@@ -61,22 +53,6 @@ function ReadFailure({ lead, error }: { lead: string; error: unknown }) {
       <p className="text-danger">{`${lead} ${words}`}</p>
       {id && !words.includes(id) && <p className="font-mono text-xs text-text-muted">{`request id ${id}`}</p>}
     </div>
-  );
-}
-
-/** Findings as rows: their words, the field and the matched text, the rule id in mono. */
-function Findings({ findings, label }: { findings: readonly CardLintFinding[]; label: string }) {
-  return (
-    <ul aria-label={label} className="space-y-0.5 text-sm">
-      {findings.map((f) => (
-        <li key={`${f.rule}/${f.field}/${f.detail}`}>
-          {`${adviceWords(f.rule)} · `}
-          <span>{f.field}</span>
-          {" · "}
-          <span>{f.detail}</span> <span className="font-mono text-xs text-text-muted">{f.rule}</span>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -198,11 +174,7 @@ export function SourceCardDialog({
     }
   };
 
-  const refusal =
-    failure instanceof ApiError && failure.status === 422 && CARD_REFUSALS.has(String(failure.detail.reason))
-      ? failure
-      : null;
-  const refused = refusal && Array.isArray(refusal.detail.findings) ? refusal.detail.findings.filter(isFinding) : [];
+  const refusal = cardRefusal(failure);
   const off = busy || !draft;
   // A server without the catalogue lists no item: the section is left out.
   const itemsAbsent = isOpAbsent(itemsError);
@@ -397,15 +369,15 @@ export function SourceCardDialog({
               <Alert
                 role="alert"
                 state={failure instanceof NotAppliedError ? "warning" : "danger"}
-                text={refusal ? refusal.serverMessage : humanizeError(failure)}
+                text={refusal ? refusal.message : humanizeError(failure)}
               />
-              {refused.length > 0 && <Findings findings={refused} label="Refusing findings" />}
+              {!!refusal?.findings.length && <CardFindings findings={refusal.findings} label="Refusing findings" />}
             </div>
           )}
           {advice && (
             <div className="space-y-1" role="status">
               <p className="text-sm">{savedWithAdvice(advice.length)}</p>
-              <Findings findings={advice} label="Advisory findings" />
+              <CardFindings findings={advice} label="Advisory findings" />
             </div>
           )}
         </div>
