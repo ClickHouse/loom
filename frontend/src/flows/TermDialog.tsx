@@ -370,7 +370,7 @@ export function TermDialog({
   }, [scope.org]);
 
   // Create mode: the exact name within the kind from the page's list, at once, and the
-  // folded name of any kind, name or alias, from the server after a pause. A failed or
+  // folded name or alias of any stored term, from the server after a pause. A failed or
   // not-applied answer adds no message: the exact check still holds, and the register
   // refuses a folded collision with an accepted term (a server a release behind does not).
   const name = form.name.trim();

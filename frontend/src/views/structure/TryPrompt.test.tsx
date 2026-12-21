@@ -306,6 +306,19 @@ describe("TryPrompt", () => {
     expect(path).toHaveAccessibleDescription("No term has code refs yet.");
   });
 
+  // Fails if the hint says no term has refs beside rows that say "+N in repositories you
+  // cannot read": a reader of the memory namespace with no read on its code namespace, or a
+  // degraded read of the repository registry.
+  it.each([
+    ["in repositories the reader cannot read", { code_refs_hidden: 2 }],
+    ["in repositories a degraded read could not name", { code_refs_hidden: 1, code_refs_unread: true }],
+  ])("offers no file path while every ref is %s, and says so", async (_what, extra) => {
+    await openPanel([term("customer"), { ...term("invoice"), ...extra }]);
+    const path = screen.getByLabelText("File path");
+    expect(path).toBeDisabled();
+    expect(path).toHaveAccessibleDescription("No term has code refs in a repository you can read.");
+  });
+
   it("keeps Enter a newline in the prompt and tries on Ctrl+Enter or Cmd+Enter", async () => {
     vi.mocked(tryOntology).mockResolvedValue(answer());
     await openPanel();
