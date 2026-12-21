@@ -140,7 +140,9 @@ built from it is right.
   queries; `--param KEY=VALUE` sets one ranking knob of the search
   (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
   date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
-  baseline, with the bootstrap interval over the fixture's clusters.
+  baseline, with the bootstrap interval over the fixture's clusters. `--op search.query`
+  scores the knowledge section of `search.query` instead, under its similarity floor and
+  its defaults (`QUERY_FIELDS` in the harness names its knobs).
 - **`baseline_replay.py`** — the parity replay: a baseline search system's
   recorded queries replayed through `knowledge.get` and `knowledge.search` at
   each query's recorded time, under viewer tokens: coverage of the documents it
@@ -153,7 +155,7 @@ built from it is right.
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
-  `knowledge_retrieval.py`, except section collapse.
+  `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
   one measurement that differs in one arm (a request knob, `--arm-field`, or a

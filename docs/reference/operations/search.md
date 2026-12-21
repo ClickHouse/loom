@@ -25,7 +25,7 @@ Search every plane of the caller's Loom content in one call.
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only knowledge chunks whose text or context holds every word of the query; the other sections are skipped. |
 | `uri_prefix` | `list[str]` | *(computed)* | Keep only documents whose address starts with one of these prefixes (at most 8); the other sections are skipped. |
-| `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
+| `literal` | `Literal['auto', 'off']` | `'auto'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
 | `min_similarity` | `float \| None` | `None` | Knowledge hits under this similarity are left out and counted in `coverage.trimmed.below_floor`; 0 turns the floor off. |
 | `top_k` | `int` | `5` | At most this many hits per section (1 to `search_top_k_max`, 100 by default); conversations cap it at 200, tracker search at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs, any one of these (every one under `tags_every`); profile, conversations and tracker search ignore it. |

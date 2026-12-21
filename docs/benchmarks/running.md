@@ -585,6 +585,24 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
   /tmp/beir_baseline.json /tmp/beir_weights.json --arm-setting search_fusion_weights
 ```
 
+`--op search.query`, on either harness, asks `search.query` for its knowledge section
+alone and scores that section's hits as an agent gets them: under the similarity floor,
+and with `literal` at that op's default unless the arm sets it. An arm sets only the
+knobs `search.query` takes, its floor `min_similarity` among them. The op takes no
+reranker, so the section reranks as the deployment does by default, and the report counts
+the reranked answers in `reranked`. A default of `search.query`, such as `literal`, is
+judged on two such reports of one ingest (SciFact holds 300 judged test queries):
+
+```bash
+for arm in off auto; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+    --namespace beir-scifact --phase search --op search.query --param literal=$arm \
+    --out /tmp/beir_literal_$arm.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/beir_literal_off.json /tmp/beir_literal_auto.json --arm-field literal
+```
+
 ### Windows per content class
 
 `bench/window_classes.py` chooses the default of each `knowledge_window_tokens_<class>`

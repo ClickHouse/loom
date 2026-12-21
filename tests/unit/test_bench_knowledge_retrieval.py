@@ -12,6 +12,7 @@ from bench.bench_namespaces import erase_on_exit_sync
 from bench.knowledge_retrieval import (
     FIXED_FIELDS,
     FIXTURE,
+    QUERY_FIELDS,
     SEARCH_FIELDS,
     check_corpus,
     fixture_tag,
@@ -28,6 +29,7 @@ from bench.knowledge_retrieval import (
 )
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app.writes import chunk_text
+from server.memory.api.models_loom_search import SearchInput
 
 
 def _ingest_chunks(docs: list[dict]) -> dict[str, list]:
@@ -394,3 +396,67 @@ def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
     assert asked == [("/v1/admin/settings.list", {"prefix": "search_fusion_weights"})]
     with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
         read_settings(post, ["search_fusion_rrf_k"])
+
+
+def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
+    """Fails when an arm through `search.query` may set a field that op does not take,
+    which it would name in `ignored_args` after the run started, or may not set its
+    similarity floor or the literal passes."""
+    assert QUERY_FIELDS <= set(SearchInput.model_fields) - set(FIXED_FIELDS)
+    assert {"literal", "min_similarity"} <= QUERY_FIELDS
+    assert parse_params(["literal=off", "min_similarity=0"], "search.query") == {
+        "literal": "off",
+        "min_similarity": 0,
+    }
+    for field in ("search_mode", "rerank", "sections"):
+        with pytest.raises(SystemExit, match="not a ranking knob an arm may set on search"):
+            parse_params([f"{field}=x"], "search.query")
+    with pytest.raises(SystemExit, match="the harness fixes"):
+        parse_params(["top_k=3"], "search.query")
+    with pytest.raises(SystemExit, match="not a ranking knob an arm may set on knowledge"):
+        parse_params(["min_similarity=0"])
+
+
+def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> None:
+    """Fails when an arm through `search.query` asks for other sections, sends a field
+    that op does not take, scores anything but the knowledge section's hits, or holds
+    the deployment's reranker against it."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    answer = {"knowledge": {"results": [hit], "reranked_by": "builtin:openai"}, "memory": {}}
+    sent: list[tuple[str, dict]] = []
+    report = search(
+        lambda path, body: sent.append((path, body)) or answer,
+        "o",
+        "n",
+        queries,
+        {"literal": "off"},
+        "search.query",
+    )
+    ((path, body),) = sent
+    assert path == "/v1/search.query" and body["sections"] == ["knowledge"]
+    assert set(body) <= set(SearchInput.model_fields)
+    assert "rerank" not in body and body["literal"] == "off"
+    assert report["params"] == {"literal": "off"} and report["reranked"] == 1
+    assert report["metrics"]["all"]["mrr"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"error": "timeout", "results": []},
+        {"results": [], "cut_off": "deadline"},
+        {"results": [], "skipped": "sections"},
+    ],
+    ids=["error", "cut-off", "skipped"],
+)
+def test_a_knowledge_section_that_was_not_searched_fails_the_run(section: dict) -> None:
+    """Fails when a query whose knowledge section failed, ran out of time or was skipped
+    is scored as a miss instead of stopping the run."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    with pytest.raises(SystemExit, match="not searched"):
+        search(lambda path, body: {"knowledge": section}, "o", "n", queries, {}, "search.query")

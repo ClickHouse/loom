@@ -11825,9 +11825,9 @@ in ClickHouse as before.
      filtered on N-1 and unfiltered on N, and one with `contains` the other way round; the
      op is experimental and the release notes name the break. A `page` call N-1 answered
      under a literal filter, which it ignored, reads on N with the memory section skipped.
-     A `knowledge.search` cursor's digest holds `literal` only when it is not `off`, so
-     each build refuses with `CURSOR_FILTERS_CHANGED` the cursor the other issued under
-     `literal: "auto"`, while a request without it pages across both. After a rollback
+     A `knowledge.search` cursor's digest holds no `literal`, which a search ordered by
+     date, the only one a cursor pages, does not apply, so a cursor either build issued
+     reads on the other whatever `literal` its page sends. After a rollback
      N-1 ignores the fields again and reads `phrase`. `tests/unit/test_loom_search_literal.py`
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
      gate checks the filters and `phrase` across both builds (`literal_filters_across`).
@@ -13690,6 +13690,19 @@ in ClickHouse as before.
      cursor's digest gains `prefer` and `rewrite` only when they are set, so a cursor
      either build issued without them reads on the other. The mixed-version gate does
      not check this rule.
+
+599. **`search.query` runs the literal passes by default** (no migration; nothing
+     stored; a default change on `search.query`). N serves a `search.query` that sends
+     no `literal` as `literal: "auto"`: the query's identifiers run as whole-identifier
+     passes over the documents, their hits rank first, and the similarity floor keeps a
+     knowledge hit that its words or a key matched. N-1 serves the same call as `off`, so
+     while both builds serve, one call can rank and floor its knowledge section otherwise
+     on each replica; a call that sends `literal` is served as it asks by every build
+     that knows the field. `knowledge.search` keeps `off` on both builds. A cursor's
+     digest holds no `literal` (rule 560), so a page of a `search.query` ordered by date
+     continues on either build. A rollback needs no step.
+     `tests/unit/test_loom_search_literal.py` checks N's default, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

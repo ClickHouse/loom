@@ -39,6 +39,13 @@ fixture's documents fails the run. An arm that names no reranker runs with
 `rerank="none"`, whatever the deployment default, and an arm whose reranker did
 not run as it says fails (`check_reranked`).
 
+`--op search.query` asks `search.query` for its knowledge section alone and scores
+that section's hits, as an agent gets them: under the similarity floor and with
+`literal` at that op's default unless the arm sets it. Its arms set the knobs
+`search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` among them. It takes
+no reranker, so its section reranks as the deployment does by default, which the
+report counts in `reranked`.
+
 Reports recall@1/5/10 (a query counts when any relevant passage is in the top k,
 so a query listing two accepted passages counts either), MRR, all-gold recall@10
 and passage-level nDCG@10 (both reward finding every listed passage; see
@@ -93,10 +100,14 @@ from bench.bench_namespaces import (
 from bench.bootstrap import paired_bootstrap
 from bench.quality import run_metadata
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.memory.api.models_loom_search import SearchInput
 
 FIXTURE = Path(__file__).parent / "fixtures" / "knowledge_retrieval"
 KS = (1, 5, 10)
 TOP_K = max(KS)
+# The ops a run searches through: `knowledge.search`, or `search.query` asked for its
+# knowledge section alone.
+OPS = ("knowledge.search", "search.query")
 
 
 def digest(value: object) -> str:
@@ -232,10 +243,15 @@ SEARCH_FIELDS = frozenset(
         "rewrite",
     )
 )
+# The knobs a `search.query` arm may set: those of `knowledge.search` it takes, and its
+# similarity floor.
+QUERY_FIELDS = frozenset({*(SEARCH_FIELDS & set(SearchInput.model_fields)), "min_similarity"})
 
 
-def parse_params(pairs: list[str]) -> dict:
-    """`KEY=VALUE` pairs as search fields; a key outside SEARCH_FIELDS is refused."""
+def parse_params(pairs: list[str], op: str = "knowledge.search") -> dict:
+    """`KEY=VALUE` pairs as search fields; a key outside the knobs `op` takes
+    (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused."""
+    knobs = QUERY_FIELDS if op == "search.query" else SEARCH_FIELDS
     out = {}
     for pair in pairs:
         if "=" not in pair:
@@ -245,8 +261,8 @@ def parse_params(pairs: list[str]) -> dict:
             raise SystemExit(
                 f"--param {key} is refused: the harness fixes depth, scope, filters and order"
             )
-        if key not in SEARCH_FIELDS:
-            raise SystemExit(f"--param {key} is refused: not a ranking knob an arm may set")
+        if key not in knobs:
+            raise SystemExit(f"--param {key} is refused: not a ranking knob an arm may set on {op}")
         try:
             out[key] = json.loads(raw)
         except json.JSONDecodeError:
@@ -364,30 +380,58 @@ def check_reranked(rerank: str, reranked: int) -> None:
         raise SystemExit("no answer names a reranker: the rerank arm did not run")
 
 
-def search(post: SyncPost, org: str, namespace: str, queries: list[dict], params: dict) -> dict:
+def sent_params(op: str, params: dict) -> dict:
+    """The knobs an arm sends through `op`: `params`, and on `knowledge.search` the
+    reranker it names, `none` when it names none, whatever the deployment default.
+    `search.query` takes no reranker."""
+    if op == "search.query":
+        return dict(params)
+    return {**params, "rerank": params.get("rerank") or "none"}
+
+
+def search_hits(post: SyncPost, op: str, body: dict[str, Any]) -> tuple[list[dict], bool]:
+    """The hits of the search `body` asks through `op`, best first, and whether a
+    reranker ordered them: the answer's own on `knowledge.search`, the knowledge
+    section's on a `search.query` asked for that section alone. An answer that ignored an
+    argument, or a section that failed, was cut off or was skipped, fails the run: the
+    arm did not run as sent."""
+    if op == "search.query":
+        body = {**body, "sections": ["knowledge"]}
+    out = post(f"/v1/{op}", body)
+    if out.get("ignored_args"):
+        raise SystemExit(f"{op} ignored {out['ignored_args']}: the arm did not run")
+    answer = out["knowledge"] if op == "search.query" else out
+    if unsearched := answer.get("error") or answer.get("cut_off") or answer.get("skipped"):
+        raise SystemExit(f"the knowledge section was not searched: {unsearched}")
+    return answer["results"], bool(answer.get("reranked_by"))
+
+
+def search(
+    post: SyncPost,
+    org: str,
+    namespace: str,
+    queries: list[dict],
+    params: dict,
+    op: str = "knowledge.search",
+) -> dict:
     rows, top_answerable, top_unanswerable = [], [], []
     any_hits = False
     lexical_fired = 0  # queries with a hit the lexical leg scored
     reranked = 0
-    # An arm that names no reranker runs without one, whatever the deployment default.
-    rerank = params.get("rerank") or "none"
+    sent = sent_params(op, params)
     no_hits = {"answerable": 0, "unanswerable": 0}
     for q in queries:
         body = {
-            **params,
-            "rerank": rerank,
+            **sent,
             "org": org,
             "namespace": namespace,
             "namespace_scope": "this",
             "query": q["query"],
             "top_k": TOP_K,
         }
-        out = post("/v1/knowledge.search", body)
-        if out.get("ignored_args"):
-            raise SystemExit(f"knowledge.search ignored {out['ignored_args']}: the arm did not run")
-        hits = out["results"]
+        hits, was_reranked = search_hits(post, op, body)
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in hits)
-        reranked += bool(out.get("reranked_by"))
+        reranked += was_reranked
         if not hits:
             no_hits["answerable" if q["gold"] else "unanswerable"] += 1
         elif q["gold"]:
@@ -405,9 +449,10 @@ def search(post: SyncPost, org: str, namespace: str, queries: list[dict], params
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    check_reranked(rerank, reranked)
+    if op == "knowledge.search":
+        check_reranked(sent["rerank"], reranked)
     return {
-        "params": {**params, "rerank": rerank},
+        "params": sent,
         "metrics": mean_by_kind(rows),
         # The gap between the two is the room a similarity floor has to abstain.
         # Means over the queries that returned a hit; `no_hits` counts the others of each
@@ -418,6 +463,7 @@ def search(post: SyncPost, org: str, namespace: str, queries: list[dict], params
             "no_hits": no_hits,
         },
         "lexical_fired": lexical_fired,
+        "reranked": reranked,
         "misses@5": [r["id"] for r in rows if not r["metrics"]["recall@5"]],
         "queries": rows,
     }
@@ -497,6 +543,12 @@ def main() -> int:
         "(default: a fresh one per run, erased at its end)",
     )
     ap.add_argument("--phase", choices=("ingest", "search", "both"), default="both")
+    ap.add_argument(
+        "--op",
+        choices=OPS,
+        default=OPS[0],
+        help="the op searched: knowledge.search, or search.query's knowledge section",
+    )
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")
     ap.add_argument(
         "--setting",
@@ -522,7 +574,7 @@ def main() -> int:
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 
-    params = parse_params(args.param)
+    params = parse_params(args.param, args.op)
     namespace, keep = run_namespace(args.namespace)
     docs, queries = load_fixture(FIXTURE)
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
@@ -540,6 +592,8 @@ def main() -> int:
         # Two reports pair only when they scored one corpus, one query set and one chunking.
         instrument["fixture"] = fixture_tag(docs)
         instrument["queries"] = digest(queries)
+        # `retrieval_gate.py` judges two reports only when they searched one op.
+        instrument["op"] = args.op
         with erase_on_exit_sync(post, org=args.org, keep=keep):
             if args.phase in ("ingest", "both"):
                 ingest(post, args.org, namespace, docs, keep)
@@ -547,7 +601,7 @@ def main() -> int:
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs)
             recorded = read_settings(post, args.setting)
-            report = search(post, args.org, namespace, queries, params)
+            report = search(post, args.org, namespace, queries, params, args.op)
     report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")

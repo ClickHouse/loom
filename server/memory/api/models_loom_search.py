@@ -106,8 +106,8 @@ class SearchInput(ReplyChars, PerItemInput):
     )
     # auto: identifier-shaped words of the query (ids, symbols, file names, quoted text)
     # also run as whole-identifier passes over the documents, and their hits rank first;
-    # off: no such passes. Default off.
-    literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
+    # off: no such passes. Default auto.
+    literal: LiteralPass = Field(default="auto", json_schema_extra=MCP_HIDDEN)
     # Knowledge hits under this similarity are left out and counted in
     # `coverage.trimmed.below_floor`; 0 turns the floor off. A literal match is never left
     # out, nor under `literal: "auto"` a match by words or by key. Unset = the

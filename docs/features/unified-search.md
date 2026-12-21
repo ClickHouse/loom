@@ -86,7 +86,8 @@ and `stale_copy` for an assigned source's copies no worker verified in time, `ac
 access list is past its age bound. `coverage.trimmed` counts the hits the answer-first rules held back and, under
 `below_floor`, the knowledge hits below `min_similarity` or `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, which the
 knowledge section counts in `below_floor_dropped` ([read envelope](../reference/read-envelope.md#sources)); a literal
-match is never one of them ([literal filters](#literal-filters)).
+match is never one of them, nor under the default `literal: "auto"` a match by words or by key
+([literal filters](#literal-filters)).
 `coverage.connect_to_read` names the sources in scope the caller reads only once they connect and present their own
 account, with a link to the Connected accounts page, and `coverage.source_withheld` the sources an admin withheld;
 each note names a source, never an item of it or a count. `coverage.recheck_unavailable` names the served hits whose
@@ -117,7 +118,7 @@ that answered, and their matches stay.
 | `kinds`            | Up to `search_sources_max` source kinds: keep only the documents of sources of these kinds. Sent with `sources`, a source must hold both.                                                                                                                                                                                |
 | `date`             | `modified` (default) or `created`: the date `since` and `until` compare. Under `created` a document that records no creation time is left out and counted in `coverage.trimmed.no_created_at`.                                                                                                                           |
 | `order`            | `relevance` or `recent` (newest first). Unset, a query with a word is ranked by relevance, and one with no word is listed newest first under `contains` or a filter ([the order by date](#an-empty-query-and-the-order-by-date)).                                                                                        |
-| `literal`          | `off` (default) or `auto`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
+| `literal`          | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
 | `min_similarity`   | 0–1: the similarity under which the knowledge section leaves a hit out; unset uses `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, and 0 serves the hits `coverage.trimmed.below_floor` counts.                                                                                                                         |
 | `top_k`            | Default 5, 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                                                                                                                |
 | `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                                                                                                                                                                          |
@@ -623,8 +624,9 @@ searched, so no hit lacking the literal is served: its leg is `skipped` with
 A `match: "all"` query of more than 32 words is refused with 422 `TOO_MANY_TOKENS` before
 any section runs. The similarity floor never leaves out a knowledge hit that holds the
 request's literal, so a literal found in a passage far from the query's meaning is
-served; under `literal: "auto"` it also keeps the hits the words leg or the exact-key leg
-matched. A search under a literal filter records no
+served; under `literal: "auto"`, the default, it also keeps the hits the words leg or the
+exact-key leg matched, and `literal: "off"` holds those hits to the floor. A search under a
+literal filter records no
 [knowledge gap](../architecture/knowledge-gaps.md). `phrase`, which `contains` replaced, is
 named in `ignored_args` with `did_you_mean: {"phrase": "contains"}`, and the call is served
 without it. A server that does not know the filters names them in `ignored_args` and

@@ -1,10 +1,11 @@
 """`search.query`'s literal filters against a running server and its ClickHouse: its
 knowledge section serves the hits `knowledge.search` serves under the same filters, in the
 same order, the sections that cannot apply a filter are skipped and the answer stays
-complete, a literal match is served under any similarity floor, `literal: "auto"` ranks
-the document that holds the query's identifier first, its conversations under `contains`
-are the turns `conversation.search` finds by the same phrase, `phrase` is named in
-`ignored_args`, and another organization's documents are never returned or counted.
+complete, a literal match is served under any similarity floor, and by default a word
+match too, `literal: "auto"` ranks the document that holds the query's identifier first,
+its conversations under `contains` are the turns `conversation.search` finds by the same
+phrase, `phrase` is named in `ignored_args`, and another organization's documents are
+never returned or counted.
 
 Each test writes its documents fresh, so they sit in a part that still has its text
 index, and the index prunes that part by what the statement asks of it."""
@@ -114,13 +115,19 @@ async def test_the_knowledge_section_serves_what_knowledge_search_serves(
 @pytest.mark.asyncio
 async def test_a_literal_match_is_served_under_any_floor(control_plane_url: str) -> None:
     """Fails when the similarity floor leaves out a document that holds the request's
-    literal, when `min_similarity` is not the floor applied, or when the hits it leaves
-    out are not counted."""
+    literal, or under the default `literal: "auto"` one that holds the query's words,
+    when `min_similarity` is not the floor applied, or when the hits it leaves out are
+    not counted."""
     org = unique_org("search-literal-floor")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await _corpus(c, org)
-        strict = await _search(c, org, sections=["knowledge"], min_similarity=0.95)
-        loose = await _search(c, org, sections=["knowledge"], min_similarity=0)
+        # Every document holds a word of the query, so only `off` leaves any out.
+        default = await _search(c, org, sections=["knowledge"], min_similarity=0.95)
+        assert set(_uris(default["knowledge"])) == MATCH | DECOY
+        assert "below_floor" not in default["coverage"]["trimmed"]
+        meaning = {"sections": ["knowledge"], "literal": "off"}
+        strict = await _search(c, org, min_similarity=0.95, **meaning)
+        loose = await _search(c, org, min_similarity=0, **meaning)
         assert set(_uris(loose["knowledge"])) == MATCH | DECOY
         assert strict["coverage"]["trimmed"].get("below_floor", 0) == len(
             loose["knowledge"]["results"]

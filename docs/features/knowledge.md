@@ -4476,8 +4476,10 @@ The leg is one statement over `loom.chunks` that keeps the chunks holding any of
 nearest the query first, under the request's other filters. It fuses with the other legs
 by reciprocal rank, and its matches rank first, in their fused order, through the
 reranker and the noise section; each carries `literal` in `matched_by`. A query that
-names no identifier runs no such statement. The default, `off`, runs none either, and the
-MCP tool schemas do not list the field.
+names no identifier runs no such statement. `off`, the default of `knowledge.search`, runs
+none either; `search.query` defaults to `auto`
+([unified search](./unified-search.md#literal-filters)). The MCP tool schemas do not list
+the field.
 
 The text index takes from each identifier its whole inner tokens, or the runs of ASCII
 letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
@@ -4489,7 +4491,8 @@ that holds no identifier never leaves a public document that holds one unread. A
 leg that fails, over the documents or over their mirrored copies, leaves the search to the
 other legs, names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's
 `literal` to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor
-carries the field: a page read with it is not continued by the same search without it.
+does not carry the field: it pages only a search ordered by date, where no literal leg
+runs, so a page continues whatever `literal` it sends.
 
 ### Filtering by date
 

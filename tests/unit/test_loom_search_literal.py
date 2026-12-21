@@ -241,6 +241,28 @@ def test_auto_also_keeps_the_word_and_key_matches(literal: str, kept: list[str])
 
 
 @pytest.mark.parametrize(
+    ("fields", "literal", "kept"), [({}, "auto", ["words", "key"]), ({"literal": "off"}, "off", [])]
+)
+def test_the_literal_passes_run_unless_the_request_turns_them_off(
+    legs: dict[str, Any], fields: dict[str, Any], literal: str, kept: list[str]
+) -> None:
+    """Fails when `search.query` does not ask its knowledge search for the literal passes
+    by default, sends them on when the request turns them off, or its floor leaves out a
+    far match by words or by key under the default. `knowledge.search` keeps them off."""
+    legs["documents"] = [
+        _doc("words", 0.05, "words"),
+        _doc("key", 0.05, "key"),
+        _doc("far", 0.05, "meaning"),
+    ]
+    payload, cov = _searched(**fields)
+    (asked,) = legs["knowledge"]
+    assert asked.literal == literal
+    assert [h["source_uri"] for h in payload["knowledge"]["results"]] == kept
+    assert cov.trimmed.get("below_floor") == 3 - len(kept)
+    assert KnowledgeSearchInput(org="acme", namespace=HOME, query="deploy").literal == "off"
+
+
+@pytest.mark.parametrize(
     ("served", "literal"), [(["lit", "far"], "first"), (["far"], "none"), ([], "none")]
 )
 def test_the_documents_leg_names_the_literal_of_the_hit_served_first(

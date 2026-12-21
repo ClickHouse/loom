@@ -1506,7 +1506,9 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     """The digest a cursor of this request carries: the query's words as the search
     matches them (`query_words`), the scope the request names and every filter on the
     stored chunks. `top_k` and `live_sources` are not in it: a later page may change its
-    size and leave the live sources out."""
+    size and leave the live sources out. Nor is `literal`: a cursor pages only a search
+    ordered by date, which runs no literal passes, so it holds whatever `literal` a page
+    sends or defaults to."""
     scope = ("org", "namespace", "namespace_scope", "namespaces")
     filters = ("tags", "tags_every", "since_seconds", "since", "until", "uri_prefix")
     kinds = ("session_ids", "source_classes", "formats", "block_types")
@@ -1514,7 +1516,6 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # none reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains", "exclude_tags") if _narrows(input, name))
     exact += ("contains_whole",) if docset_of(input).contains_whole else ()
-    exact += ("literal",) if input.literal != "off" else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     exact += tuple(name for name in ("sources", "kinds") if getattr(input, name))
     exact += ("date",) if input.date != "modified" else ()

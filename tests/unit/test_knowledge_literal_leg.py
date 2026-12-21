@@ -98,6 +98,15 @@ def test_auto_where_no_leg_runs_is_named_in_applied(
     )
 
 
+def test_a_cursor_holds_whatever_literal_a_page_sends() -> None:
+    """A cursor pages only a search ordered by date, which runs no literal passes: fails
+    when a page of `search.query`, whose `literal` defaults to auto, is refused the cursor
+    a `knowledge.search` or a build defaulting to off cut for the same listing."""
+    recent = {"search_mode": "lexical", "order": "recent"}
+    plain = knowledge_search._cursor_digest(_input(**recent))
+    assert knowledge_search._cursor_digest(_input(literal="auto", **recent)) == plain
+
+
 # ---------------------------------------------------------------- its statement
 
 
