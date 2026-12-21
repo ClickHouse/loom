@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -18,7 +18,6 @@ import pytest
 from server.core import authority_copy, ch_params, governance_journal
 from server.core.ch import sequential_reads_active
 from server.core.governance_journal import GovernanceBypass
-from server.erasure.store import census
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
@@ -1563,34 +1562,17 @@ _RETRACTED_KEYS: Final = {
 }
 
 
-@pytest.fixture
-def guarded(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The guard watches every content table of the census and refuses a delete from one
-    outside its path; a removal writes no record here."""
-    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: None)
-
-
-def _observed(ch: RecordingCH) -> RecordingCH:
-    """Each statement goes to the guard first, as `CHClient.execute` sends it."""
-    send = ch.execute
-
-    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
-        governance_journal.observe_statement(sql)
-        await send(sql, params, **kw)
-
-    ch.execute = execute  # type: ignore[method-assign]
-    return ch
-
-
 def _deleted_from(ch: RecordingCH) -> set[str]:
     return {s.sql.split()[2] for s in _deletes(ch)}
 
 
-async def test_a_whole_purge_deletes_inside_the_workers_path(world: _World, guarded: None) -> None:
+async def test_a_whole_purge_deletes_inside_the_workers_path(
+    world: _World, census_guard: Callable[[Any], None]
+) -> None:
     """The purge worker's path holds every table a whole purge deletes from."""
     world.heads = {"a.md": _head(3, "A", live=False)}
-    ch = _observed(_client(world))
+    ch = _client(world)
+    census_guard(ch)
     with governance_journal.not_journalled("knowledge.document_purge"):
         result = await document_purge.purge_documents(
             ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
@@ -1601,7 +1583,7 @@ async def test_a_whole_purge_deletes_inside_the_workers_path(world: _World, guar
 
 @pytest.mark.parametrize("path", ["knowledge.source.held", "namespace.attribution_opt_out"])
 async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_removal(
-    world: _World, guarded: None, path: str
+    world: _World, census_guard: Callable[[Any], None], path: str
 ) -> None:
     """The removals that purge below a floor hold every table the purge takes there: the
     retracted link, alias and facet keys too."""
@@ -1614,7 +1596,8 @@ async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_removal(
             if f"FROM {table} " in sql
         ]
 
-    ch = _observed(_client(world, retracted=retracted))
+    ch = _client(world, retracted=retracted)
+    census_guard(ch)
     body = {"addresses": [address_sha256("a.md")]}
     async with governance_journal.removal(path, org=ORG, namespace=NS, body=body):
         await document_purge.purge_documents(

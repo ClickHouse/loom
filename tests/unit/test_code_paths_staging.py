@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,9 +18,7 @@ import pytest
 
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, paths_staging
-from server.core import governance_journal
 from server.core.datetimes import naive_utc_now
-from server.erasure.store import census
 from tests.unit import clickhouse_local
 
 pytestmark = pytest.mark.skipif(
@@ -235,19 +234,11 @@ async def test_a_left_batch_is_marked_failed_and_its_parts_deleted(repo: CodeRep
 
 
 async def test_a_left_batch_s_parts_are_deleted_inside_a_journal_path(
-    repo: CodeRepo, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+    repo: CodeRepo, census_guard: Callable[[Any], None]
 ) -> None:
-    """The guard, which sees every statement as `CHClient.execute` sends it and refuses a
-    delete from a content table outside its path, lets the parts' delete through."""
-    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
-    ch: Any = repo._ch
-    send = ch.execute
-
-    async def execute(sql: str, *args: Any, **kw: Any) -> None:
-        governance_journal.observe_statement(sql)
-        await send(sql, *args, **kw)
-
-    monkeypatch.setattr(ch, "execute", execute)
+    """The guard, which refuses a delete from a content table outside its path, lets the
+    parts' delete through."""
+    census_guard(repo._ch)
     left = await _batch(repo, 1, parts=2)
     await _part(repo, left, 0)
     found = await repo.left_paths_batches(ORG, NS, **_window(T0 + timedelta(seconds=5)))

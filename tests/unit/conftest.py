@@ -414,6 +414,28 @@ def strict_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     governance_journal._BYPASS.clear()
 
 
+@pytest.fixture
+def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
+    """The strict guard over every content table of the census: a delete from one outside
+    its caller's journal path raises. The helper it returns makes a client's `execute` hand
+    each statement to the guard first, as `CHClient.execute` does."""
+    from server.core import governance_journal
+    from server.erasure.store import census
+
+    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
+
+    def observed(client: Any) -> None:
+        send = client.execute
+
+        async def execute(sql: str, *args: Any, **kw: Any) -> Any:
+            governance_journal.observe_statement(sql)
+            return await send(sql, *args, **kw)
+
+        monkeypatch.setattr(client, "execute", execute)
+
+    return observed
+
+
 @pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace

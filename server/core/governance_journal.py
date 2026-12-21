@@ -182,9 +182,9 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes. Below a
-# floor that includes the link, alias and facet keys the owner no longer asserts and the
-# extractor audit samples of the purged revisions.
+# Every row and original of a document's versions, and their extractor audit samples: what
+# a purge of them deletes. Below a floor, also the link, alias and facet keys the owner no
+# longer asserts.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
@@ -521,7 +521,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the rows no revision dates: the address's ingestions,
+        # A whole purge also takes what a floored purge keeps: the address's ingestions,
         # drafts, marks and derivation records, and the decision proposals that quote it.
         _DOCUMENT_PURGE
         | {
