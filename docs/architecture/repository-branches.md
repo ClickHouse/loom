@@ -37,7 +37,7 @@ The chunk rows of two branches that hold the same chunk differ in these per-bran
 
 ### Adding a branch
 
-A new branch shares by default. `code.repo.add_branch` builds it from its nearest indexed sibling, or from the `base` the caller names, and the build writes into the store the content rows it lacks and the member rows. Main's reconcile then indexes the rest through the one write function below. A branch with a restriction always has rows of its own. A shared branch is made only once every live server runs a build that reads it (`machines.require_fleet`).
+A new branch shares by default. `code.repo.add_branch` builds it from its nearest indexed sibling, from the `base` the caller names, or from the repository's reference branch set with `code.repo.set_reference`, and the build writes into the store the content rows it lacks and the member rows. Main's reconcile then indexes the rest through the one write function below. A branch with a restriction always has rows of its own. A shared branch is made only once every live server runs a build that reads it (`machines.require_fleet`).
 
 An existing entry keeps its own rows. It reads them as it does today, so no installation migrates anything on upgrade, and a repository with one branch never has a store.
 
@@ -55,11 +55,11 @@ One function turns a branch's chunk statement into a read of the store, limited 
 
 ### Freeing
 
-A branch's removal, and a pass once a day, free the store rows no member names. Under one lease per store (`server.core.leases.holding`, a KeeperMap key under ClickHouse alone, a row of `loom.leases` under Postgres), the pass takes a bound, reads the member rows, and deletes the store rows older than the bound that no member names. It is safe because a writer always writes a fresh version of the chunks it names, and the one step that names rows without writing them, the build's copy from a sibling, holds the same lease.
+A branch's removal, and a pass once a day, free the store rows no member names. Under one lease per store (`pass_lease` in `server/code/app/index/entry_lock.py`, the lease kind the ingest pass takes), the pass takes a bound, reads the member rows, and deletes the store rows older than the bound that no member names. It is safe because a writer always writes a fresh version of the chunks it names, and the one step that names rows without writing them, the build's copy from a sibling, holds the same lease.
 
 ### Pin
 
-`code.repo.pin` materializes a branch's chunks in its own namespace, in place on the same entry: it copies the branch's view of the store into rows of its own, clears `content_store`, and the member rows go at the next freeing. A reader that has not seen the change yet still reads the store correctly. The move goes one way. A shared branch with an outside grant, or a restriction, is refused with the answer "pin it first", so an outsider never reads shared rows. The grant is accepted once the pin has finished and the branch reads its own rows.
+`code.repo.pin` materializes a branch's chunks in its own namespace, in place on the same entry: it copies the branch's view of the store into rows of its own, clears `content_store`, and the member rows go at the next freeing. A reader that has not seen the change yet still reads the store correctly. The move goes one way. A grant to someone outside the org's read rule, or a restriction, on a shared branch is refused with the answer "pin it first", so an outsider never reads shared rows. The grant is accepted once the pin has finished and the branch reads its own rows.
 
 ### Mixed versions and rollback
 
@@ -142,7 +142,7 @@ A repository `team/app` records `develop` as its primary. A repository-level mem
 | `server/memory/workers/code_links.py`, `server/memory/app/code_link_cursors.py` | When a relink starts.                                                |
 | `server/code/app/repo_admin.py`, `server/code/app/index/retire.py`              | `code.repo.add_branch`, `code.repo.remove`, the erasure of an entry. |
 | `server/core/naming.py`, `server/auth/authz.py`                                 | The reserved `crs-` form and the gate that refuses it.               |
-| `server/core/leases.py`                                                         | `holding`, the lease the freeing pass takes.                         |
+| `server/code/app/index/entry_lock.py`                                           | `pass_lease`, the lease the freeing pass and the copy take.          |
 
 ## Invariants
 
