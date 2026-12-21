@@ -701,4 +701,3 @@ def test_a_markers_witness_is_its_tables_key_as_rmt_carry_holds_it() -> None:
     sql = pg_memory._mark_sql()
     assert "'private'::text, d.model" in sql
     assert "JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = " in sql
-    assert "memory_revisions" not in sql

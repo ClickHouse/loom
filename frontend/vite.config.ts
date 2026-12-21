@@ -85,7 +85,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "es2020",
-    // Views split by React.lazy in App.tsx.
+    // Each view is a chunk of its own: one import() per view in src/views/registry.ts.
     rollupOptions: {
       output: {
         // A shared module only lazy views use (fieldError, Stat, TabTrigger, ...) would be a

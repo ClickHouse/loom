@@ -4013,11 +4013,6 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the revisions an older build wrote that migration 137 emptied; no content; "
         "erasure deletes none."
     ),
-    "loom.memory_revisions": (
-        "the revisions an older build wrote, emptied by migration 137 once each of their "
-        "deliveries points at a journal copy; no build reads or writes it, and a later "
-        "migration drops it."
-    ),
     "loom.content_keys": (
         "the key a memory's sealed rows are encrypted under, per (org, namespace, memory_id); "
         "no content; deleted with the last row of its memory (`_erase_page`) and with the org."

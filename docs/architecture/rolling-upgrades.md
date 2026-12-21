@@ -785,10 +785,11 @@ in ClickHouse as before.
     rollout, and the mixed-version gate does not check this rule.
 43. **A revision's delivery time** (`delivered_at` on `loom.memory_revisions`, Postgres
     migration `010_revision_delivered_at.sql`): N neither stamps nor reads it, and runs no
-    payload clearing pass; migration 137 empties the rows older builds wrote. N is the first
-    release after 1.4, whose upgrade is a full stop, so no N-1 process clears a payload or
-    completes a delivery beside it. A rollback is the full stop's restore. No gate holds the
-    rollout, and the mixed-version gate does not check this rule.
+    payload clearing pass; migration 137 empties the rows older builds wrote, and migration
+    138 drops the table. N is the first release after 1.4, whose upgrade is a full stop, so
+    no N-1 process clears a payload, completes a delivery or reads the table beside it. A
+    rollback is the full stop's restore. No gate holds the rollout, and the mixed-version
+    gate does not check this rule.
 
 44. **Document sources on any namespace** (`knowledge.source.*` without the trunk
     check): N-1 still refuses `add`, `check`, `rotate` and `sync_now` on a namespace
@@ -12920,7 +12921,7 @@ in ClickHouse as before.
      does not check this rule.
 
 592. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
-     `138_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
+     `139_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
      and every hold read stays on ClickHouse. N's first boot runs the step
@@ -12960,7 +12961,7 @@ in ClickHouse as before.
      does not check this rule.
 
 594. **The time of a knowledge head's first commit** (`first_committed_at` on
-     `loom.knowledge_heads`, Postgres migration `139_knowledge_head_first_commit.sql`):
+     `loom.knowledge_heads`, Postgres migration `140_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no
      commit of either build sets it; a head stored before the column reads the time the
