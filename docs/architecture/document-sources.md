@@ -415,7 +415,11 @@ the sealed registration's `worker_registration`
   (`auth_off`) on a deployment without sign-in, where no reader can be told apart.
 
 A call that leaves `access` out assigns a new source as `namespace`, and keeps a held
-source's access and bound, so a pause or an item change never switches either. Because
+source's access and bound, so a pause or an item change never switches either. One that
+sends the other access switches the held source: its copies at the previous home are
+retired and its next full turn sends every document to the new one, and a switch to
+`namespace` needs the `preview_sha256` of its preview
+([switching who reads a source](access-lists.md#switching-who-reads-a-source)). Because
 the audience is fixed where the source is assigned, the assignment checks it there:
 
 | Case                                                                           | Answer                                                                         |
@@ -432,7 +436,10 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | `access: mirrored` with `changed_since`                                        | 422 `BAD_CONFIG`: a mirrored source lists every document each turn             |
 | `permission_lag_bound_s` without `access: mirrored`, or below its floor        | 422 `BAD_CONFIG` naming the field and the limit                                |
 | `permission_lag_bound_s` above the deployment's cap                            | 422 `BAD_CONFIG`, `reason: bound_above_cap`, with `setting` and `limit`        |
-| An `access` other than the held source's                                       | 422 `BAD_CONFIG` naming `access`                                               |
+| An `access` other than the held source's, while a live process cannot switch   | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
+| An `access` other than the held source's, while its last switch is retiring    | 409 `SOURCE_RETIRING`                                                          |
+| `access: namespace` on a mirrored source without its preview's hash            | 409 `PRECONDITION_FAILED`, `reason: preview_required`                          |
+| `access: namespace` on a mirrored source with a hash that no longer matches    | 409 `PRECONDITION_FAILED`, `reason: preview_changed`                           |
 | No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
 | A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                            |
 | A removed worker source of that name that was not an assignment                | 422 `SOURCE_WORKER_OWNED`: that removed source keeps its name                  |
@@ -942,7 +949,10 @@ ops are drawn by the transport, as for any op that names a namespace.
 assigned it and from a token that wields `platform_admin`
 ([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
-copies always go: restorably, or for good with `delete_documents`.
+copies always go: restorably, or for good with `delete_documents`, which reaches its key
+range in the namespace and in the namespace's mirror whatever its access, so the copies a
+switch left at the previous home go too
+([removal and retirement](access-lists.md#removal-and-retirement)).
 
 A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
 the sync worker's actor. So what a source owns is one key range of `loom.documents`,
@@ -1154,11 +1164,14 @@ A withheld copy is still seen by the readers that do not serve it, each for one 
 tables as applying the bound or as one of these. A statement an analyst runs against the
 tables is not covered: the bound is applied by the served operations, not by the tables.
 
-A process reads a namespace's assigned sources and their `verified_at` at most once in
-30 s and compares them with the bound on every request, so a changed bound applies to the
-next request. A request that cannot read them, or whose namespaces not yet kept hold more
-than 10,000 assigned sources, leaves out every address under `source-doc:` in the
-namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
+A process reads a namespace's assigned sources and their `verified_at`, with the
+switches to `mirrored` whose namespace copies still wait for their retirement, at most
+once in 30 s, and compares them with the bound on every request, so a changed bound
+applies to the next request. The process that took a turn's last commit or a switch reads
+them next with sequential consistency. A request that cannot read them, or whose
+namespaces not yet kept hold more than 10,000 assigned sources or switches, leaves out
+every address under `source-doc:` in the namespaces it reads, and its `degraded` notes
+say `knowledge: copy_stamps_unread`.
 
 The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
 counts the sources whose copies are withheld and gives the earliest time a deletion is
@@ -1347,6 +1360,12 @@ them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
 ran. The pass also writes them to one log line when any is above zero.
+
+The scan also counts the mirrored sources of its page, not paused, that hold a copy whose
+access list is past the source's bound (one read of the namespace's mirror and one count,
+per namespace with such a source), and once the pass leaves its private scope it adds
+them to the counter `loom.knowledge.access.stale_sources`, which the
+`LoomAccessListStale` alert reads ([access lists](access-lists.md)).
 
 They are read from the stored rows, so every replica answers the same and a restart
 loses nothing:

@@ -1128,6 +1128,39 @@ describe("SourcesList", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a namespace admin an assigned source's access counts, and nothing when none is answered", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...ASSIGNED_NOTES,
+          access: "mirrored",
+          access_rule: { reader_policy: "source_permission_checked", stores_copy: true, later_matches: false },
+          access_stale: 4,
+          access_missing: 2,
+          withheld_n1: 0,
+        },
+        { ...ASSIGNED_HANDBOOK, access_stale: 0, access_missing: 0, withheld_n1: 0 },
+        { ...ASSIGNED_NOTES, name: "viewer-notes" },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const notes = (await screen.findByRole("button", { name: "notes" })).closest("li")!;
+    expect(within(notes).getByTestId("access-counts")).toHaveTextContent(
+      "4 copies withheld because their access list is older than its bound; 2 documents not stored because they have no list",
+    );
+    expect(within(notes).getByRole("link", { name: /What to do/ })).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/operations/alerts#loomaccessliststale",
+    );
+    expect(within(notes).getByText("Who reads")).toBeInTheDocument();
+    const handbook = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(within(handbook).queryByTestId("access-counts")).toBeNull();
+    const other = screen.getByRole("button", { name: "viewer-notes" }).closest("li")!;
+    expect(within(other).queryByTestId("access-counts")).toBeNull();
+  });
+
   it("says an assigned source's copies were removed because nobody checked its connection", async () => {
     const assigned = {
       ...LISTED.sources[0]!,

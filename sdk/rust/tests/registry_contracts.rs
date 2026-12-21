@@ -6099,6 +6099,21 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.inspect:archive_imports"
     );
+    assert_eq!(
+        encoded["access_missing"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:access_missing"
+    );
+    assert_eq!(
+        encoded["access_stale"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:access_stale"
+    );
+    assert_eq!(
+        encoded["withheld_n1"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:withheld_n1"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -6508,6 +6523,11 @@ fn knowledge_source_worker_assign() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.worker_assign:changed"
     );
+    assert_eq!(
+        encoded["switch"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign:switch"
+    );
 }
 #[test]
 fn knowledge_source_worker_assign_preview() {
@@ -6536,6 +6556,31 @@ fn knowledge_source_worker_assign_preview() {
         encoded["permission_lag_bound_default_s"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.worker_assign_preview:permission_lag_bound_default_s"
+    );
+    assert_eq!(
+        encoded["switch"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign_preview:switch"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:copies"
+    );
+    assert_eq!(
+        encoded["access_stale"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:access_stale"
+    );
+    assert_eq!(
+        encoded["readers"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:readers"
+    );
+    assert_eq!(
+        encoded["preview_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign_preview:preview_sha256"
     );
 }
 #[test]

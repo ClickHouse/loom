@@ -12344,7 +12344,27 @@ in ClickHouse as before.
      its last commit's report `ok` with the field in `ignored_args`, and checks that N's
      next claim asks again.
 
-576. **A registry entry's mirror and checkout are named for its org** (no migration, no
+576. **Switching an assigned source between `namespace` and `mirrored`**
+     (`311_access_switch_gate.sql`, no statement). Under the sources lease, a switch
+     queues the retirement of the copies at the previous home with reason
+     `access_changed` and asks for a full turn, then writes the row with the other access,
+     so a row write that fails leaves copies retired and sent again to the home they had.
+     A build before the gate keeps serving the namespace copies a narrowing left, reads no
+     `access_changed` entry, and offers the source a turn while its previous home's entry
+     waits. So N switches a source only once every live process reports the migration
+     (`machines.fleet_at`); before then `knowledge.source.worker_assign` and its preview
+     answer a call that sends another access with 503 `OVERLOADED`,
+     `reason: rollout_incomplete`, retry after 30 s, and write nothing. A narrowing also
+     waits for rule 564's gate, which 311 follows. N-1 reads a widened row as every
+     namespace assignment, and a switch adds no column or table. A
+     rollback keeps the rows: a narrowed source is a mirrored assignment as rule 564 says,
+     N-1 leaves an `access_changed` entry pending, failing only that entry, and the
+     namespace copies it holds are served by N-1 until N runs again and retires them. N-1
+     also restores a retired namespace copy of a narrowed source, which N refuses
+     (`not_restorable`). `tests/unit/test_assigned_switch_plan.py` checks the gate and N's
+     side of the switch.
+
+577. **A registry entry's mirror and checkout are named for its org** (no migration, no
      stored form): N keeps the mirror of an entry of the code registry (one added with
      `code.repo.add` or `code.repo.add_branch`) at `<name>-<digest>.git` under
      `LOOM_CODE_REPOS_ROOT`, the digest of the entry's org and the registry key of its

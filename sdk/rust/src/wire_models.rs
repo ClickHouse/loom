@@ -51390,6 +51390,12 @@ pub struct KnowledgeSourceInspectOutput {
     pub rate: Option<KnowledgeSourceRate>,
     #[serde(default = "default_knowledge_source_inspect_output_archive_imports")]
     pub archive_imports: Vec<KnowledgeSourceArchiveImport>,
+    #[serde(default = "default_knowledge_source_inspect_output_access_missing")]
+    pub access_missing: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_access_stale")]
+    pub access_stale: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_withheld_n1")]
+    pub withheld_n1: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51564,6 +51570,12 @@ pub struct KnowledgeSourceEntry {
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_entry_rate")]
     pub rate: Option<KnowledgeSourceRate>,
+    #[serde(default = "default_knowledge_source_entry_access_missing")]
+    pub access_missing: Option<Integer>,
+    #[serde(default = "default_knowledge_source_entry_access_stale")]
+    pub access_stale: Option<Integer>,
+    #[serde(default = "default_knowledge_source_entry_withheld_n1")]
+    pub withheld_n1: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54870,6 +54882,17 @@ impl WorkerApproveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignOutputSwitch {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "narrow")]
+    Narrow,
+    #[serde(rename = "widen")]
+    Widen,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerAssignOutput {
@@ -54879,6 +54902,8 @@ pub struct KnowledgeSourceWorkerAssignOutput {
     pub created: bool,
     #[serde(default = "default_knowledge_source_worker_assign_output_changed")]
     pub changed: bool,
+    #[serde(default = "default_knowledge_source_worker_assign_output_switch")]
+    pub switch: KnowledgeSourceWorkerAssignOutputSwitch,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54974,6 +54999,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
         deserialize_with = "present_nullable"
     )]
     pub discover_org_wide: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
 }
 impl KnowledgeSourceWorkerAssignInput {
     pub fn new(required: KnowledgeSourceWorkerAssignInputRequired) -> Self {
@@ -54994,6 +55025,7 @@ impl KnowledgeSourceWorkerAssignInput {
             access: None,
             permission_lag_bound_s: None,
             discover_org_wide: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -55040,6 +55072,10 @@ impl KnowledgeSourceWorkerAssignInput {
         self.discover_org_wide = Some(None);
         self
     }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -55049,6 +55085,17 @@ impl KnowledgeSourceWorkerAssignInput {
             .call("knowledge.source.worker_assign", &self, options)
             .await
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignPreviewOutputSwitch {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "narrow")]
+    Narrow,
+    #[serde(rename = "widen")]
+    Widen,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55075,6 +55122,16 @@ pub struct KnowledgeSourceWorkerAssignPreviewOutput {
         default = "default_knowledge_source_worker_assign_preview_output_permission_lag_bound_default_s"
     )]
     pub permission_lag_bound_default_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_switch")]
+    pub switch: KnowledgeSourceWorkerAssignPreviewOutputSwitch,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_copies")]
+    pub copies: Integer,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_access_stale")]
+    pub access_stale: Integer,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_readers")]
+    pub readers: Integer,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_preview_sha256")]
+    pub preview_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55159,6 +55216,12 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
         deserialize_with = "present_nullable"
     )]
     pub discover_org_wide: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
 }
 impl KnowledgeSourceWorkerAssignPreviewInput {
     pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
@@ -55179,6 +55242,7 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             access: None,
             permission_lag_bound_s: None,
             discover_org_wide: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -55223,6 +55287,10 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn discover_org_wide_null(mut self) -> Self {
         self.discover_org_wide = Some(None);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub async fn send(
@@ -117329,6 +117397,15 @@ fn default_knowledge_source_inspect_output_rate() -> Option<KnowledgeSourceRate>
 fn default_knowledge_source_inspect_output_archive_imports() -> Vec<KnowledgeSourceArchiveImport> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_access_missing() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_access_stale() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_withheld_n1() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
@@ -117497,6 +117574,15 @@ fn default_knowledge_source_entry_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_access_missing() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_access_stale() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_withheld_n1() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
@@ -117890,6 +117976,10 @@ fn default_knowledge_source_worker_assign_output_created() -> bool {
 fn default_knowledge_source_worker_assign_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWorkerAssignOutputSwitch
+{
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -117902,6 +117992,22 @@ fn default_knowledge_source_worker_assign_preview_output_permission_lag_bound_ma
 fn default_knowledge_source_worker_assign_preview_output_permission_lag_bound_default_s() -> Integer
 {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_switch(
+) -> KnowledgeSourceWorkerAssignPreviewOutputSwitch {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_copies() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_access_stale() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_readers() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worker_capabilities_output_listing() -> Option<WorkerCapabilitiesOutputListing> {
     serde_json::from_str("null").expect("schema default")

@@ -411,6 +411,13 @@ export interface KnowledgeSource {
   access: string;
   /** Who reads the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
+  /** A source assigned to a worker subject, answered to a namespace admin alone: copies
+   *  whose access list is past the source's bound now (left out when they could not be
+   *  counted), documents its last turn could not store for want of a list, and those its
+   *  worker kept back because the server stored no lists. Absent to anyone else. */
+  access_stale?: number | null;
+  access_missing?: number | null;
+  withheld_n1?: number | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -743,6 +750,22 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** What an assigned source's access counts say to a namespace admin, as `loom knowledge
+ *  source list` words them: each part only when its count is above zero; "" when every
+ *  count is zero or the server answered none (any other caller). */
+export function accessCountsLine(
+  source: Pick<KnowledgeSource, "access_stale" | "access_missing" | "withheld_n1">,
+): string {
+  const parts: string[] = [];
+  const stale = source.access_stale ?? 0;
+  const missing = source.access_missing ?? 0;
+  const kept = source.withheld_n1 ?? 0;
+  if (stale > 0) parts.push(`${stale} copies withheld because their access list is older than its bound`);
+  if (missing > 0) parts.push(`${missing} documents not stored because they have no list`);
+  if (kept > 0) parts.push(`${kept} kept back by the worker`);
+  return parts.join("; ");
 }
 
 export interface KnowledgeSourceProbe {
@@ -3994,4 +4017,8 @@ export const ASSIGN_WORDS = {
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
+  widens: (copies: number, grants: number, noun: PlaceNoun) =>
+    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun} (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}).`,
+  narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
+  reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;

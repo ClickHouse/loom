@@ -658,6 +658,10 @@ class PreconditionFailedError(LoomServerError):
     for a value that waits for every live process to run the release that applies it
     (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
     `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
+    A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
+    `namespace`) answers it with `reason: "preview_required"` when sent without the
+    `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
+    no longer matches what the change does now: show the new dry run and confirm its hash.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1195,9 +1199,10 @@ class NamespaceHoldsAssignedSourceError(LoomServerError):
 
 
 class SourceRetiringError(LoomServerError):
-    """409 — the retirement of a removed source assigned to a worker subject is still
-    pending, so no source takes its name yet. The name is free once the retirement is
-    cleared; retry then, or use another name."""
+    """409 — the copies of a source assigned to a worker subject are still being retired.
+    Until the retirement is cleared, no source takes the name of a removed one, and a
+    switched one, whose copies at its previous home are going, takes no other switch;
+    retry then, or use another name."""
 
     code = "SOURCE_RETIRING"
     status_code = 409

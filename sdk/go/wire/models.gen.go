@@ -10890,6 +10890,9 @@ type KnowledgeSourceEntry struct {
 	Cascade                 Optional[CascadeCounts]              `json:"cascade,omitempty"`
 	Card                    Optional[SourceCardSummary]          `json:"card,omitempty"`
 	Rate                    Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
+	AccessMissing           Optional[int64]                      `json:"access_missing,omitempty"`
+	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
+	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -11038,6 +11041,9 @@ type KnowledgeSourceInspectOutput struct {
 	RateBudget              Optional[KnowledgeSourceRateBudget]  `json:"rate_budget,omitempty"`
 	Rate                    Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
 	ArchiveImports          *[]KnowledgeSourceArchiveImport      `json:"archive_imports,omitempty"`
+	AccessMissing           Optional[int64]                      `json:"access_missing,omitempty"`
+	AccessStale             Optional[int64]                      `json:"access_stale,omitempty"`
+	WithheldN1              Optional[int64]                      `json:"withheld_n1,omitempty"`
 }
 
 // KnowledgeSourceKindOptions is a model used by Loom operations.
@@ -11461,6 +11467,7 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Access              Optional[string]              `json:"access,omitempty"`
 	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
 	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
+	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
@@ -11473,6 +11480,7 @@ type KnowledgeSourceWorkerAssignOutput struct {
 	SourceID    string             `json:"source_id"`
 	Created     *bool              `json:"created,omitempty"`
 	Changed     *bool              `json:"changed,omitempty"`
+	Switch      *string            `json:"switch,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
@@ -11493,6 +11501,7 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	Access              Optional[string]              `json:"access,omitempty"`
 	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
 	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
+	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
@@ -11512,6 +11521,11 @@ type KnowledgeSourceWorkerAssignPreviewOutput struct {
 	PermissionLagBoundMinS     *int64                    `json:"permission_lag_bound_min_s,omitempty"`
 	PermissionLagBoundMaxS     *int64                    `json:"permission_lag_bound_max_s,omitempty"`
 	PermissionLagBoundDefaultS *int64                    `json:"permission_lag_bound_default_s,omitempty"`
+	Switch                     *string                   `json:"switch,omitempty"`
+	Copies                     *int64                    `json:"copies,omitempty"`
+	AccessStale                *int64                    `json:"access_stale,omitempty"`
+	Readers                    *int64                    `json:"readers,omitempty"`
+	PreviewSHA256              *string                   `json:"preview_sha256,omitempty"`
 }
 
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.

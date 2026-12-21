@@ -90,6 +90,7 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _access_withheld: Any = None
+_access_stale_sources: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
@@ -511,13 +512,22 @@ def _init_governance_instruments(meter: Any) -> None:
 
 
 def _init_access_instruments(meter: Any) -> None:
-    """The instrument of the uploads an access list kept out of the store."""
-    global _access_withheld
+    """The instruments of the uploads an access list kept from their readers, and of the
+    mirrored sources the copy age scan finds with stale lists."""
+    global _access_withheld, _access_stale_sources
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
-        "absent, too long or read ahead of the server's clock, by reason",
+        "absent, too long or read ahead of the server's clock, or sent with a list already "
+        "past the source's bound (acl_stale), by reason",
         unit="1",
+    )
+    _access_stale_sources = meter.create_counter(
+        name="loom.knowledge.access.stale_sources",
+        description="Mirrored sources assigned to a worker subject, not paused, that the copy "
+        "age scan found holding a copy whose access list is past the source's bound, so no "
+        "reader is shown it; each pass adds the sources of the page it read",
+        unit="{source}",
     )
 
 
@@ -2017,12 +2027,24 @@ def record_governance_removals(
 
 @public_only
 def record_access_withheld(reason: str, n: int) -> None:
-    """Add `n` uploads to a mirrored source an access list kept out of the store.
-    `reason`: absent, too_many_entries or checked_at. No org, namespace, source or
+    """Add `n` uploads to a mirrored source an access list kept from its readers.
+    `reason`: absent, too_many_entries or checked_at for one not stored; acl_stale for
+    one sent with a list already past the source's bound. No org, namespace, source or
     address. Never raises."""
     try:
         if _access_withheld is not None and n > 0:
             _access_withheld.add(n, attributes={"reason": reason[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_access_stale_sources(n: int) -> None:
+    """Add `n` mirrored sources a pass of the copy age scan found with a copy whose list is
+    past the source's bound. No org, namespace, source or address. Never raises."""
+    try:
+        if _access_stale_sources is not None and n > 0:
+            _access_stale_sources.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

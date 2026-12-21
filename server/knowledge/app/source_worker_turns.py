@@ -1366,6 +1366,14 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         raise ValidationError(e.rule) from None
     if sha256_text(text) != input.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
+    if permissions is not None and not access_list.fresh(
+        permissions, bound_s=turn.bound_s, now=now
+    ):
+        # A whole upload sent with a list already past the source's bound: the worker
+        # reads lists too seldom, and a copy stored with it is shown to no reader.
+        # Counted here, with no source or address, as the write's private scope drops
+        # every public metric.
+        metrics.record_access_withheld("acl_stale", 1)
     async with _mirror_scope(turn.src, home):
         return await _store_upload(turn, input, text, permissions, home, now)
 
