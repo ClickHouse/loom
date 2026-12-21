@@ -1,8 +1,8 @@
 """The parity replay against a fake server: the hand-computed report for the shared fixture,
 the recorded time on every read, read-only tokens before any query, no text in the report,
 identical bytes for identical inputs, read ops alone with no model option, the map states
-and coverage gaps a cell counts, and every stop, refusal, interrupt and cancellation with
-its exit code."""
+and coverage gaps a cell counts, a replay through `search.query` at the present time, and
+every stop, refusal, interrupt and cancellation with its exit code."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ MAPPED = (
 RECORDED = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)
 S3_RECORDED = datetime(2026, 10, 1, 8, 30, tzinfo=UTC)
 SEARCH, GET, WHOAMI = "/v1/knowledge.search", "/v1/knowledge.get", "/v1/whoami"
+QUERY = "/v1/search.query"
 
 
 def parse(
@@ -260,6 +261,76 @@ async def test_a_query_over_two_namespaces_searches_each(srv: ParityServer, tmp_
     ]
     row = next(q for q in json.loads(written(tmp_path)[0])["queries"] if q["query_id"] == "c2")
     assert len(row["request_ids"]) == 2
+
+
+async def test_a_search_query_replay_reads_at_the_present_time(
+    srv: ParityServer, tmp_path: Path
+) -> None:
+    """Fails when `--op search.query` sends a time, a reranker or a section other than
+    knowledge, or measures the same answers otherwise than a `knowledge.search` replay."""
+    assert await run(tmp_path) == 1
+    by_time = json.loads(written(tmp_path)[0])
+    srv.requests.clear()
+    assert await run(tmp_path, "--op", "search.query") == 1
+    d = json.loads(written(tmp_path)[0])
+    assert set(srv.paths()) == {WHOAMI, GET, QUERY}
+    for body in srv.sent(QUERY):
+        assert (body["sections"], body["namespace_scope"], body["top_k"]) == (
+            ["knowledge"],
+            "this",
+            9,
+        )
+        assert not {"known_as_of", "rerank", "literal"} & set(body)
+    assert not [b for b in srv.sent(GET) if "known_as_of" in b]
+    assert d["inputs"] == {**by_time["inputs"], "op": "search.query"}
+    for key in ("phase1", "phase2", "identifiers", "reach", "gates"):
+        assert d[key] == by_time[key], key
+
+
+async def test_a_search_query_replay_refuses_a_time_before_any_request(
+    srv: ParityServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert await run(tmp_path, "--op", "search.query", "--as-of", "2026-11-03T00:00:00Z") == 2
+    assert srv.requests == []
+    assert "a search.query replay reads at the present time" in capsys.readouterr().err
+
+
+async def test_a_filter_search_query_does_not_take_is_not_comparable_unsent(
+    srv: ParityServer, tmp_path: Path
+) -> None:
+    recorded = queries()
+    f2 = next(q for q in recorded if q["query_id"] == "f2")
+    f2["filters"] = {"formats": ["pdf"]}
+    path = tmp_path / "recording.jsonl"
+    path.write_text("".join(json.dumps(q) + "\n" for q in recorded))
+    args = parse(tmp_path, *MAPPED, "--op", "search.query", recording=path)
+    assert await replay.run(args, base_url=BASE, default_token=None) == 1
+    row = next(q for q in json.loads(written(tmp_path)[0])["queries"] if q["query_id"] == "f2")
+    assert (row["outcome"], row["request_ids"]) == ("not_comparable:filter_unsupported", [])
+    assert f2["query"] not in {b["query"] for b in srv.sent(QUERY)}
+
+
+@pytest.mark.parametrize("section", [{"error": "timeout", "results": []}, {"cut_off": "deadline"}])
+async def test_a_knowledge_section_not_searched_in_full_stops_the_run(
+    srv: ParityServer,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    section: dict[str, Any],
+) -> None:
+    text = next(q["query"] for q in queries() if q["query_id"] == "s1")
+
+    def failed(path: str, body: dict[str, Any], token: str) -> httpx.Response | None:
+        if path == QUERY and body["query"] == text:
+            return httpx.Response(200, json={"coverage": COVERAGE, "knowledge": section})
+        return None
+
+    srv.override = failed
+    assert await run(tmp_path, "--op", "search.query") == 1
+    assert (
+        "parity: query s1: search.query did not search the knowledge section in full"
+        in capsys.readouterr().err
+    )
+    assert not (tmp_path / "out").exists()
 
 
 def answer_for(query_id: str, response: httpx.Response) -> Any:

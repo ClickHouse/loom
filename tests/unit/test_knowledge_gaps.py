@@ -688,7 +688,6 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 
-@pytest.mark.parametrize("sent", [{}, {"literal": "auto"}])
 @pytest.mark.parametrize(
     ("hit", "recorded"),
     [
@@ -698,18 +697,67 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
         ({"similarity": 0.5, "matched_by": ["meaning"]}, False),
     ],
 )
-def test_loom_search_judges_knowledge_hits_as_knowledge_search_does(
-    misses: list[dict[str, Any]], sent: dict[str, Any], hit: dict[str, Any], recorded: bool
+def test_loom_search_counts_the_answers_knowledge_search_counts(
+    misses: list[dict[str, Any]], hit: dict[str, Any], recorded: bool
 ) -> None:
-    """Fails when a match by words alone that `literal: "auto"`, sent or the default,
-    serves under the similarity floor keeps `search.query` from recording a miss, or when
-    a hit `knowledge.search` counts as an answer does not: one the floor keeps under
-    `off`, a literal match or an exact-key match."""
+    """Fails when a match by words alone that the default `literal: "auto"` serves under
+    the similarity floor keeps `search.query` from recording a miss, or when a close hit
+    (one the floor keeps under `off`), a literal match or an exact-key match does not."""
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import handler
 
-    q = SearchInput(org="o", namespace="ns", query="what is arr", **sent)
+    q = SearchInput(org="o", namespace="ns", query="what is arr")
     handler._record_gap_miss(plan_of(q), {**_EMPTY, "knowledge": {"results": [hit]}}, _SEARCHED)
+    assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
+
+
+@pytest.mark.parametrize(
+    ("sent", "matched_by", "served", "recorded"),
+    [
+        ({}, "key", True, False),
+        ({}, "words", True, True),
+        ({"literal": "off"}, "key", False, True),
+    ],
+)
+async def test_loom_search_judges_the_knowledge_section_it_served(
+    misses: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: dict[str, Any],
+    matched_by: str,
+    served: bool,
+    recorded: bool,
+) -> None:
+    """A far key or word match through the floor `search.query` serves its knowledge
+    section under: fails when `literal: "off"` serves a key match under the floor or
+    records no miss once the floor left it out, or when the default leaves a key match
+    out or counts a match by words as an answer."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import fanout, handler
+
+    async def every_hit(hits: list[Any], *_args: Any) -> list[Any]:
+        return hits
+
+    async def unwidened(_k: int) -> KnowledgeSearchOutput:
+        raise AssertionError("the knowledge section widened")
+
+    monkeypatch.setattr(fanout, "served_hits", every_hit)
+    far = _SearchHit(
+        source_uri="doc:far",
+        chunk_idx=0,
+        content="text",
+        tags=[],
+        distance=0.9,
+        similarity=0.1,
+        namespace="ns",
+        matched_by=[matched_by],
+        score=0.1,
+    )
+    plan = plan_of(SearchInput(org="o", namespace="ns", query="what is arr", **sent))
+    first = KnowledgeSearchOutput(results=[far], embedding_model="fake")
+    knowledge = (await fanout._filtered_knowledge(first, unwidened, plan, 5)).section
+    assert bool(knowledge["results"]) is served
+    handler._record_gap_miss(plan, {**_EMPTY, "knowledge": knowledge}, _SEARCHED)
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 

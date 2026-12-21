@@ -394,6 +394,9 @@ parity: pass
 - **Per source.** Keep one recording for each source and replay each: a report counts
   by principal and class, so a source whose filter or reach is wrong fails in its own
   report.
+- **What an agent's search finds.** `--op search.query` runs phase 2 through the
+  knowledge section of `search.query`, the search agents call, ranked by its defaults,
+  and reads both phases at the present time instead of each `recorded_at`.
 - The exit code is 0 when every gate passes and 1 when one fails, so the replay runs as
   a job.
 

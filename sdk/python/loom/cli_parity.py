@@ -8,9 +8,10 @@ principal, judged against fixed thresholds.
       --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN
 
 With only the SDK installed, `python -m loom parity run` runs the same. It sends GET
-/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it
-writes nothing to the server and calls no model. The server is --server, else
-LOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token
+/v1/whoami for each token, then knowledge.get and knowledge.search (search.query with
+--op search.query, at the present time), and nothing else: it writes nothing to the
+server and calls no model. The server is --server, else LOOM_BASE_URL, never the one a
+sign-in stored. Unlabelled queries replay under the token
 `--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file
 LOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with
 LOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's

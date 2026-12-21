@@ -145,7 +145,9 @@ built from it is right.
   its defaults (`QUERY_FIELDS` in the harness names its knobs).
 - **`baseline_replay.py`** — the parity replay: a baseline search system's
   recorded queries replayed through `knowledge.get` and `knowledge.search` at
-  each query's recorded time, under viewer tokens: coverage of the documents it
+  each query's recorded time, or with `--op search.query` through the knowledge
+  section of `search.query` at the present time, which measures that op's
+  defaults, under viewer tokens: coverage of the documents it
   ranked, recall@k, overlap@k and rank-biased overlap per principal and query
   class, identifier misses and decoys, and reach loss against a reference
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads

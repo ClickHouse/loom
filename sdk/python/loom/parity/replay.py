@@ -7,11 +7,16 @@ token, namespace, address and time. Phase 2 (retrieval) runs each query with
 to documents and compares Loom's first k with the baseline's. Each cell counts, by reason,
 the gaps the answers' coverage blocks named (a retention window, history not yet
 retained), so a document Loom lacks reads apart from one the server said it may have left
-out. Every request carries `known_as_of`, the consumer `parity-replay` and a request id
-derived from the inputs, so a second run of the same inputs sends the same requests. At
-most `IN_FLIGHT` requests of a run are in flight. No clock is read and every result is
-gathered under a deterministic key, so the report's bytes depend only on the inputs and
-the answers.
+out. Every request carries `known_as_of` (but under `op` `search.query`, below), the
+consumer `parity-replay` and a request id derived from the inputs, so a second run of the
+same inputs sends the same requests. At most `IN_FLIGHT` requests of a run are in flight.
+No clock is read and every result is gathered under a deterministic key, so the report's
+bytes depend only on the inputs and the answers.
+
+With `op` `search.query`, phase 2 asks `search.query` for its knowledge section in place
+of `knowledge.search`, ranked by that op's own defaults, and neither phase sends
+`known_as_of`: both read at the present time, since a search at a past time runs none of
+the literal passes `search.query` runs by default.
 
 Exit codes of `run`: 0 every gate passed; 1 a gate failed, or the run was refused or not
 answered; 2 bad flags or input, an `--out` the report cannot be written to among them;
@@ -36,7 +41,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, TypeVar
+from typing import Any, Final, Literal, TypeVar, get_args
 
 from loom._not_applied import not_applied
 from loom.errors import (
@@ -82,6 +87,10 @@ CHUNK_FACTOR: Final = 3
 TOP_K_MAX: Final = 100
 K_MAX: Final = 100
 PROGRESS_EVERY: Final = 50
+# The ops phase 2 searches through: `knowledge.search` at each query's time, or the
+# knowledge section of `search.query` at the present time.
+Op = Literal["knowledge.search", "search.query"]
+OPS: Final[tuple[Op, ...]] = get_args(Op)
 # The recorded filters a replayed search sends as recorded; a query with any other is
 # not comparable.
 FILTER_FIELDS: Final = frozenset(
@@ -100,8 +109,20 @@ FILTER_FIELDS: Final = frozenset(
         "block_types",
     }
 )
-# The fields every search sends; a server that does not apply one stops the run.
-CORE_FIELDS: Final = ("namespace", "namespace_scope", "query", "top_k", "known_as_of", "rerank")
+# The recorded filters `search.query` takes: it reads no document's source class, format
+# or block type.
+QUERY_FILTER_FIELDS: Final = FILTER_FIELDS - {"source_classes", "formats", "block_types"}
+# The fields a search sends besides the recorded filters; a server that does not apply
+# one stops the run.
+CORE_FIELDS: Final = (
+    "namespace",
+    "namespace_scope",
+    "query",
+    "top_k",
+    "known_as_of",
+    "rerank",
+    "sections",
+)
 # Coverage states whose documents a search should rank as the baseline did.
 COMPARED: Final = frozenset({"present", "not_found", "not_readable"})
 # Coverage states of a document still upstream that the query's principal cannot read.
@@ -126,6 +147,8 @@ class ReplayOptions:
     seed: int = 0
     identifier_gate: bool = False
     show_queries: bool = False
+    # The op phase 2 searches through; `search.query` reads at the present time.
+    op: Op = "knowledge.search"
 
 
 class ReplayStopped(Exception):
@@ -257,6 +280,7 @@ def _canonical(options: ReplayOptions) -> str:
             "seed": options.seed,
             "identifier_gate": options.identifier_gate,
             "show_queries": options.show_queries,
+            "op": options.op,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -370,6 +394,10 @@ class _Run:
         self.retrieval: dict[int, _Retrieval] = {}
 
     def as_of(self, q: RecordedQuery) -> str:
+        """The time `q`'s requests read at, sent as `known_as_of`; "" for the present, at
+        which a `search.query` replay reads."""
+        if self.options.op == "search.query":
+            return ""
         return _iso(self.options.as_of or q.recorded_at)
 
     async def _call(
@@ -421,7 +449,9 @@ class _Run:
             return await known
         future = self.reads[key] = asyncio.get_running_loop().create_future()
         future.add_done_callback(_retrieved)
-        body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
+        body = {"namespace": namespace, "source_uri": address}
+        if as_of:
+            body["known_as_of"] = as_of
         rid = request_id(self.digest, "get", reader, f"{namespace}|{address}|{as_of}")
         try:
             answer, _ = await self._call(reader, "knowledge.get", body, rid, query_id)
@@ -498,19 +528,42 @@ class _Run:
 
     def _body(self, q: RecordedQuery, namespace: str, as_of: str) -> dict[str, Any]:
         # Every recorded filter is on the allow-list here; the core fields come last.
-        return {
+        body = {
             **q.filters,
             "namespace": namespace,
             "namespace_scope": "this",
             "query": q.query,
             "top_k": self.top_k,
-            "known_as_of": as_of,
-            "rerank": "none",
         }
+        if self.options.op == "search.query":
+            # Its knowledge section alone, ranked by the op's defaults: it takes no
+            # reranker, so it reranks as the deployment does.
+            return {**body, "sections": ["knowledge"]}
+        return {**body, "known_as_of": as_of, "rerank": "none"}
+
+    def _hits(self, answer: dict[str, Any], query_id: str) -> object:
+        """The hits of a search answer: its own on `knowledge.search`, which must name no
+        reranker, or its knowledge section's on `search.query`, which must have been
+        searched in full."""
+        if self.options.op == "knowledge.search":
+            if answer.get("reranked_by"):
+                raise ReplayStopped(
+                    f"query {query_id}: the server reranked though the replay sent rerank none"
+                )
+            return answer.get("results")
+        section = answer.get("knowledge")
+        if not isinstance(section, dict) or section.get("error") or section.get("cut_off"):
+            raise ReplayStopped(
+                f"query {query_id}: search.query did not search the knowledge section in "
+                "full; try again later"
+            )
+        return section.get("results")
 
     async def retrieve(self, i: int, q: RecordedQuery) -> None:
         """Phase 2: Loom's first k documents for `q` against the baseline's."""
-        if not set(q.filters) <= FILTER_FIELDS:
+        op = self.options.op
+        sendable = QUERY_FILTER_FIELDS if op == "search.query" else FILTER_FIELDS
+        if not set(q.filters) <= sendable:
             self.retrieval[i] = _Retrieval("not_comparable:filter_unsupported", ())
             return
         label, as_of = label_of(q), self.as_of(q)
@@ -520,18 +573,14 @@ class _Run:
         for namespace in q.namespaces:
             ids.append(request_id(self.digest, "search", label, f"{q.query_id}|{namespace}"))
             body = self._body(q, namespace, as_of)
-            answer, ignored = await self._call(label, "knowledge.search", body, ids[-1], q.query_id)
+            answer, ignored = await self._call(label, op, body, ids[-1], q.query_id)
             if ignored:
                 self.retrieval[i] = _Retrieval("not_comparable:filter_not_applied", tuple(ids))
                 return
             if answer is None:
                 continue
-            if answer.get("reranked_by"):
-                raise ReplayStopped(
-                    f"query {q.query_id}: the server reranked though the replay sent rerank none"
-                )
-            gaps |= _gaps("knowledge.search", answer)
-            lists.append(_documents(answer.get("results")))
+            gaps |= _gaps(op, answer)
+            lists.append(_documents(self._hits(answer, q.query_id)))
         k = self.options.k
         docs = _interleave(lists)[:k]
         top = self.coverage[i].top
@@ -649,6 +698,7 @@ class _Run:
                 "seed": options.seed,
                 "identifier_gate": options.identifier_gate,
                 "show_queries": options.show_queries,
+                "op": options.op,
                 "reach_measured": REFERENCE_LABEL in self.transports,
                 "single_principal": len({label_of(q) for q in selected}) == 1,
             },
@@ -722,6 +772,8 @@ async def replay(
     replays under `default_token`. Raises `InputError`, `RefusedToken` or `ReplayStopped`.
     A cancellation or an interrupt propagates, unless `partial` asks for what finished in
     its place, marked incomplete (`run` does)."""
+    if options.op == "search.query" and options.as_of is not None:
+        raise InputError("--as-of: a search.query replay reads at the present time")
     selected = select(recording.queries, options)
     if not selected:
         raise InputError("no recorded query is in the classes asked")
@@ -806,6 +858,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="replay every query at this time (default: when each was recorded)",
     )
     parser.add_argument(
+        "--op",
+        choices=OPS,
+        default="knowledge.search",
+        help="the op phase 2 searches through: knowledge.search at each query's time "
+        "(default), or search.query's knowledge section at the present time",
+    )
+    parser.add_argument(
         "--sample", type=_bounded(1, None), default=None, help="queries replayed per class"
     )
     parser.add_argument("--seed", type=int, default=0, help="the sample's seed (default 0)")
@@ -833,6 +892,7 @@ def options_from(args: argparse.Namespace) -> ReplayOptions:
         seed=args.seed,
         identifier_gate=args.identifier_gate,
         show_queries=args.show_queries,
+        op=args.op,
     )
 
 

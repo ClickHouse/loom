@@ -237,11 +237,12 @@ _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
 def _knowledge_answers(knowledge: dict[str, Any], min_similarity: float) -> bool:
-    """Whether a hit of the served knowledge section answers its query, as
-    `knowledge.search` judges one (`knowledge_search.answered`): the similarity floor keeps
-    it under `literal: "off"`, a literal match among them, or the exact-key leg matched
-    it. A match by words alone that `literal: "auto"` serves under the floor answers
-    nothing."""
+    """Whether a hit of the served knowledge section answers its query: one of the three
+    kinds of answer `knowledge.search` counts (`knowledge_search.answered`), a close hit,
+    a literal match or an exact-key match, where a close hit is one this search's
+    similarity floor (`min_similarity`) keeps under `literal: "off"`, not one as close as
+    `knowledge_search._close`. A match by words alone that `literal: "auto"` serves under
+    the floor answers nothing."""
     kept, _ = knowledge_above_floor(knowledge, min_similarity, literal="off")
     return bool(kept.get("results")) or any(
         isinstance(h, dict) and "key" in (h.get("matched_by") or ())
@@ -253,8 +254,8 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     """A knowledge-gap miss of `plan`'s request: the memory section missed as
     `memory.search` does or had every hit fall below the precision floor, every other
     section came back empty, and nothing failed, led, narrowed the search or left archived
-    hits out (`cov`, the answer's legs and trims). A knowledge hit answers as
-    `knowledge.search` judges one (`_knowledge_answers`)."""
+    hits out (`cov`, the answer's legs and trims). The knowledge section is empty when
+    none of its hits answers (`_knowledge_answers`)."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings

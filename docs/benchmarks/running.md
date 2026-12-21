@@ -609,6 +609,17 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
   /tmp/beir_literal_off.json /tmp/beir_literal_auto.json --arm-field literal
 ```
 
+Its effect on identifier queries is measured against a baseline's recorded identifier hits
+by [the parity replay](#parity-replay) through `search.query`: the `identifier_recall`
+gate passes when the default finds every baseline hit still upstream, and
+`--identifier-gate` fails a hit that holds the identifier only inside a longer one.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
+  --classes identifier_only,identifier_with_meaning --identifier-gate \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
+```
+
 ### Windows per content class
 
 `bench/window_classes.py` chooses the default of each `knowledge_window_tokens_<class>`
@@ -1757,10 +1768,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
   --principal-token reference=env:REFERENCE_TOKEN --out /tmp/parity
 ```
 
-| Phase       | Calls                                                                                   | Reports                                                                                                                         |
-| ----------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time     | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
-| 2 retrieval | `knowledge.search` of each query, once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
+| Phase       | Calls                                                                                                                              | Reports                                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time                                                | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
+| 2 retrieval | `knowledge.search` of each query (`search.query` under `--op search.query`), once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
 
 **Recording.** JSONL, one recorded query a line; unknown keys are ignored. At most 100,000
 queries, and 1 MiB a line.
@@ -1800,12 +1811,24 @@ under the default token, which `default=env:VAR` names, else `--token-env`
 principals should: a document the reference token reads and the query's principal does
 not is a reach loss, unless the recording waives it.
 
-**Time.** Every call sends `known_as_of`, the query's `recorded_at` unless `--as-of`
-names one time for all, so a document written after the recording does not count for
-Loom. A search at a past time reads one namespace, so a query over several sends one
-search per namespace with `namespace_scope: "this"` and merges the answers by rank. A
-server that does not apply `known_as_of`, or any other field every search sends, stops the
-run.
+**Time.** Every call of the default replay sends `known_as_of`, the query's `recorded_at`
+unless `--as-of` names one time for all, so a document written after the recording does
+not count for Loom. A search at a past time reads one namespace, so a query over several
+sends one search per namespace with `namespace_scope: "this"` and merges the answers by
+rank. A server that does not apply `known_as_of`, or any other field every search sends,
+stops the run.
+
+**Through `search.query`.** `--op search.query` measures what an agent's default search
+finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
+in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
+its literal passes and its reranker included. A search at a past time runs no literal
+passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
+document counts as present when Loom holds it now, and `--as-of` is refused. It still
+sends one search per namespace with `namespace_scope: "this"`. `search.query` takes no
+`source_classes`, `formats` or `block_types`, so a query that recorded one is not
+comparable, and a knowledge section that failed or was cut off stops the run. The
+identifier classes of such a run measure the default ranking against the baseline's
+identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -1815,9 +1838,10 @@ by the gaps its searches named (`gaps`), so a document Loom lacks reads apart fr
 server said it may have left out. `todays`, today's title and tags standing in for those
 of then, is not counted. Gaps change no measure and no gate.
 
-**What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
-default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
-option; an answer that names a reranker stops the run. A recorded filter outside the
+**What it never sends.** Every `knowledge.search` sends `rerank: "none"`, whatever the
+deployment's default reranker, and no search sends any of `narrow_spans`, `glossary`,
+`live_sources` or a synthesis option; a `knowledge.search` answer that names a reranker
+stops the run. A recorded filter outside the
 replay's list (`tags`, `tags_every`, `exclude_tags`, `since`, `until`, `uri_prefix`,
 `contains`, `contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one
 the server names in `ignored_args`, makes its query not comparable: the query is left out
@@ -1883,7 +1907,7 @@ python -m loom parity run --recording recording.jsonl --map idmap.csv \
 
 Where the server package is installed, `loom parity run` is the same command: its `loom`
 hands `loom parity` to the SDK. The command sends `GET /v1/whoami`, `knowledge.get` and
-`knowledge.search`, and nothing else. It goes only to the server that `--server` or
+`knowledge.search` (`search.query` under `--op search.query`), and nothing else. It goes only to the server that `--server` or
 `LOOM_BASE_URL` names, never to the one `loom login` signed in to. A query whose principal
 no `--principal-token` maps replays under the token `default=env:VAR` names, else the first
 of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, `token` in `~/.loom/config.json`

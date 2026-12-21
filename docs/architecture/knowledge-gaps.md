@@ -77,17 +77,20 @@ filled, and soft tags such as a `role`'s, do not count):
   high retrieval risk as `memory.search` does, its flagged hits kept, or every memory hit
   fell below loom_search's precision floor, and it holds no decision merged from the code
   scope's repository namespace) and whose other sections (knowledge, profile,
-  conversations) came back empty, a knowledge hit counting as `knowledge.search` counts
-  one: the similarity floor keeps it under `literal: "off"`, or it is a literal or
-  exact-key match (a match by words alone that `literal: "auto"` serves under the floor
-  answers nothing), with no memory, knowledge or conversations leg failed (a failed
-  profile or tracker leg reads as empty), no tracker verdict, no namespace skipped, no
-  `tags`, `exclude_tags`, `since`, `until`, `contains`, `match: "all"`,
+  conversations) came back empty, with no memory, knowledge or conversations leg failed (a
+  failed profile or tracker leg reads as empty), no tracker verdict, no namespace skipped,
+  no `tags`, `exclude_tags`, `since`, `until`, `contains`, `match: "all"`,
   `uri_prefix` or `exclude` and nothing withheld because an answer led (`withheld` reason
   `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
   extraction or with hits dropped, no archived hit `lifecycle: exclude_archived` left out
-  (`coverage.trimmed.archived`), under a token that reads the whole namespace. Its own memory and knowledge searches record nothing,
-  so a question knowledge answers is not a gap because memory abstained.
+  (`coverage.trimmed.archived`), under a token that reads the whole namespace. The
+  knowledge section counts as empty when none of its hits answers. A knowledge hit
+  answers when it is one of the three kinds `knowledge.search` counts: a close hit, a
+  literal match or an exact-key match. A close hit here is one the search's similarity
+  floor (`min_similarity`) keeps under `literal: "off"`, not one as close as `_close`, so
+  a match by words alone that `literal: "auto"` serves under the floor answers nothing.
+  Its own memory and knowledge searches record nothing, so a question knowledge answers
+  is not a gap because memory abstained.
 
 **The asker** is the person the token stands for, never a body field
 (`server/knowledge/app/gaps.py`): the end user of an end-user token; else the token's
