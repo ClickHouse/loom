@@ -176,27 +176,28 @@ def test_the_conversation_leg_lists_newest_first_within_its_bound() -> None:
 def test_a_source_filter_with_no_section_that_applies_it_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `sources` is served by sections that hold no source's documents, which
-    would answer as if no source matched, or the refusal reads anything first."""
+    """Fails when `sources` or `kinds` is served by sections that hold no source's
+    documents, which would answer as if no source matched, the refusal names a field the
+    request did not send, or it reads anything first."""
 
     async def unread(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a refused request read its scope")
 
     monkeypatch.setattr(plan, "repo_namespace_in_scope", unread)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", unread)
-    for sections, live in ((["memory", "conversations"], False), (["profile"], False)):
+    cases = [
+        (["memory", "conversations"], {"sources": ["team-wiki"]}, "sources"),
+        (["profile"], {"sources": ["team-wiki"], "kinds": ["notion"]}, "sources"),
+        (["memory"], {"kinds": ["notion"]}, "kinds"),
+    ]
+    for sections, filters, field in cases:
         input = SearchInput(
-            org="acme",
-            namespace="home",
-            query="deploy",
-            sources=["team-wiki"],
-            sections=sections,
-            live=live,
+            org="acme", namespace="home", query="deploy", sections=sections, **filters
         )
         with pytest.raises(ValidationError) as refused:
             asyncio.run(plan.build_plan(input))
         detail = refused.value.to_detail()
-        assert (detail["reason"], detail["field"]) == ("sources_without_section", "sources")
+        assert (detail["reason"], detail["field"]) == ("sources_without_section", field)
 
 
 def test_a_request_past_a_limit_is_refused_naming_its_setting(

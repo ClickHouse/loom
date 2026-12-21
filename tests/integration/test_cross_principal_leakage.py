@@ -11368,6 +11368,117 @@ async def test_the_literal_leg_serves_and_counts_no_copy_its_access_list_leaves_
         assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
 
 
+async def test_a_source_filter_selects_and_counts_no_copy_its_access_list_leaves_out(
+    control_plane_url, mint_test_token
+) -> None:
+    """A mirrored source's one copy has an access list that names its owner alone. Fails
+    when a search filtered by that source serves the copy to a viewer the list leaves out,
+    or counts it in that viewer's `hits`, `trimmed` or `withheld`, on `search.query` or on
+    `knowledge.search`. The control: the owner is served the copy under the same filter,
+    on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-sources"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.install(
+            org,
+            ns,
+            f"{nonce} harbour rota notes",
+            AccessList(owner="source-owner"),
+            name="drive-notes",
+        )
+    at = {"org": org, "namespace": ns, "namespace_scope": "this", "coverage": "full"}
+    asked = {**at, "query": "harbour rota notes", "sources": ["drive-notes"]}
+    bodies = {"search.query": {**asked, "sections": ["knowledge"]}, "knowledge.search": asked}
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, op: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        r = _post(control_plane_url, token, op, bodies[op])
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()
+        hits = answer["knowledge"]["results"] if op == "search.query" else answer["results"]
+        return r.text, hits, answer["coverage"]
+
+    owner, outsider = person("source-owner"), person("outsider")
+    for op in bodies:
+        _text, hits, _coverage = search(owner, op)
+        assert [h for h in hits if nonce in h["content"]], (op, hits)
+        text, hits, coverage = search(outsider, op)
+        assert hits == [] and nonce not in text, (op, text[:300])
+        (leg,) = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        assert leg.get("hits", 0) == 0, (op, leg)
+        assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
+
+
+def test_a_source_of_another_orgs_same_named_namespace_is_an_unknown_source(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Org A's namespace holds the source `handbook`; org B has a namespace of the same
+    name and no source. Fails when org B's search filtered by `handbook` is served, or
+    refused otherwise than as a source that does not exist, naming a source or a document
+    of org A, on `search.query` or on `knowledge.search`. The control: org A's reader is
+    served its document under the same filter, on a server that requires auth."""
+    from tests.integration._sources import put_source
+
+    ns = f"team-{uuid.uuid4().hex[:6]}"
+    home, other = unique_org("leak-source-a"), unique_org("leak-source-b")
+    nonce = _canary()
+    put_source(
+        ch_client,
+        {
+            "org": home,
+            "namespace": ns,
+            "name": "handbook",
+            "source_id": str(uuid.uuid4()),
+            "kind": "gdrive",
+            "config_json": "{}",
+            "created_by": "alice",
+            "active": True,
+        },
+    )
+    writer = mint_test_token(org=home, namespaces=[ns], roles=["writer"])
+    document = {
+        "org": home,
+        "namespace": ns,
+        "source_uri": "doc/handbook",
+        "content": f"{nonce} ferry timetable",
+        "tags": ["source:handbook"],
+    }
+    r = past_rate_limit_sync(lambda: _post(control_plane_url, writer, "knowledge.add", document))
+    assert r.status_code == 200, r.text[:300]
+    asked = {"namespace": ns, "query": "ferry timetable", "sources": ["handbook"]}
+    asked |= {"namespace_scope": "this"}
+    bodies = {"search.query": {**asked, "sections": ["knowledge"]}, "knowledge.search": asked}
+    reader = mint_test_token(org=home, namespaces=[ns], roles=["viewer"])
+    stranger = mint_test_token(org=other, namespaces=[ns], roles=["viewer"])
+    for op, body in bodies.items():
+
+        def found(op: str = op, body: dict[str, Any] = body) -> bool:
+            r = _post(control_plane_url, reader, op, {**body, "org": home})
+            return r.status_code == 200 and nonce in r.text
+
+        wait_until(found, max_wait=30, description=f"{op} serves org A its document")
+        r = _post(control_plane_url, stranger, op, {**body, "org": other})
+        assert r.status_code == 422, r.text[:300]
+        detail = r.json()["detail"]
+        assert (detail["reason"], detail["nearest"]) == ("unknown_source", []), detail
+        assert nonce not in r.text and home not in r.text, r.text[:300]
+
+
 async def test_a_refused_reply_names_one_least_budget_with_and_without_access_to_a_copy(
     control_plane_url, mint_test_token
 ) -> None:

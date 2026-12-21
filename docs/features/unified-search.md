@@ -483,12 +483,14 @@ with `filtered_out`, which leaves the answer `complete` and its summary with no 
 sentence. Under a code scope the scoped repository's documents, which belong to no source,
 are left out of the knowledge section. A request whose `sections` leaves out `knowledge`
 and does not ask for `live` is refused with 422 `VALIDATION_FAILED`, `reason`
-`sources_without_section`.
+`sources_without_section` and `field` naming `sources`, or `kinds` when only that was
+sent.
 
 Each list holds at most `search_sources_max` names (32 by default) and `top_k` is at most
 `search_top_k_max` (100 by default): a larger value is refused with `reason`
 `limit_exceeded`, naming the setting. Over MCP, `loom_search` clamps a larger `top_k` to
-the setting and names the clamp in `applied`. A source name the caller cannot read is
+the setting and names the clamp in `applied`, which its text prints too, as it prints every
+option served otherwise than sent. A source name the caller cannot read is
 refused with `reason` `unknown_source` and up to five readable names close to it, the same
 answer whether the source does not exist or sits where the caller does not read. A search
 under `sources` or `kinds` records no [knowledge gap](../architecture/knowledge-gaps.md),

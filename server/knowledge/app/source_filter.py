@@ -6,21 +6,25 @@ and nowhere else, so a name that does not exist and one in a namespace the calle
 read get the same refusal (`errors.unknown_source`), whose suggestions are ranked over
 the readable names alone; an inactive source is refused as a missing one. A kind that no
 readable source has selects nothing and is not refused. A source's documents carry
-`source:<name>` in its own namespace and `source-id:<id>` in its namespace's mirror
-(`sources.home`), so the filter keeps a row whose namespace and one of whose tags make
-such a pair: a name is unique only in its namespace, so a tag alone would keep another
-namespace's source of that name. No source name reaches a statement. A source a worker
-paused is still selected: pausing stops its syncs, not its documents.
+`source:<name>` in its own namespace and `source-id:<id>` in its namespace's live mirror
+(`sources.home`). A registry row names no mirror, so the live mirrors of the selected
+mirrored sources' namespaces are read once, as the sync reads them
+(`mirrors.live_mirrors`). The filter keeps a row whose namespace and one of whose tags
+make such a pair: a name is unique only in its namespace, so a tag alone would keep
+another namespace's source of that name. No source name reaches a statement. A source a
+worker paused is still selected: pausing stops its syncs, not its documents.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from server.core.errors import NEAREST_SOURCES_MAX, LimitExceededError, unknown_source
-from server.knowledge.domain.sources import KnowledgeSource, has_home, home
+from server.knowledge.app import mirrors
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, has_home, home
 from server.knowledge.store import sources as store
 from server.settings import settings
 
@@ -62,7 +66,8 @@ async def resolve(
     None when neither is sent. The first name of `sources` that no readable active source
     has is refused, before any other read; with `refuse` off it selects nothing, as on a
     later page of a listing, which serves what is left and says the listing changed. A
-    mirrored source whose mirror is not known yet holds no copy to keep."""
+    mirrored source keeps the copies in its namespace's live mirror; in a namespace with
+    none it holds no copy to keep."""
     if not sources and not kinds:
         return None
     active = await store.active_sources_in(org, list(readable))
@@ -74,11 +79,34 @@ async def resolve(
                 nearest = difflib.get_close_matches(name, names, n=NEAREST_SOURCES_MAX)
                 raise unknown_source("sources", index, nearest)
     named, of_kind = set(sources), set(kinds)
-    chosen = tuple(
-        s for s in active if (not named or s.name in named) and (not of_kind or s.kind in of_kind)
-    )
+
+    def wanted(src: KnowledgeSource) -> bool:
+        return (not named or src.name in named) and (not of_kind or src.kind in of_kind)
+
+    chosen = await _homed(org, [s for s in active if wanted(s)])
     homes = sorted({home(s) for s in chosen if has_home(s)})
     return SourceSelection(chosen, tuple(homes), frozenset(s.namespace for s in chosen))
+
+
+async def _homed(org: str, chosen: list[KnowledgeSource]) -> tuple[KnowledgeSource, ...]:
+    """`chosen`, each mirrored source naming its namespace's live mirror, where its copies
+    live (`mirrors.homed`), from one read for all of them; one in a namespace with no live
+    mirror is left without, so it holds no copy."""
+    namespaces = sorted({s.namespace for s in chosen if _unhomed(s)})
+    if not namespaces:
+        return tuple(chosen)
+    live = await mirrors.live_mirrors(org, namespaces)
+    return tuple(
+        dataclasses.replace(s, mirror=live[s.namespace])
+        if _unhomed(s) and s.namespace in live
+        else s
+        for s in chosen
+    )
+
+
+def _unhomed(src: KnowledgeSource) -> bool:
+    """A mirrored source that names no mirror, as its registry row reads."""
+    return src.access == MIRRORED_ACCESS and not src.mirror
 
 
 __all__ = ["SourceSelection", "check_limits", "resolve"]

@@ -13258,12 +13258,14 @@ in ClickHouse as before.
      the parked refs, the `knowledge.search` cursor and the scope's digest under the
      caller's identity, which the erasure of a namespace or a user covers as it covers a
      version 3 list. A reply cut to its budget parks its dropped hits in a version 4 list
-     too, one with no cursor when the search read no documents, so no version 3 list
-     holds a first call with an empty `query`, which N-1 would refuse while reading it.
-     N-1 answers a version 4 page `page_expired`, and the caller runs the search again;
-     after a rollback the lists expire after `search_page_ttl_s`.
+     too, one with no cursor when the search read no documents, so only a build that
+     reads a search by date serves its page. N-1 answers a version 4 page `page_expired`,
+     and the caller runs the search again. The page of a query with no word sends that
+     empty `query`, which N-1 refuses with 422 `VALIDATION_FAILED` on `query` before it
+     reads any list. After a rollback the lists expire after `search_page_ttl_s`.
      `tests/unit/test_parked_recent.py` checks that N writes and serves a version 4 list,
-     and the mixed-version gate does not check this rule.
+     and the mixed-version gate checks N-1's answers to `sources`, to an empty `query`, to
+     a hybrid search by date and to both pages (`search_filters_across`).
 
 ## What checks them
 
@@ -13402,6 +13404,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   every section, names them in `ignored_args`, on which the Python SDK raises
   `NotAppliedError`, and still reads `phrase` where it declares it
   (`literal_filters_across`, rule 560);
+- `search.query` naming a source the caller cannot read is refused `unknown_source` by
+  this build and served by a base build without the field, which names `sources` in
+  `ignored_args`, on which the Python SDK raises `NotAppliedError`; this build lists an
+  empty `query` under a filter newest first, and serves `knowledge.search` with `order:
+  "recent"` in `hybrid` mode lexical, naming the mode in `applied`, where such a base
+  build refuses both; such a base build answers this build's page of a search by date
+  `page_expired` with no hits, and refuses its page of a listing with no word on `query`
+  (`search_filters_across`, rule 594; a base build that knows the fields answers as this
+  build does);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

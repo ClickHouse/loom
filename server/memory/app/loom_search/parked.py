@@ -37,9 +37,10 @@ page serves those refs as a version 3 page does, then the documents after the cu
 to `top_k` (`search_query_recent_page`), and says whether the listing changed since the
 first page (`set_changed`). A cut of such a page parks its dropped hits beside the next
 cursor, so the reply names one continuation. A cut of a search ordered by date that
-searched no documents parks a version 4 blob too, with no cursor: an older build, which
-reads no version 4 blob, answers it as expired instead of reading a first call it would
-refuse, such as one with an empty query.
+searched no documents parks a version 4 blob too, with no cursor, so only a build that
+reads a search by date serves its page: an older build, which reads no version 4 blob,
+answers it as expired. The page of a query with no word sends that empty `query`, which
+an older build refuses at validation instead, before any blob is read.
 """
 
 from __future__ import annotations

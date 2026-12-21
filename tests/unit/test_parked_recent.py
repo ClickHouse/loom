@@ -534,30 +534,48 @@ async def test_a_page_reads_in_the_order_its_first_call_was_served_in(
 ) -> None:
     """A first call with no word and no filter, which an older build served by relevance.
     Fails when its memory page, its page of parked documents, or a later page of a listing
-    runs the order rule again and refuses it midway, or reads in another order."""
-    asked = SearchInput(org=ORG, namespace=NS, query="?")
+    runs the order rule again and refuses it midway, or reads in another order; or when
+    the memory page skips its memory section as a query with no word, so it serves no
+    memory hit."""
+    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+
+    asked = SearchInput(org=ORG, namespace=NS, query="?", sections=["memory"])
     refs_page = parked._knowledge_input(asked, {"v": parked.PAGE_VERSION_REFS})
     assert refs_page.order == "relevance"
     listing = parked._knowledge_input(_call(), {"v": parked.PAGE_VERSION_RECENT})
     assert listing.order == "recent"
 
-    class _Stop(Exception):
-        pass
-
-    served: list[Any] = []
-
     async def read(op: str, org: str, namespace: str, handle: str) -> Any:
-        return ("page/x", 0, {"v": PAGE_VERSION})
+        return ("page/x", 0, {"v": PAGE_VERSION, "hits": []})
 
-    async def build(input: SearchInput, **kw: Any) -> Any:
-        served.append(kw["served"])
-        raise _Stop
+    async def fan_out(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
+        return [namespace], []
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    hit = _MemorySearchHit(
+        memory_key="rota",
+        memory_type="semantic",
+        content_excerpt="the rota",
+        distance=0.2,
+        similarity=0.8,
+    )
+
+    async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
+        assert (inp.query, inp.page) == ("?", "page/x@0")
+        return MemorySearchOutput(results=[hit], embedding_model="fake", term_leg="empty")
 
     monkeypatch.setattr(parked, "read_page", read)
-    monkeypatch.setattr(handler, "build_plan", build)
-    with pytest.raises(_Stop):
-        await handler.handle_search(asked.model_copy(update={"page": "page/x@0"}))
-    assert served == [plan.ServedOrder("relevance", None, True)]
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", fan_out)
+    monkeypatch.setattr(plan, "repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
+    out = await handler.handle_search(asked.model_copy(update={"page": "page/x@0"}))
+    assert [h["memory_key"] for h in out.memory["results"]] == ["rota"]
+    legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+    assert legs["memory"] == ("searched", None) and out.applied == []
 
 
 async def test_a_later_page_of_a_listing_is_not_refused_by_a_lowered_limit(

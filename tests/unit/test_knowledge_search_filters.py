@@ -399,6 +399,23 @@ def test_a_cursor_holds_to_the_sources_kinds_and_date_it_was_cut_for() -> None:
     )
 
 
+def test_a_cursor_holds_to_the_short_words_a_search_by_date_matched() -> None:
+    """A search by date whose words are all shorter than three bytes matches them, so its
+    cursor digests them: fails when `UI`, `QA` and the listing with no word share one
+    digest, so a cursor cut for one reads on the other, or when a query with a longer
+    word stops digesting as the lexical leg's words, which cursors already issued hold."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+
+    base = {"org": "o", "namespace": "ns", "order": "recent", "contains": "x-ab-12"}
+
+    def digest(query: str) -> str:
+        return knowledge_search._cursor_digest(KnowledgeSearchInput(**base, query=query))
+
+    assert len({digest("UI"), digest("QA"), digest("")}) == 3
+    worded = KnowledgeSearchInput(**base, query="UI deploy notes")
+    assert knowledge_search.query_words(worded) == knowledge_bm25.tokenize(worded.query)
+
+
 async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_their_legs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

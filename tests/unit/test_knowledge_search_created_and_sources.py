@@ -168,7 +168,7 @@ async def test_a_page_of_undated_documents_alone_counts_them_and_moves_on(
 def _source(name: str, **fields: Any) -> KnowledgeSource:
     return KnowledgeSource(
         org="acme",
-        namespace="team",
+        namespace=fields.pop("namespace", "team"),
         name=name,
         kind=fields.pop("kind", "wiki"),
         source_id=f"id-{name}",
@@ -182,7 +182,7 @@ def _source(name: str, **fields: Any) -> KnowledgeSource:
     [
         {"kinds": ["drive"]},
         {"sources": ["team-wiki"], "kinds": ["drive"]},
-        # A mirrored source whose mirror is not known yet holds no copy to keep.
+        # A mirrored source in a namespace with no live mirror holds no copy to keep.
         {"sources": ["unhomed-docs"]},
         {"query": "", "kinds": ["drive"]},
     ],
@@ -197,8 +197,38 @@ async def test_a_filter_that_selects_no_source_reads_no_chunk(
     async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
         return [s for s in registry if s.namespace in namespaces]
 
+    async def no_mirror(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {}
+
     ch = _world(monkeypatch, [_row("new", 9)], dated={"new"})
     monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(source_filter.mirrors, "live_mirrors", no_mirror)
     out = await ks.handle_knowledge_search(_input(**fields))
     assert out.results == [] and out.next_cursor is None
     assert ch.statements(CUT) == [] and ch.statements(KEYED) == []
+
+
+async def test_a_selected_source_past_the_namespace_limit_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads more namespaces than the limit, and the one source a filter names
+    sits in a namespace past it. Fails when that namespace is left unread, so a filter
+    that names one source answers nothing, or when the limit stops bounding what the
+    narrowed search reads."""
+    registry = [
+        _source("ops-wiki", namespace="ops"),
+        *(_source(f"wiki-{n}", namespace=f"ns-{n}") for n in range(3)),
+    ]
+
+    async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
+        return [s for s in registry if s.namespace in namespaces]
+
+    async def fan_out(_input: Any) -> tuple[list[str], list[str]]:
+        return ["team", "ns-0", "ns-1"], ["ns-2", "ops"]
+
+    monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(ks, "_search_scope", fan_out)
+    scope = await ks.resolve_scope(_input(sources=["ops-wiki"]))
+    assert (scope.namespaces, scope.skipped) == (("ops",), ())
+    kinds = await ks.resolve_scope(_input(kinds=["wiki"]))
+    assert (kinds.namespaces, kinds.skipped) == (("ns-0", "ns-1", "ns-2"), ("ops",))

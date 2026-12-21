@@ -109,8 +109,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     # A page continues the call that parked it in the order that call was served in, and
     # runs no order rule: the build that served it may have taken a query with no word and
     # no filter, which any other call is refused for. A memory page continues a search by
-    # relevance, the one order that searches memory; a listing's page continues one by
-    # date (`parked.search_query_recent_page`).
+    # relevance, the one order that searches memory, whatever words its query holds; a
+    # listing's page continues one by date (`parked.search_query_recent_page`).
     served = continued_order(input, "relevance") if input.page.strip() else served_order(input)
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
@@ -162,7 +162,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
-        served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
+        memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
         coverage = finish_coverage(cov, empty=empty, view=plan.view)
@@ -170,7 +170,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         applied = [a for a in (plan.order_applied, plan.live_applied) if a is not None]
         applied += payload.pop(SERVED_APPLIED, [])
         out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
-        out._memory_hits = served
+        out._memory_hits = memory_hits
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
         out._recent = recent
@@ -189,8 +189,9 @@ async def _listing(
     its knowledge section's `knowledge.search` cursor, taken off the section, which
     instead names the page of the next documents (`cut`) when any follow. With the
     knowledge section not searched the note holds no cursor and no scope, and a cut of
-    the answer still parks a version 4 list: an older build answers it as expired instead
-    of reading a first call it would refuse, such as one with an empty query."""
+    the answer still parks a version 4 list, so only a build that reads a search by date
+    serves its page: an older build answers it as expired. The page of a query with no
+    word sends that empty `query`, which an older build refuses at validation instead."""
     from server.knowledge.app import parked_reads
     from server.knowledge.app.repo_docs import RepoSearchRequest
 

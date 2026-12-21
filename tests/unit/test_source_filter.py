@@ -21,7 +21,9 @@ from server.settings import settings
 from server.transport.mcp_refusals import refusal_result
 
 ORG = "acme"
-READABLE = ["team", "team-acl"]
+READABLE = ["team", "team-acl", "team-closed"]
+# The live mirror of each readable namespace that has one.
+MIRRORS = {"team-acl": "mirror-1"}
 
 
 def _source(
@@ -30,7 +32,6 @@ def _source(
     *,
     kind: str = "wiki",
     access: str = "namespace",
-    mirror: str = "",
 ) -> KnowledgeSource:
     return KnowledgeSource(
         org=ORG,
@@ -39,7 +40,6 @@ def _source(
         kind=kind,
         source_id=f"id-{name}",
         access=access,
-        mirror=mirror,
         config={"paused": True} if name == "paused-docs" else {},
     )
 
@@ -50,8 +50,8 @@ REGISTRY = [
     _source("team-docs", kind="drive"),
     _source("team-tickets", kind="tracker"),
     _source("paused-docs"),
-    _source("restricted-docs", "team-acl", kind="drive", access=MIRRORED_ACCESS, mirror="mirror-1"),
-    _source("unhomed-docs", "team-acl", kind="drive", access=MIRRORED_ACCESS),
+    _source("restricted-docs", "team-acl", kind="drive", access=MIRRORED_ACCESS),
+    _source("unhomed-docs", "team-closed", kind="drive", access=MIRRORED_ACCESS),
     _source("secret", "finance"),
 ]
 
@@ -59,14 +59,20 @@ REGISTRY = [
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
     """The store's active sources, read as `active_sources_in` reads them: only those of
-    the namespaces it is asked for."""
+    the namespaces it is asked for, a mirrored one naming no mirror; and the live mirrors
+    of the namespaces asked for (`MIRRORS`)."""
     rows = list(REGISTRY)
 
     async def active(org: str, namespaces: list[str], **_k: Any) -> list[KnowledgeSource]:
         assert org == ORG
         return [s for s in rows if s.namespace in namespaces]
 
+    async def live(org: str, namespaces: list[str]) -> dict[str, str]:
+        assert org == ORG
+        return {ns: MIRRORS[ns] for ns in namespaces if ns in MIRRORS}
+
     monkeypatch.setattr(source_filter.store, "active_sources_in", active)
+    monkeypatch.setattr(source_filter.mirrors, "live_mirrors", live)
     return rows
 
 
@@ -155,17 +161,22 @@ def test_the_homes_mark_a_sources_documents_where_they_live(
     registry: list[KnowledgeSource],
 ) -> None:
     """Fails when the selection's homes are not `sources.home`'s (a namespace source's
-    name tag in its namespace, a mirrored source's id tag in its mirror), keep a
-    mirrored source whose mirror is not known, or the selection does not name the
-    namespaces the sources sit in."""
+    name tag in its namespace, a mirrored source's id tag in its namespace's live mirror,
+    which its registry row does not name), keep a mirrored source in a namespace with no
+    live mirror, or the selection does not name the namespaces the sources sit in."""
     chosen = _resolve(["team-wiki", "restricted-docs", "unhomed-docs"])
-    wiki, restricted = REGISTRY[0], REGISTRY[4]
+    wiki, restricted = chosen.sources[0], chosen.sources[1]
+    assert (wiki.name, restricted.name, restricted.mirror) == (
+        "team-wiki",
+        "restricted-docs",
+        "mirror-1",
+    )
     assert chosen.homes == tuple(sorted([home(wiki), home(restricted)]))
     assert chosen.homes == (
         ("mirror-1", "source-id:id-restricted-docs"),
         ("team", "source:team-wiki"),
     )
-    assert chosen.namespaces == frozenset({"team", "team-acl"})
+    assert chosen.namespaces == frozenset({"team", "team-acl", "team-closed"})
 
 
 def test_a_source_name_keeps_documents_only_in_its_own_namespace(

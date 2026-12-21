@@ -74,8 +74,9 @@ def served_order(input: SearchInput) -> ServedOrder:
 def continued_order(input: SearchInput, order: Order) -> ServedOrder:
     """The order a page of `input` is served in: `order`, the one its first call was
     served in. The order rule is not run again: a first call an older build served may
-    hold no word and no filter."""
-    return ServedOrder(order, None, not recent_words(input.query))
+    hold no word and no filter, and is read by relevance. Only a page by date of a query
+    with no word continues a listing."""
+    return ServedOrder(order, None, order == "recent" and not recent_words(input.query))
 
 
 async def build_plan(
@@ -92,9 +93,8 @@ async def build_plan(
     (`continued`) continues its knowledge search from the `knowledge.search` cursor
     `cursor`, by date, under the limits its first call was admitted with, and selects
     what is left of its sources: a source gone since its first page selects nothing
-    instead of being refused. An
-    `all_mine` search also reads the caller's memory-kind namespaces; when they cannot
-    be resolved it narrows to `namespace`, never widens.
+    instead of being refused. An `all_mine` search also reads the caller's memory-kind
+    namespaces; when they cannot be resolved it narrows to `namespace`, never widens.
 
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
@@ -128,7 +128,9 @@ async def build_plan(
     sourced = bool(input.sources or input.kinds)
     if sourced and not sections & SOURCE_SECTIONS:
         raise ValidationError(
-            SOURCES_WITHOUT_SECTION, reason="sources_without_section", field="sources"
+            SOURCES_WITHOUT_SECTION,
+            reason="sources_without_section",
+            field="sources" if input.sources else "kinds",
         )
     namespace_scope: Literal["this", "all_mine"] = input.namespace_scope or "all_mine"
     try:

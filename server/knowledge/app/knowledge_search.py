@@ -890,19 +890,20 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
     """The namespaces a search of `input` reads under the caller's reach, and the readable
     ones its namespace limit left unread. `sources` and `kinds` select sources among those
     of all of them (`source_filter.resolve`, which refuses a name it does not find unless
-    `refuse` is off), and narrow both lists to the selected sources' namespaces."""
+    `refuse` is off), and narrow the namespaces to the selected sources' before the limit
+    applies, so a selected source past it is read in place of a namespace that holds
+    none."""
     input = _scoped_for_caller(input)
     namespaces, skipped = await _search_scope(input)
+    readable = [*namespaces, *skipped]
     selection = await source_filter.resolve(
-        input.org,
-        [*namespaces, *skipped],
-        sources=input.sources,
-        kinds=input.kinds,
-        refuse=refuse,
+        input.org, readable, sources=input.sources, kinds=input.kinds, refuse=refuse
     )
     if selection is not None:
-        namespaces = [ns for ns in namespaces if ns in selection.namespaces]
-        skipped = [ns for ns in skipped if ns in selection.namespaces]
+        # The limit is what was read: every readable namespace when none was left unread.
+        limit = len(namespaces)
+        kept = [ns for ns in readable if ns in selection.namespaces]
+        namespaces, skipped = kept[:limit], kept[limit:]
     return SearchScope(tuple(namespaces), tuple(skipped), selection)
 
 
@@ -1289,11 +1290,10 @@ class _Dropped:
 
 
 def _cursor_digest(input: KnowledgeSearchInput) -> str:
-    """The digest a cursor of this request carries: the query's tokens, the scope the
-    request names and every filter on the stored chunks. `top_k` and `live_sources` are
-    not in it: a later page may change its size and leave the live sources out."""
-    from server.knowledge.app import bm25 as knowledge_bm25
-
+    """The digest a cursor of this request carries: the query's words as the search
+    matches them (`query_words`), the scope the request names and every filter on the
+    stored chunks. `top_k` and `live_sources` are not in it: a later page may change its
+    size and leave the live sources out."""
     scope = ("org", "namespace", "namespace_scope", "namespaces")
     filters = ("tags", "tags_every", "since_seconds", "since", "until", "uri_prefix")
     kinds = ("session_ids", "source_classes", "formats", "block_types")
@@ -1307,7 +1307,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     exact += ("date",) if input.date != "modified" else ()
     return filters_digest(
         {
-            "tokens": knowledge_bm25.tokenize(input.query),
+            "tokens": query_words(input),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
         }
     )
