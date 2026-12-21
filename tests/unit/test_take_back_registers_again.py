@@ -326,6 +326,8 @@ async def test_a_put_back_cut_short_writes_every_name_back(
     task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
+    await asyncio.sleep(0)  # the cancel reaches the put-back, at its wait for the write
+    assert not task.cancelled()  # it is raised only once the write the case holds up ends
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -345,18 +347,23 @@ async def test_a_put_back_ends_with_the_claims_the_add_holds(
     from server.identity.app.registration import put_back
 
     client = _stub_rows(monkeypatch, None)
+    release = asyncio.Event()
 
     async def _stuck(table: str, rows: list[dict[str, Any]]) -> None:
-        await asyncio.Event().wait()
+        await release.wait()
 
     client.insert = _stuck  # type: ignore[method-assign]
     lease = Mock()
     token = grant_claims._held.set((time.monotonic() + 0.05, (lease,)))
     try:
-        async with asyncio.timeout(5):
-            await put_back([_deleted()])
+        # A task copies the context when it is created: the claims are set before this one.
+        task = asyncio.create_task(put_back([_deleted()]))
+        done, _ = await asyncio.wait({task}, timeout=5)
+        release.set()
+        await task
     finally:
         grant_claims._held.reset(token)
+    assert done  # the claims ended the put-back, not the release of its insert
     lease.let_expire.assert_called_once_with()
 
 
