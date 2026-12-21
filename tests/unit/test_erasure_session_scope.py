@@ -988,6 +988,7 @@ async def test_an_abandon_leaves_the_apply_s_checkpoint_in_place(
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", listing(exhausted))
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
     monkeypatch.setattr(erasure_ledger, "_default_client", Ledger)
+    monkeypatch.setattr(erasure_ledger, "saga_states", listing([]))  # the pass's gauges
     monkeypatch.setattr(recovery.audit, "emit", emitted)
     monkeypatch.setattr(saga.audit, "emit_strict", emitted)
     noted: list[str] = []

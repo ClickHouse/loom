@@ -2409,11 +2409,12 @@ def _runs_again(point: datetime, e: dict[str, Any]) -> bool:
 
 def margin() -> timedelta:
     """How long before the point an erasure's completion may be stamped while its ledger
-    row lands after it: the wait and the insert, each bounded by the write limit. Every
-    step of the erasure landed before the stamp."""
+    row lands after it: its receipt's insert, then the row's wait and insert, each bounded
+    by the write limit (`saga._record_completed`). Every step of the erasure landed before
+    the stamp."""
     from server.core.ch import write_limit_s
 
-    return timedelta(seconds=2 * write_limit_s())
+    return timedelta(seconds=3 * write_limit_s())
 
 
 async def _unfinished_erasures(path: Path, run: _Apply, named: set[tuple[str, str, str]]) -> int:
@@ -2664,11 +2665,13 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 
 def _unheaded(run: _Apply, e: dict[str, Any], head: Any) -> bool:
-    """Whether the copy holds no live row of the entry's key: no row, or a tombstone an
-    apply of the record did not write (`_own_tombstone`), which a backup that copied the
-    derived tables before the delete and loom.memory after holds beside the deleted
-    value's rows."""
-    return head is None or (head.tombstoned_at is not None and not _own_tombstone(run, e, head))
+    """Whether the copy holds no live row of the entry's key: no row, or a tombstone no
+    apply of the record wrote for the key (`_record_tombstone`), the store's, which a
+    backup that copied the derived tables before the delete and loom.memory after holds
+    beside the deleted value's rows."""
+    if head is None:
+        return True
+    return head.tombstoned_at is not None and not _record_tombstone(run, e, head)
 
 
 class _KeyHead(NamedTuple):
@@ -2822,19 +2825,28 @@ def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
     """Whether `head` is a tombstone an earlier apply of the record wrote for the entry:
-    its trace, with the entry's sweep marker or, for a delete's, none. A key the record
-    holds a sweep and a delete of is tombstoned by one of them. The apply writes none for
-    an entry the record does not prove (`_memory_delete`)."""
-    from server.memory.domain.delete_marks import restore_carry_copied
+    its trace (`_record_tombstone`), with the entry's sweep marker or, for a delete's,
+    none. A key the record holds a sweep and a delete of is tombstoned by one of them. The
+    apply writes none for an entry the record does not prove (`_memory_delete`)."""
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
-    if e.get("unproven") or head is None or head.tombstoned_at is None:
-        return False
-    copied = restore_carry_copied(head.source_trace)
-    if copied is None or head.source_trace != _trace(run, e, copied):
+    if e.get("unproven") or not _record_tombstone(run, e, head):
         return False
     reason = str(head.expire_reason or "")
     return (reason if reason.startswith(SWEEP_REASON_PREFIX) else "") == str(e["swept"])
+
+
+def _record_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
+    """Whether `head` is a tombstone an earlier apply of the record wrote for the entry's
+    key, for this entry or for the key's other entry, a sweep's or a delete's: its trace
+    (`_trace`). The entry it is not its own of leaves it to that one, which finishes it."""
+    from server.memory.domain.delete_marks import restore_carry_copied
+    from server.memory.store.rows import identity_key
+
+    if head is None or head.tombstoned_at is None or identity_key(e) not in run.newest:
+        return False
+    copied = restore_carry_copied(head.source_trace)
+    return copied is not None and head.source_trace == _trace(run, e, copied)
 
 
 def _carry_key(e: dict[str, Any]) -> tuple[str, ...]:
@@ -2865,9 +2877,9 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if identity_key(e) in run.tombstoned:
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
-        if not _own_tombstone(run, e, head):
+        if not _record_tombstone(run, e, head):  # the store's
             return await _headless(run, e, derived=derived, deleted=True)
-        if carried:
+        if carried or not _own_tombstone(run, e, head):
             return "skipped: deleted in the copy"
         return await _carried(run, e, head, finish=True)
     if int(head.version) > _removed(e):

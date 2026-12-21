@@ -887,7 +887,7 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     completed.on("AND (last_checkpoint_at < {before:DateTime}", trusted)
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
-    assert bound == timedelta(seconds=2 * 60)  # the default write limit
+    assert bound == timedelta(seconds=3 * 60)  # the default write limit
     late = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S - 1)
     early = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S + 1)
     path = _record(tmp_path, _erasure(late, first), _erasure(early, second))
@@ -2008,6 +2008,46 @@ def test_a_key_the_record_holds_a_sweep_and_a_delete_of_is_finished_by_its_own_e
     carried.append({"event_type": "blacklist.sweep", "namespace": "n", "pattern_id": "p-1"})
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert not retired and copy.audits == []
+
+
+def test_a_tombstone_the_apply_wrote_for_a_key_s_other_entry_is_finished_by_that_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record holds a sweep of k1 and a later delete of it. An earlier apply wrote
+    the delete's tombstone and stopped before the rows derived from the value, one of
+    which the copy still holds live. The sweep's entry does not take that tombstone for
+    the store's, whose derived rows it would retire: it leaves it, and the delete's entry
+    finishes it and writes its row, in the dry run as in the apply."""
+    from server.memory.app import handlers
+
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = RecordingCH().on("'blacklist.sweep')", lambda sql, params: [])
+    copy = _Copy(
+        monkeypatch, _copy(ch.on("AS lowest FROM loom.memory_embeddings", [key | {"lowest": 3}]))
+    )
+    retired: list[Any] = []
+
+    async def retire_tombstoned(tombstone: Any, *, before: datetime) -> None:
+        retired.append(tombstone)
+
+    async def retire_headless(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("the tombstone is the apply's")
+
+    monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    sweep = _delete(AFTER, "k1", 5) | {"swept": "blacklist.sweep:p-1"}
+    path = _record(tmp_path, sweep, _delete(AFTER, "k1", 10))
+    tombstone = _head(11, tombstoned=True, source_trace=TRACE)
+    copy.heads = {"k1": tombstone}
+    for apply in (False, True):
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        out = capsys.readouterr().out
+        assert f"v5 at {_iso(AFTER)}: skipped: deleted in the copy\n" in out, out
+        finished = "issued: finished" if apply else "would issue: finish"
+        assert f"v10 at {_iso(AFTER)}: {finished} an earlier apply's tombstone\n" in out, out
+    assert retired == [tombstone]
+    ((op, audit),) = copy.audits
+    assert op == "memory.delete" and audit["subject"]["memory_key"] == "k1"
 
 
 def test_a_sweep_whose_batch_read_failed_gets_no_row(
@@ -4619,8 +4659,8 @@ def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_cens
 def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An erasure completed before `since`, the point less twice the write limit and the
-    clocks' skew, to the second, is not run again. One within the skew of the point is,
+    """An erasure completed before `since`, the point less three times the write limit and
+    the clocks' skew, to the second, is not run again. One within the skew of the point is,
     whatever its scope, even under a write limit that short: its completion is stamped
     on its process's clock, which may lag the backup's, and a session's census is read
     against the copy (`_run_in_backup`)."""
@@ -4629,10 +4669,10 @@ def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
     point = POINT + timedelta(milliseconds=400)
     at = POINT - timedelta(seconds=CLOCK_MARGIN_S - 0.5)
-    assert restore_carry._since(point) == POINT - timedelta(seconds=4 + CLOCK_MARGIN_S)
+    assert restore_carry._since(point) == POINT - timedelta(seconds=6 + CLOCK_MARGIN_S)
     assert restore_carry._runs_again(point, _erasure(at) | _SESSION)
     assert restore_carry._runs_again(point, _erasure(at))
-    early = POINT - timedelta(seconds=4 + CLOCK_MARGIN_S + 1)
+    early = POINT - timedelta(seconds=6 + CLOCK_MARGIN_S + 1)
     assert not restore_carry._runs_again(point, _erasure(early) | _SESSION)
     assert not restore_carry._runs_again(point, _erasure(early))
 

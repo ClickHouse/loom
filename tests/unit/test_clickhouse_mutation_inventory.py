@@ -373,16 +373,13 @@ def test_governance_adds_no_in_place_path() -> None:
             **dict.fromkeys(
                 (
                     ("server/memory/store/redaction.py", table, "UPDATE")
-                    for table in (
-                        "memory",
-                        "memory_versions",
-                        "memory_code_links",
-                        "shared",
-                        "shared_versions",
-                    )
+                    for table in ("memory_code_links", "shared", "shared_versions")
                 ),
                 1,
             ),
+            # and what `loom restore-carry apply` clears beside a value the store serves
+            ("server/memory/store/redaction.py", "memory", "UPDATE"): 2,
+            ("server/memory/store/redaction.py", "memory_versions", "UPDATE"): 2,
             ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
             ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
         }

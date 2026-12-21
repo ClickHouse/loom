@@ -261,3 +261,52 @@ def test_a_person_erasure_names_every_table_its_census_counts(
     assert by_store["loom.discussion_turns"].residue == 2
     assert by_store["loom.read_receipts_private"].residue == 0
     assert by_store["loom.read_receipts_private"].step == "speaker.receipts"
+
+
+def test_a_completion_is_stamped_after_the_bucket_read_and_its_receipt_carries_the_reach(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A user erasure reads the bucket's rules before it stamps its completion: the
+    completed row lands within the receipt's insert and its own of the stamp
+    (`restore_carry.margin`). The stores it reached are judged at that stamp, which the
+    receipt carries before the completed row is written and the row's record names."""
+    settings_override(document_object_store="s3", document_s3_bucket=BUCKET)
+    order: list[tuple[str, Any]] = []
+
+    async def rules(*args: Any, **kw: Any) -> object_store.BucketRules:
+        order.append(("bucket", datetime.now(UTC).replace(tzinfo=None)))
+        return object_store.BucketRules(True, 3)
+
+    async def receipt(*args: Any, **kw: Any) -> None:
+        order.append(("receipt", kw["reach"]))
+
+    async def checkpoint(**kw: Any) -> None:
+        order.append((str(kw["status"]), kw))
+
+    async def announced(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(object_store, "bucket_rules_async", rules)
+    monkeypatch.setattr(saga, "_audit_completed", receipt)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", announced)
+    verify = {"verified_at": datetime(2026, 3, 4, 10, 0, 0), "per_table": {"loom.memory": 0}}
+    run = SimpleNamespace(
+        erasure_id="e1",
+        input=SimpleNamespace(org="o", scope_type="user_id", scope_value="ada"),
+        row={"detail": ""},
+        steps=[],
+        verify=verify,
+        completed=set(),
+        requested_at=datetime(2026, 3, 4, 9, 0, 0),
+        run_id="r1",
+        scope_value="ada",
+    )
+    out = asyncio.run(saga._record_completed(run))
+    assert [step for step, _ in order] == ["bucket", "receipt", "completed"]
+    (_, read), (_, reach), (_, row) = order
+    stamped = row["completed_at"]
+    assert read <= stamped == out.completed_at
+    [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
+    assert versions.gone_by == receipts.noncurrent_bound(stamped, 3)
+    assert row["row"]["detail"] == receipts.with_reach("", reach, stamped)

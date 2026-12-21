@@ -908,16 +908,27 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         input.org, _erased_namespaces(input.scope_type, run.scope_value), erasure_id
     )
     census = _census(run.verify)
-    # The stores the run reached are judged at its completion, which its receipt carries.
+    # The bucket's rules are read before the completion is stamped, and the stores the
+    # run reached are judged at that stamp, which the receipt carries: the completed row
+    # lands within the receipt's insert and its own (`restore_carry.margin`).
+    bucket = await _bucket_reach(run, census)
     completed_at = datetime.now(UTC).replace(tzinfo=None)
-    reach = await _reach(run, census, completed_at)
+    reach = await _reach(run, census, completed_at, bucket)
     verified = run.verify.get("verified_at")
     # The ledger drops a saga's rows with its TTL, a session saga's 7 days after its
     # request, and then the receipt is its only record (`loom restore-carry export` reads
     # it): written before the completed row, one not written fails the run, which runs again.
     try:
         await _audit_completed(
-            input, row, erasure_id, run.steps, census, reach, run.requested_at, verified, run.run_id
+            input,
+            row,
+            erasure_id,
+            steps=run.steps,
+            census=census,
+            reach=reach,
+            requested_at=run.requested_at,
+            verified_at=verified,
+            run_id=run.run_id,
         )
     except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
         log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
@@ -954,29 +965,20 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
 
 
 async def _reach(
-    run: _Run, census: dict[str, int] | None, completed_at: datetime
+    run: _Run,
+    census: dict[str, int] | None,
+    completed_at: datetime,
+    bucket: receipts.BucketReach | None = None,
 ) -> tuple[receipts.CopyReached, ...] | None:
     """The stores the run reached (`receipts.copies_reached`), from its census and steps;
-    None with no complete census. A namespace scope's verify step left what the document
-    bucket does with an erased original; a run of a scope whose steps delete originals
-    without it (a user's, whose deleted keys cannot be listed again, or a namespace's that
-    stopped before that step) reads the bucket's rules here. A refused read of them is
-    noted on the record, never a failure: the doctor's `document_bucket_lifecycle` line is
-    the gate. A person's census counts only what is left, so every table it counts is
-    named, with 0 when none is."""
+    None with no complete census. What the document bucket does with an erased original
+    is `bucket`, or `_bucket_reach`'s when none is given. A person's census counts only
+    what is left, so every table it counts is named, with 0 when none is."""
     if census is None:
         return None
     scope = census_scope_type(run.input.scope_type)
-    bucket: receipts.BucketReach | None = run.verify.get("bucket")
-    if bucket is None and settings.document_s3_bucket and scope in _ORIGINALS_SCOPES:
-        try:
-            rules = await object_store.bucket_rules_async(
-                settings.document_s3_bucket, object_store.root_prefix()
-            )
-            bucket = receipts.BucketReach(rules.versioned, rules.days, not rules.error)
-        except Exception as e:  # noqa: BLE001 — a receipt's record never fails the erasure
-            log.warning("erasure %s: bucket rules unread: %s", run.erasure_id, error_summary(e))
-            bucket = receipts.BucketReach(False, None, False)
+    if bucket is None:
+        bucket = await _bucket_reach(run, census)
     if scope == "speaker":
         census = dict.fromkeys(erasure_census.census_tables(scope), 0) | census
     return receipts.copies_reached(
@@ -988,6 +990,29 @@ async def _reach(
         cache_ttl_s=ttl_cache.ENTRY_LIFE_MAX_S,
         mirrors=int(run.verify.get("mirrors") or 0),
     )
+
+
+async def _bucket_reach(run: _Run, census: dict[str, int] | None) -> receipts.BucketReach | None:
+    """What the document bucket does with an erased original, for `_reach`: a namespace
+    scope's verify step left it; a run of a scope whose steps delete originals without it
+    (a user's, whose deleted keys cannot be listed again, or a namespace's that stopped
+    before that step) reads the bucket's rules here. A refused read of them is noted on
+    the record, never a failure: the doctor's `document_bucket_lifecycle` line is the
+    gate. None with no complete census, or when no bucket holds originals."""
+    if census is None:
+        return None
+    bucket: receipts.BucketReach | None = run.verify.get("bucket")
+    scope = census_scope_type(run.input.scope_type)
+    if bucket is None and settings.document_s3_bucket and scope in _ORIGINALS_SCOPES:
+        try:
+            rules = await object_store.bucket_rules_async(
+                settings.document_s3_bucket, object_store.root_prefix()
+            )
+            bucket = receipts.BucketReach(rules.versioned, rules.days, not rules.error)
+        except Exception as e:  # noqa: BLE001 — a receipt's record never fails the erasure
+            log.warning("erasure %s: bucket rules unread: %s", run.erasure_id, error_summary(e))
+            bucket = receipts.BucketReach(False, None, False)
+    return bucket
 
 
 def _reach_out(reach: Sequence[receipts.CopyReached] | None) -> list[CopyReachedOut] | None:
@@ -1018,6 +1043,7 @@ async def _audit_completed(
     input: ErasureRequestInput,
     row: RequestRow,
     erasure_id: str,
+    *,
     steps: list[_ErasureStepResult],
     census: dict[str, int] | None,
     reach: Sequence[receipts.CopyReached] | None,
@@ -1093,7 +1119,17 @@ async def _complete_carried(
     checkpointed, which ran no step in this store: the row names every step and the census
     time; returns its `completed_at`."""
     requested = row["requested_at"]
-    await _audit_completed(input, row, erasure_id, [], None, None, requested, verified_at, "")
+    await _audit_completed(
+        input,
+        row,
+        erasure_id,
+        steps=[],
+        census=None,
+        reach=None,
+        requested_at=requested,
+        verified_at=verified_at,
+        run_id="",
+    )
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,

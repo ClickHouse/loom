@@ -1221,9 +1221,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
   but an erasure is checked against the copy whatever its time: a write lands a while
   after it draws its time, and a step writes only what the copy does not hold. An erasure
-  is run again when it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`)
-  and 5 seconds, the bound on two clocks' skew, before `--point` on, to the second: its
-  completion is stamped on the clock of the process that ran it. `--point` is the time the
+  is run again when it completed from three times the write limit
+  (`LOOM_CH_TIMEOUT_WRITE_S`) and 5 seconds, the bound on two clocks' skew, before
+  `--point` on, to the second: its completion is stamped on the clock of the process that
+  ran it, before its receipt and its completed row are written. `--point` is the time the
   backup started, in UTC when it carries no offset; an earlier time runs again an erasure
   that completed in between, which deletes what its user wrote after it, and a later one
   is refused when the copy holds no completed row of an erasure it would skip. Take it
@@ -1355,14 +1356,18 @@ and the tombstone, which copies its text and names that head's version in its tr
 the redaction scrubs it on every run, past a later version of other text the copy's
 history holds when the backup copied it after the head, and under a placeholder hash),
 finishes a tombstone an earlier apply of the file wrote and stopped after (it retires the
-rows derived from the value and writes the audit row), retires what a backup that copied
-`loom.memory` before a deleted key was written holds derived from it, when the copy holds
-no row of the key, as the file's deletes of the key retired it and no later write's (its
-search rows below the tombstone of the one that removed the newest version, the active
-records of a kind its writer wrote below it, by the types of the rows the deletes removed,
-and its `memory.set` chunks that no live head of the copy writes and a procedure's runs,
-made by the last of them, to its second, a later write's in that second too; the dry run
-counts them), and scrubs again a version the copy holds unredacted, or holds scrubbed by a
+rows derived from the value and writes the audit row), retires what a backup holds derived
+from a deleted key when the copy holds no live row of it, one that copied `loom.memory`
+before the key was written or the derived tables before the delete and `loom.memory`
+after it, which holds the store's tombstone, as the file's deletes of the key retired it
+and no later write's (its search rows below the tombstone of the one that removed the
+newest version, the active records of a kind its writer wrote below it, by the types of
+the rows the deletes removed, and its `memory.set` chunks that no live head of the copy
+writes and a procedure's runs, made by the last of them, to its second, a later write's in
+that second too; the dry run counts them), retires with a `memory.delete_version` it
+carries over a head older than the version it checked the key's `memory.set` chunks no
+live head of the copy writes, made by the delete, which a backup that copied
+`loom.memory` before that version was written and the chunks after holds, and scrubs again a version the copy holds unredacted, or holds scrubbed by a
 redaction that may not have reached its derived rows and no apply has ended since, in
 place when it is the copy's head (the write that replaced it was lost with the restore),
 read by the head's own mark when the copy lacks its history row, which a backup that
@@ -1439,8 +1444,8 @@ event id, which a receiver drops as a repeat. A version an earlier entry's redac
 the same run scrubbed, a copy on its key or a profile version built from its memory, gets
 its own `memory.redact` row too; one marked otherwise, by a failed call or on one stored
 row beside an unmarked one, is scrubbed by its own entry. It prints one line per entry
-from twice the write limit and the clocks' skew before the point, and one for each earlier
-entry it issues, does not carry or that fails, with a count of the rest; a pattern is
+from three times the write limit and the clocks' skew before the point, and one for each
+earlier entry it issues, does not carry or that fails, with a count of the rest; a pattern is
 named by its id, never its text. It exits 1 when one failed, after running the rest; run
 again, it issues only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census
 of the restored copy.
