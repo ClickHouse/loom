@@ -269,6 +269,31 @@ async def test_the_namespaces_own_document_needs_only_the_grant(world):
     )
 
 
+@pytest.mark.parametrize(
+    "bound",
+    [
+        pytest.param({"crs-" + "1" * 24: NS}, id="a code store is no mirror"),
+        pytest.param({MIRROR: NS, "acl-" + "2" * 24: NS}, id="two live mirrors"),
+    ],
+)
+async def test_a_namespace_without_one_live_mirror_is_explained_by_its_own_document(
+    world, monkeypatch, bound
+):
+    """No read binds a copy while the namespace has no single live mirror, so a document
+    stored where a source's copy would be adds nothing to the answer."""
+    monkeypatch.setattr(ae.mirrors_repo, "mirrors_of", AsyncMock(return_value=bound))
+    world.doc(NS, ITEM)
+    for name in bound:
+        world.doc(name, mirror_uri(ITEM, SHARED), AccessList(emails=("bob@example.com",)))
+
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+    assert await explain("bob@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+
+
 async def test_a_listed_but_ungranted_person_does_not_read(world):
     world.copy(SHARED, AccessList(domains=("example.com",)))
 
