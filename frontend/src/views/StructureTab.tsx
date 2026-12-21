@@ -681,8 +681,9 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
   // A row drawn past Show more: the term "Open {other}" opened.
   const [reveal, setReveal] = useState<string | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const busy = useRef(false);
+  // The rows whose status write runs: a row takes one write at a time, the others stay free.
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const busy = useRef(new Set<string>());
   const headingId = useId();
   const entries = data ?? NO_TERMS;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
@@ -737,9 +738,10 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
 
   const act = useCallback(
     async (e: OntologyEntry, action: RowAction) => {
-      if (busy.current) return;
-      busy.current = true;
-      setBusyKey(termKey(e));
+      const key = termKey(e);
+      if (busy.current.has(key)) return;
+      busy.current.add(key);
+      setBusyKeys(new Set(busy.current));
       const name = e.name;
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
@@ -767,8 +769,8 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
       } catch (err) {
         toastError(docsText("ui.structure.change_failed", { name }), err);
       } finally {
-        busy.current = false;
-        setBusyKey(null);
+        busy.current.delete(key);
+        setBusyKeys(new Set(busy.current));
       }
     },
     [identity, refresh],
@@ -851,7 +853,7 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
               entry={e}
               namesakes={namesakes}
               registerReason={registerReason}
-              busy={busyKey === termKey(e)}
+              busy={busyKeys.has(termKey(e))}
               onEdit={setEditing}
               onAct={act}
             />
@@ -990,7 +992,8 @@ const TermRow = memo(function TermRow({
             {e.code_refs.length > 0 && (
               <ul aria-label={docsText("ui.structure.refs")} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                 {e.code_refs.map((shown, i) => (
-                  <li key={shown} className="max-w-full">
+                  // The id form: two repositories can share an owner/name, and so a shown ref.
+                  <li key={e.code_refs_declared[i] ?? shown} className="max-w-full">
                     <CodeRefChip
                       shown={shown}
                       declared={e.code_refs_declared[i] ?? ""}

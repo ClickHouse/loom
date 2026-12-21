@@ -126,11 +126,18 @@ describe("structure client", () => {
     );
   });
 
-  it("reads code ref suggestions from the code index", async () => {
+  it("reads code ref suggestions from the code index, each symbol once", async () => {
     post.mockResolvedValueOnce({ files: [{ path: "src/a.py" }] });
-    post.mockResolvedValueOnce({ entries: [{ qualified_name: "Billing.run" }] });
+    // An overloaded method, or a property's getter and setter, is one outline row each.
+    post.mockResolvedValueOnce({
+      entries: [
+        { qualified_name: "Billing.run" },
+        { qualified_name: "Billing.total" },
+        { qualified_name: "Billing.run" },
+      ],
+    });
     expect(await refFiles("acme", "code-ns", "src/")).toEqual(["src/a.py"]);
-    expect(await refSymbols("acme", "code-ns", "src/a.py")).toEqual(["Billing.run"]);
+    expect(await refSymbols("acme", "code-ns", "src/a.py")).toEqual(["Billing.run", "Billing.total"]);
     expect(post.mock.calls.map((c) => [c[0], c[1]])).toEqual([
       ["/v1/code.files", { org: "acme", namespace: "code-ns", path_prefix: "src/", limit: 20 }],
       ["/v1/code.outline", { org: "acme", namespace: "code-ns", path: "src/a.py" }],

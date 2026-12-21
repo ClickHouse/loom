@@ -786,6 +786,31 @@ describe("StructureTab team vocabulary", () => {
     expect(within(row).getByText("+2 in repositories you cannot read")).toBeInTheDocument();
   });
 
+  // Fails if two chips share a React key: one path in two repositories of one owner/name
+  // has one shown form.
+  it("draws one chip for each ref to one path in two repositories of one owner/name", async () => {
+    listed(
+      term("entity_type", "Customer", {
+        code_refs: ["acme/app:src/a.py", "acme/app:src/a.py"],
+        code_refs_declared: ["0a1b2c3d4e:src/a.py", "9f8e7d6c5b:src/a.py"],
+      }),
+    );
+    const logged = vi.spyOn(console, "error");
+    try {
+      signIn("viewer");
+      render(<StructureTab />);
+      const row = await rowOf("Customer");
+      const refs = within(within(row).getByRole("list", { name: "Code refs" })).getAllByRole("listitem");
+      expect(refs.map((r) => r.textContent)).toEqual([
+        "acme/app (repo:0a1b2c3d4e)·src/a.py",
+        "acme/app (repo:9f8e7d6c5b)·src/a.py",
+      ]);
+      expect(logged.mock.calls.filter((call) => String(call[0]).includes("same key"))).toEqual([]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it("retires an accepted term with an Undo that sends its status back", async () => {
     const customer = term("entity_type", "Customer");
     listed(customer);
@@ -806,26 +831,61 @@ describe("StructureTab team vocabulary", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored Customer.", "ok"));
   });
 
-  it("rejects a pending term, which an Undo brings back as pending", async () => {
-    vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({
-      registered: true,
-      entry: term("relation_verb", "works_at", { status: "tombstoned", rejected: true }),
-    });
+  // A pending term accepted before is retired by a Reject, not rejected: the toast and the
+  // row follow the answer.
+  it.each([
+    ["never accepted", true, "Rejected", "Restore as pending: works_at"],
+    ["accepted before", false, "Retired", "Restore works_at"],
+  ])(
+    "rejects a pending term %s as the answer says, with an Undo back to pending",
+    async (_, rejected, word, restore) => {
+      const gone = term("relation_verb", "works_at", { status: "tombstoned", rejected });
+      vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({ registered: true, entry: gone });
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("works_at");
+      expect(within(row).getByText("Pending")).toBeInTheDocument();
+      expect(within(row).queryByRole("button", { name: "Retire works_at" })).toBeNull();
+      listed(gone);
+      await userEvent.click(within(row).getByRole("button", { name: "Reject works_at" }));
+      await waitFor(() =>
+        expect(api.registerOntologyTerm).toHaveBeenCalledWith(
+          expect.objectContaining(scope),
+          expect.objectContaining({ name: "works_at", status: "pending" }),
+          { status: "tombstoned" },
+        ),
+      );
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(`${word} works_at.`, "ok", expect.anything()));
+      await pick("Retired and rejected");
+      const after = await rowOf("works_at");
+      expect(within(after).getByText(word)).toBeInTheDocument();
+      expect(within(after).getByRole("button", { name: restore })).toBeInTheDocument();
+      toastAction(`${word} works_at.`).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith("Restored works_at as pending; accept it to use it.", "ok"),
+      );
+    },
+  );
+
+  it("changes another row's status while one row's write runs, and ignores a second press of that row", async () => {
+    listed(term("entity_type", "Alpha"), term("entity_type", "Beta"));
+    let finish = () => {};
+    vi.mocked(api.registerOntologyTerm).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve({ registered: true }))),
+    );
     signIn("admin");
     render(<StructureTab />);
-    const row = await rowOf("works_at");
-    expect(within(row).getByText("Pending")).toBeInTheDocument();
-    expect(within(row).queryByRole("button", { name: "Retire works_at" })).toBeNull();
-    await userEvent.click(within(row).getByRole("button", { name: "Reject works_at" }));
-    await waitFor(() =>
-      expect(api.registerOntologyTerm).toHaveBeenCalledWith(
-        expect.objectContaining(scope),
-        expect.objectContaining({ name: "works_at", status: "pending" }),
-        { status: "tombstoned" },
-      ),
-    );
-    toastAction("Rejected works_at.").run();
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored works_at as pending; accept it to use it.", "ok"));
+    const alpha = await screen.findByRole("button", { name: "Retire Alpha" });
+    await userEvent.click(alpha);
+    expect(alpha).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(alpha);
+    const beta = screen.getByRole("button", { name: "Retire Beta" });
+    expect(beta).not.toHaveAttribute("aria-busy");
+    await userEvent.click(beta);
+    await waitFor(() => expect(api.registerOntologyTerm).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => c[1].name)).toEqual(["Alpha", "Beta"]);
+    finish();
+    await waitFor(() => expect(alpha).not.toHaveAttribute("aria-busy"));
   });
 
   it("restores a retired term as accepted and a rejected one as pending, with no dialog", async () => {

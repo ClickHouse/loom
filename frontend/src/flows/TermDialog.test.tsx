@@ -330,6 +330,37 @@ describe("TermDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  // Fails if the name check holds the term a partial save of a new term stored against its
+  // own name, which leaves the retry the not-applied line asks for unavailable.
+  it("saves a new term again after the server ignored a field, its own name not taken", async () => {
+    vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+      new NotAppliedError("namespace.register_ontology", ["usage_notes"], { labels: { usage_notes: "Usage notes" } }),
+    );
+    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
+    const { rerender } = render(<TermDialog scope={scope} entry={null} entries={[]} {...props} />);
+    const name = screen.getByLabelText("Name");
+    await userEvent.type(name, "Customer");
+    await userEvent.type(screen.getByLabelText("Usage notes"), "Revenue is in cents.");
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not applied by this server: Usage notes.");
+    // The list read again and the server's fold now both hold the term that save stored.
+    const stored = term("entity_type", "Customer");
+    vi.mocked(listOntologyNames).mockResolvedValue([stored]);
+    rerender(<TermDialog scope={scope} entry={null} entries={[stored]} {...props} />);
+    const asked = vi.mocked(listOntologyNames).mock.calls.length;
+    await userEvent.type(name, "s{Backspace}");
+    await waitFor(() => expect(vi.mocked(listOntologyNames).mock.calls.length).toBeGreaterThan(asked));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(name).toHaveAccessibleDescription("");
+    expect(screen.queryByRole("button", { name: "Open Customer" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled");
+    await save();
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+    const [, again, changes] = vi.mocked(registerOntologyTerm).mock.calls[1];
+    expect(again).toMatchObject({ kind: "entity_type", name: "Customer" });
+    expect(changes).toMatchObject({ usage_notes: "Revenue is in cents." });
+  });
+
   it("words an unfinished upgrade as the upgrade's line and sends once", async () => {
     vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
       new ApiError({

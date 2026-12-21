@@ -296,19 +296,21 @@ export function TermDialog({
 
   // Create mode: the exact name within the kind from the page's list, at once, and the
   // folded name of any kind, name or alias, from the server after a pause. A failed or
-  // not-applied answer adds no message: the register still refuses a collision with an
-  // accepted term.
+  // not-applied answer adds no message: the exact check still holds, and the register
+  // refuses a folded collision with an accepted term (a server a release behind does not).
   const name = form.name.trim();
-  const [folded, setFolded] = useState<{ name: string; other: OntologyEntry | null } | null>(null);
+  // The term a save stored while the server ignored some of its fields: a retry saves that
+  // term again, so the name check skips it.
+  const [ownKey, setOwnKey] = useState<string | null>(null);
+  const [folded, setFolded] = useState<{ name: string; found: OntologyEntry[] } | null>(null);
   useEffect(() => {
     if (!creating || !name) return;
     const ctl = new AbortController();
     const wait = window.setTimeout(() => {
       listOntologyNames(scope, [name], { signal: ctl.signal })
-        .then((found) => {
-          const [other] = [...found].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
-          setFolded({ name, other: other ?? null });
-        })
+        .then((found) =>
+          setFolded({ name, found: [...found].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) }),
+        )
         .catch(() => undefined);
     }, NAME_WAIT_MS);
     return () => {
@@ -316,8 +318,9 @@ export function TermDialog({
       ctl.abort();
     };
   }, [creating, name, scope]);
-  const exact = creating ? entries.find((e) => e.kind === kind && e.name === name) : undefined;
-  const foldedOther = folded?.name === name ? folded.other : null;
+  const notOwn = (e: OntologyEntry) => termKey(e) !== ownKey;
+  const exact = creating ? entries.find((e) => e.kind === kind && e.name === name && notOwn(e)) : undefined;
+  const foldedOther = folded?.name === name ? (folded.found.find(notOwn) ?? null) : null;
   const taken = !creating
     ? null
     : exact
@@ -422,8 +425,8 @@ export function TermDialog({
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
+    const term = { ...loaded, kind, name: creating ? name : loaded.name };
     try {
-      const term = { ...loaded, kind, name: creating ? name : loaded.name };
       await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
       toast(t("ui.structure.saved", { name: term.name }), "ok");
@@ -433,6 +436,7 @@ export function TermDialog({
       if (!mounted.current) return;
       if (e instanceof NotAppliedError) {
         // The rest was stored: the list shows it, and the dialog stays for another try.
+        if (creating) setOwnKey(termKey(term));
         onSaved();
         setRefused({ line: e.message });
       } else setRefused(refusalOf(e, sent));

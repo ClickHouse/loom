@@ -349,7 +349,8 @@ export async function refFiles(
   return r.files.map((f) => f.path);
 }
 
-/** The qualified names a file of a code namespace defines, in source order. */
+/** The qualified names a file of a code namespace defines, each once, in source order:
+ *  the outline lists each overload, and a ref names them all with one symbol. */
 export async function refSymbols(
   org: string,
   namespace: string,
@@ -361,7 +362,7 @@ export async function refSymbols(
     { org, namespace, path },
     opts.signal,
   );
-  return r.entries.map((e) => e.qualified_name);
+  return [...new Set(r.entries.map((e) => e.qualified_name))];
 }
 
 // ===== Categories =====
