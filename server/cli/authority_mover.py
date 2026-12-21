@@ -883,30 +883,21 @@ HEAD_COLUMNS = (
     "content_sha256",
     "row",
 )
-_TYPES = {"memory_id": "uuid", "version": "bigint", "row": "jsonb"}
-
-
-def _staging(name: str, columns: tuple[str, ...]) -> tuple[str, str]:
-    """A temporary table for a copy's rows read from ClickHouse, each with its `digest`,
-    dropped at the copy's commit, and the insert of a page into it. Its text sorts by byte
-    (`COLLATE "C"`), so `SEQ_ORDER` numbers a recopy the same whatever the database's
-    default collation."""
-    types = [_TYPES.get(c, "text") for c in columns]
-    collated = [f'{t} COLLATE "C"' if t == "text" else t for t in types]
-    create = (
-        f"CREATE TEMPORARY TABLE {name} ("
-        + ", ".join(f"{c} {t}" for c, t in zip(columns, collated, strict=True))
-        + ", digest numeric) ON COMMIT DROP"
-    )
-    insert = (
-        f"INSERT INTO {name} SELECT * FROM unnest("
-        + ", ".join(f"${i}::{t}[]" for i, t in enumerate([*types, "numeric"], 1))
-        + ")"
-    )
-    return create, insert
-
-
-_STAGE_HEADS = _staging("mover_heads", HEAD_COLUMNS)
+# The copy's heads read from ClickHouse, in a table dropped at its commit, and the insert of
+# a page of them. Its text sorts by byte, so `SEQ_ORDER` numbers a recopy the same whatever
+# the database's default collation.
+_HEAD_TYPES = {"memory_id": "uuid", "version": "bigint", "row": "jsonb"}
+_BYTE_ORDERED_TEXT = 'text COLLATE "C"'
+_CREATE_STAGING = (
+    "CREATE TEMPORARY TABLE mover_heads ("
+    + ", ".join(f"{c} {_HEAD_TYPES.get(c, _BYTE_ORDERED_TEXT)}" for c in HEAD_COLUMNS)
+    + ") ON COMMIT DROP"
+)
+_STAGE_HEADS = (
+    "INSERT INTO mover_heads SELECT * FROM unnest("
+    + ", ".join(f"${i}::{_HEAD_TYPES.get(c, 'text')}[]" for i, c in enumerate(HEAD_COLUMNS, 1))
+    + ")"
+)
 # A scope's copied heads, numbered 1..n in `SEQ_ORDER`: by version, then by the columns that
 # tell two heads of one version apart, so a recopy numbers them the same. No reader
 # resolves a migrated seq: it need only be unique in its namespace and at or below the
@@ -927,10 +918,13 @@ _HEAD_VERSIONS = (
     "{keys:Array(Tuple(String, String, String, String, UInt64))}"
 )
 # The scope's versions, counted for the pass's progress, and the newest, whose time the
-# floor carries: read after the heads, so it is at least every copied head's.
+# floor carries: read after the heads, so it is at least every copied head's. Not FINAL, as
+# folding a large scope's whole history in one statement outlasts the read deadline: a
+# version's duplicate rows share its sort key, so they only add to the count, and the rows
+# a lightweight delete removed stay masked.
 _SCOPE_VERSIONS = (
     f"SELECT count() AS n, max(version) AS newest, {_MOVER_ROW} "
-    "FROM loom.memory_versions FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+    "FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String}"
 )
 # The scope's floor: the highest seq of its copied heads, and the newest version's time. The
 # journal holds no migrated version, and the floor says so: a reader serves a version at or
@@ -1087,17 +1081,6 @@ def _convert(scope: Scope, raw: Mapping[str, Any]) -> dict[str, Any]:
             f"scope {scope[0]}/{scope[1]}, key {raw.get('memory_key')!r} version "
             f"{raw.get('version')}: {e}; correct or delete it under the ClickHouse authority"
         ) from None
-
-
-async def _stage(
-    conn: Any,
-    insert: str,
-    rows: list[dict[str, Any]],
-    columns: tuple[str, ...],
-) -> int:
-    digests = [digest(r) for r in rows]
-    await conn.execute(insert, *[[r[c] for r in rows] for c in columns], digests)
-    return sum(digests)
 
 
 # ---- documents, datasets and refusals ---------------------------------------------------
@@ -1632,7 +1615,7 @@ async def _copy_memory(
     took a write, its version lands with its head (`loom.memory_versions_mv`), so a live
     head whose own version, of its memory id, is not read is a torn read (`Torn`)."""
     org, namespace = scope
-    await conn.execute(_STAGE_HEADS[0])
+    await conn.execute(_CREATE_STAGING)
     totals = await _scope_totals(ch, scope, threads)
     async for page in _pages(ch, "memory", scope, HEAD_ORDER, threads, pin):
         heads = [head(_convert(scope, raw)) for raw in _counted(page, totals)]
@@ -1646,7 +1629,8 @@ async def _copy_memory(
         if torn:
             raise Torn(f"heads read without their version, keys {sorted(torn)[:3]}")
         if batch:
-            out.head_digest += await _stage(conn, _STAGE_HEADS[1], batch, HEAD_COLUMNS)
+            await conn.execute(_STAGE_HEADS, *[[h[c] for h in batch] for c in HEAD_COLUMNS])
+            out.head_digest += sum(digest(h) for h in batch)
             out.heads += len(batch)
     await conn.execute(_INSERT_HEADS, org, namespace)
     (versions,) = await _read(

@@ -12,7 +12,7 @@ import contextlib
 import json
 import re
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +23,7 @@ from server.cli import authority_mover as mover
 from server.core import authority_copy, cell_ch, governance_journal, pg
 from server.core.errors import ValidationError
 from server.core.paths import DOCS_DIR, MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.knowledge.store.documents import build_document_row
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
 from server.settings import settings
@@ -179,18 +180,32 @@ def test_a_value_postgres_cannot_store_is_refused_naming_its_scope_and_key() -> 
 def test_the_copy_and_its_read_back_hash_alike() -> None:
     """Postgres reads a timestamptz back aware in its session's zone, a uuid as a UUID,
     and jsonb through JSON; the copy built them naive or aware, as text, and as dicts."""
-    stored = mover.stored_row(_ch_row(agent="-", memory_type="profile"))
-    built = mover.head(stored) | {"committed_at": mover.committed_at(stored["version"])}
-    naive = dict(built) | {"committed_at": built["committed_at"].replace(tzinfo=None)}
-    read_back = dict(built) | {
+    built = mover.head(mover.stored_row(_ch_row(agent="-", memory_type="profile")))
+    read_back = built | {
         "memory_id": UUID(built["memory_id"]),
-        "committed_at": built["committed_at"].astimezone(datetime.now().astimezone().tzinfo),
         "row": json.loads(json.dumps(built["row"])),
     }
-    assert mover.digest(built) == mover.digest(read_back) == mover.digest(naive)
+    assert mover.digest(built) == mover.digest(read_back)
     assert mover.digest(built) != mover.digest(built | {"version": 1})
-    assert mover.digest(mover.head(stored)) != mover.digest(
+    assert mover.digest(built) != mover.digest(
         mover.head(mover.stored_row(_ch_row(redacted_at=NOW)))
+    )
+    # A document head carries the copy's one commit time.
+    document = mover.knowledge_head(
+        mover.document_row(
+            build_document_row(
+                prior=None, org="o", namespace="n", source_uri="a.md", content="t", version=7
+            )
+        )
+    )
+    naive = document | {"committed_at": document["committed_at"].replace(tzinfo=None)}
+    read_back = document | {
+        "committed_at": document["committed_at"].astimezone(timezone(timedelta(hours=5))),
+        "row": json.loads(json.dumps(document["row"])),
+    }
+    assert mover.digest(document) == mover.digest(read_back) == mover.digest(naive)
+    assert mover.digest(document) != mover.digest(
+        document | {"committed_at": mover.committed_at(8_000)}
     )
 
 
@@ -507,7 +522,7 @@ class _Staging:
     async def execute(self, sql: str, *args: Any) -> str:
         self.sql.append(sql)
         if sql.startswith("INSERT INTO mover_heads"):
-            columns = (*mover.HEAD_COLUMNS, "digest")
+            columns = mover.HEAD_COLUMNS
             self.staged += [dict(zip(columns, r, strict=True)) for r in zip(*args, strict=True)]
         if sql.startswith("INSERT INTO loom.memory_journal_floor"):
             self.floor = args
@@ -569,7 +584,7 @@ async def test_a_copy_stages_each_head_with_its_own_version_and_writes_the_floor
         ("k4", 30_000),
     ]
     assert (copied.heads, copied.versions) == (3, 6)
-    assert copied.head_digest == sum(h["digest"] for h in conn.staged)
+    assert copied.head_digest == sum(mover.digest(h) for h in conn.staged)
     assert copied.newest == mover.committed_at(50_000)
     assert conn.floor == ("o", "n", 3, mover.committed_at(50_000))
     assert mover._INSERT_HEADS in conn.sql
@@ -586,8 +601,9 @@ async def test_a_copy_reads_no_versions_content_and_no_version_beyond_the_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a copy reads a version's value or any column it does not use, when a NUL
-    in an old version's value, which Postgres never stores, stops the copy, or when the read
-    of a page's versions reads the scope's other versions rather than the heads' own."""
+    in an old version's value, which Postgres never stores, stops the copy, when the read of
+    a page's versions reads the scope's other versions rather than the heads' own, or when
+    the scope's count folds its whole history FINAL in one statement."""
     other = [
         "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
         "memory_key, version, created_at) SELECT 'o', 'n', 'a', 'u', '-', "
@@ -603,6 +619,8 @@ async def test_a_copy_reads_no_versions_content_and_no_version_beyond_the_heads(
     assert copied.versions == 50_002
     versions = [s for s in ch.sql if "FROM loom.memory_versions" in s]
     assert len(versions) == 2  # the page's own versions, then the scope's count
+    page_read, count_read = versions
+    assert "memory_versions FINAL" in page_read and "memory_versions FINAL" not in count_read
     for sql in versions:
         selected = sql.split("FROM (SELECT ", 1)[1].split(" FROM loom.memory_versions")[0]
         assert "*" not in selected and "value" not in selected, selected
@@ -2358,7 +2376,9 @@ class _EmptyCH:
         if "loom.memory_usage_totals" in sql:
             self.events.append(("ch", "loom.memory_usage_totals"))
             return []
-        self.events.append(("ch", sql.split(" FINAL")[0].rsplit(" ", 1)[1]))
+        table = re.search(r"FROM (loom\.\w+)", sql)
+        assert table, sql
+        self.events.append(("ch", table[1]))
         if "count() AS n" in sql:  # the scope's versions, an aggregate's one row
             return [{"n": 0, "newest": 0, "mover_host": "h", "mover_row": 1}]
         return [{"mover_host": "h", "mover_row": 0}]
@@ -2879,7 +2899,7 @@ def test_the_staged_text_sorts_in_byte_order() -> None:
     """Fails when the staged heads' text columns take the database's default collation: a
     recopy on a database whose default is not "C" could number the heads in another
     order."""
-    create = mover._STAGE_HEADS[0]
+    create = mover._CREATE_STAGING
     columns = create.split("(", 1)[1].rsplit(")", 1)[0].split(", ")
     text = [c for c in columns if " text" in c]
     assert text and all(c.endswith(' text COLLATE "C"') for c in text), create

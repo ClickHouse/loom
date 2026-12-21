@@ -3752,9 +3752,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "naming its journal row; deleted with its revision (`_erase_page`)."
     ),
     "loom.memory_journal_floor": (
-        "per namespace, the highest seq and newest commit time of a dropped journal "
-        "partition, or of the heads and versions an authority migration copied; no "
-        "content; erasure deletes none."
+        "per namespace, the highest seq and newest commit time the journal lacks: a "
+        "dropped partition's, or a migrated namespace's copied heads and newest version; "
+        "no content; erasure deletes none."
     ),
     "loom.content_keys": (
         "the key a memory's sealed rows are encrypted under, per (org, namespace, memory_id); "
@@ -4483,9 +4483,9 @@ async def pg_written_after(
     tree and alias rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
     table the user step reaches by who wrote them (`_BY_ACTOR`) or by any name a row holds
     (`_BY_PERSON`). None when the memory steps run and the journal, the only dated record of
-    a memory write, dropped a row committed after `after`, or an authority migration copied
-    a version written after it, which only ClickHouse's history holds: in one of the
-    namespaces, or in any namespace of the org for a user."""
+    a memory write, dropped a row committed after `after`, or the newest version of a
+    migrated namespace, which only ClickHouse's history holds, was written after it: in one
+    of the namespaces, or in any namespace of the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
@@ -4534,7 +4534,7 @@ async def pg_written_after(
     if counted and census.get("pg:loom.memory_journal") in steps:
         # A drop raises the floor of each namespace it took rows of to their newest commit
         # time (`pg_journal._raise_floor`), and an authority migration's copy writes it at
-        # the newest version it copied (`authority_mover.copy_scope`); the floor keeps no
+        # its namespace's newest version (`authority_mover.copy_scope`); the floor keeps no
         # user.
         floor = "org = $1 AND through_committed_at > $3"
         if scope_type == "namespace":

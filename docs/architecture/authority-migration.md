@@ -275,11 +275,13 @@ so the copy leaves it out.
 Postgres keeps no migrated version. The copy numbers the scope's copied heads 1 to n in
 `(version, memory_id, agent, user_id, session_id, memory_key)` order and writes the scope's
 journal floor at n, with the time of the newest version, which one count of the scope's
-versions reads after the heads; a scope with versions and no copied head writes its floor
-at 0. A reader serves each key's versions at or below its head from ClickHouse's history,
-as it does a version a journal drop took, and `loom reconcile` dates the scope's migrated
-writes by the floor's time (`steps_pg.pg_written_after`). The mover reads no version's
-value, so a NUL in an old one does not stop the move.
+versions reads after the heads; a scope with versions and no copied head writes its floor at
+seq 0. The count is not `FINAL`, as folding a large scope's whole history in one statement
+outlasts the read deadline: a version's duplicate rows share its sort key, so they change
+only the progress count. A reader serves each key's versions at or below its head from
+ClickHouse's history, as it does a version a journal drop took, and `loom reconcile` dates
+the scope's migrated writes by the floor's time (`steps_pg.pg_written_after`). The mover
+reads no version's value, so a NUL in an old one does not stop the move.
 
 The mover reads a scope a page at a time in sort-key order, each page after the last one's
 key spelled as nested comparisons that the primary index narrows on, and stages the heads in
@@ -599,11 +601,10 @@ written since the last pass.
    transaction, write `loom.authority` as `postgres` at the epoch after the freeze, seed
    `scope_generations` from the journal floors the copies wrote, each at its namespace's
    highest seq, set each floor's `through_at` to the switch time, and truncate the mover's
-   table. The journal holds no
-   migrated revision, and the floor says so: an admission's gap that reaches below it is not
-   cleared from the journal, and a reconcile after a ClickHouse restore to a point before
-   the switch republishes every head
-   ([the journal](storage-authority.md#the-journal-and-the-vector-stage)). After that:
+   table. The journal holds no migrated revision, and the floor says so: an admission's gap
+   that reaches below it is not cleared from the journal, and a reconcile after a ClickHouse
+   restore to a point before the switch republishes every head ([the
+   journal](storage-authority.md#the-journal-and-the-vector-stage)). After that:
    - write ClickHouse's record as `postgres` at the same epoch;
    - lock the old ClickHouse user (`ALTER USER … HOST NONE`). Loom reaches ClickHouse over
      HTTP, which authenticates every request, so the lock takes effect at once;

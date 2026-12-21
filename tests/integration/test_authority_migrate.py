@@ -1911,7 +1911,7 @@ async def test_the_staged_text_sorts_in_byte_order(stores: Any) -> None:
 
     await pg_migrate.migrate()
     async with pg.dedicated() as conn, conn.transaction():
-        create, _insert = mover._STAGE_HEADS
+        create = mover._CREATE_STAGING
         await conn.execute(create)
         name = create.split()[3]
         staged = dict(await conn.fetch(collation, name))
