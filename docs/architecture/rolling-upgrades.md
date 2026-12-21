@@ -13691,7 +13691,7 @@ in ClickHouse as before.
      either build issued without them reads on the other. The mixed-version gate does
      not check this rule.
 
-599. **`search.query` runs the literal passes by default** (no migration; nothing
+597. **`search.query` runs the literal passes by default** (no migration; nothing
      stored; a default change on `search.query`). N serves a `search.query` that sends
      no `literal` as `literal: "auto"`: the query's identifiers run as whole-identifier
      passes over the documents, their hits rank first, and the similarity floor keeps a
@@ -13702,10 +13702,17 @@ in ClickHouse as before.
      `search.query` ordered by date runs no literal passes, and N asks its knowledge
      search for `off` there unless the request sent `literal`, so a listing that sends
      none cuts the cursor N-1 cuts for it and its pages continue on either build (rule
-     560). N records a knowledge-gap miss for a call that sends no `literal` as N-1 does:
-     a knowledge hit answers only when the floor keeps it under `off`. A rollback needs no
-     step. `tests/unit/test_loom_search_literal.py` checks N's default and the listing's
-     cursor, and the mixed-version gate does not check this rule.
+     560). N's knowledge-gap rule for `search.query` counts a knowledge hit as an
+     answer as `knowledge.search` does: one the floor keeps under `off`, a literal match
+     or an exact-key match, never a match by words alone under the floor. So for a call
+     that sends no `literal`, N records no miss where a literal or exact-key match under
+     the floor answers and N-1, which runs no passes and floors those hits, records one;
+     for a call that sends `literal: "auto"`, N records a miss where N-1 counted a match
+     by words under the floor as an answer. While both builds serve, the miss counts
+     follow the replica that served each call; a miss is stored in the same shape by
+     both. A rollback needs no step. `tests/unit/test_loom_search_literal.py` checks
+     N's default and the listing's cursor, `tests/unit/test_knowledge_gaps.py` the gap
+     rule, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

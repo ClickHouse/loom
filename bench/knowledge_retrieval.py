@@ -501,7 +501,7 @@ PAIRED_BY = ("fixture", "queries", "chunks", "embedding_model", "embedding_dim",
 def _paired_by(report: dict) -> dict[str, Any]:
     """The `PAIRED_BY` fields of `report`; one written before the op was recorded
     searched `knowledge.search`."""
-    instrument = {"op": OPS[0], **report["instrument"]}
+    instrument = {"op": "knowledge.search", **report["instrument"]}
     return {k: instrument[k] for k in PAIRED_BY}
 
 
@@ -578,7 +578,7 @@ def main() -> int:
     ap.add_argument(
         "--op",
         choices=OPS,
-        default=OPS[0],
+        default="knowledge.search",
         help="the op searched: knowledge.search, or search.query's knowledge section",
     )
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")

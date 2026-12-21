@@ -317,7 +317,7 @@ def main() -> int:
     ap.add_argument(
         "--op",
         choices=OPS,
-        default=OPS[0],
+        default="knowledge.search",
         help="the op searched: knowledge.search, or search.query's knowledge section",
     )
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")

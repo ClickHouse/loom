@@ -77,11 +77,12 @@ filled, and soft tags such as a `role`'s, do not count):
   high retrieval risk as `memory.search` does, its flagged hits kept, or every memory hit
   fell below loom_search's precision floor, and it holds no decision merged from the code
   scope's repository namespace) and whose other sections (knowledge, profile,
-  conversations) came back empty, a knowledge hit counting only when the similarity floor
-  keeps it under `literal: "off"` (a match by words or by key that the default `auto`
-  serves under the floor answers nothing), with no memory, knowledge or conversations leg
-  failed (a failed profile or tracker leg reads as empty), no tracker verdict, no namespace
-  skipped, no `tags`, `exclude_tags`, `since`, `until`, `contains`, `match: "all"`,
+  conversations) came back empty, a knowledge hit counting as `knowledge.search` counts
+  one: the similarity floor keeps it under `literal: "off"`, or it is a literal or
+  exact-key match (a match by words alone that `literal: "auto"` serves under the floor
+  answers nothing), with no memory, knowledge or conversations leg failed (a failed
+  profile or tracker leg reads as empty), no tracker verdict, no namespace skipped, no
+  `tags`, `exclude_tags`, `since`, `until`, `contains`, `match: "all"`,
   `uri_prefix` or `exclude` and nothing withheld because an answer led (`withheld` reason
   `home_fact_leads` or `tracker_verdict_leads`), no section degraded, waiting on
   extraction or with hits dropped, no archived hit `lifecycle: exclude_archived` left out

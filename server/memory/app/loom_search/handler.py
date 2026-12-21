@@ -236,13 +236,25 @@ async def _listing(
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
+def _knowledge_answers(knowledge: dict[str, Any], min_similarity: float) -> bool:
+    """Whether a hit of the served knowledge section answers its query, as
+    `knowledge.search` judges one (`knowledge_search.answered`): the similarity floor keeps
+    it under `literal: "off"`, a literal match among them, or the exact-key leg matched
+    it. A match by words alone that `literal: "auto"` serves under the floor answers
+    nothing."""
+    kept, _ = knowledge_above_floor(knowledge, min_similarity, literal="off")
+    return bool(kept.get("results")) or any(
+        isinstance(h, dict) and "key" in (h.get("matched_by") or ())
+        for h in knowledge.get("results") or ()
+    )
+
+
 def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -> None:
     """A knowledge-gap miss of `plan`'s request: the memory section missed as
     `memory.search` does or had every hit fall below the precision floor, every other
     section came back empty, and nothing failed, led, narrowed the search or left archived
-    hits out (`cov`, the answer's legs and trims). A knowledge hit answers only when the
-    similarity floor keeps it under `literal: "off"`: a match by words or by key that
-    `auto` serves under the floor answers nothing."""
+    hits out (`cov`, the answer's legs and trims). A knowledge hit answers as
+    `knowledge.search` judges one (`_knowledge_answers`)."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings
@@ -268,12 +280,9 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
         return  # a section failed or ran out of time
     if cov.trimmed.get("archived"):
         return  # `lifecycle: exclude_archived` left hits out, as `knowledge.search` judges it
-    memory = payload.get("memory") or {}
-    knowledge, _ = knowledge_above_floor(
-        payload.get("knowledge") or {}, plan.min_similarity, literal="off"
-    )
-    others = [knowledge, *(payload.get(k) or {} for k in ("profile", "conversations"))]
-    if any(s.get("results") for s in others):
+    memory, knowledge = payload.get("memory") or {}, payload.get("knowledge") or {}
+    others = [payload.get(k) or {} for k in ("profile", "conversations")]
+    if _knowledge_answers(knowledge, plan.min_similarity) or any(s.get("results") for s in others):
         return
     hits = memory.get("results") or []
     if memory.get("term_leg") not in ("complete", "empty") or any(h.get("governed") for h in hits):
@@ -291,7 +300,7 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
             pending_extraction=int(s.get("pending_extraction") or 0),
             stale_dropped=int(s.get("stale_dropped") or 0),
         )
-        for s in (memory, *others)
+        for s in (memory, knowledge, *others)
     ):
         return
     if not reads_whole_namespace():
