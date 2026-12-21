@@ -470,7 +470,8 @@ def _root_writes(name: str) -> frozenset[_Param]:
 
 
 def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
-    maps = set()
+    # Each name of a chained binding (`_X = _Y = {}`) to the first: they name one map.
+    first: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.Assign):
             targets, value = node.targets, node.value
@@ -478,8 +479,10 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
             targets, value = [node.target], node.value
         else:
             continue
-        if _empty_map(value):
-            maps |= {target.id for target in targets if isinstance(target, ast.Name)}
+        names = [target.id for target in targets if isinstance(target, ast.Name)]
+        if names and _empty_map(value):
+            first |= dict.fromkeys(names, names[0])
+    maps = set(first)
     if not maps:
         return set()
     # Only a callee handed a map can write or measure it, so only functions so named are
@@ -504,7 +507,8 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
         }
         written |= {alias.get(name, name) for name in _uses(ast.walk(fn), writers)[0]}
         measured |= {alias[name] for name in _uses(ast.walk(fn), own)[1] if name in alias}
-    return {f"{rel}::{name}" for name in (maps & written) - measured}
+    grown = {first[name] for name in maps & written} - {first[name] for name in maps & measured}
+    return {f"{rel}::{name}" for name in grown}
 
 
 def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool, bool]]:
@@ -702,6 +706,7 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
         # f's alias is written and measured through the callee h hands _X to.
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def h(k):\n    _planted_put(k, _X)\ndef f(k):\n    m = _X\n    _planted_put(m, k)\n",
+        "_X = _Y = {}\ndef f(k):\n    _X[k] = 1\ndef g():\n    return len(_Y)\n",
     ],
 )
 def test_a_map_left_unwritten_or_measured_is_not_found(source: str) -> None:
