@@ -6,17 +6,18 @@ deployment's deletion bound.
 
 A choice only narrows what the source proves and its spec declares: a rung whose words
 are not proven, or above what the terms allow, is refused naming why; a bound or terms
-looser than the spec's are refused; no cache the card holds keeps a result longer than
-the permission bound; and `delegated`, a reserved rung, is not built. The
-choice is stored on the source's card as canonical JSON. A stored choice or terms this
-build cannot read never raises a rung: an unreadable choice reads as `none` for every
-data set, and unreadable terms as `forbidden`.
+looser than the spec's are refused; no cache of a data set the source declares keeps a
+result longer than the permission bound; and `delegated`, a reserved rung, is not built.
+A choice for a data set the source no longer declares is not read and can always be
+removed. The choice is stored on the source's card as canonical JSON. A stored choice or
+terms this build cannot read never raises a rung: an unreadable choice reads as `none`
+for every data set, and unreadable terms as `forbidden`.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, get_args
 
@@ -48,11 +49,14 @@ _FORBIDDEN: Final = Terms("forbidden")
 @dataclass(frozen=True, slots=True)
 class CardContract:
     """The contract columns of a source's card, read. `mode_choices` is None when the
-    stored choice could not be read, which every data set reads as `none`."""
+    stored choice could not be read, which every data set reads as `none`; terms that
+    could not be read are `forbidden` with `terms_unread` set, so terms sent are written
+    over them even when they too are `forbidden`."""
 
     mode_choices: Mapping[str, Rung] | None = field(default_factory=dict)
     lag_bounds: Mapping[ClockName, int] = field(default_factory=dict)  # clock -> seconds
     terms: Terms | None = None  # None: the spec's
+    terms_unread: bool = False
 
     def choice(self, data_set: str) -> Rung | None:
         """The rung the admin chose for `data_set`; None for no choice."""
@@ -127,14 +131,12 @@ def parse_bounds(raw: str) -> dict[ClockName, int]:
 
 
 def parse_terms(raw: str) -> Terms | None:
-    """The stored terms; None for none, `forbidden` for a value that cannot be read."""
-    if not raw:
-        return None
+    """Stored terms that are set; None for a value that cannot be read."""
     stored = _object(raw) or {}
     storage = next((s for s in _STORAGES if s == stored.get("storage")), None)
     days, note = _bound(stored.get("bounded_days")), stored.get("note", "")
     if storage is None or type(note) is not str or (storage == "bounded" and days is None):
-        return _FORBIDDEN
+        return None
     return Terms(storage, bounded_days=(days or 0) if storage == "bounded" else 0, note=note)
 
 
@@ -142,10 +144,14 @@ def card_contract(columns: Mapping[str, Any] | None) -> CardContract:
     """The contract a card row's columns hold; none for no row."""
     if columns is None:
         return CardContract()
+    raw_terms = str(columns.get("terms_override") or "")
+    terms = parse_terms(raw_terms) if raw_terms else None
+    unread = bool(raw_terms) and terms is None
     return CardContract(
         mode_choices=parse_choices(str(columns.get("mode_choices") or "{}")),
         lag_bounds=parse_bounds(str(columns.get("lag_bounds") or "{}")),
-        terms=parse_terms(str(columns.get("terms_override") or "")),
+        terms=_FORBIDDEN if unread else terms,
+        terms_unread=unread,
     )
 
 
@@ -171,7 +177,7 @@ def columns_of(new: CardContract, stored: CardContract) -> dict[str, str]:
         out["mode_choices"] = _canonical({n: rung_json(r) for n, r in new.mode_choices.items()})
     if new.lag_bounds != stored.lag_bounds:
         out["lag_bounds"] = _canonical(dict(new.lag_bounds))
-    if new.terms != stored.terms:
+    if (new.terms, new.terms_unread) != (stored.terms, stored.terms_unread):
         out["terms_override"] = "" if new.terms is None else _canonical(terms_json(new.terms))
     return out
 
@@ -215,10 +221,11 @@ def _limit(clock: ClockName, declared: LagBounds, deletion_max_s: int) -> int:
     return min(bound, deletion_max_s) if clock == "deletion" else bound
 
 
-def _check_names(sent: Iterable[str], contract: Contract) -> None:
-    names = [ds.name for ds in contract.data_sets]
-    for name in sent:
-        if name not in names:
+def _check_names(sent: Mapping[str, Rung | None], names: Sequence[str]) -> None:
+    """Each data set given a rung is one the source declares. A None removes a choice of
+    any name, so one the spec no longer declares can still be removed."""
+    for name, choice in sent.items():
+        if choice is not None and name not in names:
             raise ChoiceRefused(
                 "unknown_data_set",
                 f"the source declares no data set {name!r}; its data sets are {', '.join(names)}",
@@ -297,16 +304,18 @@ def validate_change(
     kind: str,
 ) -> CardContract:
     """The card's contract after `change`, or ChoiceRefused for the first check it fails,
-    in this order: each data set is one the source declares; no rung is `delegated`; each
-    lag bound is at most the spec's (the deletion bound also at most `deletion_max_s`);
-    the terms keep no more than the spec's; then per data set, in name order, a rung sent
-    has its words proven under `contract.capabilities` and is at most what the terms
-    allow, and every cache the card then holds, sent or stored, keeps a result no longer
-    than the permission bound. A data set given None loses its choice. `assigned` says
-    the source can be qualified, which a refusal of unproven words tells the admin to do;
-    otherwise it names `kind`'s release."""
+    in this order: each data set given a rung is one the source declares; no rung is
+    `delegated`; each lag bound is at most the spec's (the deletion bound also at most
+    `deletion_max_s`); the terms keep no more than the spec's; then per declared data set,
+    in name order, a rung sent has its words proven under `contract.capabilities` and is
+    at most what the terms allow, and a cache the card then holds, sent or stored, keeps a
+    result no longer than the permission bound. A data set given None, declared or not,
+    loses its choice; the choice of one the source no longer declares binds no check,
+    since no view reads it. `assigned` says the source can be qualified, which a refusal
+    of unproven words tells the admin to do; otherwise it names `kind`'s release."""
     sent = change.modes or {}
-    _check_names(sent, contract)
+    names = [ds.name for ds in contract.data_sets]  # in declared order, as refusals list them
+    _check_names(sent, names)
     for name, choice in sent.items():
         if choice is not None and choice.name == "delegated":
             raise ChoiceRefused(
@@ -333,7 +342,7 @@ def validate_change(
                 "terms_looser",
                 f"terms can only be tightened: the spec allows {terms_text(contract.terms)}",
             )
-        new = replace(new, terms=change.terms)
+        new = replace(new, terms=change.terms, terms_unread=False)
     if change.modes is not None:
         # A choice this build could not read is replaced, never merged into.
         choices = dict(new.mode_choices or {})
@@ -346,6 +355,8 @@ def validate_change(
     terms = effective_terms(contract.terms, new)
     permissions_s = effective_bounds(contract.lag_bounds, new, deletion_max_s).permissions_s
     for name, choice in sorted((new.mode_choices or {}).items()):
+        if name not in names:
+            continue  # a data set the spec dropped: no view reads its choice
         if sent.get(name) is not None:
             _check_rung(
                 name,

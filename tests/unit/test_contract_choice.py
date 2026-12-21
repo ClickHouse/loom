@@ -163,6 +163,23 @@ def test_null_removes_a_choice_and_is_never_refused() -> None:
     assert kept.mode_choices == {"other": Rung("live")}
 
 
+# Fails when the choice of a data set a new spec dropped cannot be removed, still binds the
+# checks of a change, or can be given a rung.
+def test_a_choice_the_spec_no_longer_declares_is_removable_and_binds_nothing() -> None:
+    tight = dataclasses.replace(_contract(EVERY), lag_bounds=LagBounds(990, 1800, 3600, 86400))
+    stale = CardContract(
+        mode_choices={"pages": Rung("cache", ttl_s=3600), "documents": Rung("index")}
+    )
+    removed = _change(tight, _modes(pages=None), stale)
+    assert removed.mode_choices == {"documents": Rung("index")}
+    # A stale cache above the permission bound refuses no other change.
+    after = _change(tight, ContractChange(lag_bounds={"content": 600}), stale)
+    assert after.mode_choices == stale.mode_choices
+    assert after.lag_bounds == {"content": 600}
+    refused = _refused(tight, _modes(pages=Rung("cache", ttl_s=900)), stored=stale)
+    assert (refused.reason, refused.extra) == ("unknown_data_set", {"data_set": "pages"})
+
+
 def test_the_delegated_rung_is_not_built() -> None:
     refused = _refused(_contract(EVERY), _modes(documents=Rung("delegated")))
     assert (refused.reason, refused.extra) == ("mode_not_built", {"data_set": "documents"})
@@ -339,10 +356,23 @@ def test_an_unreadable_choice_reads_as_none(raw: str) -> None:
 
 def test_unreadable_terms_read_as_forbidden_and_bounds_as_the_specs() -> None:
     stored = card_contract({"terms_override": '{"storage": "rented"}', "lag_bounds": "[1]"})
-    assert stored.terms == Terms("forbidden")
+    assert (stored.terms, stored.terms_unread) == (Terms("forbidden"), True)
     assert stored.lag_bounds == {}
     assert card_contract(None) == CardContract()
     assert UNREAD.choice("anything") == Rung("none")
+
+
+# Fails when terms sent over stored terms this build cannot read are not written because
+# they read the same, or a change that sends no terms writes over them.
+def test_terms_sent_over_unreadable_terms_are_written() -> None:
+    stored = card_contract({"terms_override": '{"storage": "rented"}'})
+    sent = _change(_contract(EVERY), ContractChange(terms=Terms("forbidden")), stored)
+    assert columns_of(sent, stored) == {
+        "terms_override": '{"bounded_days":null,"note":"","storage":"forbidden"}'
+    }
+    assert card_contract(columns_of(sent, stored)) == sent
+    other = _change(_contract(EVERY), ContractChange(lag_bounds={"content": 600}), stored)
+    assert "terms_override" not in columns_of(other, stored)
 
 
 # Fails when a choice is stored in a form that reads back otherwise, or a part the call

@@ -231,7 +231,8 @@ canonical JSON in a column of the source's card (`mode_choices`, `lag_bounds`,
 
 - `modes`: the rung of each named data set, in the shape of a card's `RungView`, so a
   rung read from a card is sent back unchanged. `null` for a data set removes its
-  choice; leaving the field out keeps every choice.
+  choice, also for a data set the spec no longer declares; leaving the field out keeps
+  every choice.
 - `lag_bounds`: the bound of each clock in seconds (`content_s`, `permissions_s`,
   `discoverability_s`, `deletion_s`), 60 to 31,536,000.
 - `terms`: `allowed`, `bounded` with `bounded_days`, or `forbidden`, with an optional
@@ -250,23 +251,26 @@ contract and the words it is proven to keep, and refuses the first check that fa
 
 | Reason                 | Refused when                                                                                                                                         |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unknown_data_set`     | a data set the source does not declare; the message lists those it does                                                                              |
+| `unknown_data_set`     | a rung for a data set the source does not declare; the message lists those it does                                                                   |
 | `mode_not_built`       | the reserved rung `delegated`                                                                                                                        |
 | `lag_bound_looser`     | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds` |
 | `terms_looser`         | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                           |
 | `rung_unproven`        | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
 | `terms_ceiling`        | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
-| `cache_ttl_over_bound` | a `cache`, sent or already stored, whose `ttl_s` is above the permissions bound the change leaves, so no cached result outlives a permission change  |
+| `cache_ttl_over_bound` | a `cache` of a declared data set, sent or stored, whose `ttl_s` is above the permissions bound the change leaves                                     |
 
 An unproven rung on a worker source says to qualify the source and set the rung again; on
 a native kind it names the kind and the highest rung its release proves. A new
 assignment's spec has no report yet, so any rung but `none` is refused until a turn
 qualifies it. Bounds and terms are judged against the spec's, never against an earlier
-choice, so an admin who tightened one can set it back up to the spec's. A stored choice
-this build cannot read reads as `none` for every data set and is replaced whole by the
-next `modes`; unreadable terms read as `forbidden`, and an unreadable bound as the
-spec's. The audit row of either op names the values sent, the terms' note only as sent
-or not.
+choice, so an admin who tightened one can set it back up to the spec's. The choice of a
+data set the spec no longer declares, after a new spec or while a new assignment has no
+contract stored, is not read and binds no check, so a stale cache never blocks a change;
+it applies again, held to the ceilings and the permission bound, if a later spec
+declares that data set. A stored choice this build cannot read reads as `none` for every
+data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
+until terms are sent, and an unreadable bound as the spec's. The audit row of either op
+names the values sent, the terms' note only as sent or not.
 
 ### The declared contract
 

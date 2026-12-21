@@ -36,10 +36,7 @@ def changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     from server.knowledge.app import catalog_admin  # it imports this module
 
     src = ctx.src
-    if src is None:
-        # For the type checker: a repository set's card writes its text fields alone
-        # (`catalog_admin._place_card`), so no caller reaches here without a source.
-        raise ValueError("a repository set takes no contract")
+    assert src is not None  # a repository set's card takes text fields alone (`_place_card`)
     if (terms := sent.get("terms")) is not None:
         catalog_admin.check_note(terms.note)
     stored = contract_choice.card_contract(ctx.stored)

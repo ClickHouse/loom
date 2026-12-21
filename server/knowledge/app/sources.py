@@ -1231,9 +1231,10 @@ async def handle_knowledge_source_list(
     cards = await catalog_admin.cards_of(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
     )
+    sync_details = {s.name: _state_detail(states.get(s.name)) for s in found}
     contracts = await contract_view.views(
         found,
-        {name: _state_detail(state) for name, state in states.items()},
+        sync_details,
         cards.contracts,
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
@@ -1243,7 +1244,7 @@ async def handle_knowledge_source_list(
         owned, details = await _source_access(s, caller)
         if _rate_shown(s, details):
             rated.append(s)
-        detail = _state_detail(states.get(s.name))
+        detail = sync_details[s.name]
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))

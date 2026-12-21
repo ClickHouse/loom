@@ -2376,8 +2376,9 @@ reserved rung `delegated` are refused with 422 `BAD_CONFIG` and nothing is store
 ([source contract](../architecture/source-contract.md#the-admins-choice)). A refused rung
 names the unproven words in `detail.missing`; a worker source proves them when a turn
 qualifies its spec, a native kind with a release. `null` for a data set removes its
-choice. The card's lint checks a terms `note`, with no link allowed, and a note it
-refuses is refused with 422 and reason `description_lint`.
+choice, also one the spec no longer declares, whose choice is not read. The card's lint
+checks a terms `note`, with no link allowed, and a note it refuses is refused with 422
+and reason `description_lint`.
 
 A server without these fields names them in `ignored_args` on `knowledge.source.update`,
 and `modes` and `lag_bounds` on an assignment, and the SDKs raise `NotAppliedError`. It

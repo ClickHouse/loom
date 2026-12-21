@@ -106,7 +106,7 @@ class Conformance(BaseModel):
     scopes its credential was granted. The block sits inside the spec, so its digest, and
     with it every fixture byte, moves the spec's digest."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+    model_config = _CLOSED
 
     words: tuple[Word, ...] = Field(..., min_length=1, max_length=len(WORDS))
     fixtures: str | None = Field(None, max_length=1024)
