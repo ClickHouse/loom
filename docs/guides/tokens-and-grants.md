@@ -1269,9 +1269,10 @@ loom call delegation.grant state=<state>
 link_expired`, one approved already `reason: link_spent`, and a bot that reads nothing the
 person can read 422 with `reason: nothing_to_approve`. The person must be the one the link
 was made for: their verified email, an alias of theirs or their login name. A link's state
-is at most 2048 characters, which a sign-in at an identity provider can carry:
-`delegation.consent_link` answers 422 with `reason: link_too_long` for a return URL and
-`client_state` that make it longer.
+is at most 2048 characters, which a sign-in at an identity provider can carry, and the
+`platform_user_hint`, the return URL and the `client_state` share it:
+`delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
+longer.
 
 ## Where to use it
 

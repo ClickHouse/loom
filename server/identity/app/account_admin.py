@@ -650,32 +650,32 @@ def bot_from(
     }
 
 
-_MAX_REDIRECT_URIS = 10
-_MAX_URI_CHARS = 2048
-
-
 def _delegation_checked(
     delegation: str, redirect_uris: list[str], *, has_key: bool, platform_admin: bool
 ) -> list[str]:
     """The bot's redirect URIs, once each, when `delegation` and they make a bot that may
-    ask people for consent; ValueError otherwise."""
+    ask people for consent; ValueError otherwise. Each is an OAuth redirect URI
+    (`oauth.valid_redirect_uri`), https with no user name, short enough for a consent link
+    to carry (`consent.RETURN_URL_MAX`)."""
+    from server.auth import consent, oauth
+
     if delegation not in ("", "consented"):
         raise ValueError(f"delegation is consented, or none; got {quoted_name(delegation)}")
     uris = list(dict.fromkeys(u.strip() for u in redirect_uris))
-    if len(uris) > _MAX_REDIRECT_URIS:
-        raise ValueError(f"a bot has at most {_MAX_REDIRECT_URIS} redirect URIs")
+    if len(uris) > oauth.MAX_REDIRECT_URIS:
+        raise ValueError(f"a bot has at most {oauth.MAX_REDIRECT_URIS} redirect URIs")
     for uri in uris:
-        parts = urlsplit(uri)
-        if (
-            len(uri) > _MAX_URI_CHARS
-            or parts.scheme != "https"
-            or not parts.hostname
-            or "#" in uri
-            or "@" in parts.netloc
-        ):
+        if len(uri) > consent.RETURN_URL_MAX:
             raise ValueError(
-                f"a redirect URI is https, at most {_MAX_URI_CHARS} characters, with no "
-                f"fragment and no user name; got {quoted_name(uri)}"
+                f"a redirect URI is at most {consent.RETURN_URL_MAX} characters: a consent "
+                f"link carries it, the person's address and the bot's state in "
+                f"{consent.STATE_MAX}; got {quoted_name(uri)}"
+            )
+        parts = urlsplit(uri)
+        if not oauth.valid_redirect_uri(uri) or parts.scheme != "https" or "@" in parts.netloc:
+            raise ValueError(
+                "a redirect URI is https, with no fragment, no user name and no white space; "
+                f"got {quoted_name(uri)}"
             )
     if not delegation:
         if uris:

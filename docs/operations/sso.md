@@ -752,8 +752,9 @@ of the above, so they do not stop with someone's offboarding.
 ### Bots that read as a person
 
 A bot registered with `--delegation consented` may ask people for consent to read as
-them. It needs a key and at least one `--redirect-uri`, each an https URL of at most 2048
-characters with no fragment and no user name, at most 10; a platform-admin bot is refused:
+them. It needs a key and at least one `--redirect-uri`, each an https URL of at most 512
+characters with no fragment, no user name and no white space, at most 10; a platform-admin
+bot is refused:
 
 ```bash
 loom bot create --name helpdesk --org acme --namespace-role support=viewer \
@@ -763,8 +764,10 @@ loom bot create --name helpdesk --org acme --namespace-role support=viewer \
 
 The bot calls `delegation.consent_link` with its own token, naming the person's address on
 its platform, one of its redirect URIs exactly, its PKCE challenge and its own state. The
-link carries them in a state of at most 2048 characters, so keep the URI and the bot's
-state short: a link that would be longer answers 422 with `reason: link_too_long`. The
+link carries the address, the URI and the bot's state in one state of at most 2048
+characters, so keep the three short: a link that would be longer answers 422 with
+`reason: link_too_long`. The 512-character cap on a redirect URI leaves a link room for a
+short address and state beside it. The
 answer is a link to the authorization page (`/oauth/delegate`) that lasts
 `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s by default). The person opens it and signs in
 through the org's identity provider, or with a password where the org has none. The page
@@ -772,7 +775,8 @@ names the bot and its org, the namespaces and roles it would read as the person,
 audiences and the expiry (`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says
 who is signed in. Approve records the consent in `loom.delegation_consents` and sends the
 browser back to the redirect URI with a single-use code, which lasts 60 s, and the bot's
-state; Deny records nothing and sends `error=access_denied`.
+state; Deny records nothing and sends `error=access_denied`. A link whose redirect URI the
+bot no longer registers sends nothing there: the page refuses it, Approve and Deny alike.
 
 The page shows only what the person may read: a namespace of the bot's that is restricted
 and holds no grant of the person's, or a collection the person cannot read, is left out with
@@ -788,8 +792,10 @@ as people here. The link and the page also wait until every replica runs migrati
 `--delegation consented` and its `--redirect-uri` values again, or it is refused, so a key
 rotation never turns delegation off by omission. `loom bot list` labels such a bot "reads
 as consenting people". A user erasure revokes and deletes the consents the person gave, and
-a namespace erasure every consent a version of which named the namespace, each whole, so no
-earlier version is served as the consent again.
+a namespace erasure every consent whose newest version names the namespace, each whole, so
+no earlier version is served as the consent again. A consent narrowed since, whose newest
+version no longer names the namespace, stays as that version, and only its older versions
+that name it are deleted.
 
 ## Sessions and logout
 
