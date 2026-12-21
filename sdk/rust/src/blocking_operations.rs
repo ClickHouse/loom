@@ -3285,6 +3285,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.approve", &request, options)
     }
+    /// Call `live.query`.
+    pub fn live_query(
+        &self,
+        request: crate::LiveQueryInput,
+    ) -> Result<crate::LiveQueryOutput, crate::Error> {
+        self.live_query_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.query` with per-request options and metadata.
+    pub fn live_query_with_options(
+        &self,
+        request: crate::LiveQueryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveQueryOutput>, crate::CallFailure> {
+        self.call("live.query", &request, options)
+    }
     /// Call `help.search`.
     pub fn help_search(
         &self,

@@ -1004,6 +1004,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Deletes a namespace's vector index state from Postgres, which holds no memory
     # content (`steps_pg.PG_NO_MEMORY_CONTENT`); erases no ClickHouse table.
     "pg_vector_state.delete": (),
+    # Counts the scope's open transcriptions for the receipt; erases no table. The jobs it
+    # counts are deleted by `pg_knowledge.delete` or `documents.tombstone`.
+    "media_jobs.cut": (),
     # Writes again the status of the hypotheses the user's experiments assessed, whose
     # `kind-status-by:` tag names an experiment key; erases no table.
     "kinds.recompute": (),

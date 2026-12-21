@@ -157,6 +157,13 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
 # The states a knowledge.ingest job ends in; any other is still running.
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
 
+# The formats the server transcribes rather than extracts.
+MEDIA_FORMATS = ("audio", "video")
+# The default wait of `wait_for_ingest`, and of `ingest_file` for a document.
+DOCUMENT_WAIT_S = 600.0
+# The media length a wait is sized for when knowledge.formats names none.
+MEDIA_WAIT_FALLBACK_S = 7_200.0
+
 
 # The name of a transcript upload in Loom's JSON form, whose file carries its own title.
 _TRANSCRIPT_JSON = ".transcript.json"
@@ -667,21 +674,36 @@ class KnowledgeClient:
         return await self._agent.transport.post("/v1/knowledge.ingest_cancel", payload)
 
     async def wait_for_ingest(
-        self, ingestion_id: str, *, timeout_s: float = 600.0, poll_s: float = 1.0
+        self,
+        ingestion_id: str,
+        *,
+        timeout_s: float = DOCUMENT_WAIT_S,
+        poll_s: float = 1.0,
+        max_poll_s: float = 30.0,
     ) -> dict[str, Any]:
-        """`ingest_status` once the job ends (ready, partial, failed or cancelled).
-        Raises TimeoutError, the job still running, after `timeout_s`."""
+        """`ingest_status` once the job ends (ready, partial, failed or cancelled),
+        read every `poll_s`. While the job is in its transcribe stage the pause doubles
+        from `poll_s` up to `max_poll_s`: one call can take hours. Raises TimeoutError,
+        the job still running on the server, after `timeout_s`."""
         deadline = time.monotonic() + timeout_s
+        pause = poll_s
         while True:
             status = await self.ingest_status(ingestion_id)
             if not status.get("found") or status.get("state") in INGEST_DONE:
                 return status
-            if time.monotonic() >= deadline:
+            left = deadline - time.monotonic()
+            if left <= 0:
                 raise TimeoutError(
                     f"ingestion {ingestion_id} is still {status.get('state')} "
-                    f"after {timeout_s:g}s; knowledge.ingest_status follows it"
+                    f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
+                    "the server, and knowledge.ingest_status follows it"
                 )
-            await asyncio.sleep(poll_s)
+            transcribing = status.get("stage") == "transcribe"
+            if not transcribing:
+                pause = poll_s
+            await asyncio.sleep(min(pause, left))  # the last read lands on the deadline
+            if transcribing:
+                pause = min(pause * 2, max(max_poll_s, poll_s))
 
     async def ingest_file(
         self,
@@ -689,7 +711,11 @@ class KnowledgeClient:
         *,
         source_uri: str = "",
         wait: bool = True,
-        timeout_s: float = 600.0,
+        timeout_s: float | None = None,
+        language: str | None = None,
+        diarize: bool | None = None,
+        vocabulary: builtins.list[str] | None = None,
+        participants: builtins.list[dict[str, str]] | None = None,
         **ingest_args: Any,
     ) -> dict[str, Any]:
         """Upload a local file and ingest it, named as the ingest CLI names it:
@@ -697,17 +723,51 @@ class KnowledgeClient:
         the extension, or for a `.transcript.json` file to the file's own `title`,
         else its name. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
-        `source_link`, `source_modified_at` and `source_class` among them."""
+        `source_link`, `source_modified_at` and `source_class` among them.
+
+        `language`, `diarize`, `vocabulary` and `participants` set how an audio or
+        video file is transcribed (`ingest`'s `transcription`, merged over one given
+        in `ingest_args`); for any other format they have no effect and are not sent. A
+        server that does not apply them to an audio or video file raises
+        NotAppliedError. `timeout_s` unset waits 600 s for a document and, for audio
+        or video, twice the deployment's `max_media_seconds` (knowledge.formats, 7,200
+        when it names none) plus 600 s."""
         file = Path(path)
         # Read off the event loop: a large file must not stall the agent's other calls.
         data = await asyncio.to_thread(file.read_bytes)
         source_uri = source_uri or f"file://{await asyncio.to_thread(file.resolve)}"
         ingest_args.setdefault("title", _default_title(file.name))
+        options = {
+            k: v
+            for k, v in (
+                ("language", language),
+                ("diarize", diarize),
+                ("vocabulary", vocabulary),
+                ("participants", participants),
+            )
+            if v is not None
+        }
         up = await self.upload(data, file.name)
-        job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
+        media = up.get("format") in MEDIA_FORMATS
+        # Sent only where it applies: the server names it ignored on any other format.
+        if options and media:
+            ingest_args["transcription"] = {**(ingest_args.get("transcription") or {}), **options}
         if not wait:
-            return job
+            return await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
+        # Sized before the job is queued: a formats read that fails queues nothing.
+        if timeout_s is None:
+            timeout_s = await self._media_wait(up["format"]) if media else DOCUMENT_WAIT_S
+        job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         return await self.wait_for_ingest(job["ingestion_id"], timeout_s=timeout_s)
+
+    async def _media_wait(self, fmt: str) -> float:
+        """How long `ingest_file` waits for an audio or video job: twice the longest
+        media the deployment takes, plus a document's wait."""
+        listing = await self._agent.transport.post("/v1/knowledge.formats", self._scope())
+        formats: builtins.list[dict[str, Any]] = listing.get("formats") or []
+        entry = next((f for f in formats if f.get("format") == fmt), {})
+        longest = entry.get("max_media_seconds") or MEDIA_WAIT_FALLBACK_S
+        return 2 * float(longest) + DOCUMENT_WAIT_S
 
     async def download(self, source_uri: str) -> bytes:
         """The document as uploaded, or its stored text as Markdown when no

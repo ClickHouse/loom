@@ -4910,6 +4910,27 @@
           "type": "string",
           "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
         },
+        "live_query_deadline_max_s": {
+          "default": 120.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Most seconds a live.query request may wait; a longer deadline_ms is lowered to this and named in applied. At most 600, the shipped proxy's read timeout, which is also the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK timeout raised."
+        },
+        "live_query_deadline_s": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds a live.query request waits for its calls when it names no deadline_ms. At most live_query_deadline_max_s."
+        },
+        "live_query_max_calls": {
+          "default": 16,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most calls one live.query request may hold; more is refused with 422 naming this setting. At most 256, the wire bound of calls."
+        },
         "live_registration_check_enabled": {
           "default": true,
           "type": "boolean",
@@ -4926,6 +4947,12 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due."
+        },
+        "live_result_max_bytes": {
+          "default": 67108864,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Most bytes of row JSON Loom reads for one live call; reading stops there and the call reads cut_off: bytes. A call also stops at its process's bound on the live rows it holds, a 32nd of the process's memory share."
         },
         "live_sources_max_per_namespace": {
           "default": 50,
@@ -7967,7 +7994,7 @@
         "ratelimit_class_fractions": {
           "default": "{\"bench\": 0.5}",
           "type": "string",
-          "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row, else request hint, else interactive. Absent class = 1.0 (base bucket)."
+          "description": "JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row (for a call with a token), else request hint, else interactive. Absent class = 1.0 (base bucket)."
         },
         "ratelimit_shared": {
           "default": "auto",

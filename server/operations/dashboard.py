@@ -71,12 +71,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.edit_context",
             "code.enclosing",
             "code.examples",
-            "code.files",
             "code.first_build",
             "code.grep",
             "code.history",
             "code.impact",
-            "code.outline",
             "code.path_guards",
             "code.pr_check",
             "code.read",
@@ -388,4 +386,5 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),
+    {"live.query": AGENT_READ},
 )

@@ -23,7 +23,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.core import election_fence, org_registry, pg
+from server.core.datetimes import to_naive_utc
 from server.core.leases import Lease
+from server.core.naming import NOT_RESERVED_PG
 from server.knowledge.domain.owed_originals import ENDED_JOB, OPEN_JOB
 from server.knowledge.store import ingestions
 from server.knowledge.store.ingestions import TIME_COLUMNS, Lane
@@ -492,6 +494,34 @@ async def running_in_lane(
         other_than,
     )
     return int(n or 0)
+
+
+async def open_in_lane(org: str, namespaces: Sequence[str], *, lane: Lane) -> int:
+    """How many of the namespaces' unexpired jobs of `lane` are open; the transcribe lane's
+    are read on `knowledge_jobs_transcribe_open`."""
+    names = [n for n in namespaces if _storable(org, n)]
+    if not names:
+        return 0  # no row holds what Postgres cannot store
+    n = await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_jobs WHERE org = $1 AND namespace = ANY($2::text[])"
+        f" AND {_lane_open(lane)} AND {_LIVE}",
+        org,
+        names,
+    )
+    return int(n or 0)
+
+
+async def oldest_open(lane: Lane) -> dict[str, datetime]:
+    """When the oldest unexpired open job of `lane` of each format across every org was
+    queued (naive UTC); a format with none is absent. Mirrors are left out: a figure read
+    here leaves the mirror. The transcribe lane's are read on
+    `knowledge_jobs_transcribe_open`."""
+    rows = await pg.fetch(
+        "SELECT coalesce(row->>'format', '') AS format, min(created_at) AS oldest"
+        f" FROM loom.knowledge_jobs WHERE {_lane_open(lane)} AND {_LIVE} AND {NOT_RESERVED_PG}"
+        " GROUP BY 1"
+    )
+    return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
 
 
 async def expire(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:

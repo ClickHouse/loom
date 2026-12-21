@@ -49,12 +49,14 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
     held_items,
+    ingestions,
     source_controls,
     source_governance,
     source_retirements,
     transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -613,6 +615,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
+    ),
+    # A namespace erasure's receipt counts the transcriptions it cuts by this read.
+    "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
+        "acme",
+        ["team", "acl-" + "0" * 24],
+        lane=Lane.TRANSCRIBE,
+        ch=c,  # type: ignore[arg-type]
     ),
 }
 

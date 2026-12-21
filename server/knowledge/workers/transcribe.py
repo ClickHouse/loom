@@ -7,7 +7,13 @@ deployment's `knowledge_stt_jobs_in_flight` for each (`app_media.take_slots`) an
 at once, each under its own lease, filling a freed slot from the queue again. Nothing runs
 until every live replica transcribes (`media.MEDIA_MIGRATION`), which each fill reads
 first, so jobs wait rather than run once a replica that does not transcribe appears. A
-deployment that routes no audio or video reads nothing: no such job is queued there.
+deployment that routes no audio or video starts nothing: no such job is queued there.
+
+At most once an AGE_EVERY_S, at its next turn, gated or unrouted too, a pass reads for
+audio and video each the age of the lane's oldest open job of the format and whether a
+route declares the format, which the queue-age gauge reports (`LoomTranscriberQueueOld`
+fires on an old job of a format no route declares): jobs queued before their route was
+removed wait, and page.
 """
 
 from __future__ import annotations
@@ -20,16 +26,27 @@ from typing import Any
 from server.auth import machines
 from server.core import leases, org_registry
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
+from server.core.document_formats import MEDIA_FORMATS
 from server.knowledge.app import extractors, ingest_jobs, ingest_run
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
 from server.knowledge.store.ingestions import Lane
+from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
 # Due jobs one fill reads.
 _CANDIDATES = 8  # not a setting: only jobs another process holds are passed over
+AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
+# How long the gauge reports a reading: two of the longest gaps between two readings (the
+# pass's longest wait past AGE_EVERY_S), so it stays up between them and the alert's `for`
+# completes, and ten minutes at least.
+_AGE_FRESH_MIN_S = 600.0  # not a setting: ten readings at the default intervals
+# When this process last read the queue's age (monotonic): fills and passes come more often
+# than AGE_EVERY_S.
+_aged_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +87,35 @@ def _may_fill(running: int, began: float) -> bool:
         and time.monotonic() - began < longest
         and pass_context.time_left() > longest
     )
+
+
+async def _read_queue_age() -> None:
+    """The queue-age gauge's reading, at most once an AGE_EVERY_S: for audio and video each,
+    the age of the lane's oldest open job of the format, mirrors left out, and whether a
+    service the format can go to declares it (`extractors.available_formats`: its own route,
+    else each media type's that names it, each read within CAPABILITIES_READ_S; one not
+    read is down). A reading that fails sets nothing: the gauge goes stale rather than
+    wrong."""
+    global _aged_at
+    now = time.monotonic()
+    if _aged_at is not None and now - _aged_at < AGE_EVERY_S:
+        return
+    _aged_at = now
+    try:
+        oldest = await ingest_jobs.oldest_open(Lane.TRANSCRIBE)
+        declared = await extractors.available_formats(MEDIA_FORMATS)
+    except Exception as e:  # noqa: BLE001 — the queue-age gauge must not cut running calls
+        pass_context.note_failure(e, "transcribe.queue_age")
+        return
+    at = naive_utc_now()
+    longest_wait = max(
+        settings.knowledge_transcribe_interval_seconds,
+        settings.knowledge_transcribe_idle_interval_seconds,
+    )
+    fresh_s = max(_AGE_FRESH_MIN_S, 2 * (AGE_EVERY_S + longest_wait))
+    for fmt in MEDIA_FORMATS:
+        age = max(0.0, (at - oldest[fmt]).total_seconds()) if fmt in oldest else 0.0
+        metrics_gauges.set_stt_queue_age(fmt, age, route_up=fmt in declared, fresh_s=fresh_s)
 
 
 async def _run_one(slot: leases.Lease, job: dict[str, Any]) -> str | None:
@@ -116,6 +162,7 @@ async def _fill(running: dict[asyncio.Task[str | None], str]) -> int | None:
 async def run_pass() -> TranscribeResult:
     with record_pass("knowledge_transcribe") as rec:
         if not extractors.transcribes():
+            await _read_queue_age()  # jobs queued before the routes were removed wait
             rec.outcome = {"unrouted": 1}
             pass_context.mark_idle()
             return TranscribeResult(started=0, ended=0, gated=False)
@@ -125,6 +172,7 @@ async def run_pass() -> TranscribeResult:
         filled: int | None = 0  # what the last fill started; None behind the gate
         try:
             while True:
+                await _read_queue_age()  # behind the gate too: the alert reads it then
                 if _may_fill(len(running), began):
                     filled = await _fill(running)
                     started += filled or 0

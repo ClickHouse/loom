@@ -33,6 +33,7 @@ from server.live.domain.digests import params_digest, spec_digest
 from server.live.domain.model import (
     OBJECT_PATTERN,
     OBJECTS_MAX,
+    OPERATION_PATTERN,
     Limits,
     Operation,
     OpKind,
@@ -43,7 +44,7 @@ from server.live.domain.model import (
 
 # ---- the shape an admin sends
 
-_Ident = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")]
+_Ident = Annotated[str, Field(pattern=OPERATION_PATTERN)]
 _ParamName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 _Qualified = Annotated[str, Field(pattern=OBJECT_PATTERN)]
 _Audience = Annotated[str, Field(pattern=r"^(role:(writer|admin)|subject:\S{1,256})$")]

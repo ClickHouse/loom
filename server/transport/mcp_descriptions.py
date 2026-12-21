@@ -3127,6 +3127,17 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
 )
+TOOL_DESCRIPTIONS["live.query"] = (
+    "Run approved live operations and get current rows from a namespace's live "
+    "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
+    "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
+    "(relative times such as `now-1h` are accepted). Calls in one request run in "
+    "parallel and answer in request order, each with its own `status`. A refused call "
+    "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
+    "close matches you can read, and `param_invalid` names the parameter, its schema "
+    "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
+    "operation and `as_of` with any figure you report."
+)
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "
     "the views each holds, whether the grant names the namespace, its "
