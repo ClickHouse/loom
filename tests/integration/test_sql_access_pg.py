@@ -1410,8 +1410,9 @@ async def test_loom_reads_the_relations_its_revokes_cannot_run_on() -> None:
     holds a privilege on it, so the setup's revokes would fail on such a relation whose ACL
     names the surface's role: Loom's role reads it as one, until it holds a privilege on it
     or acts as its owner. A relation whose ACL does not name the role, nor a live column's,
-    gets no revoke, and is not read: Postgres 16 keeps the ACL of a dropped column. All in
-    one transaction, rolled back, so no other session sees the relations."""
+    gets no revoke and is not read, even when a dropped column's ACL, which Postgres 16
+    keeps, names the role. All in one transaction, rolled back, so no other session sees the
+    relations."""
     suffix = uuid.uuid4().hex[:12]
     creator, stranger = f"loom_test_creator_{suffix}", f"loom_test_stranger_{suffix}"
     role = f"loom_test_role_{suffix}"
