@@ -189,20 +189,20 @@ async def rerank(
     org: str,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
+    left_s: float | None = None,
     own_deadline: bool = False,
 ) -> list[RerankCandidate]:
     """Call the operator's reranker. Fail-open on every error path.
 
     Returns the candidates re-ordered by the reranker's response, each holding the score
     the response gave it (`rank_score`); entries missing from the response are appended
-    in input order. `timeout_s` bounds the provider call; builtin:local counts it from its
-    call (`_rerank_with_builtin_local`), so its checks and its wait for the slot count
-    against it: a timeout they spend keeps the order with no provider failure, and so does
-    one the checks leave too little of for an inference the whole timeout would fit, by
-    its alias's rate. Past it, a provider call fails like any other, unless `own_deadline`
-    says it is the caller's own deadline (knowledge.search's): builtin:local, which that
-    caller lets bound itself, then keeps the order with no provider failure, as the
-    caller's own cut of any other reranker does.
+    in input order. `timeout_s` bounds the provider call, and builtin:local counts it from
+    its call (`_rerank_with_builtin_local`). Past it, a provider call fails like any other,
+    unless `own_deadline` says it is the caller's own deadline (knowledge.search's):
+    builtin:local, which that caller lets bound itself, then keeps the order with no
+    provider failure, as the caller's own cut of any other reranker does. `left_s` is what
+    a caller that cuts the call itself leaves it (code.search's stage); only builtin:local
+    reads it, to end its inference by then.
 
     `org` is the org the search addresses: builtin:local takes its turn at the process's
     one inference as that org's (`_Turns`).
@@ -233,6 +233,7 @@ async def rerank(
             org=org,
             excerpt_chars=excerpt_chars,
             timeout_s=timeout_s,
+            left_s=left_s,
             own_deadline=own_deadline,
         )
 
@@ -379,7 +380,7 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 # (org, namespace) pairs whose stored builtin:local alias this install does not serve,
 # logged once per process so an operator can find the rows to change.
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
-# The kept order's reason when the checks before the inference leave it too little time.
+# The kept order's reason when the time before the inference leaves it too little.
 _SPENT_BEFORE_INFERENCE = "timeout spent before inference"
 
 
@@ -391,23 +392,28 @@ async def _rerank_with_builtin_local(
     org: str,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
+    left_s: float | None = None,
     own_deadline: bool = False,
 ) -> list[RerankCandidate]:
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
     `LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     each carrying its score as `rank_score`, then the rest in input order. Each reads the
-    first `excerpt_chars` of its excerpt, as builtin:openai does. `timeout_s`, None for
-    LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, counts from this call: the slot judges a search by
-    its deadline (`_Turns.admit`), so the checks before the inference, which can wait on a
-    store read, count against it, and a caller that cuts at the timeout's end is not judged
-    by a later one. With `own_deadline` it is the caller's, and an inference it cuts counts
-    no provider failure. Fail-open: an alias this install does not serve (`local_rerankers`
-    does not list it, or fastembed is missing), a model still loading or that failed to
-    load, a busy slot, a timeout or an inference error keeps the input order. A timeout the
-    checks spent starts no inference and counts no provider failure, and so does one they
-    spent enough of that the alias's rate says the inference fits the whole timeout but not
-    what is left (`local_rerank.Spent`); a free slot otherwise starts whatever the rate
-    says, and a timeout that cuts it counts."""
+    first `excerpt_chars` of its excerpt, as builtin:openai does.
+
+    The deadline is `timeout_s` from this call, None for LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S,
+    or `left_s` from it when that is sooner (a caller's own cut, code.search's stage). The
+    slot judges a search by it (`_Turns.admit`), so the checks before the inference, which
+    can wait on a store read, count against it, and a caller that cuts at its end is not
+    judged by a later one. A deadline those leave too little for an inference the timeout
+    would fit starts none (`local_rerank.Spent`). A timeout that cuts an inference counts a
+    provider failure, as memory search's does, unless `own_deadline` says it is the
+    caller's own deadline (knowledge.search's); a cut at `left_s` is the caller's, whose
+    timer, started first, cancels this call.
+
+    Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
+    fastembed is missing), a model still loading or that failed to load, a busy slot, a
+    timeout or an inference error keeps the input order; a deadline passed before the
+    inference, or one it starts none for, keeps it with no provider failure."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -423,9 +429,9 @@ async def _rerank_with_builtin_local(
     await customer.require()
     head, tail = candidates[:LOCAL_RERANK_TOP], candidates[LOCAL_RERANK_TOP:]
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
-    budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
-    left = budget - (loop.time() - called)
-    if left <= 0:
+    timeout = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
+    deadline = called + (timeout if left_s is None else min(timeout, left_s))
+    if deadline <= loop.time():
         # no provider was waited on: a kept order, not a failed call
         _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
         return candidates
@@ -434,12 +440,12 @@ async def _rerank_with_builtin_local(
             # not provider_health.recording: it would count a loading model as a failure
             try:
                 scores = await local_rerank.reranker(alias).scores(
-                    query, passages, left, org=org, spent_s=budget - left
+                    query, passages, deadline=deadline, timeout_s=timeout, org=org
                 )
             # caught inside the span: a loading model, a busy slot (a deadline passed while
-            # waiting for it included), a timeout the checks spent too much of, or an
-            # inference the caller's own deadline cut is a kept order, not a failed span or
-            # call
+            # waiting for it included), a deadline left too short by the time before the
+            # call, or an inference the caller's own deadline cut is a kept order, not a
+            # failed span or call
             except local_rerank.Unready as unready:
                 _note_unready(alias, unready.cause)
                 return candidates
@@ -453,7 +459,7 @@ async def _rerank_with_builtin_local(
                 if not own_deadline:
                     raise
                 _degradations.partial("rerank:local", "input_order_kept", cut)
-                log.info("builtin:local rerank cut at the caller's %ss deadline", budget)
+                log.info("builtin:local rerank cut at the caller's %ss deadline", timeout)
                 return candidates
         if len(scores) != len(head):
             raise ValueError(f"{len(scores)} scores for {len(head)} candidates")

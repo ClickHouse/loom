@@ -80,7 +80,7 @@ def rerankers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str]
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"results": []})
 
     class _Scorer:
-        async def scores(self, query: str, passages: list[str], budget: float, **kw: Any) -> Any:
+        async def scores(self, query: str, passages: list[str], **kw: Any) -> Any:
             done.append(("local inference", {}))
             return [0.0] * len(passages)
 
@@ -961,7 +961,7 @@ async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not
     from server.observability import provider_health
 
     class _Unloaded:
-        async def scores(self, query: str, passages: list[str], budget: float, **kw: Any) -> Any:
+        async def scores(self, query: str, passages: list[str], **kw: Any) -> Any:
             raise local_rerank.Unready("jina-v1-tiny", OSError("no route to the model host"))
 
     failures: list[str] = []

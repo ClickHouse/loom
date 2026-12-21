@@ -450,6 +450,12 @@ async def test_a_wait_for_a_condition_fails_under_a_manual_loop_clock_too(
         await _until(lambda: False, within_s=0.05)
 
 
+def _within(timeout_s: float) -> dict[str, float]:
+    """`LocalReranker.scores`' deadline and timeout for a rerank of `timeout_s` called
+    now."""
+    return {"deadline": asyncio.get_running_loop().time() + timeout_s, "timeout_s": timeout_s}
+
+
 async def _local(cands: list[R.RerankCandidate], **kw: Any) -> list[R.RerankCandidate]:
     return await R.rerank(
         endpoint=kw.pop("endpoint", "builtin:local"),
@@ -680,6 +686,29 @@ async def test_a_loading_or_busy_search_ends_its_span_without_an_error(
 
 
 @pytest.mark.asyncio
+async def test_a_search_the_time_before_its_inference_leaves_too_little_ends_its_span_without_an_error(
+    stub_model: type[_StubCrossEncoder], in_memory_spans: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that starts no inference for want of the time spent before it (`Spent`)
+    keeps its order inside the `rerank.local` span, which ends without an error, as a busy
+    one does."""
+    from opentelemetry.trace import StatusCode
+
+    await _loaded()
+    _spending_checks(monkeypatch, 0.9)
+    texts = ("a 1", "b 2")
+    _rate_for(texts, 0.5)
+    cands = _cands(*texts)
+    degradations.begin()
+    assert await _local(cands, timeout_s=1.0) is cands
+    assert degradations.current() == [
+        "rerank:local: input_order_kept (timeout spent before inference)"
+    ]
+    spans = [s for s in in_memory_spans.get_finished_spans() if s.name == "rerank.local"]
+    assert len(spans) == 1 and spans[0].status.status_code is not StatusCode.ERROR
+
+
+@pytest.mark.asyncio
 async def test_a_failed_load_cools_down_logs_once_and_is_tried_again(
     stub_model: type[_StubCrossEncoder],
     monkeypatch: pytest.MonkeyPatch,
@@ -905,7 +934,11 @@ async def test_the_batch_size_follows_the_threads_and_scores_keep_input_order(
     monkeypatch.setattr(local_rerank, "onnx_threads", lambda: threads)
     await _loaded()
     reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    assert await reranker.scores("q", ["a 3", "b 1", "c 2"], 5, org="o") == [3.0, 1.0, 2.0]
+    assert await reranker.scores("q", ["a 3", "b 1", "c 2"], org="o", **_within(5)) == [
+        3.0,
+        1.0,
+        2.0,
+    ]
     assert stub_model.batch_sizes == [batch]
 
 
@@ -921,15 +954,15 @@ async def test_a_short_inferences_rate_leaves_a_long_waiter_the_time_to_run(
     reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     stub_model.delay_s = 0.05
-    await reranker.scores("q", ["a 1"], 5, org="o")  # the short inference sets the rate
+    await reranker.scores("q", ["a 1"], org="o", **_within(5))  # the short inference sets the rate
     stub_model.delay_s = 0.0
     stub_model.hold = threading.Event()
     stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
-    holder = asyncio.create_task(reranker.scores("q", ["h 1"], 30, org="o"))
+    holder = asyncio.create_task(reranker.scores("q", ["h 1"], org="o", **_within(30)))
     await _until(lambda: len(stub_model.calls) == 2)
     stub_model.fail = None
     long = [f"{'x' * 296} {i}" for i in range(30)]
-    waiter = asyncio.create_task(reranker.scores("q", long, 30, org="o"))
+    waiter = asyncio.create_task(reranker.scores("q", long, org="o", **_within(30)))
     await _until(lambda: turns.seat is not None)
     stub_model.hold.set()
     assert await waiter == [float(i) for i in range(30)]
@@ -987,10 +1020,14 @@ def test_a_search_arriving_as_the_waiters_slice_ends_leaves_it_the_slot(
             # runs after the waiter's slice ended and before the waiter resumes
             turns.slot.release()
             arrived.append(
-                asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="o"))
+                asyncio.eager_task_factory(
+                    loop, reranker.scores("q", ["n 1"], org="o", **_within(5))
+                )
             )
 
-        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1", "w 2"], 5, org="o"))
+        waiter = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["w 1", "w 2"], org="o", **_within(5))
+        )
         assert turns.seat is not None
         loop.call_soon(release_then_arrive)
         assert await waiter == [1.0, 2.0]
@@ -1007,9 +1044,9 @@ async def _held_with_seat(
     """An inference of org `holder` held on the stub's gate, and a search of org `seated`
     waiting for the slot. Slices last 30 s (`_RECHECK_S`), so none ends during a test."""
     turns = local_rerank._turns()
-    held = asyncio.create_task(reranker.scores("q", ["h 1"], 30, org=holder))
+    held = asyncio.create_task(reranker.scores("q", ["h 1"], org=holder, **_within(30)))
     await _until(lambda: len(_StubCrossEncoder.calls) == 1)
-    waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 30, org=seated))
+    waiting = asyncio.create_task(reranker.scores("q", ["s 1"], org=seated, **_within(30)))
     await _until(lambda: turns.seat is not None)
     assert (turns.holder, cast(Any, turns.seat).org) == (holder, seated)
     return held, waiting
@@ -1031,7 +1068,7 @@ def test_a_search_from_another_org_takes_the_seat_from_the_slot_holders_org(
         stub_model.hold = threading.Event()
         try:
             held, same = await _held_with_seat(reranker, "a", "a")
-            other = asyncio.create_task(reranker.scores("q", ["o 1"], 30, org="b"))
+            other = asyncio.create_task(reranker.scores("q", ["o 1"], org="b", **_within(30)))
             with pytest.raises(local_rerank.Busy):
                 await asyncio.wait_for(same, 5)
             seat = turns.seat
@@ -1067,7 +1104,7 @@ async def test_a_seat_is_taken_only_from_the_slot_holders_org_by_another_org(
         held, waiting = await _held_with_seat(reranker, "a", seated)
         seat = turns.seat
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["n 1"], 30, org=arriving), 5)
+            await asyncio.wait_for(reranker.scores("q", ["n 1"], org=arriving, **_within(30)), 5)
         assert turns.seat is seat and not waiting.done()
     finally:
         stub_model.hold.set()
@@ -1098,7 +1135,9 @@ def test_a_cancelled_displaced_or_displacing_search_holds_no_slot_or_seat(
         try:
             held, same = await _held_with_seat(reranker, "a", "a")
             # runs until it waits, so the seat is taken before the displaced search resumes
-            other = asyncio.eager_task_factory(loop, reranker.scores("q", ["o 1"], 30, org="b"))
+            other = asyncio.eager_task_factory(
+                loop, reranker.scores("q", ["o 1"], org="b", **_within(30))
+            )
             assert cast(Any, turns.seat).org == "b"
             if cancelled == "displaced":
                 same.cancel()
@@ -1118,7 +1157,9 @@ def test_a_cancelled_displaced_or_displacing_search_holds_no_slot_or_seat(
         if cancelled == "displaced":
             assert await other == [1.0]
         assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
-        assert await asyncio.wait_for(reranker.scores("q", ["n 2"], 5, org="c"), 1) == [2.0]
+        assert await asyncio.wait_for(reranker.scores("q", ["n 2"], org="c", **_within(5)), 1) == [
+            2.0
+        ]
 
     _on_loop(loop_kind, _case)
 
@@ -1140,14 +1181,14 @@ async def test_a_search_its_estimate_rules_out_takes_no_seat(
     stub_model.hold = threading.Event()
     try:
         if seated is None:
-            held = asyncio.create_task(reranker.scores("q", ["h 1"], 30, org="a"))
+            held = asyncio.create_task(reranker.scores("q", ["h 1"], org="a", **_within(30)))
             await _until(lambda: len(stub_model.calls) == 1)
         else:
             held, waiting = await _held_with_seat(reranker, "a", seated)
         seat = turns.seat
         turns.rate[alias] = 0.01  # a pair of "o 1" against "q" takes about 1 s
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["o 1"], 0.5, org="b"), 0.1)
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], org="b", **_within(0.5)), 0.1)
         assert turns.seat is seat
     finally:
         stub_model.hold.set()
@@ -1173,13 +1214,17 @@ async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_
     turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        held = asyncio.create_task(
+            reranker.scores("q", [f"h {i}" for i in range(6)], org="a", **_within(30))
+        )
         await _until(lambda: len(stub_model.calls) == 1)
-        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 8, org="a"))
+        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], org="a", **_within(8)))
         await _until(lambda: turns.seat is not None)
         seat = turns.seat
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["o 1", "o 2", "o 3"], 8, org="b"), 0.1)
+            await asyncio.wait_for(
+                reranker.scores("q", ["o 1", "o 2", "o 3"], org="b", **_within(8)), 0.1
+            )
         assert turns.seat is seat and seat is not None and not seat.displaced
     finally:
         stub_model.hold.set()
@@ -1206,10 +1251,12 @@ async def test_a_search_of_the_holders_org_that_could_not_run_after_the_running_
     long = "s" * (3 * pair - len("q") - local_rerank.PAIR_CHARS - len(" 1")) + " 1"  # 3 s
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        held = asyncio.create_task(
+            reranker.scores("q", [f"h {i}" for i in range(6)], org="a", **_within(30))
+        )
         await _until(lambda: len(stub_model.calls) == 1)
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", [long], 8, org="a"), 0.1)
+            await asyncio.wait_for(reranker.scores("q", [long], org="a", **_within(8)), 0.1)
         assert turns.seat is None
     finally:
         stub_model.hold.set()
@@ -1237,11 +1284,11 @@ async def test_a_search_arriving_after_the_running_inference_should_have_ended_c
     long = "s" * (3 * pair - len("q") - local_rerank.PAIR_CHARS - len(" 1")) + " 1"  # 3 s
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", ["h 0", "h 1"], 30, org="a"))
+        held = asyncio.create_task(reranker.scores("q", ["h 0", "h 1"], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 1)
         assert turns.ends == pytest.approx(2.0)
         clock.advance(5.0)
-        late = asyncio.create_task(reranker.scores("q", [long], 2, org="a"))
+        late = asyncio.create_task(reranker.scores("q", [long], org="a", **_within(2)))
         await _until(lambda: late.done() or turns.seat is not None)
         assert turns.seat is None
         with pytest.raises(local_rerank.Busy):
@@ -1269,13 +1316,15 @@ async def test_a_search_of_another_org_whose_cut_comes_before_the_running_infere
     turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        held = asyncio.create_task(
+            reranker.scores("q", [f"h {i}" for i in range(6)], org="a", **_within(30))
+        )
         await _until(lambda: len(stub_model.calls) == 1)
-        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 8, org="a"))
+        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], org="a", **_within(8)))
         await _until(lambda: turns.seat is not None)
         seat = turns.seat
         with cut_deadline.cut_by(lambda: 1.0), pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["o 1"], 30, org="b"), 0.1)
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], org="b", **_within(30)), 0.1)
         assert turns.seat is seat and seat is not None and not seat.displaced
     finally:
         stub_model.hold.set()
@@ -1298,11 +1347,13 @@ async def test_a_search_whose_deadline_comes_before_the_running_inference_ends_t
     turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        held = asyncio.create_task(
+            reranker.scores("q", [f"h {i}" for i in range(6)], org="a", **_within(30))
+        )
         await _until(lambda: len(stub_model.calls) == 1)
         del turns.rate[alias]  # the running inference should end in 6 s, at a rate now gone
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["s 1"], 2, org="a"), 0.1)
+            await asyncio.wait_for(reranker.scores("q", ["s 1"], org="a", **_within(2)), 0.1)
         assert turns.seat is None
     finally:
         stub_model.hold.set()
@@ -1324,11 +1375,11 @@ async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_
     long = "h" * 2000 + " 1"  # a long pair, so its inference's rate is low
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", [long], 30, org="a"))
+        held = asyncio.create_task(reranker.scores("q", [long], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 1)
         turns.rate[alias] = 0.1  # the inference before: "o 1" against "q" takes 10.4 s
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["o 1"], 5, org="b"), 0.1)
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], org="b", **_within(5)), 0.1)
         assert turns.seat is None
     finally:
         stub_model.hold.set()
@@ -1336,9 +1387,9 @@ async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_
     assert turns.rate[alias] * (len("q") + len("o 1") + local_rerank.PAIR_CHARS) < 5
     stub_model.hold = threading.Event()
     try:
-        held = asyncio.create_task(reranker.scores("q", [long], 30, org="a"))
+        held = asyncio.create_task(reranker.scores("q", [long], org="a", **_within(30)))
         await _until(lambda: len(stub_model.calls) == 2)
-        waiting = asyncio.create_task(reranker.scores("q", ["o 1"], 5, org="b"))
+        waiting = asyncio.create_task(reranker.scores("q", ["o 1"], org="b", **_within(5)))
         await _until(lambda: turns.seat is not None)
     finally:
         stub_model.hold.set()
@@ -1369,10 +1420,14 @@ def test_a_seat_taken_as_its_waiters_slice_ends_still_leaves_that_waiter_busy(
         def arrive() -> None:
             # runs after the waiter's slice ended and before the waiter resumes
             arrived.append(
-                asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="b"))
+                asyncio.eager_task_factory(
+                    loop, reranker.scores("q", ["n 1"], org="b", **_within(5))
+                )
             )
 
-        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
+        waiter = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["w 1"], org="a", **_within(5))
+        )
         loop.call_soon(arrive)
         with pytest.raises(local_rerank.Busy):
             # well before its 5 s deadline, which would answer busy as well
@@ -1401,9 +1456,13 @@ def test_a_waiter_woken_by_a_release_keeps_its_turn_from_another_org(
         loop = asyncio.get_running_loop()
         await turns.slot.acquire()
         turns.holder = "a"
-        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 5, org="a"))
+        waiter = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["w 1"], org="a", **_within(5))
+        )
         turns.release()  # wakes the waiter, which has not run since
-        arrived = asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5, org="b"))
+        arrived = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["n 1"], org="b", **_within(5))
+        )
         assert await waiter == [1.0]
         with pytest.raises(local_rerank.Busy):
             await arrived
@@ -1436,7 +1495,9 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
         loop = asyncio.get_running_loop()
         await turns.slot.acquire()  # the running inference, of org a
         turns.holder = "a"
-        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+        waiter = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["w 1"], org="a", **_within(30))
+        )
         displacing: list[asyncio.Task[list[float]]] = []
         # per queued acquire, the waiter's first: cancelled as the release runs, then woken
         noted: list[tuple[list[bool], list[bool]]] = []
@@ -1453,7 +1514,7 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
             noted.append((cancelled, [f.done() and not f.cancelled() for f in waiters]))
 
         def displace() -> None:
-            search = reranker.scores("q", ["d 1"], 30, org="b")
+            search = reranker.scores("q", ["d 1"], org="b", **_within(30))
             displacing.append(asyncio.eager_task_factory(loop, search))
             if release == "with the displacement":
                 release_noting()
@@ -1474,7 +1535,9 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
         assert await displacing[0] == [1.0]
         assert stub_model.calls == [("q", ["d 1"])]
         assert not turns.slot.locked() and turns.holder is None and turns.seat is None
-        assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 5) == [1.0]
+        assert await asyncio.wait_for(reranker.scores("q", ["l 1"], org="c", **_within(5)), 5) == [
+            1.0
+        ]
         assert not turns.slot.locked()
 
     _on_loop(loop_kind, _case)
@@ -1499,13 +1562,15 @@ def test_a_displacing_search_cancelled_before_the_waiter_resumes_leaves_the_slot
         loop = asyncio.get_running_loop()
         await turns.slot.acquire()  # the running inference, of org a
         turns.holder = "a"
-        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+        waiter = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["w 1"], org="a", **_within(30))
+        )
         displacing: list[asyncio.Task[list[float]]] = []
         seated: list[str | None] = []
         handed: list[bool] = []
 
         def displace_cancel_release() -> None:
-            search = reranker.scores("q", ["d 1"], 30, org="b")
+            search = reranker.scores("q", ["d 1"], org="b", **_within(30))
             displacing.append(asyncio.eager_task_factory(loop, search))
             seated.append(None if turns.seat is None else turns.seat.org)
             displacing[0].cancel()
@@ -1519,7 +1584,9 @@ def test_a_displacing_search_cancelled_before_the_waiter_resumes_leaves_the_slot
             await displacing[0]
         assert seated == ["b"] and handed == [True] and stub_model.calls == []
         assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
-        assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 1) == [1.0]
+        assert await asyncio.wait_for(reranker.scores("q", ["l 1"], org="c", **_within(5)), 1) == [
+            1.0
+        ]
         assert stub_model.calls == [("q", ["l 1"])] and not turns.slot.locked()
 
     _on_loop(loop_kind, _case)
@@ -1541,12 +1608,16 @@ def test_a_release_queued_before_another_orgs_search_leaves_the_waiter_its_turn(
         loop = asyncio.get_running_loop()
         await turns.slot.acquire()  # the running inference, of org a
         turns.holder = "a"
-        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+        waiter = asyncio.eager_task_factory(
+            loop, reranker.scores("q", ["w 1"], org="a", **_within(30))
+        )
         arrived: list[asyncio.Task[list[float]]] = []
         loop.call_soon(turns.release)
         loop.call_soon(
             lambda: arrived.append(
-                asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 30, org="b"))
+                asyncio.eager_task_factory(
+                    loop, reranker.scores("q", ["n 1"], org="b", **_within(30))
+                )
             )
         )
         assert await waiter == [1.0]
@@ -1949,7 +2020,7 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def _short(
-        self: Any, query: str, passages: list[str], budget_s: float, *, org: str, spent_s: float
+        self: Any, query: str, passages: list[str], *, deadline: float, timeout_s: float, org: str
     ) -> list[float]:
         return [1.0]
 
@@ -2105,6 +2176,26 @@ async def test_a_free_slot_starts_no_inference_the_checks_leave_too_little_of_a_
 
 
 @pytest.mark.asyncio
+async def test_a_free_slot_starts_no_inference_estimated_at_exactly_the_whole_timeout(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An inference the rate prices at exactly the configured timeout fits it, so with
+    half of it spent before the call the search starts none. Each pair counts 128
+    characters, so the rate and the estimate are exact in binary."""
+    await _loaded()
+    _spending_checks(monkeypatch, 0.5)
+    texts = ("a" * 25 + " 1", "b" * 25 + " 2")
+    _rate_for(texts, 1.0)
+    degradations.begin()
+    out = await _local(_cands(*texts), timeout_s=1.0)
+    assert [c.content_excerpt for c in out] == list(texts)
+    assert stub_model.calls == []
+    assert degradations.current() == [
+        "rerank:local: input_order_kept (timeout spent before inference)"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_free_slot_starts_an_inference_estimated_past_the_whole_timeout(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2218,6 +2309,47 @@ async def test_code_search_deadline_cuts_a_wait_for_the_slot_as_a_stage(
     finally:
         stub_model.hold.set()
     await running
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spent_by", ["earlier stages", "checks"])
+async def test_code_search_starts_no_inference_the_time_before_it_leaves_too_little(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, spent_by: str
+) -> None:
+    """The slot judges a code.search by LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, and counts as
+    spent whatever shortened the time to its deadline: the earlier stages, which leave the
+    rerank stage 1 s, or the checks, which take 7 s of the 8. With the units priced at
+    2 s the search starts no inference, keeps its fused order, names no cut and is not
+    counted as reranked."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    _spending_checks(monkeypatch, 7.0 if spent_by == "checks" else 0.0)
+    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    excerpt = f"{units[0].path} {units[0].symbol}{units[0].signature}\n{units[0].body}"
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 2.0 / (
+        len("q") + len(excerpt) + local_rerank.PAIR_CHARS
+    )
+    cut: list[str] = []
+    stage_s = 1.0 if spent_by == "earlier stages" else 30.0
+    budget = SimpleNamespace(
+        left_ms=lambda: stage_s * 1000 + code_rerank._PAGE_RESERVE_MS, drop=cut.append
+    )
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    work: dict[str, Any] = {}
+    degradations.begin()
+    plan = ("builtin:local", 50, 300, None)
+    assert await code_rerank._rerank_stage(plan, "q", units, work, result, org="o") == (
+        units,
+        frozenset(),
+    )
+    assert stub_model.calls == [] and cut == [] and "inline_rerank_used" not in work
+    assert degradations.current() == [
+        "rerank:local: input_order_kept (timeout spent before inference)"
+    ]
+    assert not local_rerank._turns().slot.locked()
 
 
 @pytest.mark.asyncio
@@ -2371,27 +2503,35 @@ async def test_code_search_takes_no_seat_its_deadline_would_cut(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("left_ms", "timeout_s"),
-    [(None, None), (2_600.0, 2.5), (20_000.0, 8.0)],
+    ("left_ms", "deadline"),
+    [(None, 8.0), (2_600.0, 2.5), (20_000.0, 8.0)],
     ids=["no budget", "stage first", "setting first"],
 )
 async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
-    monkeypatch: pytest.MonkeyPatch, left_ms: float | None, timeout_s: float | None
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    left_ms: float | None,
+    deadline: float,
 ) -> None:
-    """code.search gives builtin:local what its `deadline_ms` leaves the rerank stage or
-    LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, whichever ends first, and no timeout of its own
-    with no budget, where the rerank takes the setting."""
+    """builtin:local's inference in code.search ends by what its `deadline_ms` leaves the
+    rerank stage or LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S from the call, whichever comes
+    first, and the slot judges what the checks or the earlier stages spent against the
+    setting (`Spent`)."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
-    seen: list[float | None] = []
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    seen: list[tuple[float, float]] = []
 
-    async def _rerank(*, candidates: list[Any], timeout_s: float | None, **_kw: Any) -> Any:
-        seen.append(timeout_s)
-        return candidates
+    async def _scores(
+        self: Any, query: str, passages: list[str], *, deadline: float, timeout_s: float, org: str
+    ) -> list[float]:
+        seen.append((deadline, timeout_s))
+        return [0.0] * len(passages)
 
-    monkeypatch.setattr(R, "rerank", _rerank)
+    monkeypatch.setattr(local_rerank.LocalReranker, "scores", _scores)
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
     budget = None
     if left_ms is not None:
@@ -2399,22 +2539,23 @@ async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
     plan = ("builtin:local", 50, 300, None)
     await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
-    assert seen == [timeout_s]
+    assert seen == [(deadline, 8.0)]
 
 
 @pytest.mark.asyncio
 async def test_code_search_leaves_another_reranker_to_its_stage_s_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only builtin:local takes a timeout from code.search's budget. Another reranker gets
-    none, so what its `deadline_ms` leaves the stage cuts it there, as the request's
-    deadline, and not inside `rerank`, where a timeout counts a provider failure."""
+    """Only builtin:local reads what code.search's budget leaves the stage. Another reranker
+    gets no timeout, so what its `deadline_ms` leaves the stage cuts it there, as the
+    request's deadline, and not inside `rerank`, where a timeout counts a provider
+    failure."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
     seen: list[float | None] = []
 
-    async def _rerank(*, candidates: list[Any], timeout_s: float | None, **_kw: Any) -> Any:
+    async def _rerank(*, candidates: list[Any], timeout_s: float | None = None, **_kw: Any) -> Any:
         seen.append(timeout_s)
         return candidates
 
