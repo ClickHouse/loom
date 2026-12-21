@@ -52,7 +52,7 @@ MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
 SILENT_SECONDS = 86_400  # not a setting: a day, past which a healthy source counts as silent
 # The digest of the field profile the source's reader last read through, as a commit
 # names it: '' for a reader without one.
-FIELDS_DIGEST = "fields_digest"
+_FIELDS_DIGEST = "fields_digest"
 # What a changed field profile leaves in the sync state, `{"from": <digest>, "at": <time>}`,
 # until a full listing claimed after it completes with every document it listed sent
 # again or held current and every copy it did not name judged (`ended`). `"unsent": true`
@@ -61,7 +61,8 @@ FIELDS_DIGEST = "fields_digest"
 _PROFILE_CHANGED = "profile_changed"
 # The counts of a turn's documents it sent no put for that may hold a copy, which stays
 # as it was made: `over_cap` stops only a put to an id with no copy, and `over_cap_moved`
-# counts those of a document that moved whose copy at the id listed stays.
+# counts those of a document that moved whose copy stays, at the id listed or at the id
+# it moved to.
 _UNSENT = (
     "too_large",
     "failed",
@@ -365,8 +366,8 @@ def fields_read(
     oldest copies may have been made under."""
     if fields_digest is None:
         return detail
-    after = {**detail, FIELDS_DIGEST: fields_digest}
-    held = detail.get(FIELDS_DIGEST)
+    after = {**detail, _FIELDS_DIGEST: fields_digest}
+    held = detail.get(_FIELDS_DIGEST)
     if isinstance(held, str):
         was = held
     elif _text(detail.get("turn")):
@@ -484,9 +485,9 @@ def ended(
             if mark is not None:
                 # A listing that left a copy as it was made keeps the mark for the next:
                 # a document it sent no put for, a copy it did not name and no absence
-                # check judged, as after a listing resumed from a checkpoint, or one
-                # its check did not retire, cut short or held.
-                if mark.get("unsent") is True or not absence_checked or absence_cut or absent_held:
+                # check judged, as after a listing resumed from a checkpoint or a check
+                # cut short, or one its check found absent and the share guard holds.
+                if mark.get("unsent") is True or not absence_checked or absent_held:
                     after[_PROFILE_CHANGED] = {k: v for k, v in mark.items() if k != "unsent"}
                 else:
                     after.pop(_PROFILE_CHANGED)
@@ -602,7 +603,6 @@ __all__ = [
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
-    "FIELDS_DIGEST",
     "HEALTHY",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",

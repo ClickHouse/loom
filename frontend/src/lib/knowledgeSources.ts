@@ -91,7 +91,8 @@ export interface KnowledgeSourceSync {
   reader_stats?: Record<string, number>;
   /** Only on an assigned source: true when its worker's field profile changed after copies
    *  were made, so some may hold what the earlier one let leave, until a full listing sends
-   *  every document again or finds it current. Absent from an older server. */
+   *  every document again or finds it current and runs its absence check. Absent from an
+   *  older server. */
   profile_changed?: boolean;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from

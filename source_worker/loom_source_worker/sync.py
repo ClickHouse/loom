@@ -122,8 +122,9 @@ _COUNTS = (
     "too_large",
     "failed",
     "over_cap",
-    # Those of `over_cap` that moved to an id the limit kept out while the id listed
-    # holds a copy: that copy stays as it was made.
+    # Those of `over_cap` that moved and hold a copy the limit left as it was made: at
+    # the id listed, when the limit kept out the id they moved to, or at the id they
+    # moved to, when the id listed holds none.
     "over_cap_moved",
     "over_budget",
     # The copies a full listing that completed no longer names, all of them: the server
@@ -493,8 +494,9 @@ class _Turn:
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
-        # order: where each lives is asked only when a full listing needs it.
-        self._unlocated: list[str] = []
+        # order, each with the count that stopped its put (`_count_unsent`): where each
+        # lives is asked only when a full listing needs it.
+        self._unlocated: list[tuple[str, str]] = []
         # What the server serves of the turn protocol: the claim answer's one list,
         # which an older server leaves out.
         answered = claimed.get("server_features")
@@ -908,13 +910,15 @@ class _Turn:
 
     async def _locate(self, unnamed: set[str]) -> None:
         """Drop from `unnamed` each id that a listed document without a put lives at,
-        asking the mover about one document at a time until no id is left. Raises
-        `_Spent` at the turn's deadline: each question is a request to the upstream, and
-        their number follows the listing, not what the turn stores."""
+        asking the mover about one document at a time until no id is left. A document
+        the limit kept out that lives at such an id counts `over_cap_moved`: the copy
+        there stays as it was made. Raises `_Spent` at the turn's deadline: each question
+        is a request to the upstream, and their number follows the listing, not what the
+        turn stores."""
         mover = self._mover
         if mover is None:
             return
-        for listed in self._unlocated:
+        for listed, unsent in self._unlocated:
             if not unnamed:
                 return
             if self._now() >= self._deadline:
@@ -927,8 +931,10 @@ class _Turn:
                     if e.code not in _ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
-            if moved:
+            if moved in unnamed:
                 unnamed.discard(moved)
+                if unsent == "over_cap":
+                    self._counts["over_cap_moved"] += 1
 
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:
@@ -965,17 +971,19 @@ class _Turn:
         at = _epoch(held.access_checked_at)
         return at is None or self._wall() - at >= self._refresh_after_s
 
-    def _count_unsent(self, held: _Copy | None) -> bool:
+    def _count_unsent(self, held: _Copy | None) -> str:
         """Count a document whose stored copy is `held` when the turn sends it no put:
         none after `over_budget`, and none to a new address after `over_cap`. It is
-        counted under the answer that stopped it, and the answer says whether it was."""
+        counted under the answer that stopped it, which is the answer; '' when the turn
+        sends the put."""
         if self._over_budget:
-            self._counts["over_budget"] += 1
-            return True
-        if held is None and self._at_cap:
-            self._counts["over_cap"] += 1
-            return True
-        return False
+            unsent = "over_budget"
+        elif held is None and self._at_cap:
+            unsent = "over_cap"
+        else:
+            return ""
+        self._counts[unsent] += 1
+        return unsent
 
     async def _document(
         self, reader: SourceReader, item: Listed, held: _Copy | None
@@ -987,12 +995,12 @@ class _Turn:
         if self._current(held, self._revision(item.revision)):
             counts["unchanged"] += 1
             return "", ""
-        if held is None and self._count_unsent(None):
+        if held is None and (unsent := self._count_unsent(None)):
             # Nothing to compare or retire, and its put would not be sent. A mover's
             # document may live at another id, which a full listing asks for if a copy
             # there is unnamed.
             if self._mover is not None:
-                self._unlocated.append(item.id)
+                self._unlocated.append((item.id, unsent))
             return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent

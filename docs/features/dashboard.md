@@ -502,8 +502,8 @@ model gateway refused their embedding call for the namespace.
 
 An assigned source whose field profile changed after its copies were made carries the
 badge **Field profile changed: rewriting at next full pass** for every reader, until a
-full listing sends every document again or finds it current
-([what a worker's field profile lets leave](knowledge.md#what-a-workers-field-profile-lets-leave)).
+full listing sends every document again or finds it current and runs its absence check
+([when the mark clears](knowledge.md#what-a-workers-field-profile-lets-leave)).
 A document its field profile refused counts among those not converted as "refused by
 the field profile".
 

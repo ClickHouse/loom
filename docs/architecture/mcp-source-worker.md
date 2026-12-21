@@ -403,16 +403,17 @@ A profile digest that changed with the field profile as it was sets no mark and 
 nothing again, since a revision folds in the field profile alone. Each commit of a full
 turn claimed after the mark notes on it a document it sent no put for that may hold a
 copy (`profile_refused`, `failed`, `too_large`, `over_budget`, `access_missing`,
-`withheld_n1`, or `over_cap_moved`: a document that moved to an id the source's limit
-kept out, whose copy at the id listed stays), so a listing that spans turns is judged
-whole (`profile_noted`). The full listing that completes clears the mark when none of
-its turns noted one and its last commit says its absence check ran to its end
-(`absence_checked`) and retired every copy it found absent. A listing that ran no check
-keeps it: one resumed from a checkpoint, as a rewrite of more documents than a turn
-sends is, names only the rest, and one that names no document reports nothing absent.
-So does one whose check the turn's time cut, or whose retirement the share guard holds,
-and either way the note is cleared for the next listing. A `selected` source names each
-document it holds and has no absence check to run.
+`withheld_n1`, or `over_cap_moved`: a document the source's limit kept out that moved,
+whose copy stays at the id listed, or at the id it moved to when the id listed holds
+none), so a listing that spans turns is judged whole (`profile_noted`). The full listing
+that completes clears the mark when none of its turns noted one and its last commit
+says its absence check ran to its end (`absence_checked`) and retired every copy it
+found absent. A listing that ran no check keeps it: one resumed from a checkpoint, as a
+rewrite of more documents than a turn sends is, names only the rest, and one that names
+no document reports nothing absent. So does one whose check the turn's time cut, or
+whose retirement the share guard holds, and either way the note is cleared for the next
+listing. A `selected` source names each document it holds and has no absence check to
+run.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule

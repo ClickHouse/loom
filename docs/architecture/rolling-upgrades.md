@@ -12842,8 +12842,9 @@ in ClickHouse as before.
      it, `source_worker/tests/test_profiled_reading.py` that a mapping without `fields`
      keeps its digest and that each commit names the reader's field profile,
      `source_worker/tests/test_sync_engine.py` that only a listing whose absence check
-     ran sends `absence_checked` and that a move the limit keeps out counts
-     `over_cap_moved`, and `source_worker/tests/test_mcp_client.py` and
+     ran sends `absence_checked` and that a document the limit keeps out counts
+     `over_cap_moved` when it moved and its copy stays, at the id listed or at the id
+     it moved to, and `source_worker/tests/test_mcp_client.py` and
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
 

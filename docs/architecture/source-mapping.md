@@ -808,7 +808,8 @@ failed after the move still names the id through `moved_to`. After `over_cap` or
 `over_budget` a listed document that holds no copy is not fetched. When a full listing
 leaves a copy unnamed, the engine asks the reader's `locate` about those documents, one
 at a time in listing order, and counts each id it names as listed, until no unnamed
-copy is left.
+copy is left. A document that `over_cap` kept out and that lives at such an id also
+counts `over_cap_moved`: the copy there stays as it was made.
 
 The absence check, the read of every copy and those questions, follows what the source
 holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn

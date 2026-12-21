@@ -295,8 +295,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     over_cap_moved: int = Field(
         default=0,
         ge=0,
-        description="Documents among `over_cap` that moved to an id the limit kept out while "
-        "the id listed holds a copy, which stays as it was made.",
+        description="Documents among `over_cap` that moved and hold a copy the limit left as "
+        "it was made: at the id listed, when the limit kept out the id they moved to, or at "
+        "the id they moved to, when the id listed holds none.",
     )
     over_budget: int = Field(
         default=0,

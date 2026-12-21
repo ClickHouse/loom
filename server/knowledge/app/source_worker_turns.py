@@ -828,9 +828,7 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        counts = input.counts.model_dump()
-        after = schedule.fields_read(detail, input.fields_digest, claimed_at=turn.claimed_at)
-        after = schedule.profile_noted(after, counts, full=full, claimed_at=turn.claimed_at)
+        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
         if input.done:
             after = schedule.ended(
                 after,
@@ -855,7 +853,7 @@ async def _commit(
             turn=turn_id,
             turn_seq=input.seq,
             turn_done=input.done,
-            counts=counts,
+            counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check did not run to its end clears no held count.
@@ -880,7 +878,7 @@ async def _commit(
         )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
-        _count_field_profile(counts, state.counts if same_turn else {})
+        _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -888,6 +886,22 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _profile_read(
+    detail: dict[str, Any],
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    full: bool,
+    claimed_at: datetime,
+) -> dict[str, Any]:
+    """The sync state `detail` once the commit `input`, of a turn claimed at
+    `claimed_at` and `full` when it lists everything, named its reader's field profile
+    (`schedule.fields_read`) and carried the turn's counts so far
+    (`schedule.profile_noted`)."""
+    after = schedule.fields_read(detail, input.fields_digest, claimed_at=claimed_at)
+    counts = input.counts.model_dump()
+    return schedule.profile_noted(after, counts, full=full, claimed_at=claimed_at)
 
 
 def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None:

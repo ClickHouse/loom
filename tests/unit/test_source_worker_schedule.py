@@ -544,9 +544,9 @@ def test_a_changed_profile_is_marked_until_a_full_listing_after_it_completes() -
     note, or the mark goes with a turn that could not have rewritten every copy: one
     claimed before the change, one that lists only what changed, one cut short, one
     that failed, one whose listing left a copy it did not name unjudged, as a listing
-    resumed from a checkpoint runs no absence check, or one whose absence check left a
-    copy as it was made because the turn's time cut the check or the share guard holds
-    the retirement."""
+    resumed from a checkpoint or one whose absence check the turn's time cut does, or
+    one whose absence check left a copy as it was made because the share guard holds the
+    retirement."""
     changed = NOW - timedelta(hours=2)
     first = schedule.fields_read({"fields_digest": "a" * 64}, "b" * 64, claimed_at=changed)
     assert first["profile_changed"] == {"from": "a" * 64, "at": changed.isoformat()}
@@ -567,7 +567,7 @@ def test_a_changed_profile_is_marked_until_a_full_listing_after_it_completes() -
         _ended(marked, claimed_at=before, **checked),
         _ended(marked, listing="partial", **checked),
         _ended(marked, error="timeout", **checked),
-        _ended(marked, absence_cut=True, **checked),
+        _ended(marked, absence_cut=True),
         _ended(marked, absent_held=True, **checked),
         _ended(
             {**marked, "last_full_at": _iso(NOW - timedelta(hours=1)), "turn_version": VERSION},

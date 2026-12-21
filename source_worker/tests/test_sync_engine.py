@@ -1823,7 +1823,10 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     with no copy lives after over_cap, so a full listing would not know the id it lives
     at, when such a document is fetched or sent as a put, when the copy a document moved
     to is reported absent, or when a copy the listing no longer names is kept, so the
-    source stays at its cap and the next turn stores none of the new documents."""
+    source stays at its cap and the next turn stores none of the new documents. Fails
+    too when the document whose copy it moved to stays as it was made counts only
+    `over_cap`, on the last commit as well: under a changed field profile the server
+    would read the listing as one that rewrote that copy."""
     upstream = _Reporting(
         {"fresh": "text fresh", "kept": "text kept", "later": "text later", "old": "text moved"}
     )
@@ -1842,13 +1845,15 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
     assert server.observed() == [("delisted", "absent")]
     assert sorted(server.copies) == ["kept", "new"]
-    assert report.counts == {
+    counts = {
         **_NO_COUNTS,
         "listed": 4,
         "unchanged": 1,
         "over_cap": 3,
+        "over_cap_moved": 1,
         "absent": 1,
     }
+    assert report.counts == counts and server.commits[-1]["counts"] == counts
     assert (report.listing, report.error) == ("complete", "")
 
     report = await _turn(server, upstream)
@@ -1856,7 +1861,24 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     assert [put["document_id"] for put in server.sent("put")] == ["fresh", "fresh", "later"]
     assert sorted(server.copies) == ["fresh", "kept", "new"]
     assert (report.counts["uploaded"], report.counts["over_cap"]) == (1, 2)
+    assert report.counts["over_cap_moved"] == 1
     assert upstream.located == ["later", "old", "old"] and report.listing == "complete"
+
+
+async def test_a_document_over_budget_found_at_a_copy_counts_only_over_budget() -> None:
+    """Fails when a listed document with no copy that got no put after over_budget, and
+    lives at an id that holds a copy, counts `over_cap_moved` as well: `over_budget`
+    already counts it among the documents whose copy may stay as it was made."""
+    upstream = _Reporting({"fresh": "text fresh", "old": "text moved"})
+    upstream.moved = {"old": "new"}
+    server = _Server()
+    server.hold("new", "r-1", "text moved")
+    server.over_budget = True
+
+    report = await _turn(server, upstream)
+
+    assert upstream.located == ["old"] and server.observed() == []
+    assert report.counts == {**_NO_COUNTS, "listed": 2, "over_budget": 2}
 
 
 async def test_a_source_at_its_cap_asks_where_documents_live_only_for_an_unnamed_copy() -> None:
