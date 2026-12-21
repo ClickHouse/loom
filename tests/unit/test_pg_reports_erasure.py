@@ -22,6 +22,7 @@ from server.erasure.app import saga_steps
 from server.erasure.store import org_scope, steps_pg
 from server.knowledge.domain import reports as rules
 from server.settings import settings
+from tests.unit._pg_counts import counting, on_the_gin_index
 
 STEP = "pg_reports.delete"
 DECLINED = rules.resolution_action_text("declined", "", "not a meeting of yours")
@@ -316,68 +317,19 @@ def test_a_user_with_no_spelling_postgres_can_store_sends_nothing(
     assert conn.transactions == []
 
 
-class _CountConn:
-    """A dedicated connection that answers every count with 1 and records each, with the
-    statements it sends and where its transactions begin and end."""
-
-    def __init__(self) -> None:
-        self.asked: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetchval(self, sql: str, *args: Any) -> int:
-        self.asked.append((sql, args))
-        return 1
-
-    async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
-        return []
-
-    async def execute(self, sql: str, *args: Any, **_: Any) -> str:
-        self.asked.append((sql, args))
-        return ""
-
-    @contextlib.asynccontextmanager
-    async def transaction(self) -> AsyncIterator[None]:
-        self.asked.append(("BEGIN", ()))
-        yield
-        self.asked.append(("COMMIT", ()))
-
-
-def _on_the_gin_index(asked: list[tuple[str, tuple[Any, ...]]], count: str) -> tuple[Any, ...]:
-    """The arguments of the one `count` sent, which must run alone in a transaction under
-    the settings that keep a user's page on the GIN index."""
-    [i] = [i for i, (sql, _) in enumerate(asked) if sql == count]
-    assert asked[i - 2 : i] == [("BEGIN", ()), (steps_pg._GIN_ONLY, ())]
-    assert asked[i + 1] == ("COMMIT", ())
-    return asked[i][1]
-
-
-def _counting(monkeypatch: pytest.MonkeyPatch) -> _CountConn:
-    conn = _CountConn()
-
-    @contextlib.asynccontextmanager
-    async def _dedicated(**_: Any) -> AsyncIterator[_CountConn]:
-        yield conn
-
-    async def _held(_conn: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
-        return set()
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "dedicated", _dedicated)
-    monkeypatch.setattr(steps_pg, "_held_reports", _held)
-    return conn
-
-
 def test_a_users_residue_counts_the_reports_that_name_any_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The step's own lookup, which binds no user id, so a user id Postgres cannot store
     is still counted through the user's other spellings, read as a user's page reads."""
-    conn = _counting(monkeypatch)
+    conn = counting(monkeypatch)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u\x00", spellings=["u\x00", "Ann"]))
     assert out["pg:loom.knowledge_reports"] == 1
     count = (
         "SELECT count(*) FROM loom.knowledge_reports WHERE org = $1 AND person_keys && $2::text[]"
     )
-    assert _on_the_gin_index(conn.asked, count) == ("o", ["o/ann"])
+    i = conn.asked.index((count, ("o", ["o/ann"])))
+    assert conn.asked[i - 2 : i + 2] == on_the_gin_index(count, "o", ["o/ann"])
     # A namespace's reports are counted by namespace, as every table's.
     conn.asked.clear()
     asyncio.run(steps_pg.pg_residue("o", "namespace", ["a"]))
@@ -393,7 +345,7 @@ def test_a_users_later_writes_count_the_reports_that_name_any_spelling(
 ) -> None:
     """Without the names, a count of `user_id` alone misses every report the user took,
     reasoned or wrote, or filed under another spelling. It reads as a user's page reads."""
-    conn = _counting(monkeypatch)
+    conn = counting(monkeypatch)
     after = datetime(2026, 1, 1, tzinfo=UTC)
     count = steps_pg.pg_written_after
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP}, spellings=["u1", "Ünn"])) == 1
@@ -401,8 +353,7 @@ def test_a_users_later_writes_count_the_reports_that_name_any_spelling(
         "SELECT count(*) FROM loom.knowledge_reports WHERE org = $1"
         " AND person_keys && $3::text[] AND updated_at > $2"
     )
-    assert _on_the_gin_index(conn.asked, sql) == ("o", after, ["o/u1", "o/ünn"])
-    assert len(conn.asked) == 4
+    assert conn.asked == on_the_gin_index(sql, "o", after, ["o/u1", "o/ünn"])
     conn.asked.clear()
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP})) == 0
     assert conn.asked == []

@@ -852,18 +852,19 @@ ClickHouse step, a page per transaction that holds the org's report lock
 (`pg.REPORTS_LOCK_KEY`) alone; a caller of the table's writes
 (`server/knowledge/store/pg_reports.py`) must hold it shared. A page stops at
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, so such a
-writer waits for one bounded page. A user's pages, and the residue census and `loom
-reconcile` when they count a user's reports, read only the reports that name the user,
-through the GIN index on `person_keys`, whatever share of the table names the user:
-`<org>/<name>` for the reporter, the user id, the assignee, `reason_by` and `written_by`,
-lower-cased, which every write of a row sets. A user erasure clears names in place and keeps
-the version, so a writer builds its change from a head it read after it started: the version
-of an earlier read cannot show that it is stale. The ClickHouse steps take no write fence
-under that authority: no build writes the ClickHouse table there, so the rows they reach are
-the frozen ones the first boot copied. Deleting a memory, a document or a source deletes no
-report: a report copies nothing from its target, which then reads as gone, so only the
-reporter reads the report's words. A reference to the deleted item stays too: its kind, key,
-agent and revision are served as stored, since nothing reads the item again.
+writer waits for one bounded page. A user's pages, and the residue census and
+`loom reconcile` when they count a user's reports, read only the reports that name the user,
+through the GIN index on `person_keys`: `<org>/<name>` for the reporter, the user id, the
+assignee, `reason_by` and `written_by`, lower-cased, which every write of a row sets. The
+read stays on that index whatever share of the table names the user. A user erasure clears
+names in place and keeps the version, so a writer builds its change from a head it read
+after it started: the version of an earlier read cannot show that it is stale. The
+ClickHouse steps take no write fence under that authority: no build writes the ClickHouse
+table there, so the rows they reach are the frozen ones the first boot copied. Deleting a
+memory, a document or a source deletes no report: a report copies nothing from its target,
+which then reads as gone, so only the reporter reads the report's words. A reference to the
+deleted item stays too: its kind, key, agent and revision are served as stored, since
+nothing reads the item again.
 
 Each write takes the org's durable write fence (`writer_lease_name` in
 `server/knowledge/domain/reports.py`), which both report erasure steps take too. Inside it,

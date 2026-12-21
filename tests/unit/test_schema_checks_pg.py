@@ -698,6 +698,8 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
         "AND actor = ANY($3::text[]) AND at > $2"
     )
     assert args == (ORG, after, label_actors(["bo"]))
+    # Read through an index alone, as the counts by `person_keys` are.
+    assert session.sql.pop() == (steps_pg._GIN_ONLY, ())
     asyncio.run(
         steps_pg.pg_written_after(ORG, "namespace", ["a"], after, {"pg_schema_checks.erase"})
     )

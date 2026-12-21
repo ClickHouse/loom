@@ -1955,8 +1955,8 @@ _UserErase = Callable[[Any, str, Sequence[Mapping[str, Any]], set[str]], Awaitab
 # user's rows. The index read grows with the user's rows, those earlier pages cleared
 # included until a vacuum drops them. The scans are back on for the page's writes, which
 # find their rows by primary key; each setting ends with the page's transaction. The residue
-# census and the count of a user's later writes (`pg_written_after`) read a user's rows the
-# same way (`_count_named`).
+# census and the count of a user's later writes (`pg_written_after`) read a user's rows under
+# the same settings (`_count_named`).
 _GIN_ONLY = (
     "SELECT set_config('plan_cache_mode', 'force_custom_plan', true), "
     "set_config('enable_seqscan', 'off', true), set_config('enable_indexscan', 'off', true)"
@@ -1966,12 +1966,9 @@ _SCANS_BACK = (
 )
 
 
-async def _count_named(conn: Any, sql: str, *args: Any, by_keys: bool) -> int:
-    """`sql`, a count of a user's rows found by a name they hold. One that finds them by
-    `person_keys` (`by_keys`) reads the GIN index alone, as a user's page reads them, in a
-    transaction of its own that ends the settings."""
-    if not by_keys:
-        return int(await conn.fetchval(sql, *args) or 0)
+async def _count_named(conn: Any, sql: str, *args: Any) -> int:
+    """`sql`, a count of a user's rows found by a name they hold, read through an index
+    alone as a user's page reads them, in a transaction of its own that ends the settings."""
     async with conn.transaction():
         await conn.execute(_GIN_ONLY)
         return int(await conn.fetchval(sql, *args) or 0)
@@ -2440,7 +2437,7 @@ async def _orphan_drafts(
     conn: Any, org: str, since: datetime | None = None
 ) -> AsyncIterator[list[tuple[str, UUID]]]:
     """Each page of the org's curator drafts that hold their text and answer a
-    missing-knowledge report ClickHouse no longer holds (`predicates.ORPHAN_LEARNINGS`),
+    missing-knowledge report the reports' Postgres table no longer holds (`_held_reports`),
     or only those proposed or decided after `since`, read with no transaction open."""
     bound = [] if since is None else [since]
     after: list[Any] = []
@@ -4088,7 +4085,6 @@ async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> di
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND person_keys && $2::text[]",
                 org,
                 keys,
-                by_keys=True,
             )
     return out
 
@@ -4357,12 +4353,11 @@ _ACCESS_WRITES = {
 
 def _written_by_name(
     org: str, tables: Sequence[tuple[str, str]], spellings: Sequence[str]
-) -> list[tuple[str, list[str], bool]]:
+) -> list[tuple[str, list[str]]]:
     """The statement counting each of `tables`, (table, write time) pairs a user step
-    reaches by a name its rows hold rather than by user_id, written after $2, the names it
-    binds as $3, who wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`),
-    and whether it finds them by `person_keys` (`_count_named`'s `by_keys`). A table for
-    which no name can be stored has none."""
+    reaches by a name its rows hold rather than by user_id, written after $2, and the names
+    it binds as $3: who wrote the row (`_BY_ACTOR`) or any name the row holds
+    (`_BY_PERSON`). A table for which no name can be stored has none."""
     actors = _label_actors(spellings)
     keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
     out = []
@@ -4373,7 +4368,7 @@ def _written_by_name(
             names, held = keys, "person_keys && $3::text[]"
         if names:
             sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2"
-            out.append((sql, names, table in _BY_PERSON))
+            out.append((sql, names))
     return out
 
 
@@ -4467,8 +4462,8 @@ async def pg_written_after(
             if count is None:
                 return None
             total += int(count)
-        for sql, names, by_keys in by_name:
-            total += await _count_named(conn, sql, org, after, names, by_keys=by_keys)
+        for sql, names in by_name:
+            total += await _count_named(conn, sql, org, after, names)
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
         for sql, named in access:
