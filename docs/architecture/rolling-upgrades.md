@@ -12877,8 +12877,8 @@ in ClickHouse as before.
      the reduction both builds hold (the rule "A host in brackets, a login that holds
      an `@` and a remote-helper prefix reduce to the host, owner and name git
      reads"), so both derive the id a checkout of the remote names. The registry key
-     (`repo_key`) is derived at each read and stored nowhere: N writes a host that
-     holds a `:` in brackets, with a port after them
+     (`repo_key`) is derived at each read, and the code registry stores none: N writes
+     a host that holds a `:` in brackets, with a port after them
      (`[2001:db8::1]:8443/owner/name`), for a registry row and for an operator's
      entry whose remote is such a URL, and N-1 writes it without them. Each build
      compares the keys it derives itself, in the duplicate check of an add and where
@@ -12911,18 +12911,34 @@ in ClickHouse as before.
      origin is a URL only where the entry's remote spells the address that way. An
      operator's Forgejo entry on such a host, and a branch added from it, has its
      pull requests read, and its pull request and issue links answered, by a replica
-     of N alone until every replica runs N: N-1 writes the URL of the Forgejo API
-     and of those pages without the brackets, which is no URL. The host a coverage
-     sentence names, and the key a shown reference states, follow the build that
-     serves the call. A URL whose port is no number, or whose brackets hold anything
-     but an IPv6 address, is refused by N with the code `BAD_REPO`, in the fixed
-     words it answers a value that is no remote with, and an operator's entry whose
-     remote is such a URL takes no branch on N (`REMOTE_REFUSED`). N-1 refuses the
-     same URLs but one kind: brackets that hold `v`, hex digits, a `.` and more
+     of N alone until every replica runs N: from an SSH remote N-1 writes the URL of
+     the Forgejo API and of those pages without the brackets, which is no URL, and
+     from an HTTPS remote it builds neither: it cannot read the port of the URL it
+     rebuilt without them, so the read fails and the link is empty. The host a
+     coverage sentence names, and the key a shown reference states, follow the build
+     that serves the call. A URL whose port is no number, or whose brackets hold
+     anything but an IPv6 address, is refused by N with the code `BAD_REPO`, in the
+     fixed words it answers a value that is no remote with, and an operator's entry
+     whose remote is such a URL takes no branch on N (`REMOTE_REFUSED`). N-1 refuses
+     the same URLs but one kind: brackets that hold `v`, hex digits, a `.` and more
      text, which N-1 reads as a host name and stores without the brackets
-     (`https://[v1.host]/owner/name.git` as `https://v1.host/owner/name.git`), a
-     port written inside them as a part of the name. Such a row names a host with no
-     brackets, and both builds read it alike. No fleet gate. After a rollback N-1
+     (`https://[v1.made-up]/owner/name.git` as `https://v1.made-up/owner/name.git`),
+     a port written inside them as a part of the name. Such a row names a host with
+     no brackets, and both builds read it alike. An operator's entry whose brackets
+     hold a name and a port is keyed otherwise by the two builds
+     (`[v1.made-up:2222]/owner/name` by N, `v1.made-up:2222/owner/name` by N-1), so a
+     branch N-1 added from it has another mirror name on N: write the name without
+     brackets and the port after it. An operator's entry whose remote is a path on
+     the machine and whose name is written as a URL on a host in brackets takes the
+     id a checkout names on N and another on N-1: name an entry over a path
+     `[host]/owner/name`, which both builds read alike. A square bracket stands in a
+     remote only around the address in its host position: N refuses, with the same
+     code and words, a remote that holds one anywhere else, written or
+     percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
+     holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
+     name. The coding-agent plugins read no host from a remote with a square bracket
+     outside the brackets of its host, and take it as no candidate for a lookup, from
+     the plugin version that carries the rule. No fleet gate. After a rollback N-1
      reads the rows N stored as above and registers no further repository on such a
      host.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`

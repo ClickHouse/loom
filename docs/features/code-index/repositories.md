@@ -66,7 +66,12 @@ IPv6 address, in brackets: `https://[2001:db8::1]:8443/owner/name.git` and
 is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
 a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
 port is no number, or whose brackets hold anything but an IPv6 address, is refused with
-`BAD_REPO` in words that hold no part of it. The remote must answer
+`BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
+around the address in its host position: a remote that holds one anywhere else, written
+or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+refused in the same words, so the host and the port git reads from a stored remote are
+the ones the repository is named and keyed by. An address with a zone
+(`[2001:db8::1%25eth0]`) is refused. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for the default branch,
