@@ -261,9 +261,10 @@ def _sweep_kept(
 ) -> None:
     """Drops what `_drop_kept` drops at the search bound set now, and sweeps again a bound
     later while `flight` is still the key's (in flight, or kept for callers that can still
-    take it). A vector kept for a caller that left so leaves memory within a bound of its
-    time, or of its inference's end where that is later, with no later call on the lane.
-    Holds the map and its guard, not the embedder, as `_on_query_lane`'s callbacks do."""
+    take it). A vector kept for a caller that left without it leaves memory within a bound
+    of one search bound after the inference's last caller left, or of the inference's end
+    where that is later, with no later call on the lane. Holds the map and its guard, not
+    the embedder, as `_on_query_lane`'s callbacks do."""
     from server.settings import settings
 
     with guard:
@@ -271,6 +272,33 @@ def _sweep_kept(
         if flights.get(key) is not flight:
             return
     _sweep_later(flights, guard, key, flight)
+
+
+def _leave_lane(
+    flights: dict[_LaneKey, _LaneFlight],
+    guard: threading.Lock,
+    key: _LaneKey,
+    flight: _LaneFlight,
+    *,
+    kept: bool,
+    received: bool,
+) -> None:
+    """Counts one caller of `flight` out (`LocalEmbedder._on_query_lane`), on the loop's
+    thread. A caller that left without the vector keeps it, even once the flight's done
+    callback has removed it; a newer flight under the key stays. The first such caller
+    starts the flight's sweeps (`_sweep_kept`), which run while it is the key's: once it
+    is not, no caller puts it back."""
+    with guard:
+        flight.waiters -= 1
+        if not kept:  # a kept vector stays only as long as its own callers count
+            flight.left = _monotonic()
+        first_miss = not received and not flight.missed
+        if not received:
+            flight.missed = True
+            if flight.future.done() and not _failed(flight.future):
+                flights.setdefault(key, flight)
+    if first_miss:
+        _sweep_later(flights, guard, key, flight)
 
 
 def _lane_key(text: str) -> _LaneKey | None:
@@ -693,18 +721,4 @@ class LocalEmbedder:
             received = True
             return vector
         finally:
-            with guard:
-                flight.waiters -= 1
-                if not kept:  # a kept vector stays only as long as its own callers count
-                    flight.left = _monotonic()
-                # A caller that left without the vector keeps it, even once `landed` has
-                # removed it; a newer flight under the key stays. The first such caller
-                # starts the flight's sweeps, which run while it is the key's: once it is
-                # not, no caller puts it back.
-                first_miss = not received and not flight.missed
-                if not received:
-                    flight.missed = True
-                    if flight.future.done() and not _failed(flight.future):
-                        flights.setdefault(key, flight)
-            if first_miss:
-                _sweep_later(flights, guard, key, flight)
+            _leave_lane(flights, guard, key, flight, kept=kept, received=received)
