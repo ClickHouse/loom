@@ -1078,9 +1078,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     until it ends. A search that finds the slot taken and fits none, before its wait or
     after it, keeps its order as `busy`. It starts no inference, which would run past
     its end and hold the slot from the next search. Before the wait, what is left counts
-    from when the running inference should end, so a search that would fit were the
-    running inference faster can still keep its order. Waiting on that chance, it would
-    keep other searches from the wait.
+    from when the running inference should end, or from now once that has passed, so a
+    search that would fit were the running inference faster can still keep its order.
+    Waiting on that chance, it would keep other searches from the wait.
   - **The stop.** An inference can run slower than the last rate, as on denser text or a
     busier CPU, or have no rate, as the first after a load does. It stops between
     batches before one that would end later than 50 ms before its end, priced at the

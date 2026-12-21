@@ -314,7 +314,8 @@ class _Turns:
         - another search holds the seat and this one may not take it (`_Turns`);
         - before the wait: no time is left to wait; its end comes before `running_ends`;
           `org` is not the holder's and its wait ends before `running_ends`; or no pair
-          fits what is left from `running_ends` to its end (`fits`);
+          fits what is left from `running_ends`, or from now once that has passed, to its
+          end (`fits`);
         - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S passes
           (`cut_deadline.left_s`, read again every _RECHECK_S), or another search takes the
           seat;
