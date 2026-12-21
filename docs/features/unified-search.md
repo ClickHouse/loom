@@ -294,9 +294,10 @@ Abstain codes are listed in [search and ask](./memory/search-and-ask.md).
 An answer names the call that reads more in a `next`, which a client makes as it is:
 
 - `cut.next`: the reply was cut to its [reply budget](../reference/read-envelope.md#reply-budget). The hits it left out
-  are parked by address, and the page reads them again under the caller's access at that time, in the order of the
-  first answer, without running a search. A hit that changed or that the caller can no longer read is counted in
-  `coverage.withheld.changed_since_page` ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+  are parked, a memory hit as a `memory.search` page parks it and any other by its address, and the page reads them
+  again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
+  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
+  ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
   search alone (`sections: ["memory"]`) and counts its matches only.
 

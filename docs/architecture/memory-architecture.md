@@ -1779,8 +1779,9 @@ and shared duplicate selection by phrase completion.
    one a breadth rule counts is a waited insert before the answer.
 
 Search pages use a versioned payload: version 2 holds a memory search's ranked tail,
-version 3 the addresses of the hits a reply budget cut from a `search.query` or
-`knowledge.search` reply (`loom_search/parked.py`). A reader accepts only the versions it
+version 3 the hits a reply budget cut from a `search.query` or `knowledge.search` reply
+(`loom_search/parked.py`), a memory hit as version 2 holds it and any other by its
+address. A reader accepts only the versions it
 serves, so a build that cannot enforce governed-hit freshness cannot read a page that
 carries one. Page handles may therefore answer `page_expired` across an upgrade or
 rollback; the caller repeats the original search.

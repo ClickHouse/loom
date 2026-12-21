@@ -17,16 +17,17 @@ by its ref and a tracker record by its number. A ref that fails is counted
 unknown, expired, of another version or another op, or parked for another principal gets
 one expired answer, so none tells whether a page exists.
 
-A dumped knowledge hit has lost a mirrored copy's stored address. Each render of a
-document hit notes its address in the request's ref book (`note`), which the transport
-binds before the handler runs (`ref_book`); the parker reads the book, never a hit's text.
+A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
+the org it was read in. Each render of a document hit or a tracker record notes its
+address in the request's ref book (`note`), which the transport binds before the handler
+runs (`ref_book`); the parker reads the book, never a hit's text.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -53,12 +54,12 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.plan import knowledge_input
-from server.memory.app.loom_search.tracker_leg import readable_trackers
 from server.memory.app.search.output import parked_rows_output, serve_parked_rows
 from server.observability import degradations, metrics
 from server.observability.capture_consent import narrow_to
 from server.settings import settings
 from server.tracker.api.models import TrackerItemInput
+from server.tracker.app.dupcheck_fanout import readable_of
 from server.tracker.app.handlers import handle_tracker_item
 
 if TYPE_CHECKING:
@@ -73,7 +74,7 @@ PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker")
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
-# The fields of a dumped conversation hit and tracker record a ref keeps: addresses only.
+# The fields of a tracker record that address it in its org.
 _TRACKER_KEYS: Final = ("namespace", "kind", "number")
 
 
@@ -88,6 +89,7 @@ class ParkedRef(TypedDict, total=False):
     row: dict[str, Any]  # memory: the hit as `search_pages.parked_row` stores it
     item: str  # conversations: the turn's ref; tracker: the record's number
     kind: str  # tracker: issue or pr
+    org: str  # tracker: the org the record was read in
     rank: int  # 1-based place in the first answer
     matched_by: list[str]
 
@@ -125,12 +127,35 @@ def note(section: str, key: Hashable, ref: ParkedRef) -> None:
 
 
 def section_ref(section: str, hit: Any) -> Hashable | None:
-    """The key a served hit of `section` is noted under: a document hit's `ref`; None for
-    a hit of any other section, which needs no note."""
+    """The key a served hit of `section` is noted under: a document hit's `ref`, a tracker
+    record's namespace, kind and number; None for a hit of any other section, which needs
+    no note."""
+    if section == "tracker":
+        return _record_key(hit)
     if section != "knowledge":
         return None
     ref = hit.get("ref") if isinstance(hit, Mapping) else getattr(hit, "ref", None)
     return ref if isinstance(ref, str) and ref else None
+
+
+def _record_key(record: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    """A tracker record's namespace, kind and number; None for one that names neither a
+    namespace nor a number."""
+    namespace, kind, number = (record.get(k) for k in _TRACKER_KEYS)
+    return (str(namespace), str(kind or ""), str(number)) if namespace and number else None
+
+
+def note_records(org: str, records: Iterable[Mapping[str, Any]]) -> None:
+    """Note each tracker record of a section read in `org`: its number and kind in its
+    tracker namespace, under that org."""
+    for record in records:
+        if (key := _record_key(record)) is not None:
+            namespace, kind, number = key
+            note(
+                "tracker",
+                key,
+                ParkedRef(section="tracker", org=org, ns=namespace, item=number, kind=kind),
+            )
 
 
 def chunk_ref(
@@ -188,10 +213,6 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
         return None
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
-    if section == "knowledge":
-        key = section_ref(section, hit)
-        noted = book.notes.get((section, key)) if book is not None and key else None
-        return ParkedRef(**noted) if noted is not None else None
     if section == "conversations":
         if not hit.get("ref"):
             return None
@@ -201,10 +222,9 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
             item=str(hit["ref"]),
             matched_by=[str(hit.get("match") or "")],
         )
-    namespace, kind, number = (hit.get(k) for k in _TRACKER_KEYS)
-    if not namespace or not number:
-        return None
-    return ParkedRef(section=section, ns=str(namespace), item=str(number), kind=str(kind or ""))
+    key = section_ref(section, hit)
+    noted = book.notes.get((section, key)) if book is not None and key is not None else None
+    return ParkedRef(**noted) if noted is not None else None
 
 
 def _continued(input: BaseModel) -> dict[str, Any]:
@@ -404,7 +424,7 @@ async def _serve_section(
         return [], len(refs)
     if section == "conversations":
         return await _serve_conversations(args, refs)
-    return await _serve_tracker(args, refs)
+    return await _serve_tracker(refs)
 
 
 def _knowledge_input(op: str, args: dict[str, Any]) -> KnowledgeSearchInput:
@@ -495,41 +515,39 @@ def _match(ref: ParkedRef) -> Any:
 
 
 async def _serve_tracker(
-    args: dict[str, Any], refs: list[tuple[int, ParkedRef]]
+    refs: list[tuple[int, ParkedRef]],
 ) -> tuple[list[tuple[int, Any]], int]:
-    """Each parked record read again by its number in a tracker namespace the caller
-    still reads, ten numbers a read."""
-    org = str(args.get("org") or "")
-    readable = set(await readable_trackers(org))
-    wanted: dict[str, list[int]] = {}
+    """Each parked record read again by its number, in its tracker namespace of the org it
+    was read in, while the caller still reads that namespace; ten numbers a read."""
+    names: dict[str, set[str]] = {}
+    for _, ref in refs:
+        org, namespace = _place(ref)
+        names.setdefault(org, set()).add(namespace)
+    readable = {(org, ns) for org, held in names.items() for ns in await readable_of(org, held)}
+    wanted: dict[tuple[str, str], list[int]] = {}
     for _, ref in refs:
         number = str(ref.get("item") or "")
-        if ref.get("ns") in readable and number.isdigit():
-            wanted.setdefault(str(ref["ns"]), []).append(int(number))
+        if _place(ref) in readable and number.isdigit():
+            wanted.setdefault(_place(ref), []).append(int(number))
     reads = [
-        (namespace, numbers[start : start + 10])
-        for namespace, numbers in wanted.items()
+        (place, numbers[start : start + 10])
+        for place, numbers in wanted.items()
         for start in range(0, len(numbers), 10)
     ]
     outputs = await asyncio.gather(
         *(
             handle_tracker_item(TrackerItemInput(org=org, namespace=ns, numbers=nums))
-            for ns, nums in reads
+            for (org, ns), nums in reads
         )
     )
     found = {
-        (ns, int(item["number"]), str(item.get("kind") or "")): item
-        for (ns, _), out in zip(reads, outputs, strict=True)
+        (*place, str(item["number"]), str(item.get("kind") or "")): item
+        for (place, _), out in zip(reads, outputs, strict=True)
         for item in out.items
     }
     served: list[tuple[int, Any]] = []
     for i, ref in refs:
-        number = str(ref.get("item") or "")
-        item = (
-            found.get((str(ref.get("ns")), int(number), str(ref.get("kind") or "")))
-            if (number.isdigit())
-            else None
-        )
+        item = found.get((*_place(ref), str(ref.get("item") or ""), str(ref.get("kind") or "")))
         if item is not None:
             served.append(
                 (
@@ -537,7 +555,7 @@ async def _serve_tracker(
                     {
                         "namespace": ref["ns"],
                         "kind": item.get("kind"),
-                        "number": int(number),
+                        "number": int(item["number"]),
                         "state": item.get("state"),
                         "title": str(item.get("title") or "")[:300],
                         "url": str(item.get("url") or "")[:2048],
@@ -545,6 +563,11 @@ async def _serve_tracker(
                 )
             )
     return served, len(refs) - len(served)
+
+
+def _place(ref: ParkedRef) -> tuple[str, str]:
+    """The org and tracker namespace a parked record was read in."""
+    return str(ref.get("org") or ""), str(ref.get("ns") or "")
 
 
 def page_coverage(answer: PageAnswer, *, view: Any) -> Coverage:
@@ -571,13 +594,18 @@ async def search_query_page(
     input: SearchInput, found: search_pages.ParkedPage
 ) -> SearchOutput | None:
     """`search.query`'s answer to a version 3 page; None for the expired answer."""
+    from server.knowledge.app import parked_reads
+
     answer = await serve_page(op="search.query", found=found)
     if answer is None:
         return None
-    memory = answer.hits("memory")
+    memory, documents = answer.hits("memory"), answer.hits("knowledge")
     sections: dict[str, Any] = {
         "memory": parked_rows_output(memory).model_dump(),
-        "knowledge": {"results": [hit.model_dump() for hit in answer.hits("knowledge")]},
+        "knowledge": {
+            "results": [hit.model_dump() for hit in documents],
+            "code_note": parked_reads.served_note(documents),
+        },
         "profile": {},
         "conversations": {"results": answer.hits("conversations")},
     }
@@ -600,6 +628,7 @@ __all__ = [
     "chunk_ref",
     "expired_coverage",
     "note",
+    "note_records",
     "page_coverage",
     "park",
     "parker",

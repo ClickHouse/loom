@@ -551,6 +551,7 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     `page_expired`."""
     # Imported here: `parked` reads documents through `parked_reads`, which imports this
     # module.
+    from server.knowledge.app import parked_reads
     from server.memory.app.loom_search import parked
 
     found = await parked.read_page(input.org, input.namespace, input.page)
@@ -565,10 +566,9 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     hits = answer.hits("knowledge")
     coverage = parked.page_coverage(answer, view=input.coverage)
     metrics.record_coverage("knowledge.search", coverage)
-    request_work.note_served_hits(hit_marks.served_key(hit) for hit in hits)
     output = KnowledgeSearchOutput(
         results=hits,
-        code_note=mark_notes.once_per_reply(hits),
+        code_note=parked_reads.served_note(hits),
         embedding_model=get_embedder().model_name,
         coverage=coverage,
     )

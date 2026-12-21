@@ -166,21 +166,6 @@ class TrackerSearchPlan:
     duplicate: DuplicateCheckPlan | None = None
 
 
-def _namespace_limit() -> int:
-    """The tracker namespaces a general search reads at most."""
-    from server.settings import settings
-
-    return max(1, min(settings.tracker_dupcheck_fanout_namespaces, 8))
-
-
-async def readable_trackers(org: str) -> list[str]:
-    """The tracker namespaces of `org` a general search reads for the caller now: a parked
-    record of any other is not served again."""
-    from server.tracker.app.dupcheck_fanout import readable_tracker_namespaces
-
-    return list(await readable_tracker_namespaces(org, "", [], _namespace_limit()))
-
-
 async def prepare_tracker_search(
     query: str, *, org: str, top_k: int = TRACKER_LEG_TOP_K, timeout_s: float | None = None
 ) -> TrackerSearchPlan | None:
@@ -195,7 +180,7 @@ async def prepare_tracker_search(
     deadline = asyncio.get_running_loop().time() + (
         settings.mcp_loom_search_tracker_timeout_s if timeout_s is None else timeout_s
     )
-    cap = _namespace_limit()
+    cap = max(1, min(settings.tracker_dupcheck_fanout_namespaces, 8))
     async with asyncio.timeout_at(deadline):
         scope = current_code_scope()
         shape = defect_report_shape(query)
@@ -231,13 +216,24 @@ async def tracker_leg(
         return None
     async with asyncio.timeout_at(plan.deadline):
         if plan.duplicate is None:
-            return await _similar_section(plan, query, top_k)
+            return _noted(plan, await _similar_section(plan, query, top_k))
         from server.tracker.app.dupcheck import execute_duplicate_check
 
         out = await execute_duplicate_check(plan.duplicate)
     if out.tracker_unavailable:
         raise BackendUnavailableError("the tracker record is unavailable")
-    return lean_tracker_section(out, defect_report_shape(query) or {})
+    return _noted(plan, lean_tracker_section(out, defect_report_shape(query) or {}))
+
+
+def _noted(plan: TrackerSearchPlan, section: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`section`, each of its records noted where a reply budget cut parks it: under the
+    org the plan read, which a record does not name (`parked.note_records`)."""
+    # Imported here: `parked` imports the plan module, which imports this one.
+    from server.memory.app.loom_search import parked
+
+    if section is not None:
+        parked.note_records(plan.org, section.get("results") or [])
+    return section
 
 
 async def _similar_section(

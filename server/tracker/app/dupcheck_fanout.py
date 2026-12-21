@@ -120,6 +120,25 @@ async def readable_tracker_namespaces(
     return out[:cap]
 
 
+async def readable_of(org: str, namespaces: Collection[str]) -> set[str]:
+    """Those of the tracker namespaces `namespaces` the caller may read now, each gated as
+    `readable_tracker_namespaces` gates a tracker it adds; a soft-deleted one is left out."""
+    from server.identity.app.namespace_kinds import deleted, kind_map
+    from server.tracker.app.binding import operator_repositories, refresh_overrides
+
+    if not namespaces:
+        return set()
+    await refresh_overrides()
+    kinds, gone = await kind_map(org), await deleted(org)
+    operator = operator_repositories()
+    return {
+        ns
+        for ns in namespaces
+        if ns not in gone
+        and await _may_read_tracker(org, ns, kinds, hides_answer=False, operator=operator)
+    }
+
+
 def _item_key(it: dict[str, Any]) -> tuple[int, float]:
     return (0 if it.get("relation") == "duplicate" else 1, -float(it.get("confidence") or 0.0))
 

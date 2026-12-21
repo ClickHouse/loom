@@ -1348,6 +1348,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tracker/app/binding.py", "_gated", cond),
         ("server/tracker/app/dupcheck_fanout.py", "_may_read_tracker", cond),
         ("server/tracker/app/dupcheck_fanout.py", "readable_tracker_namespaces", never),
+        # (a parked page's tracker records, which the page withholds and counts)
+        ("server/tracker/app/dupcheck_fanout.py", "readable_of", never),
         ("server/tracker/app/common.py", "linked_trackers", never),
         ("server/code/app/bisect_scan.py", "_linked_scan", never),
         ("server/code/app/blame.py", "_tracker_side", never),

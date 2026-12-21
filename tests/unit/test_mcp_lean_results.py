@@ -1053,3 +1053,22 @@ def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     assert len(json.dumps(cut, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
     assert 0 < len(cut["entries"]) < 5
     assert len(contextvars.copy_context().run(replayed, False)["entries"]) == 5
+
+
+@pytest.mark.parametrize("op_name", ["memory.search", "knowledge.search"])
+def test_an_expired_page_is_a_tool_error_that_names_the_search_again(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """Fails when a page that answers `page_expired` reaches an MCP client as an empty
+    answer: a `memory.search` page and a `knowledge.search` page alike are an error whose
+    text says to run the search again without `page`, with the code in its block."""
+    from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT
+
+    page = "page/" + "a" * 20 + "@0"
+    arguments = {"org": "acme", "namespace": "team", "query": "freeze", "page": page}
+    answer = _served(
+        monkeypatch, op_name, arguments, {"results": [], "abstain_code": "page_expired"}
+    )
+    assert answer["isError"] is True
+    assert answer["content"] == [{"type": "text", "text": PAGE_EXPIRED_TEXT}]
+    assert answer["structuredContent"]["abstain_code"] == "page_expired"

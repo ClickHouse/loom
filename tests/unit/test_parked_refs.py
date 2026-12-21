@@ -10,12 +10,15 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -23,9 +26,10 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import knowledge_search
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
-from server.memory.api.models_search import _MemorySearchHit
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import search_pages
-from server.memory.app.loom_search import parked, sections
+from server.memory.app.loom_search import parked, sections, tracker_leg
+from server.memory.app.search.output import serve_parked_rows
 from server.operations.base import Role
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -136,8 +140,9 @@ def _search_answer(memory: list[_MemorySearchHit]) -> SearchOutput:
 
 
 def _note_documents() -> None:
-    """The notes a knowledge render takes for the two document hits: the second a
-    mirrored copy, whose stored row the dumped hit no longer names."""
+    """The notes a knowledge render takes for the two document hits, the second a
+    mirrored copy, whose stored row the dumped hit no longer names; and the note the
+    tracker leg takes for its record, read in another org than the request's."""
     parked.note(
         "knowledge", "doc-ref-1", parked.chunk_ref(NS, "doc://a", 0, 2, 5, None, ["semantic"])
     )
@@ -146,6 +151,9 @@ def _note_documents() -> None:
         "doc-ref-2",
         parked.chunk_ref(NS, "doc://b", 0, 3, 9, ("mirror-ns", "mirror://b"), ["lexical"]),
     )
+    parked.note_records(
+        "acme-qa", [{"namespace": "tracker-acme", "kind": "issue", "number": 41, "title": "t"}]
+    )
 
 
 async def test_a_parked_list_holds_addresses_and_no_text(
@@ -153,7 +161,8 @@ async def test_a_parked_list_holds_addresses_and_no_text(
 ) -> None:
     """Every dropped hit parks as its address: a memory hit as the row a memory search
     page parks, a document by its chunk key (a mirrored copy with its stored row), a turn
-    by its ref and a record by its number. None of them holds the hit's text."""
+    by its ref and a record by its number in the org its leg read it in. None but the
+    memory rows holds the hit's text."""
     memory = [_memory_hit("kept"), _memory_hit("chunk", chunk=True), _memory_hit("bare")]
     memory[2]._row_identity = None
     answer = _search_answer(memory)
@@ -199,6 +208,7 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     }
     assert blob["refs"][5] == {
         "section": "tracker",
+        "org": "acme-qa",
         "ns": "tracker-acme",
         "item": "41",
         "kind": "issue",
@@ -443,6 +453,238 @@ async def test_a_page_serves_each_section_and_counts_what_failed(
     assert answer.failed == 2
     assert noted == ["search.query:page_section_unread"]
     assert narrowed == [(ORG, ["other", NS, "tracker-acme"])]
+
+
+async def test_the_tracker_leg_notes_each_record_under_the_org_its_plan_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tracker record is noted under the org its plan read, which the record does not
+    name: a duplicate check under a code scope reads the trackers of the scope's org."""
+    record = {"namespace": "tracker-acme", "kind": "pr", "number": 7, "title": "fix"}
+    section = {"mode": "search", "results": [record]}
+
+    async def similar(plan: Any, query: str, top_k: int) -> dict[str, Any]:
+        return section
+
+    monkeypatch.setattr(tracker_leg, "_similar_section", similar)
+    deadline = asyncio.get_running_loop().time() + 30
+    plan = tracker_leg.TrackerSearchPlan("acme-qa", ("tracker-acme",), deadline, 8)
+    with parked.ref_book() as book:
+        assert await tracker_leg.tracker_leg("export crash", plan=plan) is section
+    assert book.notes == {
+        ("tracker", ("tracker-acme", "pr", "7")): {
+            "section": "tracker",
+            "org": "acme-qa",
+            "ns": "tracker-acme",
+            "item": "7",
+            "kind": "pr",
+        }
+    }
+
+
+async def test_a_tracker_record_is_read_again_in_its_org_while_its_namespace_is_readable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each record is read again in the org and tracker namespace it was read in, which
+    the caller must still read there: a record of a namespace the caller lost, or one no
+    longer found, fails. No general listing of trackers decides it."""
+    readable = {("acme", "tracker-acme"), ("acme-qa", "tracker-qa")}
+    asked: list[tuple[str, set[str]]] = []
+    reads: list[tuple[str, str, list[int]]] = []
+
+    async def readable_of(org: str, namespaces: Any) -> set[str]:
+        asked.append((org, set(namespaces)))
+        return {ns for ns in namespaces if (org, ns) in readable}
+
+    async def item(input: Any) -> Any:
+        reads.append((input.org, input.namespace, list(input.numbers)))
+        found = [n for n in input.numbers if n != 404]
+        return SimpleNamespace(
+            items=[{"number": n, "kind": "issue", "state": "open", "title": "t"} for n in found]
+        )
+
+    monkeypatch.setattr(parked, "readable_of", readable_of)
+    monkeypatch.setattr(parked, "handle_tracker_item", item)
+    record = {"section": "tracker", "kind": "issue"}
+    refs: list[Any] = [
+        (3, {**record, "org": "acme", "ns": "tracker-acme", "item": "41"}),
+        (4, {**record, "org": "acme", "ns": "tracker-lost", "item": "9"}),
+        (5, {**record, "org": "acme-qa", "ns": "tracker-qa", "item": "41"}),
+        (6, {**record, "org": "acme-qa", "ns": "tracker-qa", "item": "404"}),
+    ]
+    served, failed = await parked._serve_tracker(refs)
+    assert [(i, hit["namespace"], hit["number"]) for i, hit in served] == [
+        (3, "tracker-acme", 41),
+        (5, "tracker-qa", 41),
+    ]
+    assert failed == 2
+    assert sorted(asked, key=lambda a: a[0]) == [
+        ("acme", {"tracker-acme", "tracker-lost"}),
+        ("acme-qa", {"tracker-qa"}),
+    ]
+    assert sorted(reads) == [("acme", "tracker-acme", [41]), ("acme-qa", "tracker-qa", [41, 404])]
+
+
+def _row(
+    key: str,
+    *,
+    source: str = "fact",
+    identity: tuple[str, str, str] | None = ("writer", "u-1", "-"),
+    namespace: str = NS,
+) -> dict[str, Any]:
+    """A memory hit at version 7 as a page parks it (`search_pages.parked_row`)."""
+    hit = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=f"what {key} says",
+        distance=0.2,
+        similarity=0.8,
+        namespace=namespace,
+        version=7,
+        source=source,
+    )
+    hit._row_identity = identity
+    hit._row_version = 7
+    return search_pages.parked_row(hit)
+
+
+@pytest.fixture
+def heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The version each fact row's head holds now, by memory key, which a test fills; a
+    key with none is a row deleted since. The caller's fan-out reads the addressed
+    namespace alone."""
+    from server.auth import fanout
+    from server.memory.app.search import guidance
+
+    now: dict[str, int] = {}
+
+    async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {k: {"version": now[k[-1]], "status": "active"} for k in keys if k[-1] in now}
+
+    async def mine(org: str) -> Any:
+        return SimpleNamespace(namespaces=[NS])
+
+    monkeypatch.setattr(guidance, "guidance_heads", read)
+    monkeypatch.setattr(fanout, "resolve_fanout", mine)
+    return now
+
+
+async def test_parked_memory_rows_are_served_by_the_checks_of_a_memory_page(
+    heads: dict[str, int],
+) -> None:
+    """A memory row is served while its head holds the version it was parked at: one
+    rewritten or deleted since fails, as does one of a namespace the caller no longer
+    reads. A chunk and a row with no identity of its own continue under the scope they
+    were parked under; a fact row with none (a tier row) has no head to check and fails."""
+    heads.update(kept=7, rewritten=8)
+    rows = [
+        _row("kept"),
+        _row("rewritten"),
+        _row("deleted"),
+        _row("chunk", source="chunk"),
+        _row("summary", source="entity_summary", identity=None),
+        _row("tier", identity=None),
+        _row("lost", namespace="gone"),
+    ]
+    served, failed = await serve_parked_rows(
+        MemorySearchInput(org=ORG, namespace=NS, query="launch plan"),
+        rows,
+        read_scope=stored_read_scope(request_scope()),
+    )
+    assert [(i, hit.memory_key) for i, hit in served] == [(0, "kept"), (3, "chunk"), (4, "summary")]
+    assert failed == 4
+
+
+async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
+    heads: dict[str, int],
+) -> None:
+    """A row with no identity cannot be scoped row by row: a page read under a narrower
+    scope than the cut's withholds it, and serves the rows its scope admits, each with
+    its place in the list."""
+    blob = {READ_SCOPE_KEY: stored_read_scope(request_scope())}
+    set_current_auth(
+        AuthInfo(
+            subject="alice",
+            org=ORG,
+            namespaces=(NS,),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+            read_user_id="u-1",
+        )
+    )
+    refs: list[Any] = [
+        (5, {"section": "memory", "row": _row("chunk", source="chunk")}),
+        (6, {"section": "memory", "row": _row("summary", source="entity_summary", identity=None)}),
+    ]
+    served, failed = await parked._serve_memory(
+        {"org": ORG, "namespace": NS, "query": "launch plan"}, blob, refs
+    )
+    assert [(i, hit.memory_key) for i, hit in served] == [(5, "chunk")]
+    assert failed == 1
+
+
+async def test_a_unified_page_notes_its_documents_as_the_search_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The knowledge section of a `search.query` page says once what its hits' code
+    states mean, and names its hits on the request's row, as a search's section does."""
+    from server.core import request_work
+    from server.knowledge.domain import mark_notes
+
+    hit = _SearchHit(
+        ref="doc-ref-1",
+        source_uri="doc://a",
+        chunk_idx=2,
+        content="text",
+        tags=[],
+        distance=0.3,
+        similarity=0.7,
+        namespace=NS,
+        code_state="changed",
+    )
+    noted: list[Any] = []
+
+    async def serve(*, op: str, found: Any) -> parked.PageAnswer:
+        return parked.PageAnswer("page/k", {"knowledge": [(4, hit)]}, failed=0)
+
+    monkeypatch.setattr(parked, "serve_page", serve)
+    monkeypatch.setattr(request_work, "note_served_hits", lambda keys: noted.extend(keys))
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", page="page/k@4")
+    out = await parked.search_query_page(input, ("page/k", 4, {}))
+    assert out is not None
+    assert out.knowledge["code_note"] == mark_notes.once_per_reply([hit]) != ""
+    assert noted == [(NS, "doc://a", 2)]
+
+
+async def test_the_mirror_reads_of_a_page_leave_its_tag_to_the_reads_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mirror's checks and reads tag their own statements; the document reads after
+    them carry the page's tag again."""
+    from server.core.ch import current_query_tag, query_tag, set_query_tag
+    from server.knowledge.app import parked_reads
+
+    class _Plan:
+        marked = False
+
+        async def check(self, candidates: list[Any], *, chunks: bool) -> list[Any]:
+            set_query_tag("knowledge.mirror.check")
+            return []
+
+    async def hydrate(plan: Any, pools: Any, *, model: str, discovery: bool) -> Any:
+        set_query_tag("knowledge.mirror.hydrate")
+        return {}
+
+    monkeypatch.setattr(parked_reads, "hydrate", hydrate)
+    ref = {"ns": NS, "uri": "doc://b", "stored": ["mirror-ns", "mirror://b"], "chunk": 0}
+    tag = "knowledge.search r-1 search.page"
+    with query_tag(tag):
+        found = await parked_reads._mirrored_chunks(
+            _Plan(),  # type: ignore[arg-type]
+            "m",
+            [(0, {**ref, "doc_version": 3, "revision": 9})],
+        )
+        assert found == {} and current_query_tag() == tag
 
 
 def test_a_page_with_every_hit_withheld_counts_them_and_is_no_expired_page() -> None:

@@ -19,15 +19,17 @@ from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from typing import Any
 
-from server.core.ch import get_client
+from server.core import request_work
+from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import private_work
 from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
-from server.knowledge.app import bm25, search, source_access
+from server.knowledge.app import bm25, hit_marks, search, source_access
 from server.knowledge.app.knowledge_search import _as_search_hits, dressed_hits, scoped_query
 from server.knowledge.app.readable import readable_subset
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import hydrate
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.store import source_candidates
 from server.knowledge.store.source_candidates import HIT_FIELDS, ChunkKey, VersionKey
@@ -73,6 +75,13 @@ async def serve_parked_chunks(
         )
     served = [(index_of[id(hit)], hit) for hit in hits]
     return served, len(refs) - len(served)
+
+
+def served_note(hits: Sequence[_SearchHit]) -> str:
+    """What a reply says once of the document hits a page serves (`code_note`), once the
+    request's row names those an open mark ranked lower, as for the hits a search serves."""
+    request_work.note_served_hits(hit_marks.served_key(hit) for hit in hits)
+    return mark_notes.once_per_reply(hits)
 
 
 def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
@@ -148,7 +157,9 @@ async def _mirrored_chunks(
         for k in wanted
     ]
     admitted = []
-    with private_work():
+    # The mirror's checks and reads tag their own statements; the page's tag is back for
+    # the document reads after them.
+    with private_work(), query_tag(current_query_tag()):
         for start in range(0, len(candidates), _BATCH):
             admitted += await plan.check(candidates[start : start + _BATCH], chunks=True)
         admitted = [
@@ -173,4 +184,4 @@ async def _mirrored_chunks(
     return out
 
 
-__all__ = ["serve_parked_chunks"]
+__all__ = ["serve_parked_chunks", "served_note"]

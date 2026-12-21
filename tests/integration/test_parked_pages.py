@@ -1,9 +1,9 @@
 """A relevance search cut by its reply budget continues from a parked list of the hits it
 left out, against a running server: following `cut.next` until it is absent serves every
-hit of the uncut answer once, in its order, and a page runs no search. A hit that changed
-or that the caller can no longer read between the call and the page is counted
-`changed_since_page`; a page of another caller, or one past its lifetime, is answered
-`page_expired`, over HTTP and over MCP.
+hit of the uncut answer once, in its order, by relevance and by date, and a page runs no
+search. A hit that changed, was excluded or that the caller can no longer read between
+the call and the page is counted `changed_since_page`; a page of another caller, of
+another namespace or past its lifetime is answered `page_expired`, over HTTP and over MCP.
 """
 
 from __future__ import annotations
@@ -42,6 +42,10 @@ async def _post(
     response = await past_rate_limit(lambda: http.post(f"/v1/{op}", json=body, headers=headers))
     assert response.status_code == 200, response.text[:500]
     return dict(response.json())
+
+
+# A budget that holds the rest of a parked list in one page.
+_WHOLE_PAGE = 200_000
 
 
 async def _page(http: httpx.AsyncClient, op: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -125,6 +129,19 @@ async def _pages(
 
 def _uris(hits: list[dict[str, Any]]) -> list[str]:
     return [h["source_uri"] for h in hits]
+
+
+async def _rest(http: httpx.AsyncClient, op: str, cut: dict[str, Any]) -> dict[str, Any]:
+    """The rest of the list `cut` parked, read as one page: each page counts the hits it
+    withholds from its place to the end of the list."""
+    arguments = {**cut["cut"]["next"]["arguments"], "reply_chars": _WHOLE_PAGE}
+    page = await _page(http, op, arguments)
+    assert "cut" not in page, page["cut"]
+    return page
+
+
+def _withheld(page: dict[str, Any]) -> int:
+    return int((page["coverage"].get("withheld") or {}).get("changed_since_page", 0))
 
 
 async def test_a_cut_knowledge_search_continues_until_every_hit_is_served(
@@ -299,15 +316,12 @@ async def test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_serve
         await _post(http, "knowledge.delete", {"org": org, "namespace": ns, "source_uri": deleted})
         async with process_stores(control_plane_url):
             await _mirrored_copy.set_access(copy, AccessList())
-        served, pages = await _pages(http, "knowledge.search", cut, lambda b: b["results"])
+        page = await _rest(http, "knowledge.search", cut)
     gone = {rewritten, deleted, copy.public_uri}
-    assert _uris(served) == [uri for uri in order if uri not in gone]
-    withheld = sum(
-        (p["coverage"].get("withheld") or {}).get("changed_since_page", 0) for p in pages
-    )
-    assert withheld == 3
-    assert "harbor ledger copy" not in json.dumps(pages)
-    assert all("abstain_code" not in p for p in pages)
+    assert _uris(cut["results"]) + _uris(page["results"]) == [u for u in order if u not in gone]
+    assert _withheld(page) == 3
+    assert "harbor ledger copy" not in json.dumps(page)
+    assert "abstain_code" not in page
 
 
 async def test_a_page_of_another_caller_or_past_its_lifetime_answers_page_expired(
@@ -364,6 +378,187 @@ async def test_a_page_of_another_caller_or_past_its_lifetime_answers_page_expire
         )
         assert loom["abstain_code"] == "page_expired" and loom["knowledge"] == {}
         assert loom["coverage"]["complete"] is False
+
+
+async def test_a_page_of_another_namespace_answers_page_expired_and_leaves_the_page(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """A caller of another namespace of the org who presents the handle in its own
+    namespace gets the answer an unknown handle gets, which counts nothing withheld; in
+    the page's namespace it is refused as for any read there. Neither changes the page
+    for its own caller."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that checks bearers: a namespace is its readers'")
+    org, ns, theirs = unique_org("parked-other-ns"), "ledgers", "elsewhere"
+    mine = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="ana@loom.test")
+    other = mint_test_token(org=org, namespaces=[theirs], roles=["writer"], subject="ben@loom.test")
+    async with _client(control_plane_url, mine) as http:
+        await _documents(http, org, ns, 12)
+        full = await _found(http, _search(org, ns), 12)
+        cut = await _post(http, "knowledge.search", _search(org, ns, reply_chars=_budget(full, 4)))
+        arguments = cut["cut"]["next"]["arguments"]
+        first = await _page(http, "knowledge.search", arguments)
+        assert first["results"]
+        async with _client(control_plane_url, other) as them:
+            moved = {**arguments, "namespace": theirs}
+            unknown = {**moved, "page": "page/0123456789abcdef0123@1"}
+            foreign = await _post(them, "knowledge.search", moved)
+            missing = await _post(them, "knowledge.search", unknown)
+            assert foreign == missing
+            assert foreign["results"] == [] and foreign["abstain_code"] == "page_expired"
+            assert not foreign["coverage"].get("withheld")
+            for body in (arguments, {**arguments, "page": unknown["page"]}):
+                refused = await them.post("/v1/knowledge.search", json=body)
+                assert refused.status_code == 403, refused.text[:300]
+        again = await _post(http, "knowledge.search", arguments)
+    assert again == first
+
+
+async def test_a_namespace_the_caller_lost_is_withheld_and_the_rest_served(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The caller reads a second namespace through a grant. After the grant is revoked,
+    the page still serves the hits of the namespace the token names, and counts the
+    second namespace's hits `changed_since_page`, with none of their text."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that checks bearers: a grant admits a reader")
+    org, home, shared = unique_org("parked-grant"), "home", "shared"
+    reader = f"reader-{uuid.uuid4().hex[:6]}"
+    admin = mint_test_token(
+        org=org, namespaces=[home, shared], roles=["admin", "writer"], subject="owner@loom.test"
+    )
+    token = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject=reader)
+    grant = {"org": org, "namespace": shared, "subject": reader}
+    async with _client(control_plane_url, admin) as owner:
+        await _documents(owner, org, home, 6)
+        for i in range(6):
+            content = "Shared harbor ledger " + "harbor ledger " * (3 - i % 3) + "tideline " * 40
+            await _post(
+                owner,
+                "knowledge.upsert",
+                {
+                    "org": org,
+                    "namespace": shared,
+                    "source_uri": f"doc://shared/{i}",
+                    "content": content,
+                },
+            )
+        await _post(owner, "grants.create", {**grant, "role": "viewer"})
+        body = _search(org, home, namespaces=[shared])
+        async with _client(control_plane_url, token) as http:
+
+            async def reads(status: int) -> bool:
+                read = await http.post("/v1/knowledge.search", json=_search(org, shared))
+                return read.status_code == status
+
+            # A grant reaches each process at its next read of the grants.
+            await eventually(lambda: reads(200), max_wait=30, description="the grant is read")
+            full = await _found(http, body, 12)
+            order = [(h["namespace"], h["source_uri"]) for h in full["results"]]
+            cut = await _post(http, "knowledge.search", {**body, "reply_chars": _budget(full, 3)})
+            kept = len(cut["results"])
+            lost = [hit for hit in order[kept:] if hit[0] == shared]
+            assert lost and len(lost) < len(order) - kept, order
+            await _post(owner, "grants.revoke", grant)
+            await eventually(lambda: reads(403), max_wait=30, description="the revoke is read")
+            page = await _rest(http, "knowledge.search", cut)
+    assert "abstain_code" not in page
+    served = [(h["namespace"], h["source_uri"]) for h in page["results"]]
+    assert served == [hit for hit in order[kept:] if hit[0] != shared]
+    assert _withheld(page) == len(lost)
+    assert "tideline" not in json.dumps(page)
+
+
+async def test_an_excluded_document_is_withheld_and_the_rest_served(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    ch_client: Any,
+    worker_source_org: Any,
+) -> None:
+    """A source's document excluded from it (`knowledge.source.exclude`) between the call
+    and its page is retired: the page counts it `changed_since_page`, with none of its
+    text, and serves the others in order."""
+    from tests.integration.test_source_worker_turn_ch import (
+        HOME,
+        HOST,
+        _assigned,
+        _claimed,
+        _upload,
+    )
+    from tests.integration.test_source_worker_turn_ch import _post as post_sync
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "parked-exclude"
+    )
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    turn = _claimed(control_plane_url, worker, org)
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    uris = []
+    for i in range(8):
+        text = f"# Ledger {i}\n\nHarbor ledger {i}. " + "harbor ledger " * (8 - i) + _FILLER * 6
+        put = post_sync(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**at, "claim": turn["claim"], **_upload(f"page-{i}", text)},
+        )
+        assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+        uris.append(put.json()["source_uri"])
+    done = post_sync(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {**at, "claim": turn["claim"], "seq": 1, "done": True, "listing": "complete"},
+    )
+    assert done.status_code == 200, done.text[:300]
+    async with _client(control_plane_url, host) as http:
+        full = await _found(http, _search(org, HOME), 8)
+        assert _uris(full["results"]) == uris
+        cut = await _post(
+            http, "knowledge.search", _search(org, HOME, reply_chars=_budget(full, 3))
+        )
+        kept = len(cut["results"])
+        assert 0 < kept < 6
+        excluded = uris[-2]
+        answer = await _post(http, "knowledge.source.exclude", {**at, "add": [excluded]})
+        assert answer["retired"] == [excluded]
+        page = await _rest(http, "knowledge.search", cut)
+    assert _uris(page["results"]) == [u for u in uris[kept:] if u != excluded]
+    assert _withheld(page) == 1
+    assert "Ledger 6" not in json.dumps(page)
+
+
+async def test_a_cut_search_by_date_continues_from_its_page_and_not_a_cursor(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """A `knowledge.search` by date cut by its budget names a page of its list, never a
+    cursor; following each page until none is left serves the uncut answer once, newest
+    first."""
+    me = minted_identity(mint_test_token, "parked-recent")
+    org, ns = me["org"], me["namespace"]
+    async with _client(control_plane_url, me["token"]) as http:
+        uris = []
+        for i in range(10):
+            uri = f"doc://dated/{i:02d}"
+            await _post(
+                http,
+                "knowledge.add",
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "source_uri": uri,
+                    "content": f"Harbor ledger {i}. " + _FILLER * 8,
+                    "source_modified_at": f"2024-03-{20 - i:02d}T09:00:00Z",
+                },
+            )
+            uris.append(uri)
+        body = _search(org, ns, order="recent")
+        full = await _found(http, body, 10)
+        assert _uris(full["results"]) == uris
+        cut = await _post(http, "knowledge.search", {**body, "reply_chars": _budget(full, 3)})
+        assert cut["truncated"] is True and "cursor" not in cut["cut"]["next"]["arguments"]
+        served, _ = await _pages(http, "knowledge.search", cut, lambda b: b["results"])
+    assert _uris(served) == uris
 
 
 async def _mcp(http: httpx.AsyncClient, arguments: dict[str, Any], query: str = "") -> Any:

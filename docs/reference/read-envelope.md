@@ -477,10 +477,13 @@ the call records the budget (`args.reply_chars`) and the cut (`args.cut`, as
 A `search.query` or `knowledge.search` reply cut by its budget parks the hits it left out
 and names the call that reads them in `cut.next`: the same op with `page`
 (`page/<id>@<offset>`), `query`, `namespace` and `reply_chars`. The parked list holds the
-address of each hit, never its text: a document chunk's key at the version it was served
-at, a memory row's identity and version, a conversation turn's ref, a tracker record's
-number. It is kept for `search_page_ttl_s` (1,800 seconds by default), under the caller's
-org, namespace and identity, and only the caller who made it can read it.
+address of each document, conversation and tracker hit, never its text: a document chunk's
+key at the version it was served at, a conversation turn's ref, a tracker record's number
+in its tracker namespace and org. A memory hit is parked as a `memory.search` page parks
+it: the row with its identity, its version and its text. It is kept for
+`search_page_ttl_s` (1,800 seconds by default), under the caller's org, namespace and
+identity, which the erasure of a namespace or a user covers as it covers a `memory.search`
+page, and only the caller who made it can read it.
 
 A page runs no search. Each parked hit is read again by its address, under the caller's
 access at that time and the filters of the first call: a document chunk at the version it
@@ -490,11 +493,13 @@ excluded, or that the caller can no longer read is left out and counted in
 `coverage.withheld.changed_since_page`. The others are served in the order of the first
 answer. A page that serves none of its hits counts them so and carries no
 `abstain_code`. A page cut again names the rest of the same list in its own `cut.next`.
+Each page counts the hits it withholds from its place in the list to the end, so when a
+page is cut again, a withheld hit past the cut is counted again by the next page.
 
 A `page` that is unknown, expired, made by another caller or for another op answers no
 hits with `abstain_code: "page_expired"` and `coverage.complete: false`. `search.query`
 then runs none of its sections. Over MCP the answer is an `isError` result whose text says
-to run the search again.
+to run the search again, as is a `memory.search` page that answers `page_expired`.
 
 The memory section of `search.query` carries its own `cut`, with `reason: "limit"`, when
 `memory.search` ranked more hits than it served. Its `next` reads the section's next page.
