@@ -457,7 +457,9 @@ async def probe(
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
     whole, its waits for the upstream budget included. `private`: a slack source of
-    private channels (`_probe_slack`)."""
+    private channels (`_probe_slack`); no other kind takes it."""
+    if private and kind != "slack":
+        raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s)
     try:
         async with asyncio.timeout(limit):

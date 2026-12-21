@@ -680,7 +680,7 @@ LIMIT $4
 # The served sources whose oldest followed channel waits for its notice since $3 or earlier
 # (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
 # upstream string's NUL or lone surrogate escape), so only the small object
-# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# `follow_pending_oldest` ({id, name, since}; {since} alone for private channels) is cast:
 # the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
 def _notice_waiting(scope: str) -> str:
     return f"""

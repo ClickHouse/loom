@@ -525,12 +525,14 @@ confirmed, as for a public channel.
   the source does not read, stopped, past the follow limit or failed in a pass's
   members read, admit nobody; a channel whose check Slack failed in a pass keeps its
   copies' lists until a pass checks it again. A channel whose check or members read
-  fails in more than two passes in a row no longer holds the source's listing back: its
-  copies admit nobody until a pass reads its members, and the other channels stay
-  readable. The source's listing is recorded once every channel's members were read and
-  every copy's list written, with none of its writes still waiting to be published. Once
-  the source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
-  copies admit nobody. Mining is off for these copies.
+  fails once half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its members
+  were last read, or before any pass read them, no longer holds the source's listing
+  back: its copies admit nobody until a pass reads its members, and the other channels
+  stay readable. The source's listing is recorded once every channel's members were
+  read and every copy's list written, with none of its writes still waiting to be
+  published. Once the source's last listing is older than
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its copies admit nobody. Mining is off for
+  these copies.
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.
 - A channel that turns public, is shared with another organisation or is a group message

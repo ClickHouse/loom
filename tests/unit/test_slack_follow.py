@@ -513,6 +513,9 @@ def test_pending_summary_counts_unsettled_waits_and_names_the_oldest() -> None:
     # A confirmation of a notice changed since starts nothing: the channel still waits.
     assert sf.pending_summary(entries, settled, every, "b" * 64)[0] == 2
     assert sf.pending_summary({}, {}, every, NOTICE) == (0, {})
+    # A source of private channels keeps the waiting time alone.
+    assert sf.pending_summary(entries, {}, every, NOTICE, named=False) == (2, {"since": NOW})
+    assert sf.pending_summary({}, {}, every, NOTICE, named=False) == (0, {})
 
 
 def test_a_waiting_channel_the_patterns_no_longer_match_waits_for_nothing_at_once() -> None:

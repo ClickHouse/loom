@@ -195,14 +195,17 @@ def pending_summary(
     confirmed: Mapping[str, Confirmation],
     follow: FollowItem,
     notice_sha256: str,
+    *,
+    named: bool = True,
 ) -> tuple[int, dict[str, str]]:
     """The count of channels waiting for their notice (`waits`), and the one waiting
-    longest as {id, name, since} ({} when none waits)."""
+    longest as {id, name, since} ({} when none waits), or as {since} alone without
+    `named`: a private channel's id and name never reach a namespace's viewers."""
     found = _waits_of(entries, confirmed, follow, notice_sha256)
     if not found:
         return 0, {}
     since, cid, name = min(found)
-    return len(found), {"id": cid, "name": name, "since": since}
+    return len(found), {"id": cid, "name": name, "since": since} if named else {"since": since}
 
 
 def cleared_state() -> dict[str, Any]:

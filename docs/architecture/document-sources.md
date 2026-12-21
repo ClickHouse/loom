@@ -3659,24 +3659,27 @@ namespace only on a person's statement that its readers are the channels' audien
   across turns (`source_sync_mirror.ListsCycle`, as the folder mirror's list reads do)
   until a quarter of the turn's share is spent; a channel the reads did not reach, or
   whose check failed this turn, keeps its copies' lists, its history waits, and the cycle
-  goes on from the first such channel. A channel whose check or members read failed in
-  more than `MEMBERS_FAILURES_HELD` turns in a row (`members_failures` in its entry)
-  holds neither the cycle nor the listing back: its copies admit nobody until a turn
-  reads its members, so one channel that keeps failing leaves the others readable.
-  Membership is read at every turn; each member's identity comes from a per-process cache
-  whose entries live `knowledge_source_acl_stale_seconds` and are read again once half of
-  that passed, so a list does not narrow while its members are read again. The members
-  due a read are read one `users.info` each, or, past `IDENTITY_LOOKUPS`, from the
-  workspace's directory (`users.list`, 1,000 members a page) while a read of it is under
-  way or when reading it whole costs less, by its size at its last read; the directory
-  read goes on across turns from where it stopped. A size not known yet counts as
-  `IDENTITY_CACHE_MAX`, the identities one process keeps, and a read stops once past it,
-  which keeps a larger directory from being read again: reading on would evict what the
-  read kept. The list holds the confirmed emails of human members
-  (`slack.member_access`); a member whose identity is not read yet is left out, which
-  narrows the list, and the turn notes it: a channel whose identities do not all fit one
-  turn is listed with those read, and wider at the next turn. A failed members read marks
-  the channel `unread` and fails the turn; a channel past
+  goes on from the first such channel. A channel whose check or members read failed
+  holds neither the cycle nor the listing back once its members were last read
+  (`members_read_at`, a successful read's time) half of
+  `knowledge_source_acl_stale_seconds` ago or more, whatever the sync interval, nor when
+  no turn read them, since none of its history was read then: its copies admit nobody
+  until a turn reads its members, so one channel that keeps failing leaves the others
+  readable. Membership is read at every turn; each member's identity
+  comes from a per-process cache whose entries live `knowledge_source_acl_stale_seconds`
+  and are read again once half of that passed, so a list does not narrow while its
+  members are read again. The members due a read, those with no identity kept first and
+  then the oldest read, are read one `users.info` each, or, past `IDENTITY_LOOKUPS`, from
+  the workspace's directory (`users.list`, 1,000 members a page) while a read of it is
+  under way, when its size is not known yet, or when reading it whole costs less, by its
+  size at its last read; the directory read goes on across turns from where it stopped.
+  A read stops once past `IDENTITY_CACHE_MAX`, the identities one process keeps, since
+  reading on would evict what the read kept, and that size keeps the directory from
+  being read again for `DIRECTORY_TTL_S`. The list holds the confirmed emails of human
+  members (`slack.member_access`); a member whose identity is not read yet is left out,
+  which narrows the list, and the turn notes it: a channel whose identities do not all
+  fit one turn is listed with those read, and wider at the next turn. A failed members
+  read marks the channel `unread` and fails the turn; a channel past
   `knowledge_source_acl_max_entries` members is not read (`members_over_limit`) and
   admits nobody without holding the listing back. Then every stored copy of the source,
   searchable or not, is compared with the list the storage authority holds,
@@ -3688,11 +3691,12 @@ namespace only on a person's statement that its readers are the channels' audien
   pass's document bound may leave for later turns. The listing row
   (`mirror_store.record_listing`) carries the start of the turn that began the cycle, and
   is written only once the cycle read every reading channel's members, every changed list
-  was written, no members read failed in the turn (past `MEMBERS_FAILURES_HELD` turns in
-  a row, one no longer counts) and no publication was owed when the copies were read nor
-  at the end (an owed one keeps the cycle where it was, since a copy the turn did not
-  read kept its list). A failed members read moves the cycle on, with that channel's
-  copies admitting nobody, and records no listing in that turn. The listing is the
+  was written, no members read failed in the turn (once that channel's members were last
+  read half of `knowledge_source_acl_stale_seconds` ago, or never, one no longer counts)
+  and no publication was owed when the copies were read nor at the end (an owed one
+  keeps the cycle where it was, since a copy the turn did not read kept its list). A
+  failed members read moves the cycle on, with that channel's copies admitting nobody,
+  and records no listing in that turn. The listing is the
   evidence `source_access.ReadPlan` needs within `knowledge_source_acl_stale_seconds`, so
   a source whose cycle does not complete lets the copies age to admitting nobody rather
   than serve a list that may be stale. The access list stores no `checked_at` of its own,
@@ -3714,10 +3718,12 @@ namespace only on a person's statement that its readers are the channels' audien
   off, or once the source's namespace is no longer restricted (or its classification
   cannot be read), neither a pass nor a requested turn runs a private source
   (`source_sync._readable`).
-- **Codes only in the namespace row.** A mirrored source's namespace row keeps codes and
-  `follow_pending_oldest` as `{since}` alone, so the notice-waiting incident and the
-  follow gauge read it without a private channel's id or name; the waiting read admits a
-  shared mirrored Slack source beside the namespace-access ones.
+- **No channel named in the namespace row.** A private source's turn and confirmation
+  keep `follow_pending_oldest` as `{since}` alone (`slack_follow.pending_summary`), and a
+  mirrored source's namespace row keeps codes and that time, so the notice-waiting
+  incident, which a viewer of the namespace reads, and the follow gauge never name a
+  private channel; the waiting read admits a shared mirrored Slack source beside the
+  namespace-access ones.
 
 Rejected: reading a private channel into a namespace that is not restricted, since any
 grant of the namespace would read it; a members list kept from the last turn on a failed

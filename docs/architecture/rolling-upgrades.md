@@ -12974,7 +12974,12 @@ in ClickHouse as before.
      row's turn checks the token against the public scope set, which refuses the
      private one (`scope_refused`) and ends `credential_invalid`, writing and retiring
      nothing. The member-access copies' listing ages past
-     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, after which they admit nobody.
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, after which they admit nobody. N-1's list
+     and inspect have no per-viewer filter for a private source: they show its items,
+     follow patterns included, and a namespace-access source's channel entries (names and
+     read positions) to every viewer of its namespace, so an operator who rolls back
+     removes the private sources first, or accepts that the namespace's viewers see which
+     channels they read.
      `tests/unit/test_slack_private_options.py` checks the gate; the mixed-version gate
      does not check this rule.
 

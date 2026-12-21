@@ -1410,7 +1410,11 @@ async def _confirm(
         }
         kept |= {cid: {"at": now, "notice_sha256": digest} for cid in ids}
         waiting, oldest = slack_follow.pending_summary(
-            entries, slack_follow.confirmations(kept), follow, digest
+            entries,
+            slack_follow.confirmations(kept),
+            follow,
+            digest,
+            named=not domain.private_slack(fresh),
         )
         keys = {
             "follow_confirmed": kept,

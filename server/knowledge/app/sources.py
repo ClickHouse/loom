@@ -2434,13 +2434,18 @@ async def _rotate(
 async def _stop_revoked_clock(src: KnowledgeSource) -> None:
     """Clear a running revoked-token clock, under the sources lease the caller holds: a
     rotation's new credential deletes nothing for the old one's refusals. The clock is in
-    the sync state the source's turn writes it to, a member-access slack source's under
-    its namespace's mirror (`slack_sources.state_of`)."""
-    from server.knowledge.app import slack_sources  # it imports this module
+    the sync state the source's turn writes it to: its namespace row, or a member-access
+    slack source's own row under the namespace's mirror (`slack_sources.state_of`)."""
+    if domain.slack_mirrored(src):
+        from server.knowledge.app import slack_sources  # it imports this module
 
-    state = await slack_sources.state_of(src)
+        state = await slack_sources.state_of(src)
+        if keys := domain.revoked_clock_cleared(domain.json_object(state.get("detail", ""))):
+            await slack_sources.write_own(src, state, keys)
+        return
+    state = await _read_state(src)
     if keys := domain.revoked_clock_cleared(domain.json_object(state.get("detail", ""))):
-        await slack_sources.write_own(src, state, keys)
+        await _update_state(src, state, keys)
 
 
 async def handle_knowledge_source_update(

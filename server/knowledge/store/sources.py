@@ -1774,8 +1774,8 @@ LIMIT {{limit:UInt64}}
 # The served sources whose oldest followed channel waits for its notice since `cutoff` or
 # earlier, the longest waiting first, each row with how many there are. The sync turn and a
 # confirmation keep `follow_pending_oldest` ({id, name, since}, `since` ISO UTC to the
-# second), so text order is time order. A mirrored source keeps `since` alone there, so its
-# row answers an empty channel id and name.
+# second), so text order is time order. A source of private channels keeps `since` alone
+# there (`slack_follow.pending_summary`), so its row answers an empty channel id and name.
 def _notice_waiting_sql(scope: str) -> str:
     return f"""
 SELECT

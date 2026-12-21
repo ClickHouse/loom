@@ -534,3 +534,62 @@ async def test_a_source_whose_only_waiting_channel_the_app_left_is_no_longer_nam
 
     assert json.loads(states["left"])["slack_channels"] == {}
     assert (waiting, [(s["name"], s["channel_id"]) for s in sample]) == (1, [("waits", "C0API")])
+
+
+async def test_a_private_channel_waiting_for_its_notice_is_named_by_its_time_alone() -> None:
+    """Fails when the waiting read answers the id or name of a private channel that waits
+    for its notice in a namespace-access source, whose sync state is its namespace row:
+    every viewer of the namespace reads the incident. A source of private channels keeps
+    the waiting time alone (`slack_follow.pending_summary`)."""
+    from server.knowledge.domain import slack_follow
+    from server.knowledge.store import sources
+
+    notice, since = "a" * 64, "2026-02-27T00:00:00+00:00"
+    follow = slack_follow.FollowItem(("secret-*",))
+    listed = [
+        slack_follow.Candidate(
+            "G0SECRET1", "secret-plans", private=True, shared=False, archived=False
+        )
+    ]
+    entries = slack_follow.resolve(
+        listed,
+        {},
+        follow=follow,
+        explicit=frozenset(),
+        claimed=frozenset(),
+        cap=500,
+        notice_sha256=notice,
+        private_allowed=True,
+        looked_up={},
+        confirmed={},
+        now=since,
+    ).entries
+    count, oldest = slack_follow.pending_summary(entries, {}, follow, notice, named=False)
+    detail = json.dumps({"follow_pending_count": count, "follow_pending_oldest": oldest})
+    ch: Any = LocalCH(
+        ddl("knowledge_sources"),
+        ddl("code_index_state"),
+        ddl("namespaces"),
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, access, "
+        "credential_mode, source_kind, active, version) VALUES "
+        "('o1', 'team', 'secret', generateUUIDv4(), 'namespace', 'shared', 'slack', true, 1)",
+        "INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version) VALUES "
+        f"('o1', 'team', 'knowledge_source:secret', '{detail}', 1)",
+    )
+
+    waiting, sample = await sources.notice_waiting_sources(
+        "o1", sample=5, cutoff=_CUTOFF, scope="", scope_params={}, ch=ch
+    )
+
+    assert (waiting, sample) == (
+        1,
+        [
+            {
+                "namespace": "team",
+                "name": "secret",
+                "channel_id": "",
+                "channel_name": "",
+                "waiting_since": since,
+            }
+        ],
+    )
