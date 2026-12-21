@@ -1864,7 +1864,10 @@ page, with its query string. There a person can:
 - add a file, which is uploaded for the server's extractor, badged beforehand with the
   format `knowledge.formats` says it is read as, and whose ingest is followed to the
   revision it publishes, with **Stop ingestion** (`knowledge.ingest_cancel`) while it
-  runs;
+  runs; an audio or video file also takes its transcription options, the spoken language,
+  speaker labels and words to recognise, which a server of the earlier build does not
+  apply: the dialog then cancels the upload and says so ([audio and video
+  uploads](knowledge.md#audio-and-video-uploads));
 - add several files at once, picked or dropped, each its own document followed in a list
   with **Retry failed** and **Stop** ([many
   files](knowledge.md#many-files-from-the-dashboard));

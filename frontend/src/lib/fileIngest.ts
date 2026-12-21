@@ -291,7 +291,8 @@ export async function ingestFile(
   onStep: (line: string, phase: IngestPhase) => void,
   opts: {
     signal?: AbortSignal;
-    /** `ignored` names the fields the ingest call's answer says the server did not read. */
+    /** `ignored` names the fields the ingest call's answer says the server did not read.
+     *  A throw ends the call with that error, before the job is polled. */
     onQueued?: (ingestionId: string, ignored: string[]) => void;
     /** Wraps the upload and the ingest call, to send each again when the server allows. */
     retry?: <T>(step: () => Promise<T>) => Promise<T>;
