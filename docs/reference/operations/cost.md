@@ -102,7 +102,7 @@ Cost rollup over a date window.
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `operation` | `str \| None` | `None` | Only this op name (for example 'memory.ask'); None counts every op. |
 | `user_id` | `str \| None` | `None` | One end user only (forces an events scan); None or "-" = every user. |
-| `traffic_class` | `str \| None` | `None` | One class only (production \| interactive \| bench); forces an events scan like `user_id`. |
+| `traffic_class` | `str \| None` | `None` | One class only (production \| interactive \| bench \| background); forces an events scan like `user_id`. |
 | `instance_label` | `str \| None` | `None` | One launcher's processes (`deploy:web:blue`, `iso:w6m1:7864`, …); forces an events scan like `user_id`. |
 | `include_cache` | `bool` | `True` | Read the exact-prompt response cache's totals off the ledger (`out_llm_cache_hits` / `out_llm_cache_saved_usd` on memory.ask rows). |
 | `measures` | `list[Literal['storage', 'index_memory', 'compute']]` | *(computed)* | Measures read beside the ledger sums: `storage` (bytes on disk) and `index_memory` (loaded vector index bytes) on rows grouped by namespace alone or the ungrouped total, `compute` (ClickHouse CPU seconds) on every row. |

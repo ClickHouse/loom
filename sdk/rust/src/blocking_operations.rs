@@ -5140,6 +5140,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceConfirmOntologyOutput>, crate::CallFailure> {
         self.call("namespace.confirm_ontology", &request, options)
     }
+    /// Call `namespace.try_ontology`.
+    pub fn namespace_try_ontology(
+        &self,
+        request: crate::NamespaceTryOntologyInput,
+    ) -> Result<crate::NamespaceTryOntologyOutput, crate::Error> {
+        self.namespace_try_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.try_ontology` with per-request options and metadata.
+    pub fn namespace_try_ontology_with_options(
+        &self,
+        request: crate::NamespaceTryOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceTryOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.try_ontology", &request, options)
+    }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
         &self,
@@ -7973,6 +7990,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeScipStatusOutput>, crate::CallFailure> {
         self.call("code.scip_status", &request, options)
+    }
+    /// Call `code.paths_ingest`.
+    pub fn code_paths_ingest(
+        &self,
+        request: crate::CodePathsIngestInput,
+    ) -> Result<crate::CodePathsIngestOutput, crate::Error> {
+        self.code_paths_ingest_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.paths_ingest` with per-request options and metadata.
+    pub fn code_paths_ingest_with_options(
+        &self,
+        request: crate::CodePathsIngestInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodePathsIngestOutput>, crate::CallFailure> {
+        self.call("code.paths_ingest", &request, options)
+    }
+    /// Call `code.paths_status`.
+    pub fn code_paths_status(
+        &self,
+        request: crate::CodePathsStatusInput,
+    ) -> Result<crate::CodePathsStatusOutput, crate::Error> {
+        self.code_paths_status_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.paths_status` with per-request options and metadata.
+    pub fn code_paths_status_with_options(
+        &self,
+        request: crate::CodePathsStatusInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodePathsStatusOutput>, crate::CallFailure> {
+        self.call("code.paths_status", &request, options)
     }
     /// Call `code.reindex`.
     pub fn code_reindex(

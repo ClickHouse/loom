@@ -99,7 +99,7 @@ Authentication, tokens and identity providers.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_PLATFORM_ADMINS` | `str` | `''` |  | Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role. |
-| `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, and is refused when that is unset. identity_provider=single-user forces auth off regardless. |
+| `LOOM_AUTH_REQUIRED` | `bool` | `True` |  | True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless. |
 | `LOOM_DEFAULT_NAMESPACE` | `str` | `'local'` |  | Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected. |
 | `LOOM_OAUTH_ENABLED` | `bool` | `False` |  | MCP one-click connect: dynamic client registration and /oauth/authorize on top of the sign-in routes (device grant, token, revoke) every auth-on deployment serves. Opt-in: anyone can register a client. |
 | `LOOM_OAUTH_ISSUER` | `str` | `''` |  | Public base URL used in OAuth discovery and redirects; empty derives it from each request. Required when `oauth_login_provider` is "oidc" (the IdP callback URL is built from it). |
@@ -514,6 +514,13 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` | `int` | `10000` |  | A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting the prefix/twin vector tables past code_compact_min_ratio. 0 = off; loom.code_chunks is compacted only by the CLI. |
 | `LOOM_CODE_COMPACT_MIN_RATIO` | `float` | `1.5` |  | Copies per key (active rows / distinct keys) at which a code vector table is OPTIMIZE ... FINAL'd. |
+
+### An index another Loom instance ships
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_CODE_PATHS_APPLY_ENABLED` | `bool` | `False` |  | Take the index another Loom instance ships for an entry whose `indexer` is `external` (code.paths_ingest). Off: the operation refuses every part. |
+| `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` | `int` | `4294967296` | live | A new shipment of an org starts only while the stored parts of its shipments that wait to be applied, with the new one's first part, hold at most this many bytes; past it the start is refused with a retry. A started shipment takes all its parts whatever this is, up to 64 GiB. |
 
 ### Compiler-tier indexes (SCIP)
 
@@ -935,6 +942,9 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_SESSION_BRIEF_MAX_WINDOWS` | `int` | `4` | live | Most windows (and model revision calls) per brief save; the last window takes the rest. |
 | `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
+| `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off. |
+| `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past it is not delivered, and the pack's meta and namespace.list_ontology count it. |
+| `LOOM_VOCABULARY_CACHE_BYTES` | `int` | `67108864` |  | Bytes of compiled vocabularies each server process keeps, least recently used dropped first; read when the cache is first used, so a change takes effect at the next restart. |
 
 ## Erasure
 
@@ -1324,6 +1334,8 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_QUERY_DEADLINE_MAX_S` | `float` | `120.0` | live | Most seconds a live.query request may wait; a longer deadline_ms is lowered to this and named in applied. At most 600, the shipped proxy's read timeout, which is also the wire bound of deadline_ms (600,000 ms). A deadline above 125 s needs the SDK timeout raised. |
 | `LOOM_LIVE_QUERY_MAX_CALLS` | `int` | `16` | live | Most calls one live.query request may hold; more is refused with 422 naming this setting. At most 256, the wire bound of calls. |
 | `LOOM_LIVE_RESULT_MAX_BYTES` | `int` | `67108864` | live | Most bytes of row JSON Loom reads for one live call; reading stops there and the call reads cut_off: bytes. A call also stops at its process's bound on the live rows it holds, a 32nd of the process's memory share. |
+| `LOOM_LIVE_HANDLE_TTL_S` | `int` | `900` | live | Seconds the stored rest of a live result cut to its reply budget can be paged; a request may ask for less with handle_ttl_s, whose wire bound is this maximum. |
+| `LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG` | `int` | `1073741824` | live | Most bytes of row JSON one organization's unexpired live handles hold; past it, a cut call stores no handle and answers its cut with no next. |
 | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
@@ -1352,7 +1364,7 @@ The MCP transport: tool listing, lean results, session runs.
 | `LOOM_RUN_IDLE_CLOSE_SECONDS` | `int` | `14400` |  | Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not. |
 | `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S` | `float` | `2.0` |  | A rate-limited tool call waits out its Retry-After once and re-checks before returning RATE_LIMITED (MCP clients don't retry). This is the longest Retry-After, seconds, that one retry waits out; a longer hint is refused at once, and 0 refuses every limited call at once. |
 | `LOOM_MCP_CODE_TOOLS` | `bool` | `False` |  | List code.* tools on the MCP surface (core toolset union). Off = code ops are HTTP/SDK-only. |
-| `LOOM_MCP_CODE_UPLOAD_TOOLS` | `bool` | `False` |  | Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP, which hides both when off. On, an upload is accepted, on every transport, only for a namespace that has a repository entry. |
+| `LOOM_MCP_CODE_UPLOAD_TOOLS` | `bool` | `False` |  | Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest, code.paths_status) over MCP, which hides them when off. On, a compiler-tier upload is accepted, on every transport, only for a namespace that has a repository entry. |
 | `LOOM_MCP_SKILLS_ENABLED` | `bool` | `True` |  | Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on the Claude Code plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods. |
 
 ## Memory

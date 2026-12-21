@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import KnowledgeListOutput
 from server.knowledge.app.document_reads import list_resume
 from server.memory.api.models_context_offload import ContextFetchOutput
 from server.memory.app.context_offload import fetch_resume
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import ReplyShape
 from server.settings import settings
 from server.transport.reply_budget import (
@@ -662,6 +663,52 @@ async def test_a_cut_last_page_without_a_cursor_field_gets_a_null_one():
         measure=MCP_MEASURE,
     )
     assert "next_cursor" in unresumed.payload and unresumed.payload["next_cursor"] is None
+
+
+async def test_every_op_in_the_catalogue_is_reachable_under_the_mcp_ceiling():
+    """The catalogue is past the MCP ceiling: each page fits it and names, in `next` and
+    `next_cursor`, the call that lists the ops after the last it kept, and the pages list
+    every op once, in name order. With no budget the catalogue is served whole."""
+    op = OPERATIONS_BY_NAME["ops.capabilities"]
+    budget = reply_budget(None, None, mcp=True)
+    assert op.reply_shape is not None and budget.chars is not None
+    args: dict[str, Any] = {}
+    names: list[str] = []
+    pages = 0
+    while True:
+        out = await op.handler(op.input_model(**args))
+        payload = out.model_dump(mode="json")
+        fitted = await fit_reply(
+            payload,
+            budget,
+            op=op.name,
+            args=args,
+            shape=op.reply_shape,
+            measure=MCP_MEASURE,
+            result=out,
+        )
+        assert MCP_MEASURE.whole(fitted.payload) <= budget.chars
+        names += [o["name"] for o in fitted.payload["ops"]]
+        pages += 1
+        if fitted.cut is None:
+            assert fitted.payload["next_cursor"] is None
+            break
+        call = fitted.payload["cut"]["next"]
+        assert call["op"] == op.name
+        assert call["arguments"]["cursor"] == fitted.payload["next_cursor"] == names[-1]
+        args = call["arguments"]
+    assert pages > 1 and names == sorted(o.name for o in ALL_OPERATIONS)
+    whole = await op.handler(op.input_model())
+    served = await fit_reply(
+        whole.model_dump(mode="json"),
+        ReplyBudget(),
+        op=op.name,
+        args={},
+        shape=op.reply_shape,
+        measure=HTTP_MEASURE,
+        result=whole,
+    )
+    assert served.cut is None and [o["name"] for o in served.payload["ops"]] == names
 
 
 # ------------------------------------------------------------------ what an answer carries

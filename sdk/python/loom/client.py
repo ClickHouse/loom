@@ -470,6 +470,24 @@ class CodeOps:
             "_ops.CodePathGuardsOutput", await self._agent.call("code.path_guards", body, **options)
         )
 
+    async def paths_ingest(
+        self, body: _ops.CodePathsIngestBody | None = None, /, **options: Any
+    ) -> _ops.CodePathsIngestOutput:
+        """`code.paths_ingest`."""
+        return cast(
+            "_ops.CodePathsIngestOutput",
+            await self._agent.call("code.paths_ingest", body, **options),
+        )
+
+    async def paths_status(
+        self, body: _ops.CodePathsStatusBody | None = None, /, **options: Any
+    ) -> _ops.CodePathsStatusOutput:
+        """`code.paths_status`."""
+        return cast(
+            "_ops.CodePathsStatusOutput",
+            await self._agent.call("code.paths_status", body, **options),
+        )
+
     async def pr_check(
         self, body: _ops.CodePrCheckBody | None = None, /, **options: Any
     ) -> _ops.CodePrCheckOutput:
@@ -3957,6 +3975,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceTaxonomyOutput",
             await self._agent.call("namespace.taxonomy", body, **options),
+        )
+
+    async def try_ontology(
+        self, body: _ops.NamespaceTryOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceTryOntologyOutput:
+        """`namespace.try_ontology`."""
+        return cast(
+            "_ops.NamespaceTryOntologyOutput",
+            await self._agent.call("namespace.try_ontology", body, **options),
         )
 
     async def tune(

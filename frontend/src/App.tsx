@@ -366,6 +366,10 @@ export default function App() {
         const initial = collectionLinkView(pathnameView());
         // An address no page answers says so, over the landing page, and stays as it came.
         useStore.setState({ pageMissing: missingPage(initial) });
+        // The chunk for the view the address names (Memories' when it names none) starts
+        // beside the first reads; any other landing, or the sign-in gate, leaves it fetched
+        // for nothing.
+        preloadView(initial ?? "memories");
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
@@ -405,11 +409,9 @@ export default function App() {
           return;
         }
 
-        // Everything that does not depend on whoami starts now — the membership read
-        // keyed by the token's own org claim, and the chunk for the view the URL names.
-        // whoami still decides the gate below; on a token the server rejects the early
-        // read fails quietly and one chunk was fetched for nothing.
-        preloadView(initial ?? "memories");
+        // The membership read, keyed by the token's own org claim, starts before whoami
+        // answers; whoami still decides the gate below, and on a token the server rejects
+        // that read fails quietly.
         const early = claimsFromToken(storedToken());
         // The waiting list as the membership read starts: its answer may predate a join,
         // withdraw or leave made meanwhile, in this tab or another.

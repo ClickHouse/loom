@@ -67,9 +67,8 @@ export function isSingleUser(): boolean {
 }
 
 // Where a single-user server puts a call without a token that names no namespace, on
-// the ops whose transport fills one
-// (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
-// default for `npm run dev` against the static globals.
+// the ops whose transport fills one (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's
+// boot snippet). "local" is the default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
 
 export function defaultNamespace(): string {

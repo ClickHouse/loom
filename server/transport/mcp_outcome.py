@@ -29,7 +29,13 @@ from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
-from server.transport.next_render import continuation_places, render_next, render_nexts
+from server.transport.next_render import (
+    Listing,
+    Places,
+    continuation_places,
+    render_next,
+    render_nexts,
+)
 from server.transport.reply_budget import CLIP_MARKER, Measure, fit_answer
 
 if TYPE_CHECKING:
@@ -38,6 +44,10 @@ if TYPE_CHECKING:
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
+
+# Where a refusal holds a continuation: its `next`, when that is a call rather than a
+# sentence (`render_nexts` serves text as it is).
+_REFUSAL_NEXT: Places = {"next": {}}
 
 
 def _record_success_telemetry(call: _AdmittedCall, result: Any) -> None:
@@ -411,10 +421,12 @@ def _handler_failed(
     rl_ns: str | None,
     rl_org: str = "",
     elapsed_ms: int,
+    listing: Callable[[], Listing] | None = None,
 ) -> dict[str, Any]:
     """The handler raised. A 4xx refusal (LOCKED, PINNED,
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
-    result carrying its structured body, recorded under its own code. A 401 or a 5xx
+    result carrying its structured body, recorded under its own code; a call its `next`
+    names is rendered for the connection's `listing`, as a reply's is. A 401 or a 5xx
     the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
     HTTP's body and is recorded under its code. An unexpected exception is
@@ -429,6 +441,8 @@ def _handler_failed(
         status = failure["status"]
         failure = classified(handler_failure_detail(failure, status, op.idempotent), status)
     if refused is not None:
+        if listing is not None:
+            refused = render_nexts(refused, _REFUSAL_NEXT, listing)
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
     elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
