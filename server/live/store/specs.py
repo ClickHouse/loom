@@ -6,9 +6,11 @@ operation's row forward with what it found (`probe_row`).
 
 The row builders build whole rows and never insert them: `registrations.write_next`
 stamps them with the registration row's version and inserts them before that row, under
-the namespace's claim and the org's writer fence. Every read is keyed by a digest a
-registration row named, so each is a decision statement: what it answers decides what an
-approval activates and which operations a caller is shown.
+the namespace's claim and the org's writer fence. A read keyed by a digest a registration
+row named is a decision statement: what it answers decides what an approval activates and
+which operations a caller is shown. `probes_due` and `failing_count` are the check
+worker's deployment-wide reads, across every org: they decide which operations a pass
+probes and what the failing-operations gauge counts, never what a caller may reach.
 """
 
 from __future__ import annotations

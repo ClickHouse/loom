@@ -780,8 +780,9 @@ Each pass of the `live_registration_check` worker probes first, before its re-ch
 slow re-checks never keep a pass from its probes (`server/live/workers/checks.py`). It
 reads the approved operations of serving registrations (ready, their last passing check
 within `live_registration_check_max_age_s`) that call with a credential of their own
-(never `connected` or `obo`, which `run_service` would skip) whose `probed_at` is 0.9 ×
-`source_probe_interval_seconds` old, the oldest first, the setting read on each pass, of
+(never `connected` or `obo`, which `run_service` would skip) whose `probed_at` is at
+least the spacing old, 0.9 × `source_probe_interval_seconds` rounded up to whole seconds,
+which the write checks too, the oldest first, the setting read on each pass, of
 the orgs the pass may take work of: the read leaves out the refused orgs and each
 registration's probes check `org_registry.takes_work`. A registration the broker would
 refuse is never called, so its operations cannot lead every pass. A pass starts at most

@@ -35,6 +35,7 @@ from server.core.datetimes import naive_utc_now_ms
 from server.live.app import broker, cards, egress_hosts, engines, notices, registrations
 from server.live.app import sources as sources_app
 from server.live.domain import probes
+from server.live.domain.model import LegResult, SourceRow
 from server.live.store import sources, specs
 from server.live.store.specs import DueOp
 from server.observability import metrics, metrics_gauges
@@ -114,7 +115,7 @@ async def _probe_phase(refused_orgs: Sequence[str], result: dict[str, int]) -> b
     try:
         # Read on each pass, so an override takes effect at the next one.
         due = await specs.probes_due(
-            int(cards.probe_spacing_s()),
+            cards.probe_spacing_s(),
             max_age_s=settings.live_registration_check_max_age_s,
             refused=refused_orgs,
             limit=PROBES_PER_PASS + 1,
@@ -190,31 +191,22 @@ async def _probe_registration(
         if op.spec_digest != row.active_spec:
             continue  # another spec was approved since the read
         try:
-            res = await broker.run_service(
-                org,
-                ns,
-                name,
-                op.operation.id,
-                op.operation.golden_params,
-                time.monotonic() + min(row.limits.max_execution_s, PROBE_RUN_S),
-            )
+            res = await _golden_call(row, op)
+            if res is None:
+                continue  # an approval dropped the operation since the read
             outcome = probes.probe_outcome(res)
             if outcome is None:
-                continue  # nothing said of the operation: written never, probed next pass
+                continue  # no outcome: nothing is written, and the next pass probes it again
             changed = await cards.write_probe(row, op, outcome, at=naive_utc_now_ms())
-        except LookupError as e:
-            # run_service's own says an approval dropped the operation since the read: no
-            # outcome. A KeyError or an IndexError is a fault.
-            if type(e) is not LookupError:
-                pass_context.note_failure(e, _PROBE)
-            continue
         except Exception as e:  # noqa: BLE001 — one operation's probe must not stop the pass
             pass_context.note_failure(e, _PROBE)
             continue
         result["probed"] += 1
         if outcome.state == "failing":
             result["probe_failing"] += 1
-            if changed is not None:  # None: another replica stored it, or it went
+            # None: nothing was written (another replica probed it, or the registration or
+            # its row no longer serves).
+            if changed is not None:
                 failed.append({"operation": op.operation.id, "reason": outcome.reason})
                 turned = turned or changed
     if not failed:
@@ -227,3 +219,22 @@ async def _probe_registration(
         )
     except Exception as e:  # noqa: BLE001 — a lost notice must not stop the pass
         pass_context.note_failure(e, _PROBE)
+
+
+async def _golden_call(row: SourceRow, op: DueOp) -> LegResult | None:
+    """`op`'s call with its golden parameters on the registration `row`, bounded by the
+    lower of its `max_execution_s` and `PROBE_RUN_S`; None when an approval dropped the
+    operation since the read, which `run_service` raises as a bare LookupError."""
+    try:
+        return await broker.run_service(
+            row.org,
+            row.namespace,
+            row.source_name,
+            op.operation.id,
+            op.operation.golden_params,
+            time.monotonic() + min(row.limits.max_execution_s, PROBE_RUN_S),
+        )
+    except LookupError as e:
+        if type(e) is not LookupError:
+            raise  # a KeyError or an IndexError is a fault
+        return None

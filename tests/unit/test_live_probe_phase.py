@@ -1,15 +1,16 @@
 # ruff: noqa: F811 — the `store` and `audited` fixtures are imported and named in signatures
 """The probe phase of the `live_registration_check` pass, over an in-memory store and a
-scripted call of each operation: the probe spacing is read on each pass; due operations
-are probed the longest unprobed first, at most `PROBES_PER_PASS` a pass and none after
-`PROBE_STARTS_S`, one operation of a registration at a time, each bounded by
-`PROBE_RUN_S`; an operation of another spec, of a registration that does not serve or of
-an org that takes no work is left alone, and the reads cover serving registrations alone;
-one failure leaves the other probes running, a failed read leaves the re-checks to run, a
-stop reaches the supervisor as `PassStopped`, and a pass deadline cancels the probes; the
-operations of a registration whose probe a pass stored failing are named in one notice,
-which a later pass sends again when it was lost; and a pass leaves no result bytes
-held."""
+scripted call of each operation: the probe spacing is read on each pass, in whole seconds
+the due read and the write share; due operations are probed the longest unprobed first, at
+most `PROBES_PER_PASS` a pass and none after `PROBE_STARTS_S`, one operation of a
+registration at a time, each bounded by `PROBE_RUN_S`; an operation of another spec, of a
+registration that does not serve or of an org that takes no work is left alone; one
+failure, a LookupError past the call included, leaves the other probes running, a failed
+read leaves the re-checks to run, a stop reaches the supervisor as `PassStopped`, and a
+pass deadline cancels the probes; the operations of a registration whose probe a pass
+stored failing are named in one notice, which a later pass sends again when it was lost;
+and a pass leaves no result bytes held. The reads' SQL runs in
+`test_live_probe_reads_local_ch.py`."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ import pytest
 from server.clients import upstream_draw
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now_ms
-from server.live.app import broker, engines, notices, registrations
+from server.live.app import broker, cards, engines, notices, registrations
 from server.live.domain import jsonrows
 from server.live.domain.model import (
     EngineAnswer,
@@ -237,6 +238,22 @@ async def test_the_spacing_is_read_on_each_pass(
     assert t.params == [{"since": "now-1h"}]  # the golden parameters
 
 
+async def test_the_due_read_and_the_write_take_one_whole_second_spacing(
+    store: Store, target: tuple[Target, Told], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.9 of a 61 s interval is 54.9 s, rounded up to 55 for both: an operation the read
+    finds due is never called only to have its write refused."""
+    t, _ = target
+    monkeypatch.setattr(settings, "source_probe_interval_seconds", 61)
+    _ready(store, "events")
+    _due_op(store, "events", "early", 54.5)
+    _due_op(store, "events", "due", 56)
+    written = len(store.specs)
+    out = await worker.run_pass()
+    assert t.calls == [("events", "due")] and out["probed"] == 1
+    assert len(store.specs) == written + 1
+
+
 async def test_due_operations_run_the_longest_unprobed_first_one_at_a_time(
     store: Store, target: tuple[Target, Told]
 ) -> None:
@@ -319,31 +336,6 @@ async def test_an_org_that_takes_no_work_is_not_probed(
     assert t.calls == [] and out["probed"] == 0 and len(store.specs) == written
 
 
-async def test_the_probe_reads_cover_serving_registrations_alone() -> None:
-    """The due read and the failing count join the registrations that serve within their
-    check's age and call with their own credential."""
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    class Recorder:
-        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
-            sent.append((sql, params))
-            return []
-
-        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-            sent.append((sql, params))
-            return {"n": 3}
-
-    ch = Recorder()
-    due = await spec_store.probes_due(270, max_age_s=7200, refused=["gone"], limit=201, ch=ch)  # type: ignore[arg-type]
-    assert due == []
-    assert await spec_store.failing_count(max_age_s=7200, ch=ch) == 3  # type: ignore[arg-type]
-    for sql, params in sent:
-        assert "check_ok_at >= now64(3) - toIntervalSecond({max_age:UInt32})" in sql
-        assert "credential_mode NOT IN ('connected', 'obo')" in sql
-        assert params["max_age"] == 7200
-    assert sent[0][1] == {"due": 270, "max_age": 7200, "refused": ["gone"], "lim": 201}
-
-
 async def test_one_probe_raising_leaves_the_others_probed(
     store: Store, target: tuple[Target, Told]
 ) -> None:
@@ -358,6 +350,22 @@ async def test_one_probe_raising_leaves_the_others_probed(
     out = await worker.run_pass()
     assert [op for _, op in t.calls] == ["broken", "faulty", "gone", "errors"]
     assert told.failures == ["RuntimeError", "KeyError"] and out["probed"] == 1
+
+
+async def test_a_lookup_error_past_the_call_is_a_failure(
+    store: Store, target: tuple[Target, Told], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the call's own bare LookupError says an approval dropped the operation."""
+    _, told = target
+
+    async def write_probe(*_: Any, **__: Any) -> bool:
+        raise LookupError("a context value is not set")
+
+    monkeypatch.setattr(cards, "write_probe", write_probe)
+    _ready(store, "events")
+    _due_op(store, "events", "errors", 900)
+    out = await worker.run_pass()
+    assert told.failures == ["LookupError"] and out["probed"] == 0
 
 
 @pytest.mark.parametrize("read", ["probes_due", "failing_count"])

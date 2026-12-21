@@ -1378,8 +1378,11 @@ operations of the source keep serving.
 First step: run `live.source.list` in each namespace that registers live sources; a
 failing operation reads `probe_state` `failing` with its `probed_at` and `probe_reason`.
 The `live.probe` audit rows (`audit.list` with `event_type` `live.probe`) name each
-operation whose probe changed state, and the `live.source.notice` rows with `state`
-`probe_failing` the ones its owners were told about. The reason says what to fix:
+operation whose probe changed state. A `live.source.notice` row with `state`
+`probe_failing` is written on a pass in which an operation of the source turned failing,
+and names every operation that pass stored failing. The owners' inbox keeps the first
+notice of each source and UTC day, so an operation that turns failing later in the day is
+named in the next day's notice. The reason says what to fix:
 
 - `upstream_error:unknown_identifier`: a table, view or column the operation reads was
   renamed or dropped on the target;

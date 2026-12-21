@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -664,10 +665,11 @@ def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -
 # ---- the probe write
 
 
-def probe_spacing_s() -> float:
-    """The least time between two probes of one operation: a pass that starts a little
-    early still probes, and a second write within it finds the first."""
-    return 0.9 * settings.source_probe_interval_seconds
+def probe_spacing_s() -> int:
+    """The least whole seconds between two probes of one operation, which the due read and
+    the write both take: a pass that starts a little early still probes, and a second
+    write within it finds the first."""
+    return math.ceil(0.9 * settings.source_probe_interval_seconds)
 
 
 async def write_probe(

@@ -100,12 +100,14 @@ no call until a check passes again.
 A rate limit, an open breaker, a source that does not serve or a skipped call changes
 nothing: the next pass probes the operation again. Each operation counts its failing
 probes in a row, and a passing probe resets the count. A failing operation keeps serving,
-and so do the source's other operations. When operations of a source turn failing in a
-pass, a `live.source.notice` audit row with `state` `probe_failing` names each with its
-reason. When the namespace names a reminder inbox, each pass that finds operations of a
-source failing sends a `live.operation.probe_failing` event there naming them, and the
-inbox keeps one a day per source, so the owners hear again each day the operations stay
-failing. Each change of state also writes a `live.probe` audit row. Restore what changed
+and so do the source's other operations. When an operation of a source turns failing in
+a pass, a `live.source.notice` audit row with `state` `probe_failing` names every
+operation that pass stored failing, each with its reason. When the namespace names a
+reminder inbox, each pass that stores operations of a source failing sends a
+`live.operation.probe_failing` event there naming them. The inbox keeps the first event of
+each source and UTC day, so the owners hear again each day the operations stay failing,
+and an operation that turns failing later in the day is named in the next day's event.
+Each change of state also writes a `live.probe` audit row. Restore what changed
 on the source, or set and approve a spec that matches it
 ([`LoomLiveProbeFailing`](../operations/alerts.md#loomliveprobefailing)).
 
