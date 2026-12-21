@@ -27,7 +27,8 @@
  *
  * A maintainer also opens the document set's Description and tags, read then from its
  * catalogue card where the documents go, and saves a change of them with the option; a
- * refusal of the card lint lists its findings, and the save's advice is shown.
+ * refusal of the card lint lists its findings, and the save's advice is shown. A set the
+ * catalogue does not list yet, and a read that left the cards unread, offer no field.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -80,9 +81,10 @@ const LEAVING_OFF = " Then the repository can be removed.";
 const UNAVAILABLE =
   "The collection takes no documents now (deleted, inactive or a person's own): the ingest pass writes and removes none until it is back, or another target is saved.";
 export const SET_CARD_OPEN = "Description and tags…";
-// The catalogue lists a document set once its documents are counted.
-const SET_CARD_UNLISTED =
-  " The set is not listed yet, so a card stored before its documents were counted is not shown.";
+// The catalogue lists a document set, and serves its stored card, once its documents are
+// counted: until then the form offers no field, so a save cannot replace a card it did not show.
+export const SET_CARD_UNLISTED =
+  "The document set is not listed yet: its description and tags can be edited once its documents are counted.";
 // The words each field's control shows, for a save an older server ignored.
 const FIELD_LABELS = {
   auto_anchors: docsText("ui.settings.auto_anchors"),
@@ -131,15 +133,17 @@ interface SetCardText {
   tags: string;
 }
 
-/** The document set's card fields: read when the maintainer opens them, then edited. */
+/** The document set's card fields: read when the maintainer opens them, then edited. A set
+ *  the catalogue does not list (`unlisted`) has no stored card to show, and so no field. */
 type SetCard =
   | { kind: "reading" }
   | { kind: "failed"; error: unknown }
-  | { kind: "ready"; listed: boolean; stored: SetCardText; draft: SetCardText };
+  | { kind: "unlisted" }
+  | { kind: "ready"; stored: SetCardText; draft: SetCardText };
 
-const cardTextOf = (card: Pick<SourceCardSummary, "description" | "tags"> | null): SetCardText => ({
-  description: card?.description ?? "",
-  tags: (card?.tags ?? []).join(", "),
+const cardTextOf = (card: Pick<SourceCardSummary, "description" | "tags">): SetCardText => ({
+  description: card.description ?? "",
+  tags: card.tags.join(", "),
 });
 
 /** The card fields to send: each only when it differs from the stored one. */
@@ -306,6 +310,7 @@ function SetCardFields({
   if (card.kind === "reading") return <Loading label="Loading the document set's card" />;
   if (card.kind === "failed")
     return <ReadFailure lead="The document set's card could not be read." error={card.error} />;
+  if (card.kind === "unlisted") return <p className="text-xs text-text-muted">{SET_CARD_UNLISTED}</p>;
   return (
     <>
       <div>
@@ -321,7 +326,6 @@ function SetCardFields({
         />
         <p id={`${id}-description-help`} className="mt-1 text-xs text-text-muted">
           {`What the documents hold, what their dates mean and where they stop. ${card.draft.description.length} / ${DESCRIPTION_MAX}`}
-          {!card.listed && SET_CARD_UNLISTED}
         </p>
       </div>
       <div>
@@ -390,8 +394,8 @@ export function RepoMarkdownDocuments({
       if (card?.kind !== "reading") return;
       try {
         const read = await readRepositorySetCard({ org, namespace: cardHome }, cardTag, { signal });
-        const text = cardTextOf(read);
-        if (live()) setCard({ kind: "ready", listed: read !== null, stored: text, draft: text });
+        const text = read && cardTextOf(read);
+        if (live()) setCard(text ? { kind: "ready", stored: text, draft: text } : { kind: "unlisted" });
       } catch (error) {
         if (live()) setCard({ kind: "failed", error });
       }
@@ -557,7 +561,7 @@ export function RepoMarkdownDocuments({
         if (c?.kind !== "ready" || !out.card) return c;
         const now = cardTextOf(out.card);
         const keep = (f: keyof SetCardText) => (missed.includes(f) ? c.draft[f] : now[f]);
-        return { ...c, listed: true, stored: now, draft: { description: keep("description"), tags: keep("tags") } };
+        return { ...c, stored: now, draft: { description: keep("description"), tags: keep("tags") } };
       });
       onSaved(stored);
       if (missed.length) {

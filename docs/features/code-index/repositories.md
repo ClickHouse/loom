@@ -696,9 +696,11 @@ its attached documents, as **Markdown files as documents**:
   [catalogue card](../knowledge.md#catalogue) where its documents go and opens its
   **Description** and **Tags** (comma-separated, at most 8), saved with the rest; only a
   changed one is sent. A set the catalogue does not list yet, before its documents are
-  counted, shows empty fields and says a card stored before then is not shown. A refusal
-  of the card lint shows the server's sentence and each finding, advice is listed after
-  the save, and a server that ignores either field says it was not saved.
+  counted, offers no field and says so: the catalogue serves no card of it then, so a save
+  could replace a card stored before then without showing it. A read that left the cards
+  unread offers no field either. A refusal of the card lint shows the server's sentence
+  and each finding, advice is listed after the save, and a server that ignores either
+  field says it was not saved.
 - A reader of the repository sees the same state with the switch disabled and the role
   it needs, and the excluded paths as a line. A server that does not serve the option
   shows no section.

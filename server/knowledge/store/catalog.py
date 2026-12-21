@@ -1006,7 +1006,10 @@ async def source_costs(
 ) -> SourceCosts:
     """{source id: (embedding, extraction) dollars} of `source_ids` over the last
     COST_WINDOW_DAYS, from the rows of `namespace`, the sources' own; a source with no
-    spend is absent. A mirrored source's mirror rows are `mirror_costs_of`'s."""
+    spend is absent. A mirrored source's mirror rows are `mirror_costs_of`'s. The ledger's
+    sort key `(org, namespace, agent, ts)` holds no source, so the read scans up to every
+    row of the namespace in the window's one or two monthly partitions, narrow columns
+    first: its cost follows the namespace's traffic, not the number of sources asked for."""
     return await _costs(
         "loom.agent_events",
         "namespace = {ns:String}",

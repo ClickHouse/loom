@@ -4,7 +4,7 @@
 // still leave a collection or the collection takes none. The document set's description
 // and tags: read when opened, sent only when changed, a refusal's findings listed, a
 // field an older server ignored named, and no field offered over a read that left the
-// cards unread.
+// cards unread or for a set the catalogue does not list yet.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
@@ -12,7 +12,7 @@ import type { CodeRepoDocuments, CollectionEntry } from "../api";
 import type { KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { ApiError } from "../lib/errors";
-import { RepoMarkdownDocuments, SET_CARD_OPEN } from "./RepoMarkdownDocuments";
+import { RepoMarkdownDocuments, SET_CARD_OPEN, SET_CARD_UNLISTED } from "./RepoMarkdownDocuments";
 
 const api = vi.hoisted(() => ({
   listCollections: vi.fn(),
@@ -296,6 +296,33 @@ describe("RepoMarkdownDocuments — the document set's card", () => {
     await userEvent.click(within(section()).getByRole("button", { name: SET_CARD_OPEN }));
     expect(await within(section()).findByText("request id req-set-card")).toBeInTheDocument();
     expect(within(section()).queryByLabelText("Description")).toBeNull();
+  });
+
+  // Fails when a set the catalogue does not list yet offers a field, or a save sends one:
+  // its stored card is not served then, and a tag typed over the blank would replace the
+  // stored tags.
+  it("offers no field for a set not listed yet, and a save sends none", async () => {
+    api.listCollections.mockResolvedValue({ collections: [], next_cursor: null });
+    api.setCodeRepoDocuments.mockImplementation(async (_org: string, _ns: string, body: object) => ({
+      org: "acme",
+      ...ON,
+      ...body,
+      card: { ...STORED, card_lint: [] },
+    }));
+    catalog.readRepositorySetCard.mockResolvedValue(null);
+    const { section, onSaved } = mount(ON);
+    await userEvent.click(within(section()).getByRole("button", { name: SET_CARD_OPEN }));
+    expect(await within(section()).findByText(SET_CARD_UNLISTED)).toBeInTheDocument();
+    expect(within(section()).queryByLabelText("Description")).toBeNull();
+    expect(within(section()).queryByLabelText("Tags")).toBeNull();
+    fireEvent.change(within(section()).getByLabelText("Strip prefix"), { target: { value: "docs/" } });
+    await save();
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const body = api.setCodeRepoDocuments.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(body).toMatchObject({ link_strip_prefix: "docs/" });
+    expect(body).not.toHaveProperty("description");
+    expect(body).not.toHaveProperty("tags");
+    expect(within(section()).getByText(SET_CARD_UNLISTED)).toBeInTheDocument();
   });
 
   // Fails when a read that left the set's cards unread offers the fields: the server sends

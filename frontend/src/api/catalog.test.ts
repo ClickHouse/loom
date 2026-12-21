@@ -4,7 +4,7 @@
 // check; and each read sends the body its view needs and follows `next.cursor`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CARD_UNREAD,
+  CardUnreadError,
   CATALOG_MAX_PAGES,
   readCardClocks,
   readCatalog,
@@ -135,7 +135,7 @@ describe("readRepositorySetCard", () => {
   it("throws when the read left the sets or their cards unread", async () => {
     for (const reason of ["cards_unread", "sets_unread"]) {
       answer = () => unread(reason);
-      await expect(readRepositorySetCard(SCOPE, "repo:acme-docs"), reason).rejects.toThrow(CARD_UNREAD);
+      await expect(readRepositorySetCard(SCOPE, "repo:acme-docs"), reason).rejects.toThrow(CardUnreadError);
     }
     // Sets not counted yet: the set is not listed yet, which is no failed read.
     answer = () => ({ ...unread("sets_pending"), repository_sets: [] });

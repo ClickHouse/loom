@@ -1,6 +1,7 @@
 // The `knowledge.catalog` client: each source's card, read by the Library's Catalogue tab,
-// a source's Overview and the Edit card dialog. Imported by path, not through the `api.ts`
-// barrel, so only those lazy chunks carry it.
+// a source's Overview, the Edit card dialog and a repository's Markdown documents form on
+// the Code page. Imported by path, not through the `api.ts` barrel, so only those lazy
+// chunks carry it.
 //
 // Each interface mirrors the server model of the same name (server/knowledge/api/
 // models_catalog.py) field for field: `tests/unit/test_catalog_wire_fixture.py` compares
@@ -18,9 +19,15 @@ type Scope = Pick<Identity, "org" | "namespace">;
 /** The most pages one read follows: a longer catalogue is listed with `loom sources catalog`. */
 export const CATALOG_MAX_PAGES = 20; // not a setting: the default reply budget reads a namespace in one page
 
-/** The words after a reader's own lead for a read the server answered without the stored
- *  card: a blank card in its place would have a save replace the stored lists. */
-export const CARD_UNREAD = "Try again.";
+/** A read the server answered without the stored card: a blank card in its place would
+ *  have a save replace the stored lists, so the reader offers no field. The message is
+ *  what the reader shows after its own lead; the name stays "Error", so `humanizeError`
+ *  shows the message as it is. */
+export class CardUnreadError extends Error {
+  constructor() {
+    super("Try again.");
+  }
+}
 
 // The coverage reasons of a catalogue read that left a document set's card unread.
 const SET_CARD_UNREAD = new Set(["cards_unread", "sets_unread"]);
@@ -267,7 +274,7 @@ export async function readSourceItems(
 
 /** The card of a repository's document set (`repo:<id>`) in the namespace its documents
  *  go to, for the repository's documents form; null while the catalogue lists no such set,
- *  which it does once the set's documents are counted. Throws CARD_UNREAD when the read
+ *  which it does once the set's documents are counted. Throws CardUnreadError when the read
  *  left the sets or their cards unread: the server then sends a blank card or none. */
 export async function readRepositorySetCard(
   scope: Scope,
@@ -279,7 +286,7 @@ export async function readRepositorySetCard(
     opts.signal,
   );
   if (read.pages.some((p) => p.coverage?.legs?.some((leg) => SET_CARD_UNREAD.has(leg.reason ?? ""))))
-    throw new Error(CARD_UNREAD);
+    throw new CardUnreadError();
   return read.pages.flatMap((p) => p.repository_sets).find((c) => c.name === tag) ?? null;
 }
 
