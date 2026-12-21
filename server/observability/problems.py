@@ -1580,16 +1580,17 @@ def _egress_problems(st: HealthState) -> list[Problem]:
 
 def _pg_repack_problems(st: HealthState) -> list[Problem]:
     """An `error` while this process's erasures under the Postgres authority cannot rewrite
-    the content key partition they deleted keys in: each such erasure fails at that step,
-    and its keys stay readable in the partition's dead rows."""
+    the tables they deleted keys in: `loom.answer_keys`, which an erasure of an org with
+    replay answers rewrites, and a content key partition. Each such erasure fails at that
+    step, and its keys stay readable in the table's dead rows."""
     if not st.pg_repack_unusable:
         return []
     return [
         Problem(
             "pg_repack_unusable",
             "error",
-            "An erasure that deletes content keys fails at its rewrite of their partition "
-            f"until pg_repack can run: {st.pg_repack_unusable}.",
+            "An erasure that deletes answer keys or content keys fails at the rewrite of "
+            f"their table until pg_repack can run: {st.pg_repack_unusable}.",
             "Put the pg_repack client of the version of the database's extension on this "
             "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
             "the extension (docs/operations/postgres.md), and restart the process.",

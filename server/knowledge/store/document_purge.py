@@ -42,7 +42,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from server.core import authority_copy, ch_params, pg
+from server.core import authority_copy, ch_params, key_rewrite, pg
 from server.core.ch import sequential_reads
 from server.core.key_range import key_range_where
 from server.core.logging_config import log_value
@@ -580,10 +580,13 @@ async def purge_documents(
     floor that keeps the document, a held value's released or purged row is stored again
     at the floor first, without the purged revisions' text: the decision outlives the
     versions it was made on (`held_items.carry_decisions`). An exception propagates; the
-    deletes sent before it stand. Under the ClickHouse authority, every call that named an
-    address, a retry and one that then raised too, takes the namespace out of a `loom
-    authority migrate` pre-copy after its deletes; a stopped pass leaves that to its next
-    walk, which purges the batch again."""
+    deletes sent before it stand. Under the Postgres authority, a call that named an address
+    rewrites the org's content key partition after its deletes (`key_rewrite.rewrite`), so a
+    source key it deleted is out of the partition's file before it answers; a rewrite that
+    fails raises, and the next call rewrites. Under the ClickHouse authority, every call
+    that named an address, a retry and one that then raised too, takes the namespace out of
+    a `loom authority migrate` pre-copy after its deletes; a stopped pass leaves that to its
+    next walk, which purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
@@ -603,6 +606,10 @@ async def purge_documents(
                     org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
                 )
                 result.done += plan.uris
+        if named and pg.enabled():
+            # The content keys the purge deleted, in this call or one cut off before its
+            # rewrite, leave their partition's file before any address is reported done.
+            await key_rewrite.rewrite(org)
     except Exception:
         # The slice that raised and every slice before it may have sent deletes.
         if named:
