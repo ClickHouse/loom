@@ -359,6 +359,7 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
         head: str,
         paths: list[str],
         ceiling: int,
+        version: int,
     ) -> int:
         copies.append(t.table)
         if t.table == "loom.code_symbols" and copies.count(t.table) == 1:
@@ -373,7 +374,7 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
                 embedding_model=get_embedder().model_name,
                 embedder=get_embedder(),
             )
-        return await real_copy(self, t, org, base_ns, target, head, paths, ceiling)
+        return await real_copy(self, t, org, base_ns, target, head, paths, ceiling, version)
 
     monkeypatch.setattr(CodeRepo, "seed_copy_table", copy_and_write)
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
@@ -1617,7 +1618,7 @@ async def test_a_build_stopped_before_its_stage_is_finished_before_a_later_commi
     env, monkeypatch
 ) -> None:
     """The build stops after its watermark, before the stage of the first index; a commit that
-    changes, adds and deletes a file lands. The pass that ends the build leaves the branch as
+    changes, adds and deletes a file and adds a served file to `.loomignore` lands. The pass that ends the build leaves the branch as
     the build's commit, files and watermark alike; the next one takes the commit in."""
     import importlib
 
@@ -1630,7 +1631,7 @@ async def test_a_build_stopped_before_its_stage_is_finished_before_a_later_commi
     base, seeded, full = entries["base"], entries["seeded"], entries["full"]
     main_sha = _commit(work, _BASE)
     _git(work, "checkout", "-q", "-b", "feat")
-    feat_sha = _commit(work, _BRANCH, gone=_GONE)
+    feat_sha = _commit(work, {**_BRANCH, "src/ghost.py": _GHOST}, gone=_GONE)
     await _build_full(repo, base, main_sha)
     await _build_full(repo, full, feat_sha)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
@@ -1649,6 +1650,7 @@ async def test_a_build_stopped_before_its_stage_is_finished_before_a_later_commi
         {
             "src/changed.py": b"def changed():\n    return 7\n",
             "src/extra.py": b"def extra():\n    return 8\n",
+            ".loomignore": b"src/ghost.py\n",
         },
         gone=("src/c.py",),
     )
@@ -1658,13 +1660,87 @@ async def test_a_build_stopped_before_its_stage_is_finished_before_a_later_commi
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
     assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/extra.py'") == []
     assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/c.py'") != []
+    assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/ghost.py'") != []
     await _assert_same_as_full(repo, seeded, full, commits=False)
 
     await _a_pass_of_the_worker(monkeypatch, seeded)
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == later
     assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/extra.py'") != []
     assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/c.py'") == []
+    assert await _rows(ch, "code_files", seeded, "path", "AND path = 'src/ghost.py'") == []
     assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
+
+
+async def test_a_branch_seeded_after_the_last_owner_of_a_definition_was_deleted_finds_it(
+    env, monkeypatch
+) -> None:
+    """Two files define `Demo::work`; the base deletes one and ingests the commit. The file
+    left holds a chunk that names a definition with no live owner row: it is indexed again, and
+    the branch finds the definition in it as a full build does."""
+    from server.core.ch import get_client
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    first = _commit(
+        work,
+        {
+            "src/a.cpp": b"namespace Demo {\nint work() { return 1; }\n}\n",
+            "src/z.cpp": b"namespace Demo {\nint work() { return 2; }\n}\n",
+        },
+    )
+    await _build_full(repo, base, first)
+    second = _commit(work, {}, gone=("src/z.cpp",))
+    await _a_pass_of_the_worker(monkeypatch, base)
+    assert await repo.get_state(base.org, base.namespace, "git_head") == second
+    await _build_full(repo, full, second)
+
+    steps = await _build_from_base(repo, seeded, base, second)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    ch = get_client()
+    where = "AND qualified_name LIKE '%work'"
+    assert await _rows(ch, "code_symbols", seeded, "path", where) == [("src/a.cpp",)]
+    for table in ("code_files", "code_symbols"):
+        cols = _KEYS[table].replace(", indexed_commit", "")
+        assert await _rows(ch, table, seeded, cols) == await _rows(ch, table, full, cols), table
+
+
+async def test_a_branch_seeded_from_a_seeded_branch_copies_every_file(env, monkeypatch) -> None:
+    """A chain of two builds over identical trees: the second base was itself copied, its
+    rows of every table under one version, so none of its files looks like an interrupted
+    write and each build copies all three."""
+    from server.code.store.index import CodeRepo
+    from server.embedding.embedder import get_embedder
+
+    repo, entries, work = env
+    base, seeded, third = entries["base"], entries["seeded"], entries["full"]
+    _git(work, "checkout", "-q", "-b", "feat")
+    head = _commit(
+        work,
+        {
+            "src/one.py": b"def one_marker():\n    return 1\n",
+            "src/two.py": b"def two_marker():\n    return 2\n",
+            "src/three.py": b"def three_marker():\n    return 3\n",
+        },
+    )
+    await _build_full(repo, base, head)
+    real_copy = CodeRepo.seed_copy_table
+    manifests: list[tuple[str, int]] = []
+
+    async def spy(self: Any, t: Any, org: str, base_ns: str, target: str, *args: Any) -> int:
+        n = await real_copy(self, t, org, base_ns, target, *args)
+        if t.table == "loom.code_files":
+            manifests.append((target, n))
+        return n
+
+    monkeypatch.setattr(CodeRepo, "seed_copy_table", spy)
+    await _build_from_base(repo, seeded, base, head)
+    await _a_pass_of_the_worker(monkeypatch, seeded)
+    model = get_embedder().model_name
+    assert await repo.seed_unsettled(seeded.org, seeded.namespace, model) == set()
+    await _build_from_base(repo, third, seeded, head)
+
+    assert manifests == [(seeded.namespace, 3), (third.namespace, 3)]
 
 
 async def test_a_failed_drain_leaves_the_queue_to_the_reconcile_and_the_owed_record_to_the_build(

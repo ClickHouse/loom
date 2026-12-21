@@ -467,6 +467,7 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     the copied files' declined sites and ambiguous calls were derived with those names."""
     from server.code.app.index.entry_lock import check_held
     from server.code.app.index.reconcile import symbol_keys
+    from server.code.store.index import version_now
     from server.code.store.index.seed_copy import SeedCopyMismatch, seed_tables
     from server.embedding.embedder import get_embedder
 
@@ -489,18 +490,20 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     # A file whose rows the base wrote past its manifest row is not the manifest's: it stays out.
     same = {p for p, b in held.items() if b and wanted.get(p) == b}
     same -= await repo.seed_unsettled(org, base_ns, model)
-    # A file whose chunk holds a symbol the base's one row names for a file that stays out has
-    # the symbol in a full index but not in the copy; it stays out too, and so on.
+    # A file whose chunk holds a symbol the base's one row names for a file that stays out, or
+    # that has no live row (its last owner deleted), has the symbol in a full index but not in
+    # the copy; it stays out too, and so on.
     displaced = await repo.seed_displaced(org, base_ns, model)
     while gone := {p for p, owner in displaced if p in same and owner not in same}:
         same -= gone
     paths = sorted(same)
     copied: dict[str, int] = {}
+    version = version_now()
     try:
         for t in seed_tables():
             check_held()
             copied[t.table] = await repo.seed_copy_table(
-                t, org, base_ns, ns, head, paths, ceilings[t.table]
+                t, org, base_ns, ns, head, paths, ceilings[t.table], version
             )
     except SeedCopyMismatch as e:
         logger.info("seed: %s: the base moved during the copy: %s", cfg.label, e)

@@ -125,14 +125,15 @@ class SeedCopyMixin(CodeRepoBase):
         head: str,
         paths: list[str],
         ceiling: int,
+        version: int,
     ) -> int:
-        """Copy the base's live rows of `t` for `paths` into `target`, every row under one
-        new `version` and at `head`, where the file holds the same bytes and was not written
+        """Copy the base's live rows of `t` for `paths` into `target`, every row under
+        `version` (the same for every table of a try, so that no table's rows are newer than
+        the manifest's) and at `head`, where the file holds the same bytes and was not written
         to the base after `ceiling`. Returns the rows copied; raises `SeedCopyMismatch` when
         the rows that landed under that version are not the rows the base held (a write to
         the base between the count and the copy)."""
         inner = _live_rows_sql(t)
-        version = version_now()
         expected = 0
         # The target's manifest, just written, says which files the other tables take.
         with sequential_reads():
@@ -208,8 +209,9 @@ class SeedCopyMixin(CodeRepoBase):
         self, org: str, base: str, embedding_model: str
     ) -> list[tuple[str, str]]:
         """(path, owner) for each file of `base` with a chunk that holds a symbol whose one live
-        row (the key has no path) names another file, the owner. The chunks are the model's,
-        in the table `LOOM_CODE_VECTOR_TABLES` routes its content rows to."""
+        row (the key has no path) names another file, the owner, or none ('') when the symbol
+        has no live row, its last owner's file deleted. The chunks are the model's, in the
+        table `LOOM_CODE_VECTOR_TABLES` routes its content rows to."""
         from server.core.vectors.code_tables import code_vector_table
 
         with sequential_reads():
@@ -217,7 +219,7 @@ class SeedCopyMixin(CodeRepoBase):
                 "SELECT DISTINCT c.path AS path, s.path AS owner FROM"
                 f" (SELECT path, arrayJoin(symbol_ids) AS symbol_id FROM"
                 f" {code_vector_table(embedding_model)} FINAL"
-                f" WHERE {_BASE}) AS c INNER JOIN"
+                f" WHERE {_BASE}) AS c LEFT JOIN"
                 f" (SELECT symbol_id, path FROM loom.code_symbols FINAL"
                 f" WHERE {_BASE} AND tier = 'treesitter') AS s USING symbol_id"
                 " WHERE c.path != s.path",

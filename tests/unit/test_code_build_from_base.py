@@ -589,7 +589,7 @@ async def test_seed_copy_writes_are_fenced_by_the_entry_lease() -> None:
         lease.held = False
         with pytest.raises(entry_lock.EntryLockLost):
             await CodeRepo(ch).seed_copy_table(
-                MANIFEST, _ORG, "code-main", "code-feat", "a" * 40, ["src/a.py"], 1
+                MANIFEST, _ORG, "code-main", "code-feat", "a" * 40, ["src/a.py"], 1, 2
             )
     assert ch.executed == 0
 
