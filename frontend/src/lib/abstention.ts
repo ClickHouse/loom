@@ -7,8 +7,9 @@ import { legPhrase, NARROWING_REASONS } from "./coverageWords";
 
 // A leg in one of these states served its read.
 const SEARCHED: ReadonlySet<string> = new Set(["searched", "partial"]);
-// A leg the audience or a label withheld: naming it would tell readers there is something
-// they cannot read.
+// A leg withheld from the reader: naming it would tell readers there is something they
+// cannot read. `label` is a reason the server gives a withheld count, not a leg; it is here
+// so that a leg carrying it is never named either.
 const WITHHELD: ReadonlySet<string> = new Set(["audience", "label"]);
 
 /** Whether an abstention lists `leg` as not searched: it served no read, the request did not
@@ -23,7 +24,8 @@ export function isNotSearched(leg: CoverageLeg): boolean {
  *  "<leg words> (<state words>[: <reason words>])". */
 export function abstentionLines(scope: AnswerScope): { searched: string | null; notSearched: string[] } {
   return {
-    // Semicolons: a source's name may hold a comma.
+    // Semicolons: an entry joins its sources with commas, and the filters in its
+    // parentheses with semicolons, which the parentheses keep apart.
     searched: scope.searched.length > 0 ? `Searched: ${scope.searched.join("; ")}` : null,
     notSearched: scope.coverage
       .filter(isNotSearched)

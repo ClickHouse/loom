@@ -223,11 +223,13 @@ export function Sources({
             {rows.map((r) => {
               const { c } = r;
               const open = opener(c);
-              // A document found in Loom reads as its title, then its date's month and year,
-              // which its tooltip says is when it was created or last modified.
+              // A document found in Loom reads as its title and the section it cites, then its
+              // date's month and year, which its tooltip says is when it was created or last
+              // modified.
               const doc = c.kind === "doc" && c.verified && !!c.ref;
               const when = doc ? monthYear(c.date) : "";
-              const name = (doc && c.title) || r.name;
+              const title = doc && c.title;
+              const name = title ? (r.section ? `${title} § ${r.section}` : title) : r.name;
               const detail = r.detail && when && c.dateKind ? `${r.detail}, ${c.dateKind} ${when}` : r.detail;
               const external =
                 c.kind === "help" && c.verified && c.ref ? docsUrl(c.ref, c.anchor) : doc ? displayLink(c.link) : null;
@@ -292,8 +294,14 @@ const KINDS: Record<string, string> = {
 /** A citation as the reader knows it: a memory's key, a document's address and section, a
  *  docs page, a code path, a SQL query by its first line. `detail` (its tooltip) adds the
  *  kind and a memory's version, null where it would add nothing; `versioned`, a memory's
- *  key with its version, tells two rows of one memory apart. */
-export function sourceName(c: Citation): { name: string; detail: string | null; versioned?: string } {
+ *  key with its version, tells two rows of one memory apart; `section`, a document's
+ *  section, tells two rows of one document apart when they read as its title. */
+export function sourceName(c: Citation): {
+  name: string;
+  detail: string | null;
+  versioned?: string;
+  section?: string;
+} {
   if (c.kind === "sql") {
     // The statement's first line tells one query of the answer from another.
     const first =
@@ -311,5 +319,8 @@ export function sourceName(c: Citation): { name: string; detail: string | null; 
   const version = kind === "memory" ? /@v(\d+)$/.exec(unkinded)?.[1] : undefined;
   const name = version ? unkinded.slice(0, -(version.length + 2)) : unkinded;
   const detail = version ? `${KINDS[kind]} ${name}, version ${version}` : `${KINDS[kind]} ${name}`;
-  return version ? { name, detail, versioned: `${name}, version ${version}` } : { name, detail };
+  if (version) return { name, detail, versioned: `${name}, version ${version}` };
+  // A document's address holds no "§", so the first one starts its section.
+  const section = kind === "doc" ? /§\s*(.*\S)/.exec(name)?.[1] : undefined;
+  return section ? { name, detail, section } : { name, detail };
 }

@@ -28,13 +28,26 @@
       "lines": {"searched": "Searched: all sources", "not_searched": []}
     },
     {
-      "id": "a leg the audience or a label withheld is not listed",
+      "id": "a search's sources and filters read as sent",
+      "scope": {
+        "searched": ["Wiki, Drive (kind pdf; tag finance)", "all sources"],
+        "coverage": []
+      },
+      "lines": {"searched": "Searched: Wiki, Drive (kind pdf; tag finance); all sources", "not_searched": []}
+    },
+    {
+      "id": "a leg withheld from the audience is not listed",
       "scope": {
         "searched": [],
-        "coverage": [
-          {"leg": "knowledge", "state": "skipped", "reason": "audience"},
-          {"leg": "memory", "state": "cut_off", "reason": "label"}
-        ]
+        "coverage": [{"leg": "knowledge", "state": "skipped", "reason": "audience"}]
+      },
+      "lines": {"searched": null, "not_searched": []}
+    },
+    {
+      "id": "a leg with the reason label, which the server gives only a withheld count, is not listed",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "memory", "state": "cut_off", "reason": "label"}]
       },
       "lines": {"searched": null, "not_searched": []}
     },

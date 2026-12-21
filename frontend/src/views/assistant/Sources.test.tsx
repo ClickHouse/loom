@@ -83,6 +83,8 @@ describe("Sources", () => {
     expect(named).toMatchObject({ name, detail });
     // Only a memory's versions tell two rows of one source apart.
     expect(named.versioned).toBe(kind === "memory" ? `${name}, version 3` : undefined);
+    // Only a document's section follows its title.
+    expect(named.section).toBe(kind === "doc" ? "Billing" : undefined);
   });
 
   it("gives a SQL row no tooltip and no tab stop: it would add nothing", () => {
@@ -248,6 +250,17 @@ describe("Sources of a document citation", () => {
     render(<Sources citations={[doc({ verified: false, reason })]} support="unsupported" answer={1} />);
     expect(within(row()).queryByRole("link")).toBeNull();
     expect(row()).toHaveTextContent(`kb://a.md · not confirmed (${reason})`);
+  });
+
+  it("keeps the section each citation names after the document's title", () => {
+    at("ns");
+    const sections = ["Intro", "Refunds"].map((s) => doc({ text: `[doc:kb://a.md § ${s}]` }));
+    render(<Sources citations={sections} support="supported" answer={1} />);
+    const rows = within(screen.getByRole("list", { name: "Sources" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Refund policy § Intro (opens in a new tab) · Mar 2026",
+      "Refund policy § Refunds (opens in a new tab) · Mar 2026",
+    ]);
   });
 
   it("shows no month and year for one with no date", () => {

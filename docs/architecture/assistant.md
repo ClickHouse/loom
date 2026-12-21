@@ -217,12 +217,15 @@ A mirrored answer's row is marked and keeps none of them (`event_args.marked_req
 An answer whose support is `none`, an abstention, lists what it searched and each leg of
 its coverage it did not search, in every client that shows it:
 
-- `Searched: ` and the `searched` entries joined with `; `, since an entry may hold a
-  comma; no line when the answer searched nothing, as a greeting does.
+- `Searched: ` and the `searched` entries joined with `; `, since an entry joins its
+  sources with commas (its filters, in parentheses, it joins with `; `); no line when the
+  answer searched nothing, as a greeting does.
 - One `Not searched: <phrase>` line per leg, in coverage order, for each leg whose state
   is neither `searched` nor `partial`, except a `skipped` leg the request narrowed away
-  (its reason is in `NARROWING_REASONS`) and a leg whose reason is `audience` or `label`:
-  naming a leg that was withheld would tell readers there is something they cannot read.
+  (its reason is in `NARROWING_REASONS`) and a leg withheld from the reader (its reason is
+  `audience`): naming it would tell readers there is something they cannot read. The
+  reason `label`, which the server gives only a withheld count, is left out the same way,
+  so a leg that carries it is never named either.
 - The phrase is the one the coverage summary sentence names a leg with,
   `<leg words> (<state words>[: <reason words>])`: `live:<name>` reads "live source
   <name>", a leg with no words reads as its own name, a state or reason with no words adds
