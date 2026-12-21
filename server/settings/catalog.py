@@ -9254,6 +9254,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.join": 80,
     "namespace.leave": 80,
     "namespace.list": 80,
+    "namespace.list_accessible": 120,
     "namespace.list_categories": 80,
     "namespace.list_mine": 120,
     "namespace.list_ontology": 60,
