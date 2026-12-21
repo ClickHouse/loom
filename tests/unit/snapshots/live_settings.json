@@ -217,6 +217,8 @@
  "live_breaker_failures",
  "live_cache_max_entries",
  "live_cache_ttl_max_s",
+ "live_handle_max_bytes_per_org",
+ "live_handle_ttl_s",
  "live_leg_min_ms",
  "live_legs_in_flight_per_org",
  "live_query_deadline_max_s",

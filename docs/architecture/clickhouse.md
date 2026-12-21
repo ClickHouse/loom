@@ -577,7 +577,9 @@ A TTL deletes in a merge that rewrites the parts holding expired rows, and a par
 takes one at most every `merge_with_ttl_timeout`. `agent_events`, `agent_events_private`
 and `memory_usage_events` set it to a day (4 hours is the default): their monthly
 partitions are the largest, and a month whose rows expire over 30 days takes about 30
-rewrites rather than about 180. An expired row stays up to a day.
+rewrites rather than about 180. An expired row stays up to a day. `live_handles` sets
+it to 900 s, so a part whose rows are all past their TTL drops within 15 minutes
+([live handles](live-broker.md#reply-shares-and-handles)).
 
 ### Retention stamps
 

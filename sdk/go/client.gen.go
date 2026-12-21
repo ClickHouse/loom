@@ -3068,6 +3068,9 @@ type LiveCheckItem = wire.LiveCheckItem
 // LiveColumnIn is a model used by Loom operations.
 type LiveColumnIn = wire.LiveColumnIn
 
+// LiveHandleRef is a model used by Loom operations.
+type LiveHandleRef = wire.LiveHandleRef
+
 // LiveHeaderChange is a model used by Loom operations.
 type LiveHeaderChange = wire.LiveHeaderChange
 
@@ -3088,6 +3091,9 @@ type LiveQueryInput = wire.LiveQueryInput
 
 // LiveQueryOutput is the response from live.query.
 type LiveQueryOutput = wire.LiveQueryOutput
+
+// LiveReceipt is a model used by Loom operations.
+type LiveReceipt = wire.LiveReceipt
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -10356,7 +10362,9 @@ func (s LearningsService) Review(ctx context.Context, in LearningsReviewInput) (
 }
 
 // Query calls live.query.
-func (s LiveService) Query(ctx context.Context, in LiveQueryInput) (*LiveQueryOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s LiveService) Query(ctx context.Context, opts ...Option[LiveQueryInput]) (*LiveQueryOutput, error) {
+	in := applyOptions(opts)
 	if in.Org == "" {
 		in.Org = s.client.identity.Org
 	}

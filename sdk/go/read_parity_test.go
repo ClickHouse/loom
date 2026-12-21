@@ -101,7 +101,7 @@ var parityCalls = map[string]parityCall{
 		return c.Knowledge.VectorSearchStatus(ctx, WithInput(in))
 	}),
 	"live.query": typedCall(func(ctx context.Context, c *Client, in LiveQueryInput) (*LiveQueryOutput, error) {
-		return c.Live.Query(ctx, in)
+		return c.Live.Query(ctx, WithInput(in))
 	}),
 	"live.source.list": typedCall(func(ctx context.Context, c *Client, in LiveSourceListInput) (*LiveSourceListOutput, error) {
 		return c.Live.SourceList(ctx, WithInput(in))

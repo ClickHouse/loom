@@ -155,6 +155,7 @@ _DATA_TABLES = frozenset(
         "loom.learnings_queue",
         "loom.legal_holds",
         "loom.learnings_supporters",
+        "loom.live_handles",
         "loom.live_sources",
         "loom.live_specs",
         "loom.llm_response_cache",

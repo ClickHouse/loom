@@ -4893,6 +4893,19 @@
           "type": "number",
           "description": "Seconds a live result may be served from a process's cache at most; an operation's cache time and the registration's permission lag only shorten it. 0 caches nothing, and each identical read calls the source itself."
         },
+        "live_handle_max_bytes_per_org": {
+          "default": 1073741824,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Most bytes of row JSON one organization's unexpired live handles hold; past it, a cut call stores no handle and answers its cut with no next."
+        },
+        "live_handle_ttl_s": {
+          "default": 900,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds the stored rest of a live result cut to its reply budget can be paged; a request may ask for less with handle_ttl_s, whose wire bound is this maximum."
+        },
         "live_leg_min_ms": {
           "default": 200,
           "minimum": 0,
