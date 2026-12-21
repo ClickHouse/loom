@@ -1865,12 +1865,13 @@ def _failure_end(state: str) -> tuple[str, str]:
 async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     """One run of the transcribe stage: admitted (`app_media.admit`), its media sent to its
     route and the call booked (`_media_call`), the transcript stored before the hand-off
-    (`_hand_on`). A job whose route cannot be read waits on it, unless its namespace's quota
-    or cost share holds it (`app_media.held`). A wait goes back to pending, the attempt
-    refunded; a transient failure is retried (`_retry_or_fail`); anything else ends it.
-    Answers the job's state, the end `_transcribe` counts and the backend of the route the
-    run read; a run whose job an erasure deleted (`JobGone`, from the run or from the save
-    that ends it) is counted cut here, under that backend."""
+    (`_hand_on`). A job whose route cannot be read fails what needs no route (`original_gone`,
+    `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
+    (`app_media.held`). A wait goes back to pending, the attempt refunded; a transient
+    failure is retried (`_retry_or_fail`); anything else ends it. Answers the job's state,
+    the end `_transcribe` counts and the backend of the route the run read; a run whose job
+    an erasure deleted (`JobGone`, from the run or from the save that ends it) is counted
+    cut here, under that backend."""
     backend = "none"
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -1895,8 +1896,9 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
             await _refuse_early(job)  # the review and the org's room, before any spend
             try:
                 route = await extractors.media_route(str(job["format"]), job["content_type"])
-            except ExtractorUnavailable:
-                wait = await app_media.held(job) or app_media.Wait(
+            except ExtractorUnavailable:  # what `admit` asks with no route, before the wait
+                stored = await app_media.stored_upload(job)
+                wait = await app_media.held(job, size=stored.size) or app_media.Wait(
                     media.Waits.EXTRACTOR_UNAVAILABLE, _now() + _ROUTE_WAIT
                 )
                 return await _wait(job, wait), "waiting", backend
@@ -1927,7 +1929,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
                 failed = JobFailed(e.code, media.CODE_TEXT.get(e.code) or str(e))
             state = await _after_failure(_bounded(job, failed.bound), failed)
             return (*_failure_end(state), backend)
-        except JobFailed as e:  # stt_unpriced, too_large past the bound `admit` read, ...
+        except JobFailed as e:  # stt_unpriced, too_large past the bound `admit` or `held` read
             return (*_failure_end(await _after_failure(_bounded(job, e.bound), e)), backend)
         except (SourceReadFailed, SourceSizeMismatch) as e:  # the store's read, not the media
             return (*_failure_end(await _retry_or_fail(job, e)), backend)

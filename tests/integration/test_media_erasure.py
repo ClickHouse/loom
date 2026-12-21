@@ -406,7 +406,7 @@ async def test_the_queue_age_leaves_a_mirrors_older_job_out(ch: Any) -> None:
     try:
         for row in (mirrored, public):
             await ingest_jobs.submit(row)
-        oldest = await ingestions.oldest_open(Lane.TRANSCRIBE, refused=[], ch=ch)
+        oldest = await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
         assert oldest.get(("audio", org)) == newer  # never the mirror's older job
     finally:
         await _forget_jobs(ch, org)

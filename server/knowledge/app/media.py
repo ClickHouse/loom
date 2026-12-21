@@ -104,28 +104,37 @@ async def admit(
     and `quota_unread` when either cannot be read (fail closed)."""
     if route.backend == "openai_compatible" and settings.knowledge_stt_price_per_minute_usd is None:
         raise JobFailed("stt_unpriced", media.STT_UNPRICED_TEXT)
-    bound = settings.knowledge_stt_max_media_bytes
-    if size > bound:
-        raise JobFailed("too_large", media.too_large_text(size, bound), bound=bound)
+    _bound_size(size)
     try:
         return await _held(job, route, lease_s=lease_s)
     except STORE_ERRORS:
         return Wait(Waits.QUOTA_UNREAD, naive_utc_now() + MIN_WAIT)  # fail closed
 
 
-async def held(job: Mapping[str, Any]) -> Wait | None:
-    """The wait of a job whose route cannot be read, when its namespace's quota or cost share
-    holds it back (`_held`): neither needs the route, so a held job keeps its wait through a
-    route outage, and the queue's age, which leaves such a wait out, does not count it. None
-    when neither holds it or either cannot be read: the job then waits on its route."""
+async def held(job: Mapping[str, Any], *, size: int) -> Wait | None:
+    """What `admit` asks that needs no route, for a job whose route cannot be read: a `size`
+    past knowledge_stt_max_media_bytes fails `too_large` (`JobFailed`), as with the route
+    up; then the namespace's quota and cost share (`_held`), so a held job keeps its wait
+    through a route outage, and the queue's age, which leaves such a wait out, does not
+    count it. None when neither holds it or either cannot be read: the job then waits on
+    its route."""
+    _bound_size(size)
     try:
-        return await _held(job, None, lease_s=0.0)  # no route: nothing is reserved
+        return await _held(job, None)
     except STORE_ERRORS:
         return None
 
 
+def _bound_size(size: int) -> None:
+    """JobFailed `too_large`, with knowledge_stt_max_media_bytes as its bound, for media of
+    `size` bytes past it."""
+    bound = settings.knowledge_stt_max_media_bytes
+    if size > bound:
+        raise JobFailed("too_large", media.too_large_text(size, bound), bound=bound)
+
+
 async def _held(
-    job: Mapping[str, Any], route: MediaCapabilities | None, *, lease_s: float
+    job: Mapping[str, Any], route: MediaCapabilities | None, *, lease_s: float = 0.0
 ) -> Wait | None:
     """The wait of a job its namespace's daily audio quota or cost share holds back, or None:
     the quota, then the cost share, each a Wait when spent. The job's own length is unknown
@@ -173,8 +182,9 @@ class MediaStream:
 
 
 async def stored_upload(job: Mapping[str, Any]) -> blobs.Stored:
-    """Where an upload's media is stored, with its size, which `admit` bounds before the
-    quota is read; JobFailed `original_gone` when no row holds it."""
+    """Where an upload's media is stored, with its size, which `admit` (or `held`, while the
+    route cannot be read) bounds before the quota is read; JobFailed `original_gone` when no
+    row holds it."""
     # The upload's replica wrote the row, and a worker on any replica may take the job.
     with sequential_reads():
         stored = await blobs.locate(str(job["org"]), str(job["namespace"]), str(job["sha256"]))

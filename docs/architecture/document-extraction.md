@@ -1009,9 +1009,10 @@ worker's `stalled` state allows one interval plus that deadline.
 A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
 
 1. judges an upload's job as the ingest queue does (the review and the org's documents limit, `_refuse_early`);
-2. reads the format's route (`extractors.media_route`): none fails `no_extractor`, one whose capabilities cannot be read
-   waits `extractor_unavailable`, unless its namespace's quota or spend share holds the job (`app_media.held`, the waits
-   of step 3 that need no route), so a held job keeps its wait through a route outage;
+2. reads the format's route (`extractors.media_route`): none fails `no_extractor`; when its capabilities cannot be read,
+   the checks of step 3 that need no route run (`app_media.held`): `original_gone` and `too_large` fail as with the
+   route up, a job its namespace's quota or spend share holds keeps that wait through the outage, and any other job
+   waits `extractor_unavailable`, one with a remote route and no price among them (`stt_unpriced` needs the route);
 3. admits the call (`app_media.admit`): a remote route with no `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` fails
    `stt_unpriced`; stored media past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` fails `too_large` (an upload no longer stored
    fails `original_gone` first); a namespace whose audio seconds in the last 24 hours reach

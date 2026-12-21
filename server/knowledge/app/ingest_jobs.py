@@ -151,7 +151,7 @@ async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[str, dateti
     if pg.enabled():
         by_org = await pg_jobs.oldest_open(lane, refused=refused)
     else:
-        by_org = await ingestions.oldest_open(lane, refused=refused)
+        by_org = await ingestions.oldest_open(lane)
     oldest: dict[str, datetime] = {}
     for (fmt, org), at in by_org.items():
         if org_registry.takes_work(org, refused) and (fmt not in oldest or at < oldest[fmt]):

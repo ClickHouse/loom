@@ -657,6 +657,35 @@ def test_a_held_job_keeps_its_wait_while_its_route_is_down(
     assert stt.calls == []
 
 
+def test_a_job_that_can_never_run_fails_while_its_route_is_down(
+    world: World,  # noqa: F811
+    stt: Transcriber,
+    settings_override: Any,
+) -> None:
+    """Fails when an upload past the byte bound, or one no longer stored, waits on its
+    namespace's quota while its route cannot be read: neither check needs the route, so the
+    job fails as it does with the route up, not once the hold ends a day later."""
+    large = _media_upload(world, b"ID3" + b"\0" * (2 * 1024**2))
+    gone = _media_upload(world, AUDIO + b"gone")
+    job_id, gone_id = (
+        str(_ingest(world, u, source_uri=f"{URI}-{n}").ingestion_id)
+        for n, u in enumerate((large, gone))
+    )
+    del world.originals[world.uploads[gone]["sha256"]]
+    settings_override(
+        document_extractors_json='{"audio": "http://down"}',
+        knowledge_stt_max_media_bytes=1024**2,
+        knowledge_stt_daily_audio_seconds=0,
+    )
+    extractors._declared.clear()
+    assert _transcribe(world, job_id) == "failed"
+    job = _job(world, job_id)
+    assert job["error_code"] == "too_large" and app_media.media_job(job).bound == 1024**2
+    assert _transcribe(world, gone_id) == "failed"
+    assert _job(world, gone_id)["error_code"] == "original_gone"
+    assert stt.calls == []
+
+
 def test_a_remote_route_without_a_price_is_never_called(
     world: World,  # noqa: F811
     stt: Transcriber,

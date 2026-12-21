@@ -93,12 +93,12 @@ def _may_fill(running: int, began: float) -> bool:
 async def _read_queue_age() -> None:
     """The queue-age gauge's reading, at most once an AGE_EVERY_S: for audio and video each,
     the age of the lane's oldest open job of the format that a run could take
-    (`ingest_jobs.oldest_open`: mirrors, quota and spend waits and the jobs of the orgs the
-    passes refuse left out), and whether a service the format can go to declares it
-    (`extractors.available_formats`: its own route, else each media type's that names it,
-    each read within CAPABILITIES_READ_S; one not read is down). A reading that fails, or
-    finds the orgs a pass refuses unknown, sets nothing: the gauge goes stale rather than
-    wrong."""
+    (`ingest_jobs.oldest_open`: mirrors, quota and spend waits in force and the jobs of the
+    orgs the passes refuse left out), and whether a service the format can go to declares
+    it (`extractors.available_formats`: its own route, else each media type's that names
+    it, each read within CAPABILITIES_READ_S; one not read is down). A reading that fails,
+    or finds the orgs a pass refuses unknown, sets nothing: the gauge goes stale rather
+    than wrong."""
     global _aged_at
     now = time.monotonic()
     if _aged_at is not None and now - _aged_at < AGE_EVERY_S:

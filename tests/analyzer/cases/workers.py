@@ -988,9 +988,9 @@ async def _transcribe_queue_age(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import ingestions
     from server.knowledge.store.ingestions import Lane
 
-    # The queue-age gauge's read: the transcribe lane's oldest job of each format a run
-    # could take, the orgs the passes refuse left out when there are any.
-    await ingestions.oldest_open(Lane.TRANSCRIBE, refused=c["refused"], ch=ch)
+    # The queue-age gauge's read: the transcribe lane's oldest job of each format and org,
+    # quota and spend waits in force left out.
+    await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
 
 
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1086,7 +1086,7 @@ def cases() -> list[Case]:
             "workers.transcribe_queue_age",
             "server.knowledge.store.ingestions",
             _transcribe_queue_age,
-            {"refused": ((), ("suspended",))},
+            {},
         ),
         Case(
             "workers.kind_records",

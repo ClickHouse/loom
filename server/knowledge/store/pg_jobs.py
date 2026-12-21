@@ -514,8 +514,8 @@ async def open_in_lane(org: str, namespaces: Sequence[str], *, lane: Lane) -> in
 async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[tuple[str, str], datetime]:
     """When the oldest unexpired open job of `lane` of each format and org was queued (naive
     UTC), by (format, org); a pair with none is absent. Left out as `ingestions.oldest_open`
-    leaves them: mirrors, a job its namespace's quota or spend share holds back while that
-    wait lasts, and the jobs of the `refused` orgs and of deleted ones, which `due` never
+    leaves them (mirrors, a job its namespace's quota or spend share holds back while that
+    wait lasts), and the jobs of the `refused` orgs and of deleted ones, which `due` never
     offers. The transcribe lane's are read on `knowledge_jobs_transcribe_open`."""
     rows = await pg.fetch(
         "SELECT coalesce(row->>'format', '') AS format, j.org, min(created_at) AS oldest"
