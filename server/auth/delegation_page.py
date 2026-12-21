@@ -8,12 +8,12 @@ expiry, and approves or denies.
    are read.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
    password post): the link again, the person the one it was made for, the bot consented,
-   and `consent.offered`, the bot's ceiling cut to the person's org-wide view. What it shows
+   and `consent.offered`, the bot's roles on what the person reads themself. What it shows
    is saved in a single-use ticket, which the page's form posts back.
-3. `POST /oauth/delegate/decide` approves through `consent.approve`, with exactly the
-   namespaces the ticket holds, and sends the browser to the bot with a code and its
-   state; or denies through `consent.deny`, recording no consent, with
-   `error=access_denied`. Either spends the link, so it gets one answer.
+3. `POST /oauth/delegate/decide` approves through `consent.approve`, with the namespaces
+   the ticket holds less any the bot no longer holds a role on, and sends the browser to
+   the bot with a code and its state; or denies through `consent.deny`, recording no
+   consent, with `error=access_denied`. Either spends the link, so it gets one answer.
 
 Every page after the sign-in says who is signed in. A page that refuses records nothing. The
 link's state is never logged: it names the person's address.
@@ -126,6 +126,15 @@ def _bot_gone(shown: str) -> Response:
     )
 
 
+def _nothing(shown: str) -> Response:
+    return _said(
+        "Nothing to approve",
+        "This bot reads nothing you can read here, so there is nothing to approve.",
+        200,
+        shown=shown,
+    )
+
+
 def _bound(request: Request) -> str:
     """Bind the request's id to its log lines and queries, and return it."""
     rid = request_id_from(request.headers.get("x-request-id"))
@@ -221,8 +230,8 @@ async def delegate_password(request: Request) -> Response:
 
 def _person(identity: Identity, now: datetime) -> AuthInfo:
     """The person's claims as a first-party sign-in would carry them, with no token: bound
-    as the caller, so `consent.offered` reads the person's view and the consent's journal
-    records name them."""
+    as the caller, so `consent.offered` reads what the person reads themself and the
+    consent's journal records name them."""
     subject, org, namespaces, roles = identity
     return AuthInfo(
         subject=subject,
@@ -270,12 +279,7 @@ async def consent_page(
     except LoomServerError as e:
         return _failed(e, rid, shown)
     if not roles:
-        return _said(
-            "Nothing to approve",
-            "This bot reads nothing you can read here, so there is nothing to approve.",
-            200,
-            shown=shown,
-        )
+        return _nothing(shown)
     ticket = secrets.token_urlsafe(32)
     try:
         await oauth.store.save_pending(
@@ -356,7 +360,7 @@ async def decide(request: Request) -> Response:
     held = [str(ns) for ns in ticket["namespaces"]]
 
     async def on_the_page(_: machines.Machine) -> list[str]:
-        return held  # what the page showed is what the consent records
+        return held  # what the page showed, less what the bot no longer holds
 
     # The consent's journal records name the writing principal: the person.
     set_current_auth(_person(identity, datetime.now(UTC)))
@@ -379,6 +383,8 @@ async def decide(request: Request) -> Response:
         return _wrong_account(shown)
     except consent.BotNotConsented:
         return _bot_gone(shown)
+    except consent.NothingOffered:
+        return _nothing(shown)
     except LoomServerError as e:
         return _failed(e, rid, shown)
     await _take(tid)

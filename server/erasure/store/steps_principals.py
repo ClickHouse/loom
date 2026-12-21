@@ -283,6 +283,8 @@ _BELOW_NEWEST = (
 class MatchedConsent:
     """A consent with a version an erasure's scope matches, as its newest version reads."""
 
+    bot_id: str
+    person_id: str
     consent_id: str
     version: int  # the newest
     # The newest is not revoked, and a token minted under it may still be live.
@@ -316,7 +318,8 @@ async def matched_consents(
     where, params = _consent_scope(where, params)
     with query_tag(CONSENTS_TAG), sequential_reads():
         rows = await ch.query_all(
-            f"SELECT consent_id, version, ({unended}) AS unended, ({where}) AS named "
+            f"SELECT bot_id, person_id, consent_id, version, ({unended}) AS unended,"
+            f" ({where}) AS named "
             f"FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND consent_id IN "
             f"(SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} AND {where})",
             {"org": org, **params},
@@ -324,7 +327,12 @@ async def matched_consents(
         )
     return [
         MatchedConsent(
-            str(r["consent_id"]), int(r["version"]), bool(r["unended"]), bool(r["named"])
+            str(r["bot_id"]),
+            str(r["person_id"]),
+            str(r["consent_id"]),
+            int(r["version"]),
+            bool(r["unended"]),
+            bool(r["named"]),
         )
         for r in rows
     ]

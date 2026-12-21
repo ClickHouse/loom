@@ -782,26 +782,32 @@ from it is refused. A link whose redirect URI the bot no longer registers sends 
 there: the page refuses it, Approve and Deny alike. No endpoint exchanges the code for a
 token: Loom records the consent, and the bot reads with its own roles.
 
-The page shows only what the person may read: a namespace of the bot's that is restricted
-and holds no grant of the person's, or a collection the person cannot read, is left out with
-no name or count, and the consent records exactly the namespaces shown. A person other than
+The page shows only what the person reads themself, through their own grants and their
+sign-in's claims: a namespace of the bot's the person cannot read, a restricted one or a
+collection among them, is left out with no name or count, and each role shown is the lower
+of the bot's and the person's. An org admin's or platform admin's reach past their grants
+counts for nothing here. Approve records the namespaces shown that the bot still holds a
+role on, and records nothing when it holds none of them any more. A person other than
 the one the link was made for, or of another org, gets a refusal page and nothing is
 recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A link is approved
 once: a second approval answers 409 and records nothing.
 
 Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
 `AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot read
-as people here. The link and the page also wait until every replica runs migration 325
+as people here. The link and the page also wait until every replica runs migration 326
 (503 `rollout_incomplete` until then). A replace of a consented bot sends
 `--delegation consented` and its `--redirect-uri` values again, or it is refused unless it
 passes `--clear-flags`, so a key rotation never turns delegation off by omission. To stop
 one bot reading as people, disable it (`loom bot disable`) and create it again with
-`--clear-flags` and without them. A disable revokes every consent people gave the bot, so a
-bot created again under its name, with delegation or without, holds none until people
-approve it afresh. A create over a bot that still holds one (a disable that stopped part
-way, or an approval that raced it), one that moves a delegating bot to another org while it
-does, and a replace that turns delegation off while it does are refused until a disable
-revokes them.
+`--clear-flags` and without them. A disable revokes every consent people gave the bot in
+its org, whether or not it delegates then, so a bot created again under its name, with
+delegation or without, holds none until people approve it afresh. A create over a
+delegating bot that still holds one (a disable that stopped part way), one that moves a
+delegating bot to another org while it does, a replace that turns delegation off while it
+does, and a save that turns delegation on in an org where the bot still holds one are
+refused until a disable there revokes them. An approval holds the bot while it records the
+consent, so none is recorded for a bot disabled, moved or no longer delegating.
+A grants-only bot reads no content, so it cannot be registered with `--delegation`.
 `loom bot list` labels such a bot "reads as consenting people". A user erasure revokes and
 deletes the consents the person gave, and deletes those they revoked by disabling a bot. A
 namespace erasure revokes and deletes every consent whose newest version names the

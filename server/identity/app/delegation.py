@@ -62,6 +62,13 @@ def _disabled() -> AuthInsufficientError:
     return AuthInsufficientError(_DISABLED, reason="delegation_disabled")
 
 
+def _nothing_to_approve() -> ValidationError:
+    return ValidationError(
+        "this bot reads nothing you can read, so there is nothing to approve",
+        reason="nothing_to_approve",
+    )
+
+
 def _not_registered(e: Exception) -> AuthInsufficientError:
     return AuthInsufficientError(str(e), reason="delegation_not_registered")
 
@@ -123,13 +130,10 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
         raise AuthInsufficientError(_NOT_THE_PERSON)
 
     async def shown(m: machines.Machine) -> list[str]:
-        # The transport bound the caller, whose view `consent.offered` reads.
+        # The transport bound the caller, whose own reach `consent.offered` reads.
         namespaces = [ns for ns, _ in await consent.offered(m, auth)]
         if not namespaces:
-            raise ValidationError(
-                "this bot reads nothing you can read, so there is nothing to approve",
-                reason="nothing_to_approve",
-            )
+            raise _nothing_to_approve()
         return namespaces
 
     try:
@@ -155,6 +159,8 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
         raise _disabled() from e
     except consent.BotNotConsented as e:
         raise _not_registered(e) from e
+    except consent.NothingOffered as e:
+        raise _nothing_to_approve() from e
     metrics.record_delegation(outcome="approved")
     return DelegationGrantOutput(
         redirect_url=url,

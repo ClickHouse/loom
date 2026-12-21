@@ -1,8 +1,8 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The authorization page a bot's consent link opens (`server.auth.delegation_page`): it
-shows the signed-in person the bot's ceiling cut to their own view, records exactly what it
-showed on Approve and nothing on Deny, answers a link once, and refuses another person, a
-stale link and a ticket of another kind."""
+shows the signed-in person the bot's roles on what they read themself, records what it
+showed and the bot still holds on Approve and nothing on Deny, answers a link once, and
+refuses another person, a stale link and a ticket of another kind."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import consent, machines, oauth, org_view, scim
+from server.auth import authz, consent, fail_closed, machines, oauth, scim, tenancy
+from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.auth.org_view import OrgWideView
 from server.core.errors import BackendTimeoutError, GrantBusyError
 from server.observability import metrics
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 from tests.unit.test_consent import (  # noqa: F401 — the fixtures
@@ -43,10 +44,10 @@ def site(
     monkeypatch: pytest.MonkeyPatch, store: Store, directory: dict[str, Any]
 ) -> dict[str, Any]:
     """A password deployment with delegation on, one consented bot whose ceiling holds
-    `support`, `faq` and the restricted `secret`, which ada's view hides."""
+    `support`, `faq` and `secret`, on which ada holds no grant of her own (`own`)."""
     from server.auth import login
 
-    seen: dict[str, Any] = {"view": OrgWideView(hidden=frozenset({"secret"}), readable=None)}
+    seen: dict[str, Any] = {"own": {"support": "writer", "faq": "admin"}, "unreadable": False}
     seen["outcomes"] = []
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
@@ -59,14 +60,22 @@ def site(
     async def live_roles(m: Any) -> list[tuple[str, str]]:
         return list(m["ns_roles"])
 
-    async def view(auth: Any, org: str, **_: Any) -> OrgWideView | None:
-        return seen["view"]
+    async def admits(self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role) -> bool:
+        """An org admin's reach admits every namespace; anyone else, their own grants."""
+        if seen["unreadable"]:
+            fail_closed.note_unreadable()
+            return False
+        if auth.has_role(Role.ORG_ADMIN):
+            return True
+        held = seen["own"].get(ns)
+        return held is not None and Role[held.upper()] >= role
 
     async def credentials(identifier: str, password: str, **_: Any) -> Any:
         return PEOPLE.get(identifier) if password == "pw" else None
 
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(org_view, "org_wide_view", view)
+    monkeypatch.setattr(authz.CachedGate, "_admits", admits)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
     monkeypatch.setattr(login, "sso_only_refusal", AsyncMock(return_value=""))
     monkeypatch.setattr(scim, "refuses_subject", AsyncMock(return_value=False))
@@ -159,9 +168,13 @@ def test_the_page_names_the_bot_what_it_reads_the_audiences_and_the_expiry(
     assert store.rows == []
 
 
+@pytest.mark.parametrize("role", ["writer", "org_admin"])
 async def test_a_namespace_the_person_cannot_read_is_never_shown_nor_recorded(
-    site: dict[str, Any], store: Store
+    role: str, site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the page shows or the consent records `secret`, which the bot reaches and
+    ada reads through no grant of her own, as an org admin's view of the org would."""
+    monkeypatch.setitem(PEOPLE, "ada", ("ada", "acme", ["ada"], [role]))
     client = _client()
     page = _sign_in(client, _link())
     assert "secret" not in page.text
@@ -174,22 +187,43 @@ async def test_a_namespace_the_person_cannot_read_is_never_shown_nor_recorded(
     assert row["namespaces"] == ["support", "faq"]
 
 
-def test_a_view_that_cannot_be_told_shows_the_unrecorded_page_and_saves_no_ticket(
+def test_a_read_of_what_the_person_reads_that_fails_saves_no_ticket(
     site: dict[str, Any],
 ) -> None:
-    site["view"] = None
+    site["unreadable"] = True
     page = _sign_in(_client(), _link())
     assert page.status_code == 503 and "req-1" in page.text
     assert 'name="ticket"' not in page.text
 
 
-def test_a_ceiling_the_view_reaches_none_of_has_nothing_to_approve(
+def test_a_ceiling_the_person_reads_none_of_has_nothing_to_approve(
     site: dict[str, Any], store: Store
 ) -> None:
-    site["view"] = OrgWideView(hidden=frozenset({"support", "faq", "secret"}), readable=None)
+    site["own"] = {"other": "admin"}
     page = _sign_in(_client(), _link())
     assert "nothing to approve" in page.text and 'name="ticket"' not in page.text
     assert store.rows == []
+
+
+async def test_approve_records_only_what_the_bot_still_holds(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when Approve records a namespace a replace took from the bot after the page
+    showed it."""
+    client = _client()
+    ticket = _ticket(_sign_in(client, _link()))
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(ns_roles=[("faq", "viewer")])))
+    assert _decide(client, ticket, "approve").status_code == 303
+    (row,) = store.rows
+    assert row["namespaces"] == ["faq"]
+    # None of them left: nothing to approve, nothing recorded, and the link unspent.
+    ticket = _ticket(_sign_in(client, state := _link()))
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot(ns_roles=[("x", "viewer")])))
+    r = _decide(client, ticket, "approve")
+    assert r.status_code == 200 and "nothing to approve" in r.text
+    assert len(store.rows) == 1
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    assert _decide(client, _ticket(_sign_in(client, state)), "approve").status_code == 303
 
 
 def test_deny_records_nothing_and_sends_access_denied_with_the_bots_state(

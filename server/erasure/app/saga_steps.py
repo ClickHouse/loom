@@ -557,9 +557,12 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
-    """The consents the user gave a bot, approved or revoked: each unended one revoked,
-    then every version deleted. Returns the rows deleted."""
-    return await _delete_consents(org, CONSENT_PERSON, {"uid": user_id})
+    """The consents naming the user under any of their spellings, as the person who gave
+    one, its approver or its revoker: each unended one revoked, then every version
+    deleted. Returns the rows deleted."""
+    return await _delete_consents(
+        org, CONSENT_PERSON, {"spellings": await folded_spellings(org, user_id)}
+    )
 
 
 async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
@@ -582,7 +585,11 @@ async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
     from server.memory.app.provenance import writer_actor
 
     matched = await principal_steps.matched_consents(org, where, params, unended=consent.UNENDED)
-    revoked = [c.consent_id for c in matched if c.named and c.unended]
+    revoked = [
+        consent.ConsentKey(c.bot_id, c.person_id, c.consent_id)
+        for c in matched
+        if c.named and c.unended
+    ]
     await consent.revoke_each(org, revoked, by=writer_actor("-"), reason="erasure")
     ended = [c.consent_id for c in matched if c.named]
     narrowed = {c.consent_id: c.version for c in matched if not c.named}

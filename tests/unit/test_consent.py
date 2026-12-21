@@ -12,9 +12,8 @@ from unittest.mock import AsyncMock
 import pydantic
 import pytest
 
-from server.auth import aliases, consent, machines, org_view, reader_identity
-from server.auth.jwt import TokenError, sign_artifact, verify_token
-from server.auth.org_view import OrgWideView
+from server.auth import aliases, authz, consent, fail_closed, machines, reader_identity, tenancy
+from server.auth.jwt import AuthInfo, TokenError, sign_artifact, verify_token
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, governance_journal
 from server.core.errors import (
@@ -25,6 +24,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.api.models_delegation import DelegationConsentLinkInput, DelegationGrantInput
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore
 from tests.unit.principals import acting_as, principal
@@ -49,6 +49,10 @@ def _link(now: datetime | None = None, *, hint: str = "ada@example.com") -> str:
         now=now or _now(),
     )
     return state
+
+
+def _key(c: consent.Consent) -> consent.ConsentKey:
+    return consent.ConsentKey(c.bot, c.person, c.consent_id)
 
 
 def _bot(**kw: Any) -> dict[str, Any]:
@@ -96,8 +100,9 @@ class Store:
 
     def _answer(self, p: dict[str, Any]) -> list[dict[str, Any]]:
         rows = [r for r in self._final() if r["org"] == p["org"] and r["kind"] == "person"]
-        if "cid" in p:
-            return [r for r in rows if r["consent_id"] == p["cid"]][:1]
+        if "cid" in p:  # by the whole key
+            key = (p["bot"], p["person"], p["cid"])
+            return [r for r in rows if (r["bot_id"], r["person_id"], r["consent_id"]) == key][:1]
         now = datetime.now(UTC).replace(tzinfo=None)
         if "person" not in p:  # a bot's unended consents
             until = now - timedelta(seconds=consent.TOKEN_TTL_MAX_S)
@@ -153,6 +158,16 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
 @pytest.fixture(autouse=True)
 def _on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+
+
+@pytest.fixture(autouse=True)
+def _live_roles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every namespace a bot names is active."""
+
+    async def live_roles(m: Any) -> list[tuple[str, str]]:
+        return list(m["ns_roles"])
+
+    monkeypatch.setattr(machines, "live_roles", live_roles)
 
 
 # -- the link and the code ------------------------------------------------------------------
@@ -359,20 +374,55 @@ async def test_a_link_whose_return_url_the_bot_dropped_is_refused_and_left_unspe
 # -- what the page offers -------------------------------------------------------------------
 
 
-async def test_the_offer_is_the_ceiling_cut_to_the_persons_view(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def live_roles(m: Any) -> list[tuple[str, str]]:
-        return list(m["ns_roles"])
+# ada's own grants: none on `secret`, which an org admin's reach would show her.
+_OWN = {"support": "viewer", "faq": "admin"}
 
-    view = OrgWideView(hidden=frozenset({"secret"}), readable=None)
-    monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(org_view, "org_wide_view", AsyncMock(return_value=view))
-    ada = principal("viewer", subject="ada", service_account=False)
-    assert await consent.offered(_bot(), ada) == [("support", "writer"), ("faq", "viewer")]
-    read_only = await consent.offered(_bot(read_only=True), ada)
-    assert read_only == [("support", "viewer"), ("faq", "viewer")]
-    monkeypatch.setattr(org_view, "org_wide_view", AsyncMock(return_value=None))
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """The gate's answer for a token: an org admin's reach admits every namespace, any
+    other token only what ada's own grants reach."""
+    seen = {"unreadable": False}
+
+    async def admits(self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role) -> bool:
+        if seen["unreadable"]:
+            fail_closed.note_unreadable()
+            return False
+        if auth.has_role(Role.ORG_ADMIN):
+            return True
+        held = _OWN.get(ns)
+        return held is not None and Role[held.upper()] >= role
+
+    monkeypatch.setattr(authz.CachedGate, "_admits", admits)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
+    return seen
+
+
+@pytest.mark.parametrize("role", ["writer", "org_admin"])
+async def test_the_offer_is_what_the_person_reads_themself_at_the_lower_role(
+    role: str, gate: dict[str, bool]
+) -> None:
+    """Fails when the page offers a namespace the bot reaches and the person cannot read
+    through their own grants (`secret`), as the org-wide view offered it to an org admin,
+    or a role above the person's own (`support` at writer)."""
+    ada = principal(role, subject="ada", service_account=False)
+    assert await consent.offered(_bot(), ada) == [("support", "viewer"), ("faq", "viewer")]
+    wider = _bot(ns_roles=[("support", "admin"), ("secret", "admin"), ("faq", "admin")])
+    assert await consent.offered(wider, ada) == [("support", "viewer"), ("faq", "admin")]
+    read_only = await consent.offered(_bot(ns_roles=[("faq", "admin")], read_only=True), ada)
+    assert read_only == [("faq", "viewer")]
+
+
+async def test_an_offer_whose_reads_fail_is_unavailable(
+    gate: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a grant read that failed leaves a namespace out of the page silently."""
+    ada = principal("writer", subject="ada", service_account=False)
+    gate["unreadable"] = True
+    with pytest.raises(consent.ConsentUnavailable):
+        await consent.offered(_bot(), ada)
+    gate["unreadable"] = False
+    monkeypatch.setattr(machines, "live_roles", AsyncMock(side_effect=RuntimeError("away")))
     with pytest.raises(consent.ConsentUnavailable):
         await consent.offered(_bot(), ada)
 
@@ -447,7 +497,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
         "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=90, by="ada"
     )
     del store.log[:]
-    await consent.revoke("acme", c.consent_id, by="admin", reason="test")
+    await consent.revoke("acme", _key(c), by="admin", reason="test")
     steps = [step for step, _ in store.log]
     assert steps == ["revocation", "restrictive", "write", "auth.delegation_revoked"]
     token_id, kw = store.log[0][1]
@@ -460,7 +510,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
         "ada",
     )
     del store.log[:]
-    await consent.revoke("acme", c.consent_id, by="admin", reason="again")
+    await consent.revoke("acme", _key(c), by="admin", reason="again")
     assert store.log == []
 
 
@@ -477,7 +527,7 @@ async def test_a_revoke_whose_record_fails_leaves_the_revocation_and_no_tombston
     monkeypatch.setattr(governance_journal, "record", refuse)
     del store.log[:]
     with pytest.raises(GovernanceOutboxUnavailable):
-        await consent.revoke("acme", c.consent_id, by="admin", reason="test")
+        await consent.revoke("acme", _key(c), by="admin", reason="test")
     assert [step for step, _ in store.log] == ["revocation"]
     assert len(store.rows) == 1
 
@@ -513,7 +563,7 @@ async def test_a_renewal_beside_a_revoke_never_writes_the_consent_live_again(
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         answer = await read(sql, params, **kw)
         if not revoking and "person" in (params or {}):  # the renewal's read
-            revoke = consent.revoke("acme", c.consent_id, by="admin", reason="test")
+            revoke = consent.revoke("acme", _key(c), by="admin", reason="test")
             revoking.append(asyncio.create_task(revoke))
             await asyncio.wait(revoking, timeout=0.1)  # it lands here unless it waits its turn
         return answer
@@ -523,7 +573,7 @@ async def test_a_renewal_beside_a_revoke_never_writes_the_consent_live_again(
         "acme", "helpdesk", "ada", namespaces=["faq"], audiences=[], days=90, by="ada"
     )
     await revoking[0]
-    newest = await consent.by_id("acme", c.consent_id)
+    newest = await consent._by_key("acme", _key(c))
     assert newest is not None and newest.revoked and newest.namespaces == ("faq",)
 
 
@@ -546,7 +596,7 @@ async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_l
     for person, ago in (("cy", timedelta(minutes=1)), ("dee", timedelta(hours=1))):
         next(r for r in store.rows if r["person_id"] == person)["expires_at"] = now - ago
     assert sorted(await consent.unended("acme", "helpdesk")) == sorted(
-        given[p].consent_id for p in ("ada", "bob", "cy")
+        _key(given[p]) for p in ("ada", "bob", "cy")
     )
     # Whether there is one reads one, not every id.
     assert len(await consent.unended("acme", "helpdesk", limit=1)) == 1
@@ -556,40 +606,45 @@ async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_l
     revoked = {kw[0] for step, kw in store.log if step == "revocation"}
     assert revoked == {given[p].consent_id for p in ("ada", "bob", "cy")}
     assert await consent.unended("acme", "helpdesk") == []
-    assert await consent.unended("acme", "triage") == [other.consent_id]
+    assert await consent.unended("acme", "triage") == [_key(other)]
 
 
-async def test_by_id_answers_revoked_and_expired_consents_whatever_their_bot(
+async def test_a_consent_read_by_its_key_answers_revoked_and_expired_ones(
     store: Store,
 ) -> None:
     c = await consent.grant(
         "acme", "helpdesk", "ada", namespaces=["support"], audiences=[], days=1, by="ada"
     )
-    await consent.revoke("acme", c.consent_id, by="admin", reason="test")
-    found = await consent.by_id("acme", c.consent_id)
+    await consent.revoke("acme", _key(c), by="admin", reason="test")
+    found = await consent._by_key("acme", _key(c))
     assert found is not None and found.revoked and found.bot == "helpdesk"
     assert await consent.live("acme", "helpdesk", "ada") is None
     store.rows[-1]["expires_at"] = datetime(2020, 1, 1)
     store.rows[-1]["revoked"] = 0
-    expired = await consent.by_id("acme", c.consent_id)
+    expired = await consent._by_key("acme", _key(c))
     assert expired is not None and not expired.revoked
-    assert await consent.by_id("other", c.consent_id) is None
+    assert await consent._by_key("other", _key(c)) is None
+    assert await consent._by_key("acme", _key(c)._replace(person="bob")) is None
 
 
 async def test_every_read_is_a_tagged_decision_statement_of_person_consents(
     store: Store,
 ) -> None:
     await consent.live("acme", "helpdesk", "ada")
-    await consent.by_id("acme", "c" * 32)
+    await consent._by_key("acme", consent.ConsentKey("helpdesk", "ada", "c" * 32))
     await consent.unended("acme", "helpdesk")
     tags = [tag for _, _, tag in store.sent]
     assert tags == [
         "delegation.consent_live",
-        "delegation.consent_by_id",
+        "delegation.consent_by_key",
         "delegation.consents_of_bot",
     ]
     for sql, sent, _ in store.sent:
         assert sent == ch.decision_settings() and "FINAL" in sql and "kind = 'person'" in sql
+        # Each reads a prefix of the sort key (org, bot_id, person_id, consent_id).
+        assert "org = {org:String} AND bot_id = {bot:String}" in sql
+    assert "person_id = {person:String}" in store.sent[1][0]
+    assert "consent_id = {cid:String}" in store.sent[1][0]
 
 
 async def test_a_read_that_fails_is_unavailable(store: Store) -> None:
@@ -620,8 +675,9 @@ async def test_an_approval_checks_once_then_spends_the_link_once_and_answers_a_c
     c, url = await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
     assert c.namespaces == ("support",) and url.startswith(f"{RETURN}?code=")
     assert url.endswith("&state=s-1")
-    # The bot is read once, by the checks, and what was shown is asked for the bot they read.
-    assert asked == ["helpdesk"] and bot.await_count == 1
+    # The bot is read by the checks, and again under its claim, and what was shown is
+    # asked for the bot the checks read.
+    assert asked == ["helpdesk"] and bot.await_count == 2
     with pytest.raises(consent.LinkSpent):
         await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
     assert len(store.rows) == 1
@@ -632,6 +688,93 @@ async def test_an_approval_checks_once_then_spends_the_link_once_and_answers_a_c
         await consent.approve(fresh, person="bob", org="acme", verified_email="", shown=shown)
     assert asked == [] and len(store.rows) == 1
     await consent.approve(fresh, person="ada", org="acme", verified_email="", shown=shown)
+    assert len(store.rows) == 2
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [None, _bot(delegation=""), _bot(org="other")],
+    ids=["disabled", "delegation-cleared", "moved"],
+)
+async def test_an_approval_reads_the_bot_again_under_its_claim(
+    changed: dict[str, Any] | None,
+    store: Store,
+    directory: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an approval records a consent for a bot a disable, a replace that cleared
+    its delegation or a move changed after the page was shown: the consent would apply to
+    a delegation turned on later, which the person never saw."""
+    from contextlib import asynccontextmanager
+
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    rows = [_bot()]
+    monkeypatch.setattr(machines, "get", AsyncMock(side_effect=lambda *_a, **_k: rows[-1]))
+    claimed: list[str] = []
+
+    @asynccontextmanager
+    async def bot_change(name: str) -> Any:
+        claimed.append(name)
+        try:
+            yield
+        finally:
+            claimed.append("released")
+
+    monkeypatch.setattr(consent, "bot_change", bot_change)
+
+    async def shown(m: machines.Machine) -> list[str]:
+        rows.append(changed)  # the save or disable lands while the page is open
+        return ["support"]
+
+    link = consent.read_link(_link(), now=_now())
+    with pytest.raises(consent.BotNotConsented):
+        await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    assert claimed == ["helpdesk", "released"] and store.rows == []
+    # Nothing was spent: once the bot reads as people again, the link approves.
+    rows.append(_bot())
+    c, _ = await consent.approve(
+        link, person="ada", org="acme", verified_email="", shown=AsyncMock(return_value=["faq"])
+    )
+    assert c.namespaces == ("faq",)
+
+
+async def test_an_approval_records_only_what_the_bot_still_holds(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an approval records a namespace a replace took from the bot since the
+    page showed it."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    rows = [_bot()]
+    monkeypatch.setattr(machines, "get", AsyncMock(side_effect=lambda *_a, **_k: rows[-1]))
+    narrowed = _bot(ns_roles=[("support", "writer")])
+
+    async def shown(m: machines.Machine) -> list[str]:
+        rows.append(narrowed)
+        return ["support", "faq"]
+
+    link = consent.read_link(_link(), now=_now())
+    c, _ = await consent.approve(link, person="ada", org="acme", verified_email="", shown=shown)
+    assert c.namespaces == ("support",)
+    # None left: nothing is recorded and the link is left unspent.
+    rows.append(_bot(ns_roles=[("other", "viewer")]))
+    fresh = consent.read_link(_link(), now=_now())
+    with pytest.raises(consent.NothingOffered):
+        await consent.approve(
+            fresh,
+            person="ada",
+            org="acme",
+            verified_email="",
+            shown=AsyncMock(return_value=["faq"]),
+        )
+    assert len(store.rows) == 1
+    rows.append(_bot())
+    await consent.approve(
+        fresh, person="ada", org="acme", verified_email="", shown=AsyncMock(return_value=["faq"])
+    )
     assert len(store.rows) == 2
 
 

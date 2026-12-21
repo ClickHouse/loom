@@ -319,15 +319,6 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 
-# A consent the user gave a bot, approved or revoked, under either spelling of a person's
-# subject: the bare handle a sign-in carries and the `user:` principal. A revoker is stored
-# bare, after `admin:` by the admin routes (a bot's disable revokes its consents), or after
-# `human:` or `process:` by an op (`trust.actor_for`).
-_CONSENT_SUBJECT = "({uid:String}, concat('user:', {uid:String}))"
-CONSENT_PERSON = (
-    f"(person_id IN {_CONSENT_SUBJECT} OR granted_by IN {_CONSENT_SUBJECT}"
-    f" OR replaceRegexpOne(revoked_by, '^(admin|human|process):', '') IN {_CONSENT_SUBJECT})"
-)
 # A consent that names the namespace, written around `namespace = {ns:String}` so a list
 # scope's rewrite (`ns_list_predicate`) applies to it too.
 CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, namespaces)"
@@ -346,6 +337,21 @@ def names_user(column: str) -> str:
         "has({spellings:Array(String)},"
         f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
     )
+
+
+# A consent the user gave a bot, approved or revoked, under any of their spellings, as
+# `names_user` compares them. The person and the approver are stored as a sign-in names
+# them, bare or as the `user:` principal; the revoker after `admin:` from the admin routes
+# (a bot's disable revokes its consents), or after `human:` or `process:` from an op
+# (`trust.actor_for`).
+CONSENT_PERSON = (
+    "("
+    + " OR ".join(
+        names_user(f"replaceRegexpOne({c}, '^(admin:|{USER})', '')")
+        for c in ("person_id", "granted_by", "revoked_by")
+    )
+    + ")"
+)
 
 
 # A suggestion naming a row of the user at either end.

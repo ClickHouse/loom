@@ -1,6 +1,6 @@
 """A person lets a bot read Loom as them, on the stores a server uses, through the real
 routes in this process: the bot asks `delegation.consent_link` for a link, the person signs
-in with a password on the page it opens, sees the bot's namespaces cut to their own view,
+in with a password on the page it opens, sees the bot's namespaces they read themself,
 and approves (one consent row) or denies (no row); `delegation.grant` approves from the
 person's own session. Another person, a person of another org, a spent or stale link, the
 bot itself and a trusted caller acting for the person are refused and record nothing. On
@@ -72,10 +72,11 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
 @dataclass
 class World:
-    """An org with two people, ada and bob, who sign in with a password; an ordinary
-    namespace `ordinary` and a restricted one `restricted` neither holds a grant on; and
-    the bot `bot`, registered with `delegation: consented` on both. `keys` holds each
-    bot's private key."""
+    """An org with two people, ada and bob, who sign in with a password, each with a home
+    namespace of their own (`homes`); an ordinary namespace `ordinary` ada holds a viewer
+    grant on, another `unread` and a restricted one `restricted` neither holds a grant on;
+    and the bot `bot`, registered with `delegation: consented` on all three. `keys` holds
+    each bot's private key."""
 
     ch: Any
     client: httpx.AsyncClient
@@ -84,9 +85,11 @@ class World:
     ada: str
     bob: str
     ordinary: str
+    unread: str
     restricted: str
     bot: str
     keys: dict[str, str] = field(default_factory=dict)
+    homes: dict[str, str] = field(default_factory=dict)
 
     async def bot_token(self, bot: str = "") -> str:
         """The bot's own token, as the token endpoint mints it for a proof signed with the
@@ -105,11 +108,12 @@ class World:
         return str(r.json()["access_token"])
 
     def session(self, person: str, org: str = "") -> str:
-        """A person's own primary sign-in session."""
+        """A person's own primary sign-in session, whose claim names their home namespace
+        as a sign-in's does: what else they read, their grants decide."""
         return str(
             self.mint(
                 org=org or self.org,
-                namespaces=["*"],
+                namespaces=[self.homes.get(person, "-")],
                 roles=["writer"],
                 subject=person,
                 is_service_account=False,
@@ -123,14 +127,16 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
-async def _account(ch: Any, org: str, email: str) -> None:
-    """A password account whose sign-in is `email`, with a home namespace of its own."""
+async def _account(ch: Any, org: str, email: str) -> str:
+    """A password account whose sign-in is `email`, with a home namespace of its own, which
+    it returns."""
     from server.auth.passwords import hash_password_off_loop
 
     now = _now()
+    home = f"home-{uuid.uuid4().hex[:6]}"
     row = {
         "org": org,
-        "namespace": f"home-{uuid.uuid4().hex[:6]}",
+        "namespace": home,
         "owner_email": email,
         "contact_email": email,
         "password_hash": await hash_password_off_loop(PASSWORD),
@@ -142,6 +148,23 @@ async def _account(ch: Any, org: str, email: str) -> None:
         "updated_at": now,
     }
     await register_rows(ch, [row])
+    return home
+
+
+async def _grant(ch: Any, org: str, ns: str, subject: str, role: str) -> None:
+    now = _now()
+    grant = {
+        "org": org,
+        "namespace": ns,
+        "subject": subject,
+        "role": role,
+        "granted_at": now,
+        "granted_by": "owner@example.com",
+        "revoked_at": None,
+        "version": 1,
+        "status": "active",
+    }
+    await grant_rows(ch, [grant])
 
 
 async def _namespace(ch: Any, org: str, ns: str, *, classification: str) -> None:
@@ -159,18 +182,7 @@ async def _namespace(ch: Any, org: str, ns: str, *, classification: str) -> None
     }
     await register_rows(ch, [row])
     if classification == "restricted":  # its one grant its owner's
-        grant = {
-            "org": org,
-            "namespace": ns,
-            "subject": "owner@example.com",
-            "role": "admin",
-            "granted_at": now,
-            "granted_by": "owner@example.com",
-            "revoked_at": None,
-            "version": 1,
-            "status": "active",
-        }
-        await grant_rows(ch, [grant])
+        await _grant(ch, org, ns, "owner@example.com", "admin")
 
 
 async def _bot(w: World, name: str, *, delegation: str = "consented") -> None:
@@ -184,7 +196,7 @@ async def _bot(w: World, name: str, *, delegation: str = "consented") -> None:
     body: dict[str, Any] = {
         "name": name,
         "org": w.org,
-        "namespace_roles": [f"{w.ordinary}=viewer", f"{w.restricted}=viewer"],
+        "namespace_roles": [f"{ns}=viewer" for ns in (w.ordinary, w.unread, w.restricted)],
         "generate_key": True,
     }
     if delegation:
@@ -209,13 +221,16 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
         ada=f"ada@{domain}",
         bob=f"bob@{domain}",
         ordinary=f"support-{tag}",
+        unread=f"sales-{tag}",
         restricted=f"payroll-{tag}",
         bot=f"helper{tag}",  # a name ending in -<6 hex> is a service account's
     )
     for person in (w.ada, w.bob):
-        await _account(ch, org, person)
+        w.homes[person] = await _account(ch, org, person)
     await _namespace(ch, org, w.ordinary, classification="standard")
+    await _namespace(ch, org, w.unread, classification="standard")
     await _namespace(ch, org, w.restricted, classification="restricted")
+    await _grant(ch, org, w.ordinary, w.ada, "viewer")
     await _bot(w, w.bot)
     return w
 
@@ -289,8 +304,9 @@ def _query(location: str) -> dict[str, list[str]]:
 
 async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: World) -> None:
     """Deny records nothing and sends `access_denied` with the bot's state; the page names
-    the bot, the ordinary namespace alone, the audiences and the expiry; Approve records one
-    consent on exactly what the page showed and sends a code with the bot's state."""
+    the bot, the namespace ada holds a grant on alone, the audiences and the expiry; Approve
+    records one consent on exactly what the page showed and sends a code with the bot's
+    state."""
     from server.settings import settings
 
     w = world
@@ -306,8 +322,9 @@ async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: 
     until = (datetime.now(UTC) + timedelta(days=days)).strftime("%Y-%m-%d")
     for shown in (w.bot, w.ordinary, "Audiences: only you", f"Until: {until}", w.ada):
         assert shown in page.text, (shown, page.text[:1200])
-    # The restricted namespace ada holds no grant on is named nowhere, nor counted.
-    assert w.restricted not in page.text
+    # The namespaces ada holds no grant on are named nowhere, nor counted: the restricted
+    # one, and the ordinary one an org-wide view of the org would show.
+    assert w.restricted not in page.text and w.unread not in page.text
     assert page.text.count("<tr><td>") == 1, page.text[:1200]
 
     approved = await _decide(w, page, "approve")
@@ -362,8 +379,8 @@ async def test_consent_link_answers_only_a_consented_bot_for_a_registered_return
 async def test_delegation_grant_approves_once_from_the_persons_own_session(
     world: World,
 ) -> None:
-    """The person's session approves what the page would show, the ordinary namespace
-    alone; the same link again is spent, a stale one expired, and neither the bot nor a
+    """The person's session approves what the page would show, the namespace the person
+    holds a grant on alone; the same link again is spent, a stale one expired, and neither the bot nor a
     trusted caller acting for the person approves. Only the one approval writes a row."""
     w = world
     state = await _link(w, client_state="cs-2")

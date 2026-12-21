@@ -295,9 +295,10 @@ def _cmd_disable(args: argparse.Namespace) -> int:
         await revocation.require_copied()  # a disable writes a cutoff among them
         if not await account_admin.disable_bot(args.name, by=f"cli:{getpass.getuser()}"):
             return _fail(f"no bot {args.name!r}")
-        print(f"bot {args.name} disabled; its tokens are revoked")
+        print(f"bot {args.name} disabled; its tokens and the consents people gave it are revoked")
         return 0
 
     return run_connected(
-        _run, org_free=revokes("disables a bot of this cell and revokes its tokens")
+        _run,
+        org_free=revokes("disables a bot of this cell and revokes its tokens and consents"),
     )

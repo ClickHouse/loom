@@ -222,13 +222,13 @@ def test_a_namespace_erasure_ends_the_consents_naming_it_and_trims_a_narrowed_on
     ) -> list[MatchedConsent]:
         calls.append(("read", params, unended))
         return [
-            MatchedConsent("named", 7, unended=True, named=True),
-            MatchedConsent("revoked", 5, unended=False, named=True),
-            MatchedConsent("narrowed", 9, unended=True, named=False),
+            MatchedConsent("helpdesk", "ada", "named", 7, unended=True, named=True),
+            MatchedConsent("helpdesk", "bob", "revoked", 5, unended=False, named=True),
+            MatchedConsent("helpdesk", "cy", "narrowed", 9, unended=True, named=False),
         ]
 
-    async def revoke(org: str, consent_id: str, *, by: str, reason: str) -> None:
-        calls.append(("revoke", consent_id, reason))
+    async def revoke(org: str, key: consent.ConsentKey, *, by: str, reason: str) -> None:
+        calls.append(("revoke", key, reason))
 
     async def delete(org: str, ids: list[str]) -> int:
         calls.append(("delete", sorted(ids)))
@@ -245,7 +245,7 @@ def test_a_namespace_erasure_ends_the_consents_naming_it_and_trims_a_narrowed_on
     assert asyncio.run(saga_steps._step_delete_consents_by_ns(ORG, "support")) == 4
     assert calls == [
         ("read", {"ns": "support"}, consent.UNENDED),
-        ("revoke", "named", "erasure"),
+        ("revoke", consent.ConsentKey("helpdesk", "ada", "named"), "erasure"),
         ("delete", ["named", "revoked"]),
         ("trim", {"ns": "support"}, {"narrowed": 9}),
     ]
@@ -315,7 +315,9 @@ def test_an_erasure_revokes_a_consent_that_expired_a_moment_ago(tmp_path: Path) 
         ),
     )
     matched = asyncio.run(
-        matched_consents(ORG, CONSENT_PERSON, {"uid": "ada"}, unended=consent.UNENDED, ch=ch)
+        matched_consents(
+            ORG, CONSENT_PERSON, {"spellings": ["ada"]}, unended=consent.UNENDED, ch=ch
+        )
     )
     assert {c.consent_id: (c.unended, c.named) for c in matched} == {
         "a-minute-ago": (True, True),
@@ -357,9 +359,81 @@ def test_a_user_erasure_ends_the_consents_the_user_revoked_for_others(tmp_path: 
         ),
     )
     matched = asyncio.run(
-        matched_consents(ORG, CONSENT_PERSON, {"uid": "ada"}, unended=consent.UNENDED, ch=ch)
+        matched_consents(
+            ORG, CONSENT_PERSON, {"spellings": ["ada"]}, unended=consent.UNENDED, ch=ch
+        )
     )
     assert {c.consent_id: (c.version, c.unended, c.named) for c in matched} == {
         "by-admin": (2, False, True),
         "by-op": (1, False, True),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_user_erasure_finds_the_consents_under_each_of_the_users_spellings(
+    tmp_path: Path,
+) -> None:
+    """Fails when the user predicate matches the user id alone, case and all: a consent
+    given under the person's email, in another case, or as the `user:` principal, and a
+    revoke an admin made signed in by that email, would stay after the erasure."""
+    from server.auth import consent
+    from server.erasure.store.predicates import CONSENT_PERSON
+    from server.erasure.store.steps_principals import matched_consents
+
+    def version(cid: str, person: str, revoked_by: str = "") -> str:
+        revoked = int(bool(revoked_by))
+        return (
+            f"('acme', 'helpdesk', '{person}', '{cid}', ['support'], '{person}', now64(3), "
+            f"now64(3) + INTERVAL 1 DAY, {revoked}, '{revoked_by}', 1)"
+        )
+
+    ch = KeptCH(
+        tmp_path,
+        ddl("delegation_consents"),
+        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, namespaces,"
+        " granted_by, granted_at, expires_at, revoked, revoked_by, version) VALUES "
+        + ", ".join(
+            [
+                version("email", "Ada@Example.com"),
+                version("principal", "user:ADA"),
+                version("revoker", "bob", revoked_by="admin:ADA@example.com"),
+                version("someone-else", "adam@example.com"),
+            ]
+        ),
+    )
+    spellings = ["ada", "ada@example.com"]  # lower-cased, as `folded_spellings` binds them
+    matched = asyncio.run(
+        matched_consents(
+            ORG, CONSENT_PERSON, {"spellings": spellings}, unended=consent.UNENDED, ch=ch
+        )
+    )
+    assert sorted(c.consent_id for c in matched) == ["email", "principal", "revoker"]
+
+
+def test_a_user_erasure_reads_the_consents_under_every_spelling_the_directory_ties(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the consent step binds the user id alone: a consent the person gave
+    signed in by their email would outlive the erasure."""
+    from server.auth import aliases
+    from server.erasure.store.predicates import CONSENT_PERSON
+
+    async def spellings(org: str, user_id: str, **_: Any) -> set[str]:
+        return {user_id, "Ada@Example.com"}
+
+    read: list[tuple[str, dict[str, Any]]] = []
+
+    async def matched(org: str, where: str, params: dict[str, Any], *, unended: str) -> list[Any]:
+        read.append((where, params))
+        return []
+
+    async def none(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(aliases, "spellings", spellings)
+    monkeypatch.setattr(saga_steps.principal_steps, "matched_consents", matched)
+    monkeypatch.setattr(saga_steps.principal_steps, "delete_consents", none)
+    monkeypatch.setattr(saga_steps.principal_steps, "delete_older_versions", none)
+    assert asyncio.run(saga_steps._step_delete_consents_by_user(ORG, "ada")) == 0
+    assert read == [(CONSENT_PERSON, {"spellings": ["ada", "ada@example.com"]})]
+    assert "{uid:String}" not in CONSENT_PERSON

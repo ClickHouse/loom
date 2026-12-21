@@ -8,12 +8,15 @@ and the authorization code an approval answers.
    `auth_delegation_link_ttl_s`.
 2. The person signs in and opens the authorization page (`server.auth.delegation_page`), or
    calls `delegation.grant` from their own session. Both show and record `offered`: the
-   bot's live roles cut to the person's org-wide view, so a namespace the person may not
-   read is never named to them.
-3. Approve runs `approve`, the one path for both: the link fresh, the bot active and
-   consented, the person the link was made for, the nonce spent once, then the consent row
-   (`grant`) and a redirect to the bot with an authorization code and its state. Deny
-   (`deny`) spends the nonce too, so a link gets one answer.
+   bot's live roles on the namespaces the person reads themself, through their own grants
+   and claims, each at the lower of the two roles, so a namespace the person may not read
+   is never named to them, whatever an admin's role lets them see.
+3. Approve runs `approve`, the one path for both: the link fresh, the person the link was
+   made for, then under the bot's claim (`grant_claims.bot_change`) the bot read again,
+   active, consented and still registering the link's return URL, the namespaces shown cut
+   to those it still holds a role on, the nonce spent once, the consent row (`grant`), and
+   a redirect to the bot with an authorization code and its state. Deny (`deny`) spends the
+   nonce too, so a link gets one answer.
 
 The link and the code are artifacts signed by the keyring for audiences of their own
 (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
@@ -22,8 +25,12 @@ consent, or a renewal of a live one under the same `consent_id`, widens; a revok
 revocation of every token whose parents name the consent first, then a tombstone version,
 which restricts. A grant and a revoke hold the claim of the bot and the person
 (`grant_claims.consent_change`) from their read to their write, and a disable of the bot
-revokes every consent people gave it (`revoke_bot`). Every read is a decision statement
-with sequential consistency.
+revokes every consent people gave it in its org (`revoke_bot`), whether or not its row
+delegates then. A save that turns delegation on is refused while a consent to the bot is
+not ended in that org, and an approval holds the bot's claim, so no consent applies to a
+delegation turned on after it was given. Whatever reads a consent to act on it reads the
+bot first (`consented_bot`): a consent left in force while the bot's row delegates no
+more answers nothing. Every read is a decision statement with sequential consistency.
 """
 
 from __future__ import annotations
@@ -34,35 +41,37 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple
 from urllib.parse import urlencode
 
 from server.auth import (
     aliases,
+    authz,
     bot_flags,
+    fail_closed,
     machines,
     org_host,
-    org_view,
     reader_identity,
     revocation,
 )
-from server.auth.grant_claims import consent_change
+from server.auth.grant_claims import bot_change, consent_change
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, open_artifact, sign_artifact
 from server.core import ch, governance_journal
-from server.core.background import bounded_gather, gather_or_cancel
+from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.versions import next_version
 from server.observability import audit
+from server.operations.base import GRANT_ROLES, Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.delegation_consents"
-# schemas/migrations/325_delegation_consents.sql: the consent link and the authorization page
+# schemas/migrations/326_delegation_consents.sql: the consent link and the authorization page
 # wait until every live process runs it (`machines.fleet_at`), so no process without the
 # page sees a delegation sign-in.
-DELEGATION_CONSENTS_MIGRATION: Final = 325
+DELEGATION_CONSENTS_MIGRATION: Final = 326
 PERSON: Final = "person"
 # The authorization page a consent link opens (server/auth/delegation_page.py).
 PAGE_PATH: Final = "/oauth/delegate"
@@ -129,6 +138,19 @@ class DelegationDisabled(ValueError):
 class BotNotConsented(ValueError):
     """The link's bot is gone, disabled, no longer registered with `delegation:
     consented`, or no longer registers the link's return URL."""
+
+
+class NothingOffered(ValueError):
+    """The bot holds a role on none of the namespaces the person was shown any more: the
+    approval records nothing and leaves the link unspent."""
+
+
+class ConsentKey(NamedTuple):
+    """A consent's place in `loom.delegation_consents` within its org: the sort key's tail."""
+
+    bot: str
+    person: str
+    consent_id: str
 
 
 @dataclass(frozen=True)
@@ -219,18 +241,18 @@ async def live(org: str, bot: str, person: str) -> Consent | None:
     return None if row is None else _consent(org, row)
 
 
-async def by_id(org: str, consent_id: str) -> Consent | None:
-    """A person's consent by its id, revoked and expired ones too, whatever its bot and
-    person: the caller compares them with what it holds."""
+async def _by_key(org: str, key: ConsentKey) -> Consent | None:
+    """A person's consent by its whole sort key, revoked and expired ones too."""
     row = await _one(
         f"""
         SELECT {_COLUMNS}
         FROM {TABLE} FINAL
-        WHERE org = {{org:String}} AND consent_id = {{cid:String}} AND kind = '{PERSON}'
+        WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND person_id = {{person:String}}
+          AND consent_id = {{cid:String}} AND kind = '{PERSON}'
         LIMIT 1
         """,
-        {"org": org, "cid": consent_id},
-        "delegation.consent_by_id",
+        {"org": org, "bot": key.bot, "person": key.person, "cid": key.consent_id},
+        "delegation.consent_by_key",
     )
     return None if row is None else _consent(org, row)
 
@@ -326,17 +348,14 @@ async def grant(
     return consent
 
 
-async def revoke(org: str, consent_id: str, *, by: str, reason: str) -> None:
-    """End the consent `consent_id` of `org`, as a sequential read finds it: every token
-    whose parents name it is revoked first, until the longest a delegation token can
-    outlive the consent, then the tombstone version (with its restrictive record before
-    it). A consent revoked already, or none, writes nothing. Read again under the pair's
-    claim, which a renewal holds too, so no renewal writes a live version over it."""
-    found = await by_id(org, consent_id)
-    if found is None or found.revoked:
-        return
-    async with consent_change(org, found.bot, found.person):
-        current = await by_id(org, consent_id)
+async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
+    """End the consent `key` of `org`, as a sequential read under the pair's claim finds it
+    (a renewal holds that claim too, so none writes a live version over the tombstone):
+    every token whose parents name it is revoked first, until the longest a delegation
+    token can outlive the consent, then the tombstone version (with its restrictive record
+    before it). A consent revoked already, or none, writes nothing."""
+    async with consent_change(org, key.bot, key.person):
+        current = await _by_key(org, key)
         if current is None or current.revoked:
             return
         expires_at = current.expires_at + timedelta(seconds=TOKEN_TTL_MAX_S)
@@ -360,16 +379,16 @@ async def revoke(org: str, consent_id: str, *, by: str, reason: str) -> None:
     )
 
 
-async def revoke_each(org: str, consent_ids: Iterable[str], *, by: str, reason: str) -> None:
-    """`revoke` each of the consents `consent_ids` of `org`, a few at a time."""
+async def revoke_each(org: str, keys: Iterable[ConsentKey], *, by: str, reason: str) -> None:
+    """`revoke` each of the consents `keys` of `org`, a few at a time."""
     await bounded_gather(
         _REVOKE_CONCURRENCY,
-        [revoke(org, cid, by=by, reason=reason) for cid in consent_ids],
+        [revoke(org, key, by=by, reason=reason) for key in keys],
     )
 
 
-async def unended(org: str, bot: str, *, limit: int = 0) -> list[str]:
-    """The ids of the consents people gave `bot` in `org` that are not ended: not revoked,
+async def unended(org: str, bot: str, *, limit: int = 0) -> list[ConsentKey]:
+    """The consents people gave `bot` in `org` that are not ended: not revoked,
     and less than `TOKEN_TTL_MAX_S` past their expiry, while a token minted under one may
     still live. At most `limit` of them when it is set, so `limit=1` tells whether there is
     one. ConsentUnavailable when they cannot be read."""
@@ -384,7 +403,7 @@ async def unended(org: str, bot: str, *, limit: int = 0) -> list[str]:
     ):
         rows = await ch.get_client().query_all(
             f"""
-            SELECT consent_id
+            SELECT person_id, consent_id
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND kind = '{PERSON}'
               AND {UNENDED}
@@ -393,7 +412,7 @@ async def unended(org: str, bot: str, *, limit: int = 0) -> list[str]:
             params,
             settings=ch.decision_settings(),
         )
-    return [str(r["consent_id"]) for r in rows]
+    return [ConsentKey(bot, str(r["person_id"]), str(r["consent_id"])) for r in rows]
 
 
 async def revoke_bot(org: str, bot: str, *, by: str, reason: str) -> None:
@@ -572,27 +591,36 @@ async def opened_by(
 
 
 async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]]:
-    """What the authorization page shows and a consent records: the bot's live roles (at
-    most viewer for a read-only bot), in its ceiling's order, on the namespaces the person's
-    org-wide view reaches. A restricted namespace the person holds no direct grant on, or a
-    collection they may not read, is left out, named and counted nowhere. The view reads the
-    bound caller: bind `person` first. ConsentUnavailable when the view cannot be told."""
-    with _unavailable("read the bot's namespaces"):
-        # The first read to fail cancels the other.
-        roles, view = cast(
-            tuple[list[tuple[str, str]], org_view.OrgWideView | None],
-            await gather_or_cancel(
-                machines.live_roles(m), org_view.org_wide_view(person, m["org"])
-            ),
-        )
-    if view is None:
-        raise ConsentUnavailable("Loom could not tell what you may read; retry", retryable=True)
+    """What the authorization page shows and a consent records: each namespace the bot holds
+    a live role on that the person reads themself, in the bot's order, at the highest role
+    up to the bot's (viewer for a read-only bot) that the person's own grants and claims
+    admit there (`authz.CachedGate.admits_without_reach`). An org or platform admin's reach
+    past their grants counts for nothing: the bot reads as the person, not as their office.
+    A namespace the person may not read is left out, named and counted nowhere. The gate
+    reads the bound caller: bind `person` first. ConsentUnavailable when a read the answer
+    needs fails."""
+    gate = authz.CachedGate(person, m["org"])
     read_only = bot_flags.from_row(m).read_only
-    return [
-        (ns, "viewer" if read_only else role)
-        for ns, role in roles
-        if org_view.admits_org_wide(ns, view)
-    ]
+    shown: list[tuple[str, str]] = []
+    with _unavailable("tell what you may read"):
+        roles = await machines.live_roles(m)
+        fail_closed.reset()
+        for ns, role in roles:
+            held = await _own_role(gate, ns, "viewer" if read_only else role)
+            if held:
+                shown.append((ns, held))
+        if fail_closed.unreadable():  # a namespace left out may be one the person reads
+            raise ConsentUnavailable("Loom could not tell what you may read; retry", retryable=True)
+    return shown
+
+
+async def _own_role(gate: authz.CachedGate, ns: str, ceiling: str) -> str | None:
+    """The highest grant role up to `ceiling` the gate admits the person at on `ns`
+    without an admin's reach; None for none."""
+    for role in reversed(GRANT_ROLES[: GRANT_ROLES.index(ceiling) + 1]):
+        if await gate.admits_without_reach(ns, Role[role.upper()]):
+            return role
+    return None
 
 
 async def _spend(state: LinkState) -> bool:
@@ -616,23 +644,35 @@ async def approve(
     shown: Callable[[machines.Machine], Awaitable[list[str]]],
 ) -> tuple[Consent, str]:
     """The one approval, for the page and `delegation.grant` alike: `opened_by`'s checks,
-    then `shown(bot)`, the namespaces the person was shown (`offered`, never empty), the
-    link's nonce spent once, the consent on exactly those, and the redirect to the bot with
-    a code and its state. A failure after the nonce is spent needs a new link."""
+    then `shown(bot)`, the namespaces the person was shown (`offered`, never empty). Then,
+    under the bot's claim, which its save and its disable hold too: the bot read again
+    (`returning_bot`), those namespaces cut to the ones it still holds a live role on
+    (NothingOffered for none), the link's nonce spent once, the consent on exactly those,
+    and the redirect to the bot with a code and its state. A failure after the nonce is
+    spent needs a new link."""
     now = datetime.now(UTC)
     m = await opened_by(state, person=person, org=org, verified_email=verified_email, now=now)
     namespaces = await shown(m)
-    if not await _spend(state):
-        raise LinkSpent("this approval link was used already")
-    consent = await grant(
-        org,
-        state.bot,
-        person,
-        namespaces=namespaces,
-        audiences=[],
-        days=settings.auth_delegation_max_days,
-        by=person,
-    )
+    async with bot_change(state.bot):
+        m = await returning_bot(state)
+        with _unavailable("read the bot's namespaces"):
+            held = {ns for ns, _ in await machines.live_roles(m)}
+        namespaces = [ns for ns in namespaces if ns in held]
+        if not namespaces:
+            raise NothingOffered(
+                f"bot {state.bot!r} reads none of the namespaces you were shown any more"
+            )
+        if not await _spend(state):
+            raise LinkSpent("this approval link was used already")
+        consent = await grant(
+            org,
+            state.bot,
+            person,
+            namespaces=namespaces,
+            audiences=[],
+            days=settings.auth_delegation_max_days,
+            by=person,
+        )
     return consent, redirect(state, {"code": _code(consent, state, now)})
 
 

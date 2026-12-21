@@ -42,6 +42,6 @@ Approve the consent a bot's link asks for, from the person's own sign-in session
 | `redirect_url` | `str` | Where to send the person: the bot's return URL with a code and its state. |
 | `consent_id` | `str` | The consent's id. |
 | `expires_at` | `datetime` | When the consent ends (UTC). |
-| `namespaces` | `list[str]` | What the consent records: the bot's ceiling within the person's view. |
+| `namespaces` | `list[str]` | What the consent records: the namespaces the bot holds a role on that the person reads themself. |
 
 <!-- prettier-ignore-end -->

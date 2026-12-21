@@ -1048,6 +1048,8 @@ every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 | `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
+A grants-only bot reads no content, so it cannot also read as consenting people
+(`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
 and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one is refused
 (422, or exit 2 from the CLI) naming the migration every replica must run. The bot's flags
@@ -1251,8 +1253,9 @@ A bot registered with `--delegation consented`
 person for consent before it reads as them. It sends the person a link it gets from
 `delegation.consent_link`; the person signs in on the page the link opens, sees the bot, the
 namespaces and roles it would read as them, and the expiry, and approves or denies. What the
-page lists is the bot's ceiling cut to what the person may read: a restricted namespace the
-person holds no grant on is not named. The consent lasts `LOOM_AUTH_DELEGATION_MAX_DAYS` (90
+page lists is the bot's roles on the namespaces the person reads themself, through their
+own grants, each at the lower of the bot's role and the person's: a namespace the person
+cannot read is not named, even to an org admin, whose role reaches past their grants. The consent lasts `LOOM_AUTH_DELEGATION_MAX_DAYS` (90
 days by default), and the link `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off
 until `LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a
 token: Loom records the consent, and the bot reads with its own roles.

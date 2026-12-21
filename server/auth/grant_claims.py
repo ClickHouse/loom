@@ -17,13 +17,13 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace).
+admins, or the trusts; then a bot; then a grant (several sorted by namespace), or a
+person's consent to the bot (`consent_change`), inside which nothing is claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
 503. An invitation's claim (`invite_change`) is held alone: accepting spends the
-link under it and grants after leaving it. So is a person's consent to a bot
-(`consent_change`).
+link under it and grants after leaving it.
 """
 
 from __future__ import annotations
@@ -165,7 +165,8 @@ def service_account_change(org: str, name: str) -> AbstractAsyncContextManager[N
 def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     """Hold the bot `name` from the check that it exists to its save: two
     creates at once must not both find it free, the second key replacing the
-    first one's."""
+    first one's. A person's approval holds it from its read of the bot to the
+    consent it records, so no save or disable lands between them."""
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
 
 
