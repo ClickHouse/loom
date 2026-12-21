@@ -381,7 +381,8 @@ def _reranks(alias: str, where: Path) -> None:
     try:
         scores = local_rerank.score(model, query, [other, answer], batch)
     except local_rerank.ScoreCount as e:
-        raise ModelFileMismatch(f"builtin:local:{alias} answers {e}") from e
+        # the counts stay on the chained ScoreCount: a handler quotes no caught error's text
+        raise ModelFileMismatch(f"builtin:local:{alias} does not answer one score per pair") from e
     if not scores[1] > scores[0]:
         raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")
 

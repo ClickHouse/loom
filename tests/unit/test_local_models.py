@@ -473,8 +473,10 @@ def test_fetch_reranker_refuses_a_model_that_answers_another_count_of_scores(
 
     monkeypatch.setattr(local_rerank, "load_model", lambda alias, path, threads: _OneScore())
     monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 4)
-    with pytest.raises(ModelFileMismatch, match="answers 1 scores for 2 passages"):
+    with pytest.raises(ModelFileMismatch, match="does not answer one score per pair") as caught:
         local_models._reranks(DEFAULT_LOCAL_RERANK_MODEL, tmp_path)
+    assert isinstance(caught.value.__cause__, local_rerank.ScoreCount)
+    assert str(caught.value.__cause__) == "1 scores for 2 passages"
 
 
 class _RefusesInput:
