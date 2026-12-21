@@ -1064,8 +1064,11 @@ def test_the_banner_says_what_a_call_without_a_token_gets_only_where_it_gets_it(
     assert "names no namespace uses acme/team." in capsys.readouterr().out
     lite._banner(Settings(**common, identity_provider="gateway"), "http://127.0.0.1:7781", {})
     out = capsys.readouterr().out
-    assert "No login and no token" not in out and "sign in" not in out
+    assert "No login and no token" not in out
+    assert "sign in or sign up" not in out
     assert "must name its org and namespace" in out
+    lite._banner(Settings(storage="chdb", auth_required=True), "http://127.0.0.1:7781", {})
+    assert "sign in or sign up at http://127.0.0.1:7781/" in capsys.readouterr().out
 
 
 def _restored(tmp_path: Path) -> Path:

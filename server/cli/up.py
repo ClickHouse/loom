@@ -167,10 +167,13 @@ def stack_mode(env: dict[str, str]) -> str:
     explicit = env.get("LOOM_IDENTITY_PROVIDER", "").strip()
     if explicit in ("single-user", "trust-network", "gateway"):
         return explicit
-    auth_required = env.get("LOOM_AUTH_REQUIRED", "false").strip().lower()
-    if auth_required in ("", "0", "false", "no", "off"):
-        return "single-user"
-    return "trust-network"
+    return "single-user" if _auth_off(env) else "trust-network"
+
+
+def _auth_off(env: dict[str, str]) -> bool:
+    """Whether this `.env` turns auth off: the dashboard then shows no sign-in, under
+    any identity provider."""
+    return env.get("LOOM_AUTH_REQUIRED", "false").strip().lower() in ("", "0", "false", "no", "off")
 
 
 # ---- 2. docker compose -------------------------------------------------------
@@ -496,11 +499,13 @@ def print_connect(
     token: str,
     build_commit: str,
     filled: str,
+    auth_off: bool = False,
 ) -> None:
     """The "how to connect" block: dashboard, first write (curl + SDK), and
     the Claude Code MCP line. Single-user prints tokenless snippets; auth-on
     prints the minted token first and threads it through every snippet.
-    `filled`: the org/namespace a single-user server gives a call that names none."""
+    `filled`: the org/namespace a single-user server gives a call that names none.
+    `auth_off`: another provider with auth off, whose dashboard has no sign-in."""
     dashboard = f"{base_url}/"
     print(f"\n✓ Loom is up at {base_url} (build {build_commit}, {mode} mode)")
     if mode == "single-user":
@@ -510,7 +515,12 @@ def print_connect(
         )
         print("  Never expose single-user mode to a network — it is a laptop mode.")
     else:
-        print(f"  Minted a writer token for {org}/{namespace}; sign-up also works at {dashboard}.")
+        also = (
+            "the dashboard opens without sign-in"
+            if auth_off
+            else f"sign-up also works at {dashboard}"
+        )
+        print(f"  Minted a writer token for {org}/{namespace}; {also}.")
     print(f"\n  Dashboard:  {dashboard}")
     print(f"  Health:     {base_url}/v1/health")
     if token:
@@ -722,6 +732,7 @@ def _cmd_up(args: argparse.Namespace) -> int:
         token=token,
         build_commit=build_commit,
         filled="/".join(_server_scope(env)),
+        auth_off=_auth_off(env),
     )
     if args.open:
         import webbrowser

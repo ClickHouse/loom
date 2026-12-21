@@ -473,6 +473,7 @@ def test_up_auth_on_mints_through_the_container_and_prints_token(root: Path, sta
         ]
     ]
     assert "trust-network mode" in out
+    assert "sign-up also works at http://localhost:7777/." in out
     assert "EYJ.TOKEN" in out and up.TOKEN_FILE in out
     # `_shell_words` double-quotes the URL (it carries `?`) and the header
     assert (
@@ -481,6 +482,20 @@ def test_up_auth_on_mints_through_the_container_and_prints_token(root: Path, sta
     ) in out
     assert 'api_key=os.environ["LOOM_API_KEY"]' in out
     assert 'namespace="team"' in out and '"org": "acme"' in out
+
+
+def test_up_with_auth_off_under_another_provider_offers_no_sign_up(
+    root: Path, stack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the connect block of a gateway stack with auth off offers sign-up: with
+    auth off the dashboard shows no sign-in under any provider."""
+    (root / ".env").write_text("LOOM_AUTH_REQUIRED=false\nLOOM_IDENTITY_PROVIDER=gateway\n")
+    stack([(200, OK_BODY)])
+    assert up._cmd_up(_args(root, subject="me")) == 0
+    out = capsys.readouterr().out
+    assert "gateway mode" in out and "TOK.EN" in out
+    assert "the dashboard opens without sign-in." in out
+    assert "sign-up" not in out
 
 
 def test_up_auth_on_mint_failure_prints_the_manual_command(
