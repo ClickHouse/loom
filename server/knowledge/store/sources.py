@@ -1845,17 +1845,15 @@ def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | N
     return scope_params
 
 
-class OrgScope(Protocol):
+class OrgScope(pg.Scope, Protocol):
     """A caller's org scope over `namespace` (`server.auth.context.OrgScopeFilter`): its
-    ClickHouse filter and parameters, and the same filter as Postgres terms."""
+    ClickHouse filter and parameters, beside the same filter as Postgres terms."""
 
     @property
     def where(self) -> str: ...
 
     @property
     def params(self) -> Mapping[str, Any]: ...
-
-    def pg_terms(self, bind: Callable[[Any], str]) -> list[str]: ...
 
 
 # An org's active sources past a (namespace, name) key, in that order, in the namespaces
@@ -1890,7 +1888,7 @@ async def org_sources_page(
     name) after `after`; ("", "") starts at the first. Every mirror is out of every scope;
     an inactive namespace's sources are left out."""
     if pg.enabled():
-        rows = await pg_sources.org_page(org, after, scope.pg_terms, limit=limit)
+        rows = await pg_sources.org_page(org, after, scope, limit=limit)
         return [_source(r) for r in rows]
     found = await (ch or _default_client()).query_all(
         _org_page_sql(scope.where),

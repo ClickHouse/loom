@@ -1,8 +1,9 @@
 """`knowledge.source.list_org` over fakes of its reads: pages bound to (op, org, rows), each
 row's state, last sync and bound as `sync_health.health_rows` judges them, the rate as
-`rate_view` shows it, the error a namespace's readers are shown, the admin checks of a
-page run at once, and a budget or live read that fails reads null or empty with a
-degraded note. The statement pages on (namespace, name) in one order. CH-free."""
+`rate_view` shows it, the error a namespace's readers are shown, a page's state, budget
+and admin reads run at once, a budget or live read that fails reads null or empty with a
+degraded note, and a live page keeps one row per name in the active namespaces. The
+statement pages on (namespace, name) in one order. CH-free."""
 
 from __future__ import annotations
 
@@ -63,10 +64,22 @@ class World:
         self.rates: dict[str, RateState] | Exception = {}
         self.admins: set[str] = set()
         self.legs: list[LiveLegState] | Exception = []
+        self.inactive: set[str] = set()
         self.auth: AuthInfo | None = None
         self.calls: dict[str, int] = {"states": 0, "rates": 0}
         self.checking = 0
         self.overlapped = False
+        # The reads of a synced page under way at once, at their most.
+        self.reading: set[str] = set()
+        self.most: set[str] = set()
+
+    async def _read(self, name: str) -> None:
+        self.reading.add(name)
+        await asyncio.sleep(0)
+        if len(self.reading) > len(self.most):
+            self.most = set(self.reading)
+        await asyncio.sleep(0)
+        self.reading.discard(name)
 
     async def page(
         self, org: str, scope: Any, after: tuple[str, str], *, limit: int
@@ -79,10 +92,12 @@ class World:
         self, org: str, sources: dict[tuple[str, str], str]
     ) -> dict[tuple[str, str], dict[str, str]]:
         self.calls["states"] += 1
+        await self._read("states")
         return {k: v for k, v in self.states.items() if k in sources}
 
     async def rate_states(self, org: str, sources: Any) -> dict[str, RateState]:
         self.calls["rates"] += 1
+        await self._read("rates")
         if isinstance(self.rates, Exception):
             raise self.rates
         return {s.source_id: self.rates[s.source_id] for s in sources if s.source_id in self.rates}
@@ -91,6 +106,7 @@ class World:
         self, org: str, namespace: str, role: Role, *, hides_answer: bool = True
     ) -> bool:
         assert role == Role.ADMIN and not hides_answer
+        await self._read(f"admin:{namespace}")
         self.checking += 1
         await asyncio.sleep(0)
         self.overlapped |= self.checking > 1
@@ -107,6 +123,9 @@ class World:
     async def admitted(self, scope: Any, names: Any) -> list[str]:
         return sorted(n for n in set(names) if n != "hidden")
 
+    async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        return {(org, ns) for org, ns in pairs if org == ORG and ns in self.inactive}
+
     async def org_scope(self, org: str) -> OrgScopeFilter:
         return _SCOPE
 
@@ -121,6 +140,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(context, "resolve_org_scope", w.org_scope)
     monkeypatch.setattr(context, "current_auth", lambda: w.auth)
     monkeypatch.setattr(context, "admitted", w.admitted)
+    monkeypatch.setattr(store, "inactive_namespaces", w.inactive_namespaces)
     monkeypatch.setattr(broker, "leg_states", w.leg_states)
     # The handler's clock is the one the rows are written against: a pause two minutes
     # ahead stays ahead however long after import the test runs.
@@ -281,6 +301,47 @@ async def test_live_rows_map_leg_states_without_in_flight(world: World) -> None:
     assert out.sources == [] and out.next is None
 
 
+async def test_a_live_row_of_an_inactive_namespace_is_left_out(world: World) -> None:
+    world.legs = [_leg("a", "events"), _leg("retired", "events"), _leg("z", "orders")]
+    world.inactive = {"retired"}
+    out = await _list(rows="live")
+    assert [(r.namespace, r.name) for r in out.live] == [("a", "events"), ("z", "orders")]
+
+
+async def test_a_name_added_again_reads_as_one_live_row(world: World) -> None:
+    """A registration removed and added again keeps a leg state per source id: one row,
+    its outcomes summed, the worse breaker and its earliest opening, and a page that ends
+    on it skips nothing."""
+    opened = NOW - timedelta(minutes=5)
+    world.legs = [
+        _leg("a", "events", outcomes_24h={"searched": 2, "unavailable:upstream_error": 1}),
+        _leg(
+            "a",
+            "events",
+            engine="native",
+            breaker="open",
+            opened_at=opened,
+            outcomes_24h={"unavailable:upstream_error": 3},
+        ),
+        _leg("a", "orders"),
+    ]
+    first = await _list(rows="live", page_size=1)
+    assert first.live == [
+        OrgLiveRow(
+            namespace="a",
+            name="events",
+            engine="native",
+            breaker="open",
+            opened_at=opened,
+            outcomes_24h={"searched": 2, "unavailable:upstream_error": 4},
+            org_cap=8,
+        )
+    ]
+    assert first.next is not None
+    second = await _list(rows="live", page_size=1, cursor=first.next.arguments["cursor"])
+    assert [r.name for r in second.live] == ["orders"] and second.next is None
+
+
 async def test_an_unread_live_table_reads_empty_with_a_note(world: World) -> None:
     world.legs = TimeoutError("audit")
     out = await _list(rows="live")
@@ -288,12 +349,13 @@ async def test_an_unread_live_table_reads_empty_with_a_note(world: World) -> Non
     assert degradations.current() == ["knowledge.source.list_org: live_unread (TimeoutError)"]
 
 
-async def test_the_admin_checks_of_a_page_run_at_once(world: World) -> None:
+async def test_a_page_reads_its_states_budgets_and_admin_checks_at_once(world: World) -> None:
     world.sources = [_source(ns, "x") for ns in ("a", "b", "c")]
     world.admins = {"b"}
     out = await _list()
     assert [r.can_retry for r in out.sources] == [False, True, False]
     assert world.overlapped
+    assert world.most == {"states", "rates", "admin:a", "admin:b", "admin:c"}
 
 
 async def test_the_answer_is_an_envelope_with_no_unread_count(world: World) -> None:

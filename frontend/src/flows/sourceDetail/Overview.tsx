@@ -193,12 +193,15 @@ export function Overview({
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
         </MetaRow>
-        {/* The upstream budget, answered to a namespace admin alone. */}
+        {/* The upstream budget, answered to a namespace admin alone. A throttled source's
+            words already count its rate-limited calls. */}
         {detail.rate && (
           <MetaRow label="Rate">
             <RateText rate={detail.rate} />
             {detail.rate.declared_rps !== null && ` · declared ${rpsWords(detail.rate.declared_rps)}`}
-            {detail.rate.rate_limited_24h > 0 && ` · ${fmtInt(detail.rate.rate_limited_24h)} rate-limited in 24 h`}
+            {detail.rate.state !== "throttled" &&
+              detail.rate.rate_limited_24h > 0 &&
+              ` · ${fmtInt(detail.rate.rate_limited_24h)} rate-limited in 24 h`}
           </MetaRow>
         )}
         {/* An assigned source's sync block is answered to every reader of the namespace,

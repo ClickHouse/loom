@@ -8,6 +8,8 @@ from server.knowledge.api.models_source_health import SourceListOrgInput, Source
 from server.knowledge.app.source_health import handle_knowledge_source_list_org
 from server.operations.base import Operation, Role
 
+# No replay: a page is a read under the caller's scope now, and a stored one would outlive a
+# grant revoked since. Nothing is written, so nothing is audited.
 knowledge_source_list_org = Operation(
     name="knowledge.source.list_org",
     maturity="experimental",
@@ -17,6 +19,7 @@ knowledge_source_list_org = Operation(
     idempotent=True,
     required_role=Role.ORG_ADMIN,
     audit=False,
+    replays=False,
     skip_namespace_authz=True,
 )
 

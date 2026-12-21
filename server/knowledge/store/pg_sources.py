@@ -13,7 +13,7 @@ it with 422 before any statement (`upsert`).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -159,32 +159,23 @@ async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> l
 
 
 async def org_page(
-    org: str,
-    after: tuple[str, str],
-    scope_terms: Callable[[Callable[[Any], str]], list[str]],
-    *,
-    limit: int,
+    org: str, after: tuple[str, str], scope: pg.Scope, *, limit: int
 ) -> list[dict[str, Any]]:
     """The org's active rows past `after` by (namespace, name), `limit` at most, in the
-    namespaces the caller's scope admits (`scope_terms`, `OrgScopeFilter.pg_terms`), but
-    for a mirror's or an inactive namespace's (`sources.org_sources_page`)."""
+    namespaces `scope` admits, but for a mirror's or an inactive namespace's
+    (`sources.org_sources_page`)."""
     if not _held(org, *after):
         return []
-    args: list[Any] = [org, *after]
-
-    def bind(value: Any) -> str:
-        args.append(value)
-        return f"${len(args)}"
-
-    scoped = "".join(f" AND {term}" for term in scope_terms(bind))
-    args.append(limit)
+    args = pg.Args(org, *after)
+    scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
+    limited = args(limit)
     found = await pg.fetch(
         f"SELECT {_SELECT} FROM {TABLE} k WHERE org = $1 AND active AND {NOT_RESERVED_PG}"
         " AND NOT EXISTS (SELECT 1 FROM loom.namespaces n"
         " WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active)"
         f" AND (namespace, name) > ($2, $3){scoped}"
-        f" ORDER BY namespace, name LIMIT ${len(args)}",
-        *args,
+        f" ORDER BY namespace, name LIMIT {limited}",
+        *args.values,
     )
     return [_row(r) for r in found]
 

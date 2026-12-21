@@ -494,7 +494,7 @@ describe("SourceDetailsDialog", () => {
 
   // Fails when the rate reads other words than the Library's Rate column, or shows to a
   // caller the server answers no rate.
-  it("shows an admin the source's rate, its declared rate and its rate limits; no line without a rate", async () => {
+  it("shows an admin the source's rate, its declared rate and its rate limits once; no line without a rate", async () => {
     const until = new Date(Date.now() + 20 * 60_000).toISOString();
     const rate = {
       state: "paused",
@@ -521,6 +521,14 @@ describe("SourceDetailsDialog", () => {
     const { container } = render(<ListTime time={until} quiet />);
     expect(line?.textContent).toBe(`Paused until ${container.textContent} · declared 5 req/s · 3 rate-limited in 24 h`);
     unmount();
+    cleanup();
+    // A throttled source's words count its rate limits once.
+    const throttled = { ...rate, state: "throttled", paused_until: "", rate_limited_24h: 7 };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: throttled });
+    const again = render(dialog());
+    const counted = (await screen.findByText("Rate")).nextElementSibling;
+    expect(counted?.textContent).toBe("Throttled · 7 in 24 h · declared 5 req/s");
+    again.unmount();
     cleanup();
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: null });
     render(dialog());

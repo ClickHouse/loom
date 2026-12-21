@@ -1547,14 +1547,17 @@ bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first
 
 `knowledge.source.list_org` answers an org or platform admin every source of the org, a
 page at a time ([every source's health](../features/knowledge.md#every-sources-health)).
-It skips the per-namespace gate, so its one guard is `authz.org_wide_admin`: a scoped,
-delegated or `*` token is refused whatever its flat roles. The rows it may show are those
-of the caller's org-wide scope (`context.resolve_org_scope`): a restricted namespace only
-with a grant on it, and never a mirror. A synced page adds that scope's terms to the
-registry read, which keeps the org's active rows outside the reserved and inactive
-namespaces, after the last page's `(namespace, name)`, in that order. A live page keeps
-the org's leg states (`broker.leg_states`) whose namespace the scope admits. Both apply the
-scope on every page, so a cursor carries a position and no grant.
+It skips the per-namespace gate, so its one guard is `authz.org_wide_admin`: a token of org
+`*` or of another org, a token with per-namespace roles and a delegated token are refused
+whatever their flat roles. The rows it may show are those of the caller's org-wide scope
+(`context.resolve_org_scope`): a restricted namespace only with a grant on it, and never a
+mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
+active rows outside the reserved and inactive namespaces, after the last page's
+`(namespace, name)`, in that order. A live page keeps the org's leg states
+(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
+registration removed and added again under its name has a leg state per source id, and its
+row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
+a cursor carries a position and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table

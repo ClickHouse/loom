@@ -254,6 +254,34 @@ describe("HealthSources for an org admin", () => {
     expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
   });
 
+  // Fails when another org is read with the cursor of the org shown before.
+  it("starts another org on its first page, without the last org's cursor", async () => {
+    answer((body) => {
+      if (body.org === "globex") return page({ sources: [synced({ name: "theirs" })] });
+      return body.cursor === "c2"
+        ? page({ sources: [synced({ name: "second" })] })
+        : page({
+            sources: [synced({ name: "first" })],
+            next: { op: "knowledge.source.list_org", arguments: { org: "acme", rows: "synced", cursor: "c2" } },
+          });
+    });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "first");
+    const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
+    await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
+    await rowOf("Synced sources", "second");
+    act(() => {
+      useStore.setState({
+        identity: { org: "globex", namespace: "team-a", agent: "loom-ui" },
+        whoami: { authenticated: true, subject: "o@example.com", org: "globex", roles: ["ORG_ADMIN"] },
+      });
+    });
+    await rowOf("Synced sources", "theirs");
+    const theirs = orgCalls("synced").filter(([b]) => b.org === "globex");
+    expect(theirs.map(([b]) => b)).toEqual([{ org: "globex", rows: "synced", page_size: 50 }]);
+    expect(screen.queryByRole("navigation", { name: "Pages of synced sources" })).toBeNull();
+  });
+
   // Fails when a refresh blanks shown rows, or a failed one replaces them with the error.
   it("keeps the rows through a failed refresh, with a line Retry or the next good read removes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -413,6 +441,44 @@ describe("HealthSources for a namespace admin", () => {
         .map(([id]) => id.namespace);
       expect(read).toEqual(names.slice(0, NS_PAGE));
     }
+  });
+
+  // Fails when Show more blanks the rows already read, or a namespace that appears before
+  // the ones read is left unread.
+  it("keeps the rows read while more namespaces load, and reads a namespace as soon as it appears", async () => {
+    const names = Array.from({ length: 7 }, (_, i) => `ns-${i + 1}`);
+    asNamespaceAdmin(names);
+    const held: Record<string, () => void> = {};
+    vi.mocked(listKnowledgeSources).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          const answered = () => resolve({ sources: [entry(`${id.namespace}-docs`, {})], enabled: true });
+          if (id.namespace === "ns-6" || id.namespace === "ns-7") held[id.namespace] = answered;
+          else answered();
+        }),
+    );
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await rowOf("Synced sources", "ns-1-docs");
+    await userEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(Object.keys(held)).toEqual(["ns-6", "ns-7"]));
+    expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("ns-5-docs");
+    expect(screen.getByText("Reading the sources of 2 more namespaces…")).toBeInTheDocument();
+    act(() => {
+      held["ns-6"]();
+      held["ns-7"]();
+    });
+    await rowOf("Synced sources", "ns-7-docs");
+    expect(screen.queryByText(/Reading the sources of/)).toBeNull();
+
+    // A namespace granted now sorts first: it is read at once, not at the next refresh.
+    act(() => {
+      useStore.setState({ myNamespaces: [grant("aa-new"), ...names.map(grant)] });
+    });
+    await rowOf("Synced sources", "aa-new-docs");
+    const read = vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id.namespace);
+    expect(read.filter((ns) => ns === "aa-new")).toEqual(["aa-new"]);
+    expect(read.filter((ns) => ns === "ns-5")).toEqual(["ns-5"]);
   });
 
   it("maps each entry's sync health, error, age, bound and rate, and reads a missing health as a dash", async () => {

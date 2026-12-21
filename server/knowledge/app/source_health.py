@@ -2,14 +2,15 @@
 in the namespaces the caller's org-wide scope reads (`context.resolve_org_scope`), so a
 mirror and a restricted namespace the caller holds no grant on are on no page.
 
-A synced page reads the registry, the pages' sync states and the budgets of its sources
-once each; its states, last syncs and bounds are `sync_health.health_rows`', the rule a
-read's coverage and the catalogue card judge by, and its rates `sync_health.rate_view`'s.
-A live page is the org's `broker.leg_states`, the registrations with a leg in the last
-day or a breaker change in the last week, kept to the scope and paged in memory: live
-registrations are bounded per org. A budget or live read that fails reads null or empty
-with a degraded note and never fails the page; a failed state read fails it, since no
-state can be shown without it.
+A synced page reads the registry, then the page's sync states, the budgets of its sources
+and its admin checks at once; its states, last syncs and bounds are
+`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by, and
+its rates `sync_health.rate_view`'s. A live page is the org's `broker.leg_states`, the
+registrations with a leg in the last day or a breaker change in the last week, kept to the
+scope and the active namespaces, one row per name, and paged in memory: live registrations
+are bounded per org. A budget or live read that fails reads null or empty with a degraded
+note and never fails the page; a failed state read fails it, since no state can be shown
+without it.
 
 The cursor is bound to (op, org, rows) under the server's MAC, and the scope filter runs
 on every page, so a cursor shows nothing the caller's scope does not.
@@ -20,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
+from collections.abc import Iterable
 
 from server.auth import authz, context
 from server.core import ch
@@ -38,6 +41,7 @@ from server.knowledge.app import sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import sources as store
 from server.live.app import broker
+from server.live.app.broker import LiveLegState
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -48,13 +52,16 @@ _OP = "knowledge.source.list_org"
 _START = ("", "")
 # A page's rows and the (namespace, name) of its last when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
+# A breaker's states, the one a live row shows first.
+_BREAKER_ORDER = ("open", "half_open", "closed")
 
 
 async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceListOrgOutput:
     ch.set_query_tag(_OP)
     auth = context.current_auth()
     # The op skips the namespace gate: this check is its one org-wide guard, and it refuses a
-    # scoped, delegated or `*` token whatever its flat roles.
+    # token of org `*` or of another org, one with per-namespace roles and a delegated one,
+    # whatever its flat roles.
     if auth is not None and not authz.org_wide_admin(auth, input.org):
         raise AuthInsufficientError(
             "an org admin lists every source of the org; a namespace admin lists one "
@@ -85,18 +92,18 @@ async def _synced_page(
     rows = found[:size]
     if not rows:
         return SourceListOrgOutput(), None
-    states = await store.read_states_of(org, {(s.namespace, s.name): s.source_id for s in rows})
-    # A connected source's budget is its owner's account connection's: read for none here.
-    rates = await sync_health.read_rates(
-        org, [s for s in rows if s.credential_mode != "connected"], _OP
+    spaces = sorted({s.namespace for s in rows})
+    states, rates, checks = await asyncio.gather(
+        store.read_states_of(org, {(s.namespace, s.name): s.source_id for s in rows}),
+        # A connected source's budget is its owner's account connection's: read for none here.
+        sync_health.read_rates(org, [s for s in rows if s.credential_mode != "connected"], _OP),
+        asyncio.gather(
+            *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces)
+        ),
     )
     now = utc_now()
     health = sync_health.health_rows(
         rows, states, {i: r.paused_until for i, r in (rates or {}).items()}, now
-    )
-    spaces = sorted({s.namespace for s in rows})
-    checks = await asyncio.gather(
-        *(authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False) for ns in spaces)
     )
     admin = dict(zip(spaces, checks, strict=True))
     out = SourceListOrgOutput()
@@ -133,24 +140,46 @@ async def _live_page(
         log.info("%s: live legs unread: %s", _OP, error_summary(e))
         degradations.partial(_OP, "live_unread", type(e).__name__)
         return SourceListOrgOutput(), None
-    kept = set(await context.admitted(scope, [leg.namespace for leg in legs]))
-    rows = sorted(
-        (leg for leg in legs if leg.namespace in kept and (leg.namespace, leg.source_name) > after),
-        key=lambda leg: (leg.namespace, leg.source_name),
+    names = sorted({leg.namespace for leg in legs})
+    kept, inactive = await asyncio.gather(
+        context.admitted(scope, names),
+        store.inactive_namespaces([(org, ns) for ns in names]),
     )
-    out = SourceListOrgOutput(
-        live=[
-            OrgLiveRow(
-                namespace=leg.namespace,
-                name=leg.source_name,
-                engine=leg.engine,
-                breaker=leg.breaker,
-                opened_at=leg.opened_at,
-                outcomes_24h=dict(leg.outcomes_24h),
-                org_cap=leg.org_cap,
-            )
-            for leg in rows[:size]
-        ]
-    )
+    shown = set(kept) - {ns for _, ns in inactive}
+    rows = [
+        row
+        for row in _merged(leg for leg in legs if leg.namespace in shown)
+        if (row.namespace, row.name) > after
+    ]
+    out = SourceListOrgOutput(live=rows[:size])
     last = out.live[-1] if len(rows) > size else None
     return out, ((last.namespace, last.name) if last is not None else None)
+
+
+def _merged(legs: Iterable[LiveLegState]) -> list[OrgLiveRow]:
+    """One row per (namespace, name), in that order. A registration removed and added again
+    under its name has a leg state for each source id: its row sums their outcomes and shows
+    the breaker the worse of them shows, with the earliest opening."""
+    rows: dict[tuple[str, str], OrgLiveRow] = {}
+    for leg in legs:
+        row = OrgLiveRow(
+            namespace=leg.namespace,
+            name=leg.source_name,
+            engine=leg.engine,
+            breaker=leg.breaker,
+            opened_at=leg.opened_at,
+            outcomes_24h=dict(leg.outcomes_24h),
+            org_cap=leg.org_cap,
+        )
+        seen = rows.setdefault((row.namespace, row.name), row)
+        if seen is row:
+            continue
+        worse = min(seen, row, key=lambda r: _BREAKER_ORDER.index(r.breaker))
+        opened = [r.opened_at for r in (seen, row) if r.opened_at is not None]
+        rows[(row.namespace, row.name)] = worse.model_copy(
+            update={
+                "opened_at": min(opened, default=None),
+                "outcomes_24h": dict(Counter(seen.outcomes_24h) + Counter(row.outcomes_24h)),
+            }
+        )
+    return [rows[key] for key in sorted(rows)]

@@ -4109,6 +4109,7 @@ OPS: dict[str, OpSpec] = {
         800,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.live": OpSpec(
         "knowledge.source.live",

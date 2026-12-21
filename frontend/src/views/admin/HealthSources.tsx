@@ -85,8 +85,13 @@ type JudgedSync = KnowledgeSourceSync & {
  * each namespace they administer. Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
-  const whoami = useStore((s) => s.whoami);
   const { org } = useIdentity();
+  // Every read, cursor and refusal is one org's: another org starts the tab over.
+  return <OrgHealth key={org} org={org} />;
+}
+
+function OrgHealth({ org }: { org: string }) {
+  const whoami = useStore((s) => s.whoami);
   const [refused, setRefused] = useState(false);
   const orgWide = (hasOrgAdminClaim(whoami) || hasPlatformAdminClaim(whoami)) && !refused;
   const onRefused = useCallback(() => setRefused(true), []);
@@ -242,7 +247,6 @@ function NamespaceSources({ org }: { org: string }) {
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const names = administered(whoami, mine);
-  const key = names.join("\n");
   const [shown, setShown] = useState(NS_PAGE);
   const [reads, setReads] = useState<Record<string, NamespaceRead>>({});
   // Each namespace whose last read failed, with its error.
@@ -279,20 +283,22 @@ function NamespaceSources({ org }: { org: string }) {
     },
     [org],
   );
-  // The first namespaces on open, and those Show more adds once, as they appear.
-  const [asked, setAsked] = useState(0);
+  const visible = names.slice(0, shown);
+  const visibleKey = visible.join("\n");
+  // The namespaces a read was sent for: each shown one not among them is read once as it
+  // appears, wherever it sorts.
+  const [asked, setAsked] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
-    const add = (key ? key.split("\n") : []).slice(asked, shown);
+    const add = (visibleKey ? visibleKey.split("\n") : []).filter((ns) => !asked.has(ns));
     if (add.length) {
-      setAsked(shown);
+      setAsked(new Set([...asked, ...add]));
       read(add);
     }
-  }, [key, shown, asked, read]);
+  }, [visibleKey, asked, read]);
   useVisiblePoll(() => read(names.slice(0, NS_PAGE)), POLL_MS);
 
-  const visible = names.slice(0, shown);
   const missing = visible.filter((ns) => ns in failed);
-  const loading = visible.some((ns) => !reads[ns] && !(ns in failed));
+  const pending = visible.filter((ns) => !reads[ns] && !(ns in failed)).length;
   // Nothing read at all: each table shows the error state instead of an empty one.
   const error = visible.length > 0 && visible.every((ns) => !reads[ns] && ns in failed) ? failed[missing[0]] : null;
   const sources = visible.flatMap((ns) => reads[ns]?.sources ?? []);
@@ -300,6 +306,14 @@ function NamespaceSources({ org }: { org: string }) {
   const liveAbsent = liveRead.length > 0 && liveRead.every((l) => l === null);
   const live = liveRead.flatMap((l) => l ?? []);
   const cap = live.find((r) => r.orgCap !== null)?.orgCap ?? null;
+  // While namespaces are still read, a table keeps the rows read so far and says so; with
+  // none yet it shows its loading rows.
+  const shownOrLoading = <T,>(rows: T[]) => (pending && !rows.length ? null : rows);
+  const reading = pending > 0 && (
+    <p className="m-0 mt-2 text-xs text-text-muted" role="status">
+      {`Reading the sources of ${pending} more ${pending === 1 ? "namespace" : "namespaces"}…`}
+    </p>
+  );
   const failure = !error && missing.length > 0 && (
     <div className="mb-2 text-xs text-text-muted" role="status">
       {"Showing the read from "}
@@ -316,11 +330,12 @@ function NamespaceSources({ org }: { org: string }) {
       <TableSection title="Synced sources">
         {failure}
         <SyncedTable
-          rows={loading ? null : sources}
+          rows={shownOrLoading(sources)}
           error={error}
           onRetry={() => read(visible)}
           empty="No document sources in the namespaces you administer."
         />
+        {sources.length > 0 && reading}
       </TableSection>
       <TableSection title="Live sources" caption={LIVE_WINDOW}>
         {liveAbsent ? (
@@ -330,7 +345,8 @@ function NamespaceSources({ org }: { org: string }) {
             {cap !== null && live.length > 0 && (
               <p className="m-0 mb-2 text-sm">{`Each replica runs at most ${cap} of this org's live legs at once.`}</p>
             )}
-            <LiveTable rows={loading ? null : live} error={error} onRetry={() => read(visible)} empty={LIVE_EMPTY} />
+            <LiveTable rows={shownOrLoading(live)} error={error} onRetry={() => read(visible)} empty={LIVE_EMPTY} />
+            {live.length > 0 && reading}
           </>
         )}
       </TableSection>

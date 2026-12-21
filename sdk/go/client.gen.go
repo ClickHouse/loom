@@ -14582,7 +14582,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.import_archive":        {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.inspect":               {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.list":                  {idempotent: true, readOnly: true, replays: true},
-	"knowledge.source.list_org":              {idempotent: true, readOnly: false, replays: true},
+	"knowledge.source.list_org":              {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false, replays: false},

@@ -3337,9 +3337,10 @@ An org or platform admin reads the state of every source of the org in one place
 `knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
 of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
 the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
-mirror, and no namespace that is retired or being erased. A token scoped to namespaces, a
-delegated token or one of `*` is refused with `AUTH_INSUFFICIENT`, as is a namespace
-admin, who reads their own namespaces' sources with `knowledge.source.list`.
+mirror, and no namespace that is retired or being erased. A token of org `*` or of another
+org, a token with per-namespace roles and a delegated token are refused with
+`AUTH_INSUFFICIENT`, as is a namespace admin, who reads their own namespaces' sources with
+`knowledge.source.list`.
 
 A document source's row holds:
 
@@ -3358,8 +3359,9 @@ A live row holds the registration's `engine`, its breaker (`closed`, `open` or
 `half_open`) and `opened_at`, its legs of the last 24 hours by outcome (`<state>` or
 `<state>:<reason>`) and `org_cap`, the live legs one process runs at once for the org. A
 registration is listed when it ran a leg in the last 24 hours or its breaker changed in the
-last 7 days; `live.source.list` lists every registration of a namespace. No row counts the
-legs in flight, since each process holds its own count.
+last 7 days; `live.source.list` lists every registration of a namespace. A registration
+removed and added again under its name is one row, with the outcomes of both and the worse
+breaker. No row counts the legs in flight, since each process holds its own count.
 
 A page holds `page_size` rows, at most 200, and `next` is the call that reads the next one.
 Its cursor reads back only for the same org and `rows`: another org's or the other table's
