@@ -3,8 +3,8 @@ before its model is built, so what a spec makes the worker do stays declared and
 
 `check` applies the rules in a fixed order and raises `MappingRefused` at the first
 breach. Its message names the rule and the key path, never a value: a spec is operator
-input and may hold a token pasted by mistake. Every version 1 mapping passes unchanged
-but for the size rule, and is held only to the keys version 1 has (`version`).
+input and may hold a token pasted by mistake. A version 1 mapping is held only to the
+size rule and to the keys version 1 has (`version`).
 """
 
 from __future__ import annotations

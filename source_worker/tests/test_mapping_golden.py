@@ -20,7 +20,10 @@ from record_mapped import Replay, expected
 from turn_fakes import Loom
 
 _MAPPED = Path(__file__).parent / "fixtures" / "mapped"
-# The puts a turn over each recording sent before version 2, in the order sent.
+# The puts a turn over each recording sent before version 2, in the order sent. They sit
+# outside the recordings: a qualification epoch copies a recording's `*.json` files and
+# reads each but `tools.json` and `expected.json` as a recorded call, and they count in
+# its digest.
 _PUTS = Path(__file__).parent / "fixtures" / "mapped_puts"
 _RECORDINGS = {
     "example": _MAPPED / "example" / "mapping.json",

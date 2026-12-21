@@ -171,8 +171,8 @@ one text block, which is the document). A listing is never `text`.
 
 A version 2 mapping (`"version": 2`) needs a worker of the release that added it: an
 earlier worker refuses the file, and a host that holds it stops its run. Every version 1
-mapping keeps its digest, and loads as before unless it is over 65,536 bytes or writes a
-key twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these keys:
+mapping keeps its digest, and loads unless it is over 65,536 bytes or writes a key
+twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these keys:
 
 | Key                                                                                                       | Value                                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -214,16 +214,24 @@ host's run, and the error names the file.
 A mapping's `conformance` block is qualified by the host backend, over the recording the
 block pins, with a reader of the mapping and the credential mode `connected`.
 `loom-source-sync qualify --offline --mapping FILE` builds the same subject over the
-recording alone, before a host loads the file: it prints the budget's refusal for a file
-over it and exits 2, as it does for a file with no block or with a feature this build
-does not run. `--live` takes no mapping, since a mapping qualifies live on its host's
-turn. The golden run of a live operation fills its parameters into the call's
-`{"$param": name}` placeholders, and calls the tool only while the upstream advertises
-it read-only under the definition the operation pins: otherwise the `live_ops` word
-fails `reader:mapping_changed`. The result is read as `result` says, at `result_path`
-when the operation names one (a `text` result names none), under the mapping's `limits`
-and `denied`, and `result_schema` checks it. In a turn's live stage each run is a step
-of the turn's share, as each call of a live reader is.
+recording alone, before a host loads the file. For a file it cannot qualify it exits 2
+and prints why:
+
+- `mapping refused by the <rule> rule at <key path>`: the complexity budget refuses the
+  file, and a host's run stops on it;
+- `the mapping is refused: <reason>`: the format refuses the file, and a host's run
+  stops on it;
+- `this worker does not run <features>`: a host leaves the file out;
+- `the mapping loads, and holds no conformance block to qualify`: a host loads the file.
+
+`--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden
+run of a live operation fills its parameters into the call's `{"$param": name}`
+placeholders, and calls the tool only while the upstream advertises it read-only under
+the definition the operation pins: otherwise the `live_ops` word fails
+`reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
+operation names one (a `text` result names none), under the mapping's `limits` and
+`denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
+the turn's share, as each call of a live reader is.
 
 ## The complexity budget
 
@@ -262,7 +270,20 @@ listing is refused:
 }
 ```
 
-with `mapping refused by the read_only rule at list.http.body.query`.
+with `mapping refused by the read_only rule at list.http.body.query`. Each rule refuses
+a file like these, which is otherwise a valid version 2 mapping, with the text beside it:
+
+| Rule              | The file holds                                                                                                                             | Refusal                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `size`            | 66,560 bytes                                                                                                                               | `mapping refused by the size rule at $`                                                  |
+| `version`         | `"version": 1` and `"list": {"created_path": ["created"], ...}`                                                                            | `mapping refused by the version rule at list.created_path`                               |
+| `expressions`     | `"list": {"id_path": "$..id", ...}`                                                                                                        | `mapping refused by the expressions rule at list.id_path`                                |
+| `expressions`     | `"fetch": {"arguments": {"q": "{{doc}}"}, ...}`                                                                                            | `mapping refused by the expressions rule at fetch.arguments.q`                           |
+| `read_only`       | `"list": {"http": {"method": "POST", "path": ["graphql"], ...}}` with no `read_post`                                                       | `mapping refused by the read_only rule at list.http.method`                              |
+| `pinned_tools`    | `"fetch": {"follow_ups": [{"name": "comments", "call": {"tool": "get-comments", "arguments": {"page": {"$value": "document_id"}}}}], ...}` | `mapping refused by the pinned_tools rule at fetch.follow_ups[0].call.definition_sha256` |
+| `follow_up_count` | 17 entries in `fetch.follow_ups`                                                                                                           | `mapping refused by the follow_up_count rule at fetch.follow_ups`                        |
+| `follow_up_hops`  | a second follow-up whose argument `page` is `{"$from": {"call": "first", "path": "$.id"}}`, where `first` is the first follow-up           | `mapping refused by the follow_up_hops rule at fetch.follow_ups[1].call.arguments.page`  |
+| `listing_levels`  | three entries in `list.levels`                                                                                                             | `mapping refused by the listing_levels rule at list.levels`                              |
 
 ## Ids, links and moves
 
@@ -276,8 +297,8 @@ finds the copy's title, text and tags unchanged and writes its document row alon
 the new link, and embeds nothing
 ([what a turn uploads](document-sources.md#a-worker-subjects-turn)). A link off
 `link_origins` is no link and moves nothing. A revision that would pass 2,048 bytes with
-the link is replaced by its own SHA-256 first. The revisions of a version 1 mapping are
-as before.
+the link is replaced by its own SHA-256 first. A version 1 mapping's revisions carry no
+link.
 
 `link_pattern` is the reverse of `link_template`: a link with one `{id}` that names the
 document a link points at. Its rules, in order: at most 512 characters (`size`); an
@@ -306,10 +327,10 @@ neither drives the walk, and the fetch's own value stands.
 A `put` carries the creation time as `created_at` and the author as `source_author`,
 and only to a server whose claim answer lists `put_dates` in `server_features`. The
 server stores them in the copy's metadata as `source_created_at` and `source_author`
-([what a turn uploads](document-sources.md#a-worker-subjects-turn)). A server of the
-release before lists no `put_dates`, so the worker sends it neither; a put such a server
-answers anyway names both in `ignored_args`, and the copy gets them at the document's
-next revision, since the worker puts nothing for an unchanged document.
+([what a turn uploads](document-sources.md#a-worker-subjects-turn)). A server whose
+claim answer lists no `put_dates` is sent neither; a put such a server serves anyway
+names both in `ignored_args`, and the copy gets them at the document's next revision,
+since the worker puts nothing for an unchanged document.
 
 ## Listing
 
@@ -343,8 +364,8 @@ that is not set, refuses with `protocol`. Under version 2 a listed time is read 
 listing's `date_format`, and the epoch instant is no time.
 
 A call with `full` false sends `since` through the `since` placeholder, written in the
-listing's `date_format`: ISO 8601 in UTC to the second, or the epoch seconds or
-milliseconds as a string of digits. The checkpoint keeps it in ISO 8601. A listing
+listing's `date_format`: a string in ISO 8601 in UTC to the second, or the epoch seconds
+or milliseconds as a JSON number. The checkpoint keeps it in ISO 8601. A listing
 filtered by time is never `complete`. A call with `full` true lists without the filter
 and restarts a filtered listing that was pending.
 

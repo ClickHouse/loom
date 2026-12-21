@@ -11,11 +11,11 @@ The spec is read as the source it serves: `--namespace` and `--item` name what i
 assignment names, which a reader that serves only the namespaces and items its profile
 lists checks (the `table` reader). A recording whose manifest names its own `scope` is
 read as that item. A read mapping is qualified on its recording alone, since its live
-stage runs on its host's turn, and one over the complexity budget is refused with the
-budget's text. It reads no settings file, calls no Loom op and prints no fixture or
-upstream text: a reason is a code. Exit 0 when every claimed word is proven, 1 when one
-failed, 2 for a usage error, a spec that cannot be read or one with no `conformance`
-block.
+stage runs on its host's turn; one the complexity budget or the format refuses prints
+the reason a host's run stops on it, and one with no block says that it loads. It
+reads no settings file, calls no Loom op and prints no fixture or upstream text: a
+reason is a code. Exit 0 when every claimed word is proven, 1 when one failed, 2 for a
+usage error, a spec that cannot be read or one with no `conformance` block.
 """
 
 from __future__ import annotations
@@ -150,7 +150,11 @@ async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | str:
         mapping = _read_mapping(args.mapping)
     except MappingRefused as e:
         return str(e)
-    except (OSError, ValueError, RecursionError):
+    except ValueError as e:
+        # The reason a host's run stops on the file. It echoes no value: the format's
+        # errors hide their input, and a key written twice or bad JSON names none.
+        return f"the mapping is refused: {e}"
+    except OSError:
         return "the mapping cannot be read"
     if missing := unsupported(mapping):
         return f"this worker does not run {', '.join(missing)}"
@@ -164,7 +168,7 @@ async def _mapping_report(args: argparse.Namespace) -> CapabilityResult | str:
     )
     subject = backend.qualification_plan(_binding(args, READER, spec_digest))
     if subject is None:
-        return "the mapping holds no conformance block"
+        return "the mapping loads, and holds no conformance block to qualify"
     return await _report(subject, "offline")
 
 

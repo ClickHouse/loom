@@ -236,16 +236,17 @@ async def test_the_next_listing_starts_lag_s_before_the_newest_time(lag_s: int, 
     ("date_format", "edited", "since"),
     [
         ("iso8601", "2026-03-02T09:30:00Z", "2026-03-02T09:29:00Z"),
-        ("epoch_s", 1772443800, "1772443740"),
-        ("epoch_ms", 1772443800000, "1772443740000"),
+        ("epoch_s", 1772443800, 1772443740),
+        ("epoch_ms", 1772443800000, 1772443740000),
     ],
 )
 async def test_since_is_sent_as_the_listing_writes_its_dates(
-    date_format: str, edited: str | int, since: str
+    date_format: str, edited: str | int, since: str | int
 ) -> None:
     """Fails when a listing by time sends `since` in another form than the listing's
     `date_format`, so an upstream that writes epoch numbers is sent a filter it cannot
-    read, or when the checkpoint stops holding it in ISO 8601."""
+    read (a string of digits where its schema declares a number), or when the
+    checkpoint stops holding it in ISO 8601."""
     upstream = _Upstream()
     for item in upstream.items:
         item["edited"] = edited

@@ -155,10 +155,10 @@ def test_a_mapping_is_qualified_on_its_recording(
 def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a mapping over the complexity budget is qualified, or its refusal is
-    not the budget's text or echoes a value of the file; or when a mapping is qualified
-    live here, without a conformance block, or with a feature this worker does not
-    run."""
+    """Fails when a mapping over the complexity budget or refused by the format is
+    qualified, or its refusal is not the text a host's run stops with or echoes a value
+    of the file; or when a mapping is qualified live here, without a conformance block
+    (which then says the mapping loads), or with a feature this worker does not run."""
     raw = _claiming(_recording(tmp_path, {"ids": ["doc-0001"]}), ["listing"])
     error = "loom-source-sync qualify: error: "
     over = {**raw, "list": {**raw["list"], "id_path": f"$..{_CANARY}"}}
@@ -172,6 +172,16 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
     assert capsys.readouterr().err == f"{error}mapping refused by the size rule at $\n"
 
+    path.write_text(json.dumps(raw)[:-1] + f', "version": "{_CANARY}"}}')
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    refused = f"{error}the mapping is refused: duplicate configuration field\n"
+    assert capsys.readouterr().err == refused
+    path = _mapping_file(tmp_path, {**raw, "list": {**raw["list"], "lag_s": _CANARY}})
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"{error}the mapping is refused: ") and "list.lag_s" in err
+    assert _CANARY not in err
+
     path = _mapping_file(tmp_path, raw)
     assert _qualify(monkeypatch, "--live", "--mapping", str(path)) == 2
     assert capsys.readouterr().err == f"{error}a read mapping qualifies live on its host's turn\n"
@@ -179,7 +189,8 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     plain = {key: value for key, value in raw.items() if key != "conformance"}
     path = _mapping_file(tmp_path, plain)
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    assert capsys.readouterr().err == f"{error}the mapping holds no conformance block\n"
+    loads = f"{error}the mapping loads, and holds no conformance block to qualify\n"
+    assert capsys.readouterr().err == loads
 
     call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
     follow_ups = {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]}

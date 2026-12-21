@@ -197,13 +197,14 @@ def date_at(value: Any, path: PathSpec | None, fmt: DateFormat) -> str:
     return date_of(found(value, path), fmt)
 
 
-def written(stamp: str, fmt: DateFormat) -> str:
+def written(stamp: str, fmt: DateFormat) -> str | int:
     """A UTC time with its offset, as a mapping in `fmt` writes a date: as it is for
-    `iso8601`, else its epoch seconds or milliseconds as digits."""
+    `iso8601`, else its epoch seconds or milliseconds as a JSON number, the type a
+    tool's input schema declares for an epoch filter."""
     if fmt == "iso8601":
         return stamp
     seconds = int(utc(stamp).timestamp())
-    return str(seconds * 1000 if fmt == "epoch_ms" else seconds)
+    return seconds * 1000 if fmt == "epoch_ms" else seconds
 
 
 def effective_revision(base: str, link: str) -> str:

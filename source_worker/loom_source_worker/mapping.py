@@ -495,7 +495,7 @@ class Mapping(_Model):
         if self.version == 1 and any(
             call is not None and "arguments" not in call.model_fields_set for call in calls
         ):
-            # Version 2 gave `arguments` a default; a version 1 file reads as before.
+            # A version 1 call names its `arguments`; version 2 defaults them to none.
             raise ValueError("a version 1 call names its arguments")
         return self
 

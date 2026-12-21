@@ -12451,7 +12451,9 @@ in ClickHouse as before.
      N-1's metadata. A worker of N-1 reads no `put_dates` and sends the put it sent
      before. A read mapping of version 2 needs a worker of N: N-1's `load` refuses
      `version: 2`, and a host's run stops. Every version 1 mapping keeps its digest, so
-     no approval changes, and its turn sends the puts it sent before.
+     no approval changes, and its turn sends the puts it sent before. N's worker refuses
+     a version 1 mapping over 65,536 bytes or with a key written twice, which N-1 loads,
+     and the host's run stops, naming the file.
      `source_worker/tests/test_mapping_golden.py` replays two recordings with and without
      `put_dates` against the puts captured before version 2,
      `source_worker/tests/test_sync_engine.py` checks that a worker sends the fields only
