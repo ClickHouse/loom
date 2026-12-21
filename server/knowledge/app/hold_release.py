@@ -115,7 +115,9 @@ _past_batches: legal_holds_boot.PastBatches | None = None
 
 
 # The holds the levelling has named as ones whose name Postgres cannot store: it runs
-# every pass, so each is named once a process.
+# every pass, so each is named once a process. It holds one entry per stored hold of an
+# org or namespace whose name holds a NUL or a lone surrogate and drops none, so it is
+# no larger than those holds; a new namespace takes no such name (`naming.fits_rule`).
 _unrecordable_named: set[tuple[str, str, int]] = set()
 
 

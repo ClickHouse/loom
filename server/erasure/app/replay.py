@@ -30,8 +30,8 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   (`_scrub_restored_names`), and the row is completed once it ran: `<erased>` stands in
   for a name set up to the second the erasure completed in, in the restored heads and
   owed rows but those of a held document the erasure waits on (one it skipped keeps the
-  name until its release), and a name set after that second stays. The promoted node of
-  a failover may
+  name until its release) or that ClickHouse still names the user on, and a name set
+  after that second stays. The promoted node of a failover may
   hold writes the deployment committed on it before it stopped: the reconcile refuses when
   one is in the scope of an erasure it would run again and was committed after that erasure
   completed, or when the journal dropped a memory write of that scope committed then, which
@@ -360,17 +360,17 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
     that no hold covers, and a completed erasure left none, so no page would reach the
     restored heads of a held namespace. In a namespace erasure's replay the catalog
     step deletes, in a held namespace, the restored catalog row of each original whose
-    bytes are gone with its upload records, and the upload records older than the
-    sweep's minimum age whose original has no catalog row, as the erasure's own run
-    does: it reads which those are from the stores, since the documents that named
-    them are deleted. An original whose bytes stay keeps its restored rows. In a user
-    erasure's replay a catalog row of a held namespace stays, and an upload record of
-    the user's stays where a held document names its original, which the filter
-    carries, and goes otherwise, as in the erasure's own run. Under this filter a
-    user's catalog step erases no original in ClickHouse, which holds what the user
-    wrote after the erasure. `chunk_vectors.drop` reads the held namespaces itself, as
-    in the saga. Unreadable holds or wait rows fail the step before any of its
-    statements."""
+    bytes are gone and that no held head names, with its upload records, and the upload
+    records older than the sweep's minimum age whose original has no catalog row, as
+    the erasure's own run does: it reads which those are from the stores, since the
+    documents that named them are deleted. An original whose bytes stay, or that a held
+    head names, keeps its restored rows. In a user erasure's replay a catalog row of a
+    held namespace stays, and an upload record of the user's stays where a held
+    document names its original, which the filter carries, and goes otherwise, as in
+    the erasure's own run. Under this filter a user's catalog step erases no original
+    in ClickHouse, which holds what the user wrote after the erasure.
+    `chunk_vectors.drop` reads the held namespaces itself, as in the saga. Unreadable
+    holds or wait rows fail the step before any of its statements."""
     if name not in DOCUMENT_STEPS - {"chunk_vectors.drop"}:
         return step
     kind = "user_id" if scope_type == "user_id" else "namespace"

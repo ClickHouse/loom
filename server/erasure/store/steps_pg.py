@@ -1823,9 +1823,9 @@ async def delete_pg_document_catalog_by_namespace(org: str, namespace: str | Seq
     legal hold keeps keeps its rows (`_pg_blob_filter`). In a held namespace the upload
     records whose original has no catalog row go too, but those younger than the
     sweep's minimum age (`_lone_records`): the caller deleted, before this, the catalog
-    rows of the originals whose bytes are gone, with their upload records
-    (`steps_memory.delete_catalog_rows_without_bytes`). Then the sweep's positions in
-    the namespaces, a row each at most, which hold no original's content."""
+    rows of the originals whose bytes are gone and that no held head names, with their
+    upload records (`steps_memory.delete_catalog_rows_without_bytes`). Then the sweep's
+    positions in the namespaces, a row each at most, which hold no original's content."""
     names = [
         n
         for n in ([namespace] if isinstance(namespace, str) else namespace)
@@ -4351,10 +4351,11 @@ _SHARED_WRITTEN_AFTER = {
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
 # The tables of originals, which a held namespace keeps but for the erasable originals
 # (`_pg_blob_filter`): of their rows in a held namespace a namespace scope counts those
-# of an original whose bytes are gone and the upload records older than the sweep's
-# minimum age whose original has no catalog row (`_lone_records`), which its step deletes
-# there. A user's upload records are counted there too, but those of an original a held
-# document names (`_held_namespace_originals`).
+# of an original whose bytes are gone and that no held head names, and the upload
+# records older than the sweep's minimum age whose original has no catalog row
+# (`_lone_records`), which its step deletes there. A user's upload records are counted
+# there too, but those of an original a held document names
+# (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
@@ -4429,8 +4430,8 @@ async def _scope_record_fields(conn: Any, org: str, scope_type: str, pred: str, 
 
 class GoneRows(NamedTuple):
     """What the walk of a namespace scope's held namespaces counted
-    (`steps_memory.catalog_rows_without_bytes`): the catalog rows whose bytes are gone,
-    and the upload records its step deletes with them."""
+    (`steps_memory.catalog_rows_without_bytes`): the catalog rows whose bytes are gone
+    and that no held head names, and the upload records its step deletes with them."""
 
     catalog: int = 0
     uploaders: int = 0
@@ -4528,10 +4529,10 @@ async def pg_residue(
     residue, nor are the originals' rows of `held_namespaces`; a user's upload records
     count there too, but those of `held_originals`, the originals the held documents name
     among those the user's own upload records name, and so do a namespace scope's rows
-    `gone` counted, those of the originals there whose bytes are gone, and its upload
-    records older than the sweep's minimum age whose original has no catalog row
-    (`_lone_records`). A session scope counts its thread head, its message heads and its
-    extraction jobs (`PG_SESSION`)."""
+    `gone` counted, those of the originals there whose bytes are gone and that no held
+    head names, and its upload records older than the sweep's minimum age whose original
+    has no catalog row (`_lone_records`). A session scope counts its thread head, its
+    message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":

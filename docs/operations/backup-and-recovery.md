@@ -780,11 +780,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   restore it records each hold's newest ClickHouse row the record lacks or holds at an
   older version, and neither counts nor lists as one to record a hold of an org whose
   deletion has left its stop wait, for which the record takes no row. It writes the
-  restored store alone and moves no hold back to an older version. It prints the number of holds it wrote, split after a ClickHouse restore into
-  those ClickHouse lacked, those released since and those changed since, and one line
-  for each with its org, namespace, hold id and state; the dry run prints the same for
-  what it would write. If it fails, the reconcile prints that the legal holds were not
-  brought forward, runs no erasure and exits 1: run it again;
+  restored store alone and moves no hold back to an older version. It prints the number
+  of holds it wrote, split after a ClickHouse restore into those ClickHouse lacked,
+  those released since and those changed since, and one line for each with its org,
+  namespace, hold id and state; the dry run prints the same for what it would write. If
+  it fails, the reconcile prints that the legal holds were not brought forward, runs no
+  erasure and exits 1: run it again;
 - after a Postgres restore with a document bucket, first, before the lease rows are
   emptied (step `originals`): relinks each catalog row that places its original's bytes in
   ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the

@@ -12638,12 +12638,13 @@ in ClickHouse as before.
      cannot store is left out and logged, and stays read from ClickHouse like every
      hold. The release leg records the hold of a write whose record write failed: each
      pass records the newest ClickHouse row of a hold the record lacks or holds at an
-     older version, but for an org whose deletion has left its stop wait. N-1 writes a hold to ClickHouse alone: N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process writes a
-     hold beside N. Under the ClickHouse authority N writes no record and reads none. A
-     missing or older record never moves a hold back: the reconcile inserts into
-     ClickHouse only a recorded row with a higher version than ClickHouse holds. A
-     rollback is the full stop's restore: N-1 ignores the Postgres table.
+     older version, but for an org whose deletion has left its stop wait. N-1 writes a
+     hold to ClickHouse alone: N is the first release after 1.4, whose upgrade is a full
+     stop, so no N-1 process writes a hold beside N. Under the ClickHouse authority N
+     writes no record and reads none. A missing or older record never moves a hold back:
+     the reconcile inserts into ClickHouse only a recorded row with a higher version
+     than ClickHouse holds. A rollback is the full stop's restore: N-1 ignores the
+     Postgres table.
      `tests/unit/test_legal_holds_record.py`, `tests/unit/test_hold_release_leg.py`,
      `tests/unit/test_restore_reconcile.py` and
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
