@@ -1024,7 +1024,9 @@ the repository up before it acts (`check`, `enable`, a path named with `--repo`,
 of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the host and path of
 a reference that states a host, and by the `owner/name` of one that states none, the
 last two parts of its reduction, and matches the host the reference
-states itself. Any other is sent and printed as given, and only when it holds none of
+states itself. Where the server lists no entry or several for a reference that states a
+host, `check`, `enable` and a path named with `--repo` name the repository by that host
+and path. Any other is sent and printed as given, and only when it holds none of
 `://`, `@`, `?`, `#` and `\` and is no path on the machine. One that names no
 `host/owner/name` and holds one of them or is such a path
 (`https://host/name`, `git@host:name.git`, `https://host/owner/name@v2`,
