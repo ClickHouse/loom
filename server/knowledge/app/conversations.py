@@ -100,6 +100,7 @@ from server.knowledge.domain.session_reach import delete_verdict
 from server.knowledge.domain.session_refs import (
     SessionRef,
     by_label,
+    excerpt,
     first_holder,
     format_ref,
     parse_ref,
@@ -1375,10 +1376,18 @@ async def handle_conversation_get(
 
 
 async def read_turns_around(
-    org: str, namespace: str, refs: Sequence[SessionRef], *, window: int, max_chars: int
+    org: str,
+    namespace: str,
+    refs: Sequence[SessionRef],
+    *,
+    window: int,
+    max_chars: int,
+    needles: Sequence[str] = (),
 ) -> list[ConversationGetOutput]:
     """For each of `refs`, in order, the live turns `window` either side of its turn,
-    numbered as search numbers them, each cut to `max_chars`. A session is read in the
+    numbered as search numbers them, each cut to `max_chars`: its head, or with `needles`
+    the characters centred on the first of them it holds, as a search hit's excerpt
+    (`session_refs.excerpt`). A session is read in the
     first namespace that holds it, the addressed one and then the caller's others in
     fan-out order (where a search hit can come from), under the caller's reach in that
     namespace. A missing session, a turn outside the reach and a held-back turn answer
@@ -1451,6 +1460,7 @@ async def read_turns_around(
                     r,
                     by=by_label(_turn_writer(r["writers"], mine), mine, own=own, creators=creators),
                     cut=max_chars,
+                    needles=needles,
                 )
                 for r in rows
             ],
@@ -1479,16 +1489,19 @@ def _turn_text(row: Mapping[str, Any]) -> str:
     return str(row["turn_text"])
 
 
-def _session_turn(session_id: str, row: Mapping[str, Any], *, by: str, cut: int) -> _SessionTurn:
+def _session_turn(
+    session_id: str, row: Mapping[str, Any], *, by: str, cut: int, needles: Sequence[str]
+) -> _SessionTurn:
     """A window row as the answer lists it: its ref, who wrote it as a search hit labels
-    it (`by`), and its text cut to `cut` characters."""
+    it (`by`), and its text cut to `cut` characters, centred on the first of `needles` it
+    holds when there are any."""
     text = str(row["turn_text"])
     return _SessionTurn(
         ref=format_ref(session_id, int(row["n"])),
         said=row["said"],
         ts=row["ts"],
         by=by,
-        content=text[:cut],
+        content=excerpt(text, needles, cut) if needles else text[:cut],
         truncated=len(text) > cut,
     )
 

@@ -572,7 +572,7 @@ async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         embedding_model=get_embedder().model_name,
         coverage=coverage,
     )
-    output._parked_page = (answer.blob_key, answer.at())
+    output._parked_page = answer.parked_page()
     return output
 
 
@@ -1471,6 +1471,7 @@ def _as_search_hits(
     from server.memory.app.loom_search import parked
 
     also = ("literal",) if literal else ()
+    noting = parked.noting()
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
@@ -1478,21 +1479,22 @@ def _as_search_hits(
             note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
             ref = hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version)
             matched_by = ordered_matches((*h.matched, *also))
-            # Where a cut parks the hit: its key, and a mirrored copy's stored row, which
-            # its dump leaves out.
-            parked.note(
-                "knowledge",
-                ref,
-                parked.chunk_ref(
-                    ns,
-                    h.source_uri,
-                    h.chunk_idx,
-                    h.doc_version,
-                    h.revision,
-                    h.stored_at,
-                    matched_by,
-                ),
-            )
+            if noting:
+                # Where a cut parks the hit: its key, and a mirrored copy's stored row,
+                # which its dump leaves out.
+                parked.note(
+                    "knowledge",
+                    ref,
+                    parked.chunk_ref(
+                        ns,
+                        h.source_uri,
+                        h.chunk_idx,
+                        h.doc_version,
+                        h.revision,
+                        h.stored_at,
+                        matched_by,
+                    ),
+                )
             hit = _SearchHit(
                 ref=ref,
                 matched_by=matched_by,

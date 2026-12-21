@@ -17,6 +17,8 @@ from server.core.errors import BackendUnavailableError
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from server.tracker.app.dupcheck import DuplicateCheckPlan
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,9 @@ _NEAREST_KEEP = (
     "fixed_in",
 )
 NEAREST_TITLE_CHARS = 72
+# The characters of a record's title and url a general tracker search lists.
+SEARCH_TITLE_CHARS = 300
+SEARCH_URL_CHARS = 2048
 
 _FRAME_RE = re.compile(r"\b[A-Za-z_][\w]*(?:::[~A-Za-z_][\w]*)+")
 _ERROR_RE = re.compile(
@@ -275,21 +280,11 @@ async def _similar_section(
             degradations.partial("loom_search", "tracker_dropped", "tracker_unavailable")
             continue
         served.append(namespace)
-        for row in output.items:
-            if float(row.get("score") or 0) <= 0:
-                continue
-            results.append(
-                {
-                    "namespace": namespace,
-                    **{
-                        field: row[field]
-                        for field in ("kind", "number", "state", "score")
-                        if field in row
-                    },
-                    "title": str(row.get("title") or "")[:300],
-                    "url": str(row.get("url") or "")[:2048],
-                }
-            )
+        results += [
+            search_record(namespace, row)
+            for row in output.items
+            if float(row.get("score") or 0) > 0
+        ]
     results.sort(
         key=lambda row: (
             -float(row["score"]),
@@ -305,6 +300,18 @@ async def _similar_section(
         "namespaces": served,
         "namespace_limit": plan.namespace_limit,
         "results": results[:limit],
+    }
+
+
+def search_record(namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A tracker row of `namespace` as a general tracker search lists it: its kind,
+    number, state and score when it has them, and its title and url cut to
+    `SEARCH_TITLE_CHARS` and `SEARCH_URL_CHARS`."""
+    return {
+        "namespace": namespace,
+        **{field: row[field] for field in ("kind", "number", "state", "score") if field in row},
+        "title": str(row.get("title") or "")[:SEARCH_TITLE_CHARS],
+        "url": str(row.get("url") or "")[:SEARCH_URL_CHARS],
     }
 
 

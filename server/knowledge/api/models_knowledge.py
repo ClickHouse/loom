@@ -876,9 +876,10 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
     # which the op's handler counts in `coverage.trimmed`.
     _archived_trimmed: int = PrivateAttr(default=0)
-    # Not on the wire: on a parked page, the blob it was read from and the index in it of
-    # each served hit's ref, where a further cut continues (`parked.park`).
-    _parked_page: tuple[str, list[int]] | None = PrivateAttr(default=None)
+    # Not on the wire: on a parked page, the blob it was read from, the index in it of each
+    # served hit's ref and of the first ref the page did not read (None at the list's
+    # end): where a further cut continues (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
     @property
     def query_vec(self) -> list[float]:

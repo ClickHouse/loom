@@ -341,6 +341,33 @@ async def test_a_clip_cuts_a_text_field_and_never_an_address():
         await _fit({"rows": [{"source_uri": hit["source_uri"]}]}, 2_000, _PLAIN)
 
 
+async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
+    """An answer that holds part of a list (a parked page that read some of its refs) is
+    cut within its budget too: it keeps every item and names the rest its parker names.
+    A parker that names none leaves the reply as it is."""
+    asked: list[tuple[int, int]] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        asked.append((len(dropped), kept))
+        return NextCall(op="knowledge.search", arguments={"page": "page/k@7"})
+
+    payload = {"results": _hits(3, 100)}
+    fitted = await _fit(payload, 10_000, ITEMS, park=park, op="knowledge.search")
+    assert fitted.payload["results"] == payload["results"] and fitted.dropped == []
+    assert fitted.payload["truncated"] is True
+    assert fitted.payload["cut"] == {
+        "reason": "reply_budget",
+        "dropped": 0,
+        "next": {"op": "knowledge.search", "arguments": {"page": "page/k@7"}},
+    }
+    assert {dropped for dropped, _ in asked} == {0}
+
+    async def done(dropped: list[Any], kept: int) -> NextCall | None:
+        return None
+
+    assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
+
+
 async def test_a_step_back_to_the_last_item_clips_it_rather_than_serve_none():
     async def park(dropped: list[Any], kept: int) -> NextCall:
         return NextCall(op="memory.search", arguments={"page": "p" * 900})

@@ -300,9 +300,10 @@ class SearchOutput(BaseModel):
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
     _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
-    # On a parked page, the blob it was read from and the index in it of each served hit's
-    # ref, where a further cut continues (`parked.park`). Private, never on the wire.
-    _parked_page: tuple[str, list[int]] | None = PrivateAttr(default=None)
+    # On a parked page, the blob it was read from, the index in it of each served hit's
+    # ref and of the first ref the page did not read (None at the list's end): where a
+    # further cut continues (`parked.park`). Private, never on the wire.
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

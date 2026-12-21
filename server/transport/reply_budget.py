@@ -24,7 +24,10 @@ top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`). 
 answer already carries (`cut`) is merged with the fit's, never replaced. Its continuation
 is kept only while the fit leaves whole the text the answer's op paged; a cut of that
 text also leaves out the count still to read, and the page then says it no longer covers
-the whole text (`evidence.as_partial`).
+the whole text (`evidence.as_partial`). A reply within its budget is sent as it is, unless
+its parker names a rest the answer does not hold (a parked page that read part of its
+list): it is cut then, as one over its budget would be, keeping what fits beside the
+continuation.
 
 A cut keeps at least one item, clipped or whole, or one character of a range: a reply that
 cannot is refused with `ReplyBudgetTooSmallError`, which names the least budget that serves
@@ -80,7 +83,9 @@ _RANGE_TRIES: Final = 4
 # The connection's `?reply_chars=`, bound per MCP request; None when it sends none.
 _CONNECTION: ContextVar[int | None] = ContextVar("loom_connection_reply_chars", default=None)
 
-# (dropped items as sent, in serve order; items kept) -> the call that reads the dropped ones
+# (dropped items as sent, in serve order; items kept) -> the call that reads the dropped
+# ones, and with none dropped the call that reads what the answer itself left out (None
+# for an answer that holds all it has)
 ParkFn = Callable[[list[Any], int], Awaitable[NextCall | None]]
 # A call's arguments as validated, or the function that dumps them when a cut needs them.
 Arguments = Mapping[str, Any] | Callable[[], Mapping[str, Any]]
@@ -334,16 +339,18 @@ async def fit_reply(
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
     validated, or the function that dumps them, called only when a cut needs them; `result`
-    the handler's answer (a resume hook reads it), `park` the parker of the dropped items
-    and `render` the continuation as the connection calls it (HTTP's `{op, arguments}` when
-    None). Raises `ReplyBudgetTooSmallError` when no cut keeps an item, clipped or whole, or
-    a character of a range, or a `whole` reply does not fit."""
+    the handler's answer (a resume hook reads it), `park` the parker of the dropped items,
+    or of the rest of an answer that holds part of a list, and `render` the continuation as
+    the connection calls it (HTTP's `{op, arguments}` when None). Raises
+    `ReplyBudgetTooSmallError` when no cut keeps an item, clipped or whole, or a character
+    of a range, or a `whole` reply does not fit."""
     if budget.chars is None:
         return Fitted(payload)
     if budget.clamped_from is not None:
         payload = with_clamp(payload, budget)
     size = measure.whole(payload)
-    if size <= budget.chars:
+    # Given nothing dropped, a parker names the rest of an answer that holds part of a list.
+    if size <= budget.chars and (park is None or await park([], 0) is None):
         return Fitted(payload)
     paged = _paged_text(payload, shape)
     if shape.kind == "self" or (shape.kind == "items" and not shape.paths):

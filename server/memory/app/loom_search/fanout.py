@@ -64,6 +64,7 @@ from server.memory.api.models_loom_search import (
     DecisionQuoteHit,
     LiveSearchHit,
     LiveSearchResults,
+    SearchInput,
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
@@ -554,18 +555,25 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     return asked
 
 
+def conversation_words(input: SearchInput) -> tuple[str, str | None]:
+    """The query and the phrase the conversation section of `input` searches with: the
+    literal alone when it names one, since with the question's words session search would
+    also want one of them in each turn, and a turn holding only the literal would be
+    lost."""
+    literal = input.contains
+    return ("" if literal is not None else input.query), literal
+
+
 def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:
     from server.knowledge.api.models_conversations import ConversationSearchInput
 
-    literal = plan.input.contains
+    query, phrase = conversation_words(plan.input)
     return ConversationSearchInput(
         org=plan.org,
         namespace=plan.namespace,
         agent="*",
-        # The literal alone: with the question's words, session search would also want one
-        # of them in each turn, and a turn holding only the literal would be lost.
-        query="" if literal is not None else plan.query,
-        phrase=literal,
+        query=query,
+        phrase=phrase,
         search_mode="lexical" if _exact_text(plan) else "hybrid",
         top_k=plan.top_k,
         namespace_scope=plan.namespace_scope,

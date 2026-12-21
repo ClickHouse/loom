@@ -60,9 +60,14 @@ async def serve_parked_chunks(
     if plan is not None:
         chunks |= await _mirrored_chunks(plan, model, mirrored)
     order = [(i, chunks[i]) for i, _ in refs if i in chunks]
+    spans = {i: ref.get("span_at") for i, ref in refs}
     with private_work() if plan is not None and plan.marked else nullcontext():
         hits = _as_search_hits([(chunk.namespace, [chunk]) for _, chunk in order])
-        index_of = {id(hit): i for hit, (i, _) in zip(hits, order, strict=True)}
+        index_of: dict[int, int] = {}
+        for hit, (i, _) in zip(hits, order, strict=True):
+            index_of[id(hit)] = i
+            if span := spans[i]:
+                _narrowed(hit, span)
         # In any order but relevance a mark keeps each hit in its place.
         hits = await dressed_hits(
             input,
@@ -88,6 +93,15 @@ def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(str(m) for m in ref.get("matched_by") or ())
 
 
+def _narrowed(hit: _SearchHit, span: Sequence[float]) -> None:
+    """Give `hit` the span the search narrowed it to (`narrow_spans`), parked as its
+    offsets in the chunk, which the page read at the version they were taken from, and
+    its similarity."""
+    start, end = int(span[0]), int(span[1])
+    hit.span, hit.span_start, hit.span_end = hit.content[start:end].strip(), start, end
+    hit.span_similarity = float(span[2])
+
+
 async def _own_chunks(
     input: KnowledgeSearchInput, model: str, refs: Sequence[Ref]
 ) -> dict[int, ChunkHit]:
@@ -104,6 +118,10 @@ async def _own_chunks(
         top_k=len(refs),
         words=bm25.tokenize(input.query),
     )
+    # A chunk at its parked version keeps its write time, which met `since_seconds` when
+    # the search ran: counted back from now again, the window could leave out only hits
+    # that did not change.
+    query = dataclasses.replace(query, since_seconds=None)
     where, params = await search._where(query, ch)
     # The ranked statements' vector and page size, which a keyed read names neither of.
     params = {k: v for k, v in params.items() if k not in ("q", "top_k")}

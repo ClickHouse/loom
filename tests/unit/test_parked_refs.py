@@ -9,7 +9,7 @@ import asyncio
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +18,7 @@ import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_knowledge import (
@@ -109,13 +110,24 @@ def _search_answer(memory: list[_MemorySearchHit]) -> SearchOutput:
         {
             "memory": {"results": [h.model_dump(mode="json") for h in memory]},
             "knowledge": {
-                "results": [_document("doc-ref-1", "doc://a"), _document("doc-ref-2", "doc://b")]
+                "results": [
+                    # Narrowed to a span of its chunk (`narrow_spans`).
+                    {
+                        **_document("doc-ref-1", "doc://a"),
+                        "span": "private text",
+                        "span_start": 4,
+                        "span_end": 16,
+                        "span_similarity": 0.81,
+                    },
+                    _document("doc-ref-2", "doc://b"),
+                ]
             },
             "conversations": {
                 "results": [
                     {
                         "ref": "session:s1#3",
                         "thread_id": "s1",
+                        "msg_id": "m-3",
                         "content_excerpt": "we moved the launch",
                         "title": "planning chat",
                         "namespace": "",
@@ -168,7 +180,7 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     memory[2]._row_identity = None
     answer = _search_answer(memory)
     input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=900)
-    with parked.ref_book():
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
         _note_documents()
         call = await parked.park(
             op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=6
@@ -199,11 +211,14 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     first, mirrored = blob["refs"][2], blob["refs"][3]
     assert (first["uri"], first["chunk"], first["doc_version"]) == ("doc://a", 0, 2)
     assert "stored" not in first
+    # A narrowed hit parks its span as offsets in the chunk, never as its text.
+    assert first["span_at"] == [4, 16, 0.81] and "span_at" not in mirrored
     assert mirrored["stored"] == ["mirror-ns", "mirror://b"] and mirrored["revision"] == 9
     assert blob["refs"][4] == {
         "section": "conversations",
         "ns": NS,
         "item": "session:s1#3",
+        "msg": "m-3",
         "matched_by": ["both"],
         "rank": 6,
     }
@@ -218,6 +233,9 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     for ref in blob["refs"][2:]:
         assert not _TEXT_KEYS & set(ref), ref
     assert "launch plan" not in json.dumps(blob["refs"])
+    assert "private text" not in json.dumps(blob["refs"])
+    # What sizes a page's first window: the items this answer kept within its budget.
+    assert (blob["kept"], blob["kept_chars"]) == (1, 900)
 
 
 async def test_a_page_names_its_list_and_what_validates_the_call(
@@ -313,18 +331,26 @@ async def test_a_page_cut_again_continues_in_its_own_list(
     """A page that is cut again names the first ref it left out in the same list, and
     writes no list."""
     answer = KnowledgeSearchOutput(results=[], embedding_model="m")
-    answer._parked_page = ("page/" + "a" * 20, [3, 4, 6, 9])
+    blob_key = "page/" + "a" * 20
+    answer._parked_page = (blob_key, [3, 4, 6, 9], None)
     input = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", page="p", reply_chars=500)
     call = await parked.park(
         op="knowledge.search", auth=_auth(), input=input, result=answer, kept=2, dropped=2
     )
     assert call is not None
-    assert call.arguments["page"] == "page/" + "a" * 20 + "@6"
+    assert call.arguments["page"] == blob_key + "@6"
     assert parked_blobs == []
     done = await parked.park(
         op="knowledge.search", auth=_auth(), input=input, result=answer, kept=4, dropped=0
     )
     assert done is None
+    # A page that read part of its list continues at the first ref it did not read, also
+    # when its reply left nothing out.
+    answer._parked_page = (blob_key, [3, 4, 6, 9], 12)
+    rest = await parked.park(
+        op="knowledge.search", auth=_auth(), input=input, result=answer, kept=4, dropped=0
+    )
+    assert rest is not None and rest.arguments["page"] == blob_key + "@12"
 
 
 async def test_sections_run_as_child_tasks_note_into_the_one_book(
@@ -528,6 +554,12 @@ def test_a_call_with_no_budget_binds_no_ref_book() -> None:
             assert (parked._BOOK.get() is not None) is bound, (op, budget)
 
 
+def _record(number: int, kind: str, *, state: str = "open", title: str = "t") -> dict[str, Any]:
+    """A tracker record as `tracker_records` reads it."""
+    url = f"https://example.com/acme/{kind}/{number}"
+    return {"number": number, "kind": kind, "state": state, "title": title, "url": url}
+
+
 _DUPLICATE_ITEM: dict[str, Any] = {
     "kind": "issue",
     "number": 41,
@@ -594,20 +626,18 @@ async def test_a_duplicate_check_of_one_tracker_parks_its_records_and_a_page_kee
     async def readable_of(org: str, namespaces: Any) -> set[str]:
         return set(namespaces)
 
-    async def item(input: Any) -> Any:
+    async def records(input: Any) -> list[dict[str, Any]]:
         assert (input.org, input.namespace, input.numbers) == ("acme-qa", "tracker-qa", [41, 57])
-        return SimpleNamespace(
-            items=[
-                {"number": 41, "kind": "issue", "state": "closed", "title": "export crash"},
-                {"number": 57, "kind": "pr", "state": "merged", "title": "fix empty export"},
-            ]
-        )
+        return [
+            _record(41, "issue", state="closed", title="export crash"),
+            _record(57, "pr", state="merged", title="fix empty export"),
+        ]
 
     async def narrow(org: str, namespaces: list[str]) -> None:
         return None
 
     monkeypatch.setattr(parked, "readable_of", readable_of)
-    monkeypatch.setattr(parked, "handle_tracker_item", item)
+    monkeypatch.setattr(parked, "tracker_records", records)
     monkeypatch.setattr(parked, "narrow_to", narrow)
     handle = call.arguments["page"]
     blob_key, offset = search_pages.parse_handle(handle) or ("", 0)
@@ -632,15 +662,22 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
     found, or whose session is now read in another namespace, is withheld."""
     from server.knowledge.api.models_conversations import ConversationGetOutput, _SessionTurn
 
-    asked: list[tuple[str, str, list[str], int]] = []
+    asked: list[tuple[str, str, list[str], int, list[str]]] = []
 
     def turn(ref: str) -> _SessionTurn:
         return _SessionTurn(ref=ref, said="user", ts=T0, content="we moved the launch")
 
     async def read(
-        org: str, namespace: str, refs: list[Any], *, window: int, max_chars: int
+        org: str,
+        namespace: str,
+        refs: list[Any],
+        *,
+        window: int,
+        max_chars: int,
+        needles: list[str],
     ) -> list[ConversationGetOutput]:
-        asked.append((org, namespace, [f"{r.session_id}#{r.turn}" for r in refs], window))
+        turns = [f"{r.session_id}#{r.turn}" for r in refs]
+        asked.append((org, namespace, turns, window, list(needles)))
         return [
             ConversationGetOutput(
                 found=True,
@@ -654,21 +691,27 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
             ConversationGetOutput(
                 found=True, thread_id="s3", namespace="elsewhere", turns=[turn("session:s3#1")]
             ),
-        ]
+        ][: len(refs)]
 
     monkeypatch.setattr(parked, "read_turns_around", read)
+    turn_ref = {"section": "conversations", "ns": NS, "item": "session:s1#3", "msg": "m-3"}
     refs: list[Any] = [
-        (2, {"section": "conversations", "ns": NS, "item": "session:s1#3", "matched_by": ["both"]}),
+        (2, {**turn_ref, "matched_by": ["both"]}),
         (5, {"section": "conversations", "ns": NS, "item": "session:s2#8"}),
         (7, {"section": "conversations", "ns": NS, "item": "session:s3#1"}),
     ]
-    served, failed = await parked._serve_conversations({"org": ORG, "namespace": NS}, refs)
-    assert asked == [(ORG, NS, ["s1#3", "s2#8", "s3#1"], 0)]
-    assert [(i, hit["ref"], hit["match"], hit["title"]) for i, hit in served] == [
-        (2, "session:s1#3", "both", "planning chat")
+    args = {"org": ORG, "namespace": NS, "query": "launch moved"}
+    served, failed = await parked._serve_conversations(args, refs)
+    # The excerpt is centred on the first call's words, as the search centred it.
+    assert asked == [(ORG, NS, ["s1#3", "s2#8", "s3#1"], 0, ["", "launch", "moved"])]
+    assert [(i, hit["ref"], hit["msg_id"], hit["match"], hit["title"]) for i, hit in served] == [
+        (2, "session:s1#3", "m-3", "both", "planning chat")
     ]
     assert served[0][1]["content_excerpt"] == "we moved the launch"
     assert failed == 2
+    # A literal is searched alone, so the excerpt is centred on it.
+    await parked._serve_conversations({**args, "contains": "the launch"}, refs[:1])
+    assert asked[-1][-1] == ["the launch"]
 
 
 async def test_the_tracker_leg_notes_each_record_under_the_org_its_plan_read(
@@ -712,15 +755,12 @@ async def test_a_tracker_record_is_read_again_in_its_org_while_its_namespace_is_
         asked.append((org, set(namespaces)))
         return {ns for ns in namespaces if (org, ns) in readable}
 
-    async def item(input: Any) -> Any:
+    async def records(input: Any) -> list[dict[str, Any]]:
         reads.append((input.org, input.namespace, list(input.numbers)))
-        found = [n for n in input.numbers if n != 404]
-        return SimpleNamespace(
-            items=[{"number": n, "kind": "issue", "state": "open", "title": "t"} for n in found]
-        )
+        return [_record(n, "issue") for n in input.numbers if n != 404]
 
     monkeypatch.setattr(parked, "readable_of", readable_of)
-    monkeypatch.setattr(parked, "handle_tracker_item", item)
+    monkeypatch.setattr(parked, "tracker_records", records)
     record = {"section": "tracker", "kind": "issue"}
     refs: list[Any] = [
         (3, {**record, "org": "acme", "ns": "tracker-acme", "item": "41"}),
@@ -870,6 +910,8 @@ async def test_a_unified_page_notes_its_documents_as_the_search_does(
     assert out is not None
     assert out.knowledge["code_note"] == mark_notes.once_per_reply([hit]) != ""
     assert noted == [(NS, "doc://a", 2)]
+    # The memory section is shaped as a first answer's: no `next_page` of its own.
+    assert "next_page" not in out.memory and "cut" not in out.memory
 
 
 async def test_the_mirror_reads_of_a_page_leave_its_tag_to_the_reads_after(
@@ -973,3 +1015,231 @@ def test_each_module_of_the_cycle_imports_first(first: str) -> None:
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=300
     )
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+async def _no_narrowing(org: str, namespaces: list[str]) -> None:
+    return None
+
+
+async def test_a_page_under_a_budget_reads_its_list_in_two_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a reply budget a page reads as many refs as the first answer kept, scaled by
+    its budget against the first answer's, then four for each of them that failed, and
+    leaves the rest to the next page: it counts the refs that failed among those it read
+    alone. With no budget it reads every ref."""
+    windows: list[list[int]] = []
+
+    async def serve(op: str, section: str, args: Any, blob: Any, refs: Any) -> Any:
+        windows.append([i for i, _ in refs])
+        served = [(i, ref["item"]) for i, ref in refs if ref["item"] != "gone"]
+        return served, len(refs) - len(served)
+
+    monkeypatch.setattr(parked, "_serve_section", serve)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    items = ["a", "gone", "b", "gone", "c", "d", "e", "f", "g", "h", "i", "gone", "j"]
+    blob = {
+        "v": 3,
+        "op": "search.query",
+        "principal": principal_of(_auth()),
+        "args": {"org": ORG, "namespace": NS},
+        "kept": 3,
+        "kept_chars": 900,
+        "refs": [{"section": "conversations", "ns": NS, "item": item} for item in items],
+    }
+    with bind_budget(ReplyBudget(900, "call")):
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+        assert answer is not None
+        assert windows == [[0, 1, 2], [3, 4, 5, 6]]
+        assert answer.hits("conversations") == ["a", "b", "c", "d", "e"]
+        assert (answer.failed, answer.end) == (2, 7)
+        assert answer.parked_page() == ("page/k", [0, 2, 4, 5, 6], 7)
+        # A first window that serves every ref it read needs no second.
+        windows.clear()
+        answer = await parked.serve_page(op="search.query", found=("page/k", 7, blob))
+        assert answer is not None and windows == [[7, 8, 9]] and answer.end == 10
+    # A page with twice the budget reads twice as many at first.
+    windows.clear()
+    with bind_budget(ReplyBudget(1_800, "call")):
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+        assert answer is not None and windows == [[0, 1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11, 12]]
+    windows.clear()
+    answer = await parked.serve_page(op="search.query", found=("page/k", 7, blob))
+    assert answer is not None and windows == [list(range(7, 13))]
+    assert (answer.failed, answer.end) == (1, None)
+
+
+async def test_a_chunk_served_inside_the_first_calls_time_window_is_served_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chunk read at its parked version keeps the write time that met the first call's
+    `since_seconds`: a page read once that window has moved past the write time still
+    serves it, and nothing else of the scope is dropped."""
+    from server.knowledge.app import parked_reads, search
+
+    written = datetime.now(UTC) - timedelta(seconds=3_700)
+    scopes: list[Any] = []
+
+    async def where(q: Any, ch: Any) -> Any:
+        scopes.append(q)
+        return search._common_where(q)
+
+    async def chunks_at(keys: Any, fields: Any, where: Any, params: Any, *, ch: Any) -> Any:
+        if params.get("since") is not None and written < params["since"]:
+            return []
+        row = {
+            "namespace": NS,
+            "source_uri": "doc://a",
+            "chunk_idx": 0,
+            "doc_version": 2,
+            "content": "the plan",
+            "context": "",
+            "tags": ["adr"],
+            "chunk_metadata": "{}",
+            "ingested_at": written,
+        }
+        return [row]
+
+    monkeypatch.setattr(parked_reads.search, "_where", where)
+    monkeypatch.setattr(parked_reads.source_candidates, "chunks_at", chunks_at)
+    monkeypatch.setattr(parked_reads, "get_client", lambda: object())
+    input = KnowledgeSearchInput(
+        org=ORG, namespace=NS, query="plan", since_seconds=3_600, tags=["adr"]
+    )
+    ref = {"ns": NS, "uri": "doc://a", "chunk": 0, "doc_version": 2, "matched_by": ["semantic"]}
+    found = await parked_reads._own_chunks(input, "m", [(4, ref)])
+    assert list(found) == [4] and found[4].matched == ("semantic",)
+    [scope] = scopes
+    assert scope.since_seconds is None and scope.tags == ["adr"]
+
+
+async def test_a_page_narrows_a_document_hit_to_the_span_the_search_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit the search narrowed to a span (`narrow_spans`) is served with that span cut
+    from its chunk again at the parked offsets; one it did not narrow has none."""
+    from server.knowledge.app import parked_reads
+    from server.knowledge.app.search import ChunkHit
+
+    def chunk(uri: str) -> ChunkHit:
+        return ChunkHit(
+            namespace=NS,
+            source_uri=uri,
+            chunk_idx=0,
+            doc_version=2,
+            content="We ship on Friday. The plan holds. Ask the release desk.",
+            context="",
+            tags=[],
+            distance=0.0,
+        )
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
+        return set(namespaces)
+
+    async def own(input: Any, model: str, refs: Any) -> dict[int, ChunkHit]:
+        return {i: chunk(ref["uri"]) for i, ref in refs}
+
+    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
+        return hits
+
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads, "_own_chunks", own)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    refs: list[Any] = [
+        (1, {"ns": NS, "uri": "doc://a", "span_at": [19, 34, 0.8]}),
+        (2, {"ns": NS, "uri": "doc://b"}),
+    ]
+    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", narrow_spans=True)
+    served, failed = await parked_reads.serve_parked_chunks(input, refs)
+    narrowed, whole = (hit for _, hit in served)
+    assert (narrowed.span, narrowed.span_start, narrowed.span_end) == ("The plan holds.", 19, 34)
+    assert narrowed.span_similarity == 0.8
+    assert (whole.span, whole.span_end) == ("", 0) and failed == 0
+
+
+async def test_a_page_of_a_duplicate_checks_related_records_is_served_as_related(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut of a duplicate check mostly leaves out its related records, which it serves
+    after its duplicates: a page holding no duplicate is served under `related`, so its
+    text does not call them the same defect. A page holding one keeps the verdict."""
+    related = {"namespace": "tracker-qa", "kind": "issue", "number": 7, "relation": "related"}
+
+    async def serve(*, op: str, found: Any) -> parked.PageAnswer:
+        return parked.PageAnswer("page/k", {"tracker": records}, 0, "duplicate_of")
+
+    monkeypatch.setattr(parked, "serve_page", serve)
+    input = SearchInput(org=ORG, namespace=NS, query="export crash", page="page/k@3")
+    records: list[Any] = [(3, related), (4, {**related, "number": 8})]
+    page = await parked.search_query_page(input, ("page/k", 3, {}))
+    assert page is not None and page.tracker is not None
+    assert page.tracker["verdict"] == "related"
+    assert "ALREADY REPORTED" not in "\n".join(tracker_leg.tracker_text_lines(page.tracker))
+    records = [(3, {**related, "relation": "duplicate"}), (4, related)]
+    page = await parked.search_query_page(input, ("page/k", 3, {}))
+    assert page is not None and page.tracker is not None
+    assert page.tracker["verdict"] == "duplicate_of"
+
+
+async def test_a_page_reads_tracker_records_without_their_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page lists a record by its number, kind, state, title and url: one read of the
+    rows, no read of the tracker graph or of the fixes' files, and none for a tracker that
+    cannot answer."""
+    from server.tracker.api.models import TrackerItemInput
+    from server.tracker.app import handlers
+    from server.tracker.domain.errors import TrackerUnavailable
+
+    class _Source:
+        async def items_by_number(self, org: str, namespace: str, nums: list[int]) -> Any:
+            if namespace == "tracker-down":
+                raise TrackerUnavailable("down")
+            row = {"is_pr": True, "state": "merged", "title": "fix", "url": "https://example.com"}
+            return {57: row}
+
+    async def bound(input: Any) -> Any:
+        return input
+
+    monkeypatch.setattr(handlers.tsource, "tracker_source", lambda org, ns: _Source())
+    monkeypatch.setattr(handlers.common, "_bound_input", bound)
+    records = await handlers.tracker_records(
+        TrackerItemInput(org=ORG, namespace="tracker-acme", numbers=[57, 404])
+    )
+    assert records == [
+        {
+            "number": 57,
+            "kind": "pr",
+            "state": "merged",
+            "title": "fix",
+            "url": "https://example.com",
+        }
+    ]
+    down = TrackerItemInput(org=ORG, namespace="tracker-down", numbers=[57])
+    assert await handlers.tracker_records(down) == []
+
+
+async def test_a_search_without_a_ref_book_builds_no_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The knowledge renderer builds a hit's ref only for a request with a book to note
+    it in: a call that is never cut builds none."""
+    from server.knowledge.app.search import ChunkHit
+
+    def refuse(*args: Any) -> Any:
+        raise AssertionError("no ref without a book")
+
+    monkeypatch.setattr(parked, "chunk_ref", refuse)
+    hit = ChunkHit(
+        namespace=NS,
+        source_uri="doc://a",
+        chunk_idx=0,
+        doc_version=2,
+        content="text",
+        context="",
+        tags=[],
+        distance=0.1,
+    )
+    [served] = knowledge_search._as_search_hits([(NS, [hit])])
+    assert served.source_uri == "doc://a"

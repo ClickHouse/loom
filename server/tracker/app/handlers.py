@@ -33,7 +33,7 @@ from server.tracker.api.models import (
 )
 from server.tracker.app import common
 from server.tracker.app import source as tsource
-from server.tracker.app.facts import fact_of, tracker_fact_line
+from server.tracker.app.facts import fact_of, kind_of, tracker_fact_line
 from server.tracker.app.test_signal import test_signal_for
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.links import LinkCandidate, LinkStats
@@ -79,6 +79,34 @@ async def handle_tracker_item(input: TrackerItemInput) -> TrackerItemOutput:
         )
     await _attach_fixed_by_files(src, input.org, input.namespace, items)
     return TrackerItemOutput(items=items, unknown=[n for n in nums if n not in rows])
+
+
+async def tracker_records(input: TrackerItemInput) -> list[dict[str, Any]]:
+    """The records `input.numbers` name (the first ten), each by its number, kind, state,
+    title and url alone: `tracker.item`'s read of the rows without the graph, the facts
+    and the fixes' files, for a reader that lists records as a search does. A tracker
+    that cannot answer gives none."""
+    input = await common._bound_input(input)
+    nums = sorted({int(n) for n in input.numbers if int(n) > 0})[:10]
+    if not nums:
+        return []
+    src = tsource.tracker_source(input.org, input.namespace)
+    try:
+        rows = await src.items_by_number(input.org, input.namespace, nums)
+    except TrackerUnavailable as e:
+        common._unavailable("tracker.item", input.namespace, e)
+        return []
+    return [
+        {
+            "number": n,
+            "kind": kind_of(r),
+            "state": common._s(r.get("state")),
+            "title": common._s(r.get("title")),
+            "url": common._s(r.get("url")),
+        }
+        for n in nums
+        if (r := rows.get(n))
+    ]
 
 
 async def _attach_fixed_by_files(src: Any, org: str, ns: str, items: list[dict[str, Any]]) -> None:
