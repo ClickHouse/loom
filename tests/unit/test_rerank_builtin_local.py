@@ -1999,6 +1999,64 @@ async def test_an_inference_is_fitted_and_stopped_a_hand_off_before_its_deadline
 
 
 @pytest.mark.asyncio
+async def test_a_batch_that_overruns_the_deadline_times_out_and_the_run_stops_after_it(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch can run past every estimate: the search times out at its deadline and keeps
+    its fused order, and the inference, which holds the slot until it ends, stops after
+    that batch rather than running all 30. With no rate yet, each pair takes 1 s on a clock
+    the loop and the inference share, and the second 4 s against a 3 s timeout: the run
+    returns after the second pair, at 5 s, and frees the slot then."""
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    stub_model.clock, stub_model.pair_s = clock, 1.0
+    batches = _batches
+
+    def _second_overruns(*args: Any) -> Iterator[float]:
+        for i, s in enumerate(batches(*args)):
+            if i == 1:
+                clock.advance(3.0)  # the second pair takes 4 s, past every estimate
+            yield s
+
+    monkeypatch.setitem(globals(), "_batches", _second_overruns)
+    texts = [f"{chr(97 + i % 26)} {i}" for i in range(LOCAL_RERANK_TOP)]
+    cands = _cands(*texts)
+    degradations.begin()
+    assert await _local(cands, timeout_s=3.0) is cands
+    turns = local_rerank._turns()
+    await _until(lambda: not turns.slot.locked())
+    assert stub_model.calls == [("q", texts[:2])]
+    assert clock.t == 5.0
+    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
+
+
+@pytest.mark.asyncio
+async def test_the_head_is_fitted_to_the_reranks_deadline_not_the_callers_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller's cut bounds the wait for the slot, not the inference (`BudgetDeadline`),
+    so the head is fitted to the rerank's own deadline: at 1 s a pair, a search with 5 s
+    under a cut 2 s away scores the four pairs that end before its deadline, not the one
+    that would end before the cut less CUT_RESERVE_S."""
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    stub_model.clock, stub_model.pair_s = clock, 1.0
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 1.0)
+    handed = _handed(monkeypatch)
+    texts = ["a 1", "b 2", "c 3", "d 4", "e 5", "f 6"]
+    degradations.begin()
+    with cut_deadline.cut_by(lambda: 2.0):
+        out = await _local(_cands(*texts), timeout_s=5.0)
+    assert handed == [texts[:4]]
+    assert [c.content_excerpt for c in out] == ["d 4", "c 3", "b 2", "a 1", "e 5", "f 6"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 4 of 6 scored)"]
+
+
+@pytest.mark.asyncio
 async def test_an_inference_judges_its_next_batch_by_its_text_too(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
