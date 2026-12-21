@@ -85,10 +85,10 @@ export function CatalogueCard({
   const [all, setAll] = useState(false);
   const head = cardHeadline(card);
   // The answer carries lint findings to a namespace admin alone.
-  const lint = card.card_lint;
-  const admin = lint !== null;
+  const admin = card.card_lint !== null;
+  const findings = card.card_lint ?? [];
   const withheld =
-    card.description === null && (lint ?? []).some((f) => f.action === "refuse" && f.field === "description");
+    card.description === null && findings.some((f) => f.action === "refuse" && f.field === "description");
   const items = all ? card.items : card.items.slice(0, ITEMS_SHOWN);
   const probe = probeLine(card, admin);
   const words = wordLines(card.capabilities);
@@ -189,7 +189,7 @@ export function CatalogueCard({
       ))}
       {probe && <p className="text-warn">{probe}</p>}
       {card.tags_pending && <p className="text-text-muted">{TAGS_PENDING}</p>}
-      {(card.cost_30d || rate || lint) && (
+      {(card.cost_30d || rate || findings.length > 0) && (
         <div className="space-y-1 border-t border-border pt-2">
           {card.cost_30d && (
             <p>
@@ -203,7 +203,7 @@ export function CatalogueCard({
               <ColumnValue value={rate} />
             </p>
           )}
-          {lint && lint.length > 0 && <CardFindings findings={lint} label="Lint findings" actions />}
+          {findings.length > 0 && <CardFindings findings={findings} label="Lint findings" actions />}
         </div>
       )}
       {onEdit && (

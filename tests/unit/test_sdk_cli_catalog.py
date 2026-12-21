@@ -1,9 +1,9 @@
 """`loom sources catalog` over a scripted server: the cards it prints and the lists it
 sends; an admin's spend and budget lines and a failing probe's line; with --lint the
 findings, a refusing one exiting 1 and lint the server ignored said once; every page read
-on, a continued card printed once, and --json one array; a refusal, with --json its
-detail, and the server that lacks the op; and the wire names it reads, held to the
-generated ops."""
+on, a continued card printed once, and --json one array, with one source its items; a
+refusal, with --json its detail, and the server that lacks the op; and the wire names it
+reads, held to the generated ops."""
 
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, wiring
 
 OP = "knowledge.catalog"
-# The card parts every request asks for, with no items; with --lint, the findings too.
+# The card parts every request asks for, with no items but for --json naming one source;
+# with --lint, the findings too.
 PRINTED = ["items", "mode", "probe", "rate", "cost_30d"]
 PARTS = {"fields": PRINTED, "include_items": False}
 LINTED = {"fields": [*PRINTED, "card_lint"], "include_items": False, "lint": True}
@@ -172,6 +173,27 @@ def test_every_page_is_read_a_continued_card_prints_once_and_json_is_one_array(
     assert _sent(server) == [kinds, {**kinds, "cursor": "c2"}] * 2
 
 
+# Fails when --json naming one source leaves its items out, so an item's key, which the
+# item flags of `loom knowledge source update` take, is printed nowhere, or another read
+# lists items.
+def test_json_naming_one_source_lists_its_items_with_their_keys(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    item = {"key": "channel:C0123", "name": "oncall"}
+    answer = {"sources": [_card("chat", kind="slack", items=[item])]}
+    server = wired(ScriptedServer(knowledge_catalog=[answer] * 3))
+    code, out, _ = _catalog(capsys, "--source", "chat", "--json")
+    assert code == 0
+    assert json.loads(out)[0]["sources"][0]["items"] == [item]
+    _catalog(capsys, "--source", "chat")
+    _catalog(capsys, "--source", "chat", "--source", "wiki", "--json")
+    assert _sent(server) == [
+        {**PARTS, "include_items": True, "sources": ["chat"]},
+        {**PARTS, "sources": ["chat"]},
+        {**PARTS, "sources": ["chat", "wiki"]},
+    ]
+
+
 def test_a_catalogue_longer_than_one_run_reads_says_how_to_narrow_it(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -253,6 +275,10 @@ def test_a_failing_probe_prints_its_counts_and_missing_fields_and_a_passing_one_
     ]
     passing = _card("tracker", probe=_probe("ok", "unknown"), missing_fields=[])
     assert cli_catalog.card_lines(passing, lint=False)[2:] == []
+    # A probe that failed on a field a newer listing provides again flags nothing until
+    # it runs again.
+    stale = _card("tracker", probe={**_probe("ok"), "failing": True}, missing_fields=[])
+    assert cli_catalog.card_lines(stale, lint=False)[2:] == []
 
 
 def test_a_long_first_sentence_is_cut_and_a_line_break_shown_escaped() -> None:
@@ -275,7 +301,10 @@ def test_field_names_match_the_generated_ops() -> None:
         spec.output
     )
     card = {"namespace", "name", "kind", "type", "state", "documents", "description", "mode"}
-    assert card | {"card_lint", "continued", "cost_30d", "rate", "probe"} <= _keys("CatalogCard")
+    assert card | {"card_lint", "continued", "cost_30d", "rate", "probe", "items"} <= _keys(
+        "CatalogCard"
+    )
+    assert "key" in _keys("CatalogItem")
     assert {"embedding_usd", "extraction_usd", "includes_mirrors", "window_days"} <= _keys(
         "CostView"
     )

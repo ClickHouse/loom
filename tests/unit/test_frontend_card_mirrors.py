@@ -1,8 +1,9 @@
 """The dashboard's card words and bounds are the server's: frontend/src/lib/catalogCard.ts
-words each tier, clock state, authority grade and lint rule the server sends, offers an
-item tag input only on the item types the server tags, and checks a tag, a description
-and the examples against the server's bounds before a save, so an Edit card dialog never
-offers what a save refuses. Read as text, a regex over the TypeScript file."""
+words each tier, clock state, authority grade, capability word and lint rule the server
+sends, offers an item tag input only on the item types the server tags, and checks a tag,
+a description and the examples against the server's bounds before a save, so an Edit card
+dialog never offers what a save refuses. Read as text, a regex over the TypeScript
+file."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from server.core.evidence import Authority
 from server.knowledge.domain import catalog_card
 from server.knowledge.domain.catalog_card import LintRule
 from server.knowledge.domain.modes import ClockState, QualityTier
+from server.knowledge.domain.source_contract import Word
 
 CARD_TS = (Path(__file__).resolve().parents[2] / "frontend/src/lib/catalogCard.ts").read_text()
 
@@ -38,13 +40,15 @@ def _const(name: str) -> str:
     return m.group(1)
 
 
-# Fails when a tier, clock state, authority grade or lint rule the server sends has no
-# words in the dashboard, or the dashboard words a code the server no longer sends.
+# Fails when a tier, clock state, authority grade, capability word or lint rule the
+# server sends has no words in the dashboard, or the dashboard words a code the server no
+# longer sends.
 def test_every_code_the_server_sends_has_its_words() -> None:
     assert _keys("TIER_WORDS") == set(get_args(QualityTier))
     assert _keys("CLOCK_WORDS") == set(get_args(ClockState))
     assert _keys("AUTHORITY_WORDS") == set(get_args(Authority))
     assert _keys("ADVICE_WORDS") == set(get_args(LintRule))
+    assert _keys("WORD_LABELS") == set(get_args(Word))
 
 
 # Fails when the dialog offers a tag input on an item type the server refuses

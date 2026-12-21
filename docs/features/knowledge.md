@@ -2318,7 +2318,14 @@ line (with `(mirrored spend left out)` when the mirror's rows are not counted) a
 `rate:` line. The repository sets follow as cards, then one line a pushed set. It reads
 every page through `next`, asking only for the card parts it prints and no items.
 `--source` and `--kind` keep the sources named, and `--json` prints the answers of the
-pages it read as one JSON array, or a refusal's code and detail.
+pages it read as one JSON array, or a refusal's code and detail. With `--json` and one
+`--source`, the card lists the items you may see, each followed channel included: an
+item's `key` is the KEY that `--item-description` and `--item-tag` of
+`loom knowledge source update` take.
+
+```bash
+loom sources catalog --namespace support --source team-chat --json
+```
 
 In the dashboard, Library → Sources → **Catalogue** shows the same cards to every reader
 of the namespace ([document sources](dashboard.md#document-sources)), and a namespace

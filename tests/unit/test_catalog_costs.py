@@ -34,18 +34,28 @@ class _Ledger:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.reads: list[tuple[str, list[str]]] = []
         self.fails = False
+        # The mirror read waits until cancelled, which it records.
+        self.mirror_hangs = False
+        self.mirror_cancelled = False
         monkeypatch.setattr(catalog_store, "source_costs", self._home)
         monkeypatch.setattr(catalog_store, "mirror_costs_of", self._mirror)
 
     async def _home(self, org: str, namespace: str, ids: Any) -> Any:
         self.reads.append(("home", list(ids)))
         if self.fails:
+            await asyncio.sleep(0)  # the mirror read starts first
             raise RuntimeError("the ledger did not answer")
         return {"s-chat": (0.3, 0.05)}
 
     async def _mirror(self, org: str, ids: Any) -> Any:
         if ids:
             self.reads.append(("mirror", list(ids)))
+        if self.mirror_hangs:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.mirror_cancelled = True
+                raise
         return {"s-dm": (0.2, 0.1)} if ids else {}
 
 
@@ -85,6 +95,21 @@ def test_a_failed_read_is_noted_and_reads_null(monkeypatch: pytest.MonkeyPatch) 
     degradations.begin()
     assert _views(ADMIN) is None
     assert degradations.current() == ["knowledge.catalog: cost_unread (RuntimeError)"]
+
+
+# Fails when a failed home read leaves the mirror read running after the catalogue has
+# answered.
+def test_a_failed_read_cancels_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    ledger = _Ledger(monkeypatch)
+    ledger.fails = ledger.mirror_hangs = True
+
+    async def views() -> tuple[dict[str, CostView] | None, bool]:
+        out = await catalog_costs.cost_views(
+            PLATFORM, ORG, NS, [SHARED, PRIVATE], op="knowledge.catalog"
+        )
+        return out, ledger.mirror_cancelled
+
+    assert asyncio.run(views()) == (None, True)
 
 
 class _Recorder:

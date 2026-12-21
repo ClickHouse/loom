@@ -7,9 +7,9 @@ to."""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 
+from server.core.background import gather_or_cancel
 from server.knowledge.api.models_catalog import CostView
 from server.knowledge.domain.catalog_card import Viewer
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
@@ -31,7 +31,7 @@ async def cost_views(
         else []
     )
     try:
-        home, private = await asyncio.gather(
+        home, private = await gather_or_cancel(
             catalog_store.source_costs(org, namespace, [s.source_id for s in sources]),
             catalog_store.mirror_costs_of(org, mirrored),
         )

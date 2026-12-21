@@ -142,6 +142,13 @@ describe("CatalogueCard", () => {
     expect(within(viewer).queryByRole("list", { name: "Lint findings" })).toBeNull();
   });
 
+  // Fails when an admin's card with no spend (its ledger read failed), no rate (a
+  // connected source) and no finding draws an empty admin block.
+  it("draws no admin block with nothing to put in it", () => {
+    const card = show({ ...RUNBOOKS, cost_30d: null, rate: null, card_lint: [] });
+    expect(card.querySelector(".border-t")).toBeNull();
+  });
+
   // Fails when a paused rate does not name its time as the Library row does.
   it("names a paused rate's time", () => {
     const paused = { state: "paused", paused_until: "2026-12-01T10:00:00Z", rate_limited_24h: 3 };

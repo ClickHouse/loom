@@ -35,10 +35,11 @@ _CAPPED: Final = (
     "loom sources catalog: more cards than one run reads; narrow with --source or --kind"
 )
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s")
-# The card parts the lines print, sent as `fields` with `include_items` false: the server
-# reads no other part and lists no item, each of which takes room on every page. `items`
-# keeps the documents counted; `probe` carries the missing fields, and the server fills
-# `rate` and `cost_30d` for a namespace admin alone.
+# The card parts the lines print, sent as `fields`, with `include_items` false but for
+# --json naming one source (`_pages`): the server reads no other part and lists no item,
+# each of which takes room on every page. `items` keeps the documents counted; `probe`
+# carries the missing fields and, since no narrower part gives them, the card's examples;
+# the server fills `rate` and `cost_30d` for a namespace admin alone.
 PRINTED_PARTS: Final = ("items", "mode", "probe", "rate", "cost_30d")
 
 CATALOG_HELP: Final = """\
@@ -50,8 +51,10 @@ budget; then the repository document sets and each namespace's largest pushed se
 --lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a
 text from being saved or served, `advise` does not. --source and --kind keep the sources
 named. --json prints the operation's answers as one JSON array, one answer per page read,
-each card with only the parts this command prints and no items, or a refusal's code and
-detail.
+each card with only the parts this command prints, or a refusal's code and detail. A card
+lists no items, except with --json and one --source: that card then lists the items you
+may see, each followed channel included, and an item's `key` is the KEY that
+`loom knowledge source update --item-description` and `--item-tag` take.
 
   loom sources catalog --namespace eng
   loom sources catalog --namespace eng --kind slack --lint
@@ -152,16 +155,14 @@ def _probe_line(card: Mapping[str, Any]) -> str | None:
     """The examples that found nothing and the fields no longer provided; None when the
     probe flags nothing."""
     probe = card.get("probe") or {}
-    missing = [str(f) for f in card.get("missing_fields") or []]
-    if not probe.get("failing") and not missing:
-        return None
     outcomes = [e.get("outcome") for e in probe.get("examples") or []]
+    missing = [str(f) for f in card.get("missing_fields") or []]
     parts = []
-    if found_nothing := sum(o == "no_hit" for o in outcomes):
+    if probe.get("failing") and (found_nothing := outcomes.count("no_hit")):
         parts.append(f"{found_nothing} of {len(outcomes)} examples found nothing")
     if missing:
         parts.append(f"missing fields: {', '.join(missing)}")
-    return f"  probe: {'; '.join(parts)}"
+    return f"  probe: {'; '.join(parts)}" if parts else None
 
 
 def card_lines(card: Mapping[str, Any], *, lint: bool) -> list[str]:
@@ -240,9 +241,14 @@ def _cursor(answer: Mapping[str, Any]) -> str:
 
 
 async def _pages(agent: Any, args: argparse.Namespace) -> tuple[list[Any], bool]:
-    """Every page of the catalogue, at most `MAX_PAGES`, and whether more were left."""
+    """Every page of the catalogue, at most `MAX_PAGES`, and whether more were left. With
+    --json and one --source the card lists its items, so --json prints each item's key: a
+    request that names one source lists each followed channel too."""
     parts = [*PRINTED_PARTS, "card_lint"] if args.lint else list(PRINTED_PARTS)
-    body: dict[str, Any] = {"fields": parts, "include_items": False}
+    body: dict[str, Any] = {
+        "fields": parts,
+        "include_items": args.json and len(args.sources) == 1,
+    }
     if args.sources:
         body["sources"] = args.sources
     if args.kinds:
