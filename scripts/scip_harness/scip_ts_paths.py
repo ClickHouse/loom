@@ -34,7 +34,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -255,15 +255,20 @@ def _redirected(target: str, data: dict[str, Any]) -> list[str]:
     return out
 
 
-def resolution_candidates(pkg_dir: Path, data: dict[str, Any]) -> tuple[list[Path], list[Path]]:
-    """The files the compiler can resolve an import of the package whose `package.json`, in
-    `pkg_dir`, holds `data`, to with no `paths` alias, whatever the importing file's
-    conditions: for each target of its `exports`, under every condition, and its `types`,
-    `typings`, `module` and `main`, and the `index` an import of none takes, each where
-    `typesVersions` sends it too, the forms it can be emitted from (`_source_for`) with
-    each extension the compiler tries, declarations among them, and an `index` below each
-    form. Also the directories a pattern target's entries lie in, at each of those forms,
-    as the compiler can take any entry below one (`_expand_pattern`)."""
+def resolution_candidates(
+    pkg_dir: Path, data: dict[str, Any], ends: Sequence[Files] = (_ON_DISK,)
+) -> tuple[list[Path], list[Path]]:
+    """The files the compiler can resolve an import of an entry of the package whose
+    `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
+    importing file's conditions: for each target of its `exports`, under every condition,
+    and its `types`, `typings`, `module` and `main`, and the `index` an import of none
+    takes, each where `typesVersions` sends it too, the forms it can be emitted from
+    (`_source_for`) with each extension the compiler tries, declarations among them, and
+    an `index` below each form. Also the directory a pattern target's entries lie in: the
+    first of those forms a directory of one of `ends` holds (the trees `files` reads, such
+    as a window's base and head), as the rewrite expands the pattern there
+    (`_expand_pattern`), and the compiler can take any entry below it. A subpath import of
+    a package with no `exports` names no entry."""
     named = [*_leaves(data.get("exports")), "index"]
     named += [
         v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
@@ -278,7 +283,8 @@ def resolution_candidates(pkg_dir: Path, data: dict[str, Any]) -> tuple[list[Pat
         if segs and segs[0] in _BUILD_DIRS:
             forms += ["/".join(["src", *segs[1:]]), "/".join(segs[1:])]
         if star:
-            roots += [pkg_dir / form for form in forms]
+            held = [form for form in forms if any(end.is_dir(pkg_dir / form) for end in ends)]
+            roots += [pkg_dir / held[0]] if held else []
             continue
         files.append(pkg_dir / rel)
         for form in forms:

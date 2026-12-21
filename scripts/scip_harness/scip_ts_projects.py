@@ -2156,8 +2156,8 @@ def sources_moved(
     reads those). Without the rewrite (not `paths`) the compiler resolves a package a
     member reaches through a link in node_modules (`_linked`) by the importing file's
     conditions, so the window moves an import of such a package alone, where it adds or
-    deletes any file the compiler can take for it or changes a link on the way to one
-    (`_resolution_moved`), `src/index.ts` or `src/index.d.ts` beside the `src/index.js`
+    deletes a file the compiler can take for one of its entries or changes a link on the
+    way to one (`_resolution_moved`), `src/index.ts` or `src/index.d.ts` beside the `src/index.js`
     of a `require` export the rewrite does not read among them. The rewrite maps a
     package's export to the first file it finds of the forms the export's target can
     have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and a pattern
@@ -2231,9 +2231,10 @@ def _resolution_moved(
     relinked: frozenset[str],
 ) -> bool:
     """Whether a window that adds or deletes `touched` and relinks `relinked` moves an
-    import the compiler resolves to one of `packages` with no alias, by the files it can
-    take for each and the directories a pattern target's entries lie in
-    (`scip_ts_paths.resolution_candidates`, of the module `rewrite`): a file it can take,
+    import the compiler resolves to an entry of one of `packages` with no alias, by the
+    files it can take for each entry and the directories a pattern target's entries lie
+    in, at the base or the head (`scip_ts_paths.resolution_candidates`, of the module
+    `rewrite`): a file it can take,
     under any condition, the importing file's or another's, a declaration beside the file
     a target names, or where `typesVersions` sends it, is one the base lacks or holds and
     the checkout does not, or a link the window changes lies on the way to it; or the
@@ -2242,7 +2243,7 @@ def _resolution_moved(
     files: list[Path] = []
     roots: list[Path] = []
     for _name, pkg_dir, data in packages:
-        got, below = rewrite.resolution_candidates(pkg_dir, data)
+        got, below = rewrite.resolution_candidates(pkg_dir, data, (_ReadPaths(), at_base))
         files += got
         roots += below
     if relinked and _reads_through(root, relinked, [*files, *roots]):
