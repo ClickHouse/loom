@@ -7,20 +7,19 @@ the Postgres ones are checked against the partial index they must match."""
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.schema import pg_online_index
 from server.knowledge.app import ingest_jobs
 from server.knowledge.domain import media
 from server.knowledge.store import ingestions, pg_jobs
 from server.knowledge.store.ingestions import Lane
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, run
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 64
@@ -232,37 +231,37 @@ def test_a_lanes_running_jobs_are_its_live_runs_of_the_namespace() -> None:
     assert running(Lane.INGEST) == 1
 
 
-class _Dated(LocalCH):
-    """clickhouse-local's rows with `oldest` read as the driver reads a DateTime64."""
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        rows = await super().query_all(sql, params)
-        return [{**r, "oldest": datetime.fromisoformat(r["oldest"])} for r in rows]
-
-
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_queue_age_counts_only_the_jobs_a_run_could_take() -> None:
-    """Fails when a job waiting out its namespace's quota or spend share, or a job of a
-    refused org, sets the age: a route restarting beside a day-long quota wait would then
-    page `LoomTranscriberQueueOld` at once."""
-    ch = _Dated(
+def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job its namespace's quota or spend share holds back, or a job of an org
+    no pass takes work of (refused, or deleted and not yet erased), sets the age: a route
+    restarting beside a day-long quota wait would then page `LoomTranscriberQueueOld` at
+    once. A quota or spend wait that has ended counts: the job waits for a run."""
+    later = "now64(3) + 3600"
+    ch = KeptCH(
+        tmp_path,
         ddl("knowledge_ingestions"),
-        _job(1, fmt="audio", code="over_quota", created="now64(3) - 18000"),
-        _job(2, fmt="audio", code="over_budget", created="now64(3) - 14400"),
+        _job(1, fmt="audio", code="over_quota", created="now64(3) - 18000", due=later),
+        _job(2, fmt="audio", code="over_budget", created="now64(3) - 14400", due=later),
         _job(3, org="suspended", fmt="audio", created="now64(3) - 10800"),
-        _job(4, fmt="audio", code="extractor_unavailable", created="now64(3) - 600"),
-        _job(5, fmt="video", code="over_quota", created="now64(3) - 7200"),
+        _job(4, org="gone", fmt="audio", created="now64(3) - 9000"),
+        _job(5, fmt="audio", code="extractor_unavailable", created="now64(3) - 600"),
+        _job(6, fmt="video", code="over_quota", created="now64(3) - 7200", due=later),
+        _job(7, fmt="video", code="over_budget", created="now64(3) - 3600"),
     )
+    monkeypatch.setattr(ingestions, "_default_client", lambda: ch)
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")
 
     def ages(refused: list[str]) -> dict[str, float]:
-        oldest = asyncio.run(ingestions.oldest_open(Lane.TRANSCRIBE, refused=refused, ch=ch))
+        oldest = asyncio.run(ingest_jobs.oldest_open(Lane.TRANSCRIBE, refused=refused))
         return {f: (naive_utc_now() - at).total_seconds() for f, at in oldest.items()}
 
-    # The audio job waiting for its route counts; video's one job waits its quota.
+    # The audio job waiting for its route counts, and the video job whose spend wait ended.
     by = ages(["suspended"])
-    assert by.keys() == {"audio"} and 600 <= by["audio"] < 900
-    by = ages([])
-    assert by.keys() == {"audio"} and 10_800 <= by["audio"] < 11_100
+    assert 600 <= by["audio"] < 900 and 3_600 <= by["video"] < 3_900
+    assert 10_800 <= ages([])["audio"] < 11_100
 
 
 def _upload(n: int, fmt: str, sha: str) -> str:

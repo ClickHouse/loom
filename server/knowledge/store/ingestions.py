@@ -341,7 +341,8 @@ _SELECT = (
 # same window).
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
 # The waits of a job its namespace's own daily audio quota or spend share holds back, a SQL
-# list: such a job waits on purpose whatever its route, so the queue's age leaves it out.
+# list: such a job waits on purpose whatever its route, so the queue's age leaves it out
+# until the wait's `next_attempt_at`.
 QUOTA_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}')"
 
 
@@ -463,23 +464,23 @@ async def open_in_lane(
 
 async def oldest_open(
     lane: Lane, *, refused: Sequence[str], ch: _CHClient | None = None
-) -> dict[str, datetime]:
-    """When the oldest unexpired open job of `lane` of each format across every org was
-    queued (naive UTC); a format with none is absent. Left out: mirrors (a figure read here
-    leaves the mirror), a job waiting out its namespace's quota or spend share
-    (`QUOTA_WAITS_SQL`), and the jobs of the `refused` orgs, which `due` never offers. A
-    scan of the open jobs, as `due` reads them."""
+) -> dict[tuple[str, str], datetime]:
+    """When the oldest unexpired open job of `lane` of each format and org was queued (naive
+    UTC), by (format, org); a pair with none is absent. Left out: mirrors (a figure read
+    here leaves the mirror), a job its namespace's quota or spend share holds back while
+    that wait lasts (`QUOTA_WAITS_SQL`), and the jobs of the `refused` orgs, which `due`
+    never offers. A scan of the open jobs, as `due` reads them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {}
     left_out = org_registry.ch_refused_sql("org", refused, params)
     rows = await ch.query_all(
-        f"SELECT format, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
+        f"SELECT format, org, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND error_code NOT IN {QUOTA_WAITS_SQL} AND {not_reserved_sql()}{left_out}"
-        " GROUP BY format",
+        f" AND NOT (error_code IN {QUOTA_WAITS_SQL} AND next_attempt_at > now64(3))"
+        f" AND {not_reserved_sql()}{left_out} GROUP BY format, org",
         params=params,
     )
-    return {str(r["format"]): to_naive_utc(r["oldest"]) for r in rows}
+    return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}
 
 
 async def upload_ended(

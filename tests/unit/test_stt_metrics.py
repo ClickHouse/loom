@@ -363,14 +363,14 @@ def _stub_reading(
     monkeypatch: pytest.MonkeyPatch,
     oldest: dict[str, Any],
     declared: dict[str, Any],
-    refused: Sequence[str] | None = (),
+    refused_orgs: Sequence[str] | None = (),
 ) -> list[tuple[Lane, list[str]]]:
-    """The stores and the routes a reading asks, as given, with `refused` the orgs the
+    """The stores and the routes a reading asks, as given, with `refused_orgs` the orgs the
     passes refuse (None: unknown); the lanes it read, each with the orgs it left out."""
     reads: list[tuple[Lane, list[str]]] = []
 
     async def work_refused() -> list[str] | None:
-        return None if refused is None else list(refused)
+        return None if refused_orgs is None else list(refused_orgs)
 
     async def oldest_open(lane: Lane, *, refused: list[str]) -> dict[str, Any]:
         reads.append((lane, refused))
@@ -395,7 +395,7 @@ def test_a_pass_reads_each_formats_age_with_whether_its_own_route_answers(
     hour_ago = naive_utc_now() - timedelta(hours=1)
     declared = {"audio": "http://stt", "video": ""}
     oldest = {"audio": hour_ago, "video": hour_ago}
-    reads = _stub_reading(monkeypatch, oldest, declared, refused=["suspended"])
+    reads = _stub_reading(monkeypatch, oldest, declared, refused_orgs=["suspended"])
     asyncio.run(transcribe._read_queue_age())
     by = {a["format"]: (age, a["route"]) for age, a in _read(age_gauge)}
     assert by["audio"][1] == "up" and by["video"][1] == "down"
@@ -435,7 +435,7 @@ def test_a_reading_while_the_refused_orgs_are_unknown_sets_nothing(
 ) -> None:
     """Fails when the age is read while the orgs the passes refuse are unknown: a suspended
     org's old job, which no pass takes, would count and page."""
-    reads = _stub_reading(monkeypatch, {"audio": naive_utc_now()}, {}, refused=None)
+    reads = _stub_reading(monkeypatch, {"audio": naive_utc_now()}, {}, refused_orgs=None)
     asyncio.run(transcribe._read_queue_age())
     assert reads == [] and _read(age_gauge) == []
 

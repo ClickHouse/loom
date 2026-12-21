@@ -410,15 +410,15 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
 ) -> None:
     """An erasure's count of a scope's transcriptions takes its open audio and video jobs,
     the mirror's too, and no job whose transcript is stored, ended or expired; the queue's
-    age leaves out an older mirror job, older jobs waiting out their namespace's quota or
-    spend share, and a refused org's older job. Both read `knowledge_jobs_transcribe_open`
-    among many open documents' jobs."""
+    age, by org, leaves out an older mirror job, older jobs their namespace's quota or spend
+    share holds back while the wait lasts, and a refused org's job. Both read
+    `knowledge_jobs_transcribe_open` among many open documents' jobs."""
     from server.core.naming import new_mirror_name
     from server.knowledge.store import pg_jobs
     from server.knowledge.store.ingestions import Lane
 
     now, mirror = _now(), new_mirror_name()
-    public = await _job("acme", source_uri="up://call", format="audio")
+    await _job("acme", source_uri="up://call", format="audio")
     await _job("acme", source_uri="up://clip", format="video", namespace=mirror)
     await _job(
         "acme",
@@ -445,7 +445,16 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
             namespace="wiki",
             error_code=code,
             created_at=now - timedelta(hours=5),
+            next_attempt_at=now + timedelta(hours=1),
         )
+    ended = await _job(
+        "acme",
+        source_uri="up://ended",
+        format="audio",
+        namespace="wiki",
+        error_code="over_quota",
+        created_at=now - timedelta(hours=4),
+    )
     held = await _job(
         "suspended", source_uri="up://held", format="audio", created_at=now - timedelta(hours=3)
     )
@@ -459,9 +468,12 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
 
     assert await pg_jobs.open_in_lane("acme", ["docs", mirror], lane=Lane.TRANSCRIBE) == 3
     assert await pg_jobs.open_in_lane("acme", ["docs"], lane=Lane.TRANSCRIBE) == 1
-    oldest = pg_jobs.oldest_open
-    assert await oldest(Lane.TRANSCRIBE, refused=["suspended"]) == {"audio": public["created_at"]}
-    assert await oldest(Lane.TRANSCRIBE, refused=[]) == {"audio": held["created_at"]}
+    acme = {("audio", "acme"): ended["created_at"]}
+    assert await pg_jobs.oldest_open(Lane.TRANSCRIBE, refused=["suspended"]) == acme
+    assert await pg_jobs.oldest_open(Lane.TRANSCRIBE, refused=[]) == {
+        **acme,
+        ("audio", "suspended"): held["created_at"],
+    }
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
     fetch, fetchval = pg.fetch, pg.fetchval

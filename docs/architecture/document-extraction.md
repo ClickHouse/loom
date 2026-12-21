@@ -1009,8 +1009,9 @@ worker's `stalled` state allows one interval plus that deadline.
 A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
 
 1. judges an upload's job as the ingest queue does (the review and the org's documents limit, `_refuse_early`);
-2. reads the format's route (`extractors.media_route`): none fails `no_extractor`, one whose capabilities cannot be
-   read waits `extractor_unavailable`;
+2. reads the format's route (`extractors.media_route`): none fails `no_extractor`, one whose capabilities cannot be read
+   waits `extractor_unavailable`, unless its namespace's quota or spend share holds the job (`app_media.held`, the waits
+   of step 3 that need no route), so a held job keeps its wait through a route outage;
 3. admits the call (`app_media.admit`): a remote route with no `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` fails
    `stt_unpriced`; stored media past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` fails `too_large` (an upload no longer stored
    fails `original_gone` first); a namespace whose audio seconds in the last 24 hours reach
@@ -1083,11 +1084,12 @@ media, `lease_lost`, `stopped` for a call whose own run was cancelled (its worke
 pass reads for audio and video each the age of the oldest open job of the format waiting for its transcript and whether
 a route the format can go to declares it: its own route, else each media type's route that names it, each read within
 5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or
-down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. The age counts only jobs a
-run could take: a job waiting out its namespace's quota or spend share (`over_quota`, `over_budget`) waits whatever the
-route, and the queue never offers a job of an org the passes refuse (`org_registry.work_refused`), so neither is in it,
-and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and the age leaves
-mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. The age counts only jobs
+a run could take: a job its namespace's quota or spend share holds back (`over_quota`, `over_budget`) waits whatever the
+route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); no pass
+takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill asks), so
+neither is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and
+the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 

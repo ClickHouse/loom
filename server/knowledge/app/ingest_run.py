@@ -1857,20 +1857,20 @@ async def _transcribe(job: dict[str, Any]) -> str:
     return state
 
 
-def _failure_end(state: str, backend: str) -> tuple[str, str, str]:
-    """The state a failure left the job in, the end it counts as (`_STT_FAILED`), and the
-    route's backend."""
-    return state, _STT_FAILED.get(state, state), backend
+def _failure_end(state: str) -> tuple[str, str]:
+    """The state a failure left the job in, and the end it counts as (`_STT_FAILED`)."""
+    return state, _STT_FAILED.get(state, state)
 
 
 async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     """One run of the transcribe stage: admitted (`app_media.admit`), its media sent to its
     route and the call booked (`_media_call`), the transcript stored before the hand-off
-    (`_hand_on`). A wait goes back to pending, the attempt refunded; a transient failure is
-    retried (`_retry_or_fail`); anything else ends it. Answers the job's state, the end
-    `_transcribe` counts and the backend of the route the run read; a run whose job an
-    erasure deleted (`JobGone`, from the run or from the save that ends it) is counted cut
-    here, under that backend."""
+    (`_hand_on`). A job whose route cannot be read waits on it, unless its namespace's quota
+    or cost share holds it (`app_media.held`). A wait goes back to pending, the attempt
+    refunded; a transient failure is retried (`_retry_or_fail`); anything else ends it.
+    Answers the job's state, the end `_transcribe` counts and the backend of the route the
+    run read; a run whose job an erasure deleted (`JobGone`, from the run or from the save
+    that ends it) is counted cut here, under that backend."""
     backend = "none"
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -1896,7 +1896,9 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
             try:
                 route = await extractors.media_route(str(job["format"]), job["content_type"])
             except ExtractorUnavailable:
-                wait = app_media.Wait(media.Waits.EXTRACTOR_UNAVAILABLE, _now() + _ROUTE_WAIT)
+                wait = await app_media.held(job) or app_media.Wait(
+                    media.Waits.EXTRACTOR_UNAVAILABLE, _now() + _ROUTE_WAIT
+                )
                 return await _wait(job, wait), "waiting", backend
             if route is None:
                 raise JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])
@@ -1915,7 +1917,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
             return await _wait(job, busy), "waiting", backend
         except FormatUnavailable:  # the route stopped declaring the format since it was read
             failed = JobFailed("no_extractor", media.CODE_TEXT["no_extractor"])
-            return _failure_end(await _after_failure(job, failed), backend)
+            return (*_failure_end(await _after_failure(job, failed)), backend)
         except ExtractionFailed as e:  # too_long, no_speech, corrupt, format_mismatch, ...
             if e.code == "too_long" and max_s is not None and route is not None:
                 text = media.too_long_text(max_s, setting_s, route)
@@ -1923,13 +1925,14 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
             else:  # Loom's text of a code it names, else the transcriber's own bounded message;
                 # a too_large here met the transcriber's own byte bound, which stores no bound
                 failed = JobFailed(e.code, media.CODE_TEXT.get(e.code) or str(e))
-            return _failure_end(await _after_failure(_bounded(job, failed.bound), failed), backend)
+            state = await _after_failure(_bounded(job, failed.bound), failed)
+            return (*_failure_end(state), backend)
         except JobFailed as e:  # stt_unpriced, too_large past the bound `admit` read, ...
-            return _failure_end(await _after_failure(_bounded(job, e.bound), e), backend)
+            return (*_failure_end(await _after_failure(_bounded(job, e.bound), e)), backend)
         except (SourceReadFailed, SourceSizeMismatch) as e:  # the store's read, not the media
-            return _failure_end(await _retry_or_fail(job, e), backend)
+            return (*_failure_end(await _retry_or_fail(job, e)), backend)
         except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
-            return _failure_end(await _after_failure(job, e), backend)
+            return (*_failure_end(await _after_failure(job, e)), backend)
     except JobGone:
         metrics.record_stt_job(state="cut", backend=backend)
         raise
