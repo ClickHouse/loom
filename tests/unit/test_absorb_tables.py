@@ -320,12 +320,12 @@ def test_the_absorb_refuses_a_deployment_it_cannot_write(monkeypatch: pytest.Mon
         (False, True, None, True),
     ],
 )
-def test_a_last_pass_waits_until_every_replica_runs_this_build(
+def test_a_last_pass_refuses_until_every_replica_runs_this_build(
     monkeypatch: pytest.MonkeyPatch, live: bool, dry_run: bool, fleet: bool | None, lands: bool
 ) -> None:
     """The last pass lands the orgs' bots with their flags, which a build before them leaves
-    out of a bot's tokens: it waits for the rollout, as `instance.absorb` and its worker do
-    (`absorb_ready`); an unread fleet waits too. The fleet is read without enrolling the
+    out of a bot's tokens: it refuses until the rollout ends, as `instance.absorb` and its
+    worker hold an absorb (`absorb_ready`); an unread fleet refuses too. The fleet is read without enrolling the
     process, which may enroll once, for the announce after a landing."""
     from server.auth import machines
     from server.cli import _ch
