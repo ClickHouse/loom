@@ -81,3 +81,10 @@ def test_a_key_written_twice_is_named_by_its_key_path(raw: str, where: str) -> N
         loads_once(raw)
     assert (refused.value.where, str(refused.value)) == (where, f"a key written twice at {where}")
     assert loads_once('{"a": [{"b": 1}, {"b": 2}]}') == {"a": [{"b": 1}, {"b": 2}]}
+
+
+def test_a_document_written_once_is_not_walked() -> None:
+    """Fails when a document that writes each key once is walked for a key written
+    twice: one nested deeper than the walk reads is read as parsed."""
+    deep = "[" * 2_000 + "]" * 2_000
+    assert list(loads_once(f'{{"a": {deep}}}')) == ["a"]

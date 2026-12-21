@@ -300,10 +300,15 @@ def test_a_key_written_twice_is_refused_at_its_key_path(version: int) -> None:
 
 
 def test_a_deep_file_is_refused() -> None:
-    """Fails when a mapping nested deeper than the parser reads, or than the walk for a
-    key written twice reads, is refused otherwise than as nested too deep."""
-    for depth in (2_000, 20_000):
-        nested = '{"version": 2, "x": ' + "[" * depth + "]" * depth + "}"
-        with pytest.raises(ValueError) as too_deep:
-            load(nested.encode())
-        assert str(too_deep.value) == "a mapping nests too deep"
+    """Fails when a mapping nested deeper than the parser reads is admitted or refused
+    by a budget rule, or when one that writes a key twice after a value nested deeper
+    than the walk naming the key reads is refused otherwise than as nested too deep."""
+    deep = "[" * 20_000 + "]" * 20_000
+    with pytest.raises(ValueError) as refused:
+        load(f'{{"version": 2, "x": {deep}}}'.encode())
+    assert not isinstance(refused.value, MappingRefused)
+    deep = "[" * 2_000 + "]" * 2_000
+    twice = f'{{"version": 2, "x": {deep}, "y": {{"a": 1, "a": 1}}}}'
+    with pytest.raises(ValueError) as too_deep:
+        load(twice.encode())
+    assert str(too_deep.value) == "a mapping nests too deep"

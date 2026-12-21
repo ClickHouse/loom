@@ -80,11 +80,13 @@ _SECRET_NAMES: Final = (
     "credential",
     "credentials",
 )
-# The start of a credential's value, in any case: an HTTP authorization scheme and its
-# token, or a PEM block. It is looked for under any key, but only in a value a request
-# may carry: free text, such as a matcher's `text_prefix` or a live operation's
-# `description`, may start with the same word.
-_SECRET_VALUE: Final = re.compile(r"(?:bearer|basic)\s+\S|-----begin", re.IGNORECASE)
+# The start of a PEM block, in any case. It is looked for in every value of a document:
+# no free text the format defines starts with one.
+_PEM: Final = re.compile(r"-----begin", re.IGNORECASE)
+# The start of an HTTP authorization scheme and its token, in any case. It is looked for
+# under any key, but only in a value a request may carry: free text, such as a matcher's
+# `text_prefix` or a live operation's `description`, may start with the scheme's name.
+_SCHEME: Final = re.compile(r"(?:bearer|basic)\s+\S", re.IGNORECASE)
 # A reader key whose text the reader matches against a page it read, and that no
 # request carries.
 _MATCHED_TEXT: Final = frozenset({"drop_leading_blockquote_prefix"})
@@ -122,7 +124,8 @@ def _written(value: Any) -> bool:
 
 
 def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
-    """Each key of a document named like a credential that holds a value written in it."""
+    """Each key of a document named like a credential that holds a value written in it,
+    and each value that starts a PEM block."""
     if isinstance(value, dict):
         for key, inner in value.items():
             at = key_path(path, key)
@@ -134,18 +137,29 @@ def _inline_credentials(value: Any, path: str) -> Iterator[Finding]:
     elif isinstance(value, list):
         for n, inner in enumerate(value):
             yield from _inline_credentials(inner, f"{path}[{n}]")
+    elif isinstance(value, str) and _PEM.match(value):
+        yield Finding(path, _INLINE, "credential_inline")
 
 
 def _call_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
     """Each value a mapping's calls send upstream, with its JSON path: a value inside a
-    call's template members, and a live operation's `golden` parameters, which its
-    golden run fills in. A golden value is no template, so the budget does not read it."""
+    call's template members, and a value the file writes for a live operation's `$param`
+    placeholders, in its `golden` parameters or in a parameter's `enum`. Neither is a
+    template, so the budget does not read them."""
     for where, _kind, value in sent_values(document):
         yield _json_path(where), value
     ops = document.get("live_ops")
     for n, op in enumerate(ops if isinstance(ops, list) else ()):
-        if isinstance(op, dict) and "golden" in op:
+        if not isinstance(op, dict):
+            continue
+        if "golden" in op:
             yield from walk(op["golden"], f"$.live_ops[{n}].golden")
+        parameters = op.get("parameters")
+        properties = parameters.get("properties") if isinstance(parameters, dict) else None
+        for name, prop in properties.items() if isinstance(properties, dict) else ():
+            if isinstance(prop, dict) and "enum" in prop:
+                at = key_path(f"$.live_ops[{n}].parameters.properties", name)
+                yield from walk(prop["enum"], f"{at}.enum")
 
 
 def _reader_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
@@ -163,10 +177,11 @@ _Sent = Callable[[dict[str, Any]], Iterator[tuple[str, Any]]]
 def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
     """The JSON document `raw` holds with its credential findings, or None and why
     there is none. A finding is a key named like a credential that holds a value written
-    in it, or a value a request may carry, as `sent` answers them, that starts as a
-    credential does. A position is named, never the text at it. A key written twice is
-    read in its copy written last, as `json` reads it: the file fails on that key, and
-    the copy the operator keeps is checked on the next run."""
+    in it, a value that starts a PEM block, or a value a request may carry, as `sent`
+    answers them, that starts with an authorization scheme and its token. A position is
+    named, never the text at it. A key written twice is read in its copy written last,
+    as `json` reads it: the file fails on that key, and the copy the operator keeps is
+    checked on the next run."""
     try:
         document = json.loads(raw.decode("utf-8"))
         findings = list(_inline_credentials(document, "$"))
@@ -174,7 +189,7 @@ def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
             findings += [
                 Finding(where, _INLINE, "credential_inline")
                 for where, value in sent(document)
-                if isinstance(value, str) and _SECRET_VALUE.match(value)
+                if isinstance(value, str) and _SCHEME.match(value)
             ]
         return document, findings
     except UnicodeDecodeError:
@@ -250,9 +265,9 @@ def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
         findings.append(_written_twice(e))
     except ValidationError as e:
         findings += _validation_findings(e, document)
-    except ValueError as e:
-        # A document nested too deep.
-        findings.append(Finding("$", str(e), "invalid"))
+    except ValueError:
+        # The budget's refusal of a document nested deeper than its walk reads.
+        findings.append(_TOO_DEEP)
     return (None, sorted(set(findings))) if findings else (mapping, [])
 
 

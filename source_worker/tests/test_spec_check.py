@@ -15,7 +15,7 @@ from typing import Any, get_args
 
 import httpx
 import pytest
-from loom_source_worker import spec_check, sync_main
+from loom_source_worker import mapping_budget, spec_check, sync_main
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.mapping_budget import Rule
 from loom_source_worker.service_backend import parse_profile
@@ -209,11 +209,12 @@ def test_a_mapping_over_the_size_bound_is_refused_unparsed(
 def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a secret written under a credential's name, or a value a request
-    carries that starts with an authorization scheme in any case or with a PEM block,
-    is not refused `credential_inline`, or when the output holds it. A request carries
-    a call's path parts, query values, headers, body and tool arguments, and the golden
-    parameters a live operation's call is filled with."""
+    """Fails when a secret written under a credential's name, a value that starts with
+    a PEM block, or a value a request carries that starts with an authorization scheme
+    in any case, is not refused `credential_inline`, or when the output holds it. A
+    request carries a call's path parts, query values, headers, body and tool arguments,
+    and the golden parameters and `enum` strings a live operation's call is filled
+    with; a PEM block is refused in free text too."""
     mapping = _mapping()
     mapping["fetch"]["client_secret"] = _CANARY
     mapping["fetch"]["http"]["query"] = {"secret_key": _CANARY, "q": f"Bearer {_CANARY}"}
@@ -232,15 +233,19 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     lookup = {"tool": "lookup", "definition_sha256": "0" * 64}
     arguments = {"authorization": f"Basic {_CANARY}", "filter": f"Basic {_CANARY}"}
     mapping["fetch"]["follow_ups"] = [{"name": "meta", "call": {**lookup, "arguments": arguments}}]
+    pem = f"-----BEGIN EXAMPLE KEY-----\n{_CANARY}"
+    mapping["denied"] = {"is_error": True, "text_prefix": pem}
     auth = {"type": "string", "maxLength": 200}
+    scheme = {"type": "string", "maxLength": 200, "enum": ["none", f"Bearer {_CANARY}"]}
+    query = {"auth": {"$param": "auth"}, "scheme": {"$param": "scheme"}}
     mapping["live_ops"] = [
         {
             "name": "search",
-            "description": "Search the pages",
-            "call": {"path": ["v1", "search"], "query": {"auth": {"$param": "auth"}}},
+            "description": pem,
+            "call": {"path": ["v1", "search"], "query": query},
             "parameters": {
                 "type": "object",
-                "properties": {"auth": auth},
+                "properties": {"auth": auth, "scheme": scheme},
                 "required": ["auth"],
                 "additionalProperties": False,
             },
@@ -263,6 +268,9 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
         "$.fetch.follow_ups[0].call.arguments.authorization",
         "$.fetch.follow_ups[0].call.arguments.filter",
         "$.live_ops[0].golden.auth",
+        "$.live_ops[0].parameters.properties.scheme.enum[1]",
+        "$.live_ops[0].description",
+        "$.denied.text_prefix",
         "$.list.http.path[2]",
         "$.list.http.body.filter.key",
     ):
@@ -270,9 +278,9 @@ def test_a_credential_written_in_a_spec_is_named_and_never_echoed(
     assert f"{profile}: $.token: {inline}" in out
     assert _CANARY not in out + err
 
-    pem = {**_SITEMAP, "note": f"-----BEGIN EXAMPLE KEY-----{_CANARY}"}
-    found = {(f.path, f.code) for f in _profile_findings(pem)}
-    assert ("$.note", "credential_inline") in found
+    keys = {"note": pem, "drop_leading_blockquote_prefix": pem}
+    found = {(f.path, f.code) for f in _profile_findings({**_SITEMAP, **keys})}
+    assert {(f"$.{key}", "credential_inline") for key in keys} <= found
 
 
 def test_text_no_request_carries_may_start_like_a_credential() -> None:
@@ -437,7 +445,8 @@ def test_a_file_that_is_no_json_or_cannot_be_read(
 
 def test_a_file_nested_too_deep_is_one_finding(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a mapping or a profile nested deeper than a check reads is not one
-    finding at `$`, whichever step of the check reaches the depth."""
+    finding at `$`, whichever step of the check reaches the depth: the credential
+    check, the mapping budget's parse or the profile's."""
     deep = b'{"x": ' + b"[" * 5_000 + b"]" * 5_000 + b"}"
     too_deep = Finding("$", "the document nests too deep", "invalid")
     assert check_mapping(deep) == check_profile(deep) == (None, [too_deep])
@@ -445,6 +454,8 @@ def test_a_file_nested_too_deep_is_one_finding(monkeypatch: pytest.MonkeyPatch) 
     def recursed(*_: object) -> None:
         raise RecursionError
 
+    monkeypatch.setattr(mapping_budget, "loads_once", recursed)
+    assert check_mapping(json.dumps(_MAPPING).encode()) == (None, [too_deep])
     monkeypatch.setattr(spec_check, "parse_profile", recursed)
     assert check_profile(json.dumps(_SITEMAP).encode()) == (None, [too_deep])
 

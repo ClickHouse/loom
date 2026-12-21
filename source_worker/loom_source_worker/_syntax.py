@@ -135,12 +135,21 @@ def walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
 
 def loads_once(raw: bytes | str) -> Any:
     """The JSON document `raw` holds, each of its keys written once: a key written twice
-    raises `WrittenTwice` at its key path, since an older build read the copy written
-    last and the operator deletes the earlier one. Otherwise it raises as `json.loads`
-    does: `ValueError` for text that is no JSON, `RecursionError` for a document nested
-    too deep."""
-    document = json.loads(raw, object_pairs_hook=_object)
-    for where, value in walk(document, ""):
-        if isinstance(value, _Twice):
-            raise WrittenTwice(key_path(where, value.key))
+    raises `WrittenTwice` at its key path, so no reader acts on one copy while another
+    reads the other. Otherwise it raises as `json.loads` does: `ValueError` for text that
+    is no JSON, `RecursionError` for a document nested too deep."""
+    twice = False
+
+    def marked(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal twice
+        obj = _object(pairs)
+        twice = twice or isinstance(obj, _Twice)
+        return obj
+
+    document = json.loads(raw, object_pairs_hook=marked)
+    if twice:
+        # Walked only to name the key: a document that writes each key once is not.
+        for where, value in walk(document, ""):
+            if isinstance(value, _Twice):
+                raise WrittenTwice(key_path(where, value.key))
     return document
