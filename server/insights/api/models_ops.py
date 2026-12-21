@@ -217,8 +217,8 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: `enforced` once every live process stores and checks a document's access
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
-    # Additive: whether every replica enforces bot flags; registering a read-only,
-    # grants-only or strict bot waits for `enforced`.
+    # Additive: whether every replica enforces bot flags; `pending` while one does not,
+    # and no input sets a flag before then.
     bot_flags: Literal["pending", "enforced"] = "pending"
 
 

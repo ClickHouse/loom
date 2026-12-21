@@ -77,6 +77,12 @@ def is_reserved_subject(subject: str) -> bool:
     return lowered.startswith(RESERVED_PREFIXES) or lowered in (EVERYONE, PUBLIC)
 
 
+def is_public(subject: str) -> bool:
+    """Whether `subject` spells the reserved subject `public`, in any case or padding:
+    the one test of every writer that refuses or leaves out a grant under it."""
+    return subject.strip().lower() == PUBLIC
+
+
 def subject_refusal(subject: str) -> str | None:
     """Why no Loom token carries `subject` and no trusted caller acts for it, or None:
     the one rule of the mint, of verification and of `X-Loom-On-Behalf-Of`. Every other
@@ -159,7 +165,7 @@ def revocation_refusal(subject: str) -> str | None:
     if (
         is_reserved_subject(stripped)
         and not org_of_end_user_revocation(stripped)
-        and stripped.lower() != PUBLIC
+        and not is_public(stripped)
     ):
         # No token's sub is a bare principal, and an end user's key is built from
         # a lowercase id under a named org: any other spelling cuts off no one.

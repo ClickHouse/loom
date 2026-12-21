@@ -1284,7 +1284,8 @@ The narrowing flags (`read_only`, `grants_only` with its `grants_only_max_role`,
 `bot_flags` claim, and only when one is set, so an unflagged bot's token carries no new
 claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 `redirect_uris`, `reads_as`, `audience_groups`) never enter a token: a build that does not
-know a claim key refuses the token, so a claim names only what every serving build reads.
+know a key or value of the `bot_flags` claim refuses the token, so the claim names only what
+every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
 than its flags. The `grants_only` flag is enforced: before anything is read or provisioned
 for the call, a grants-only bot's content read is refused in the words of a namespace that

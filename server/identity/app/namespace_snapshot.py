@@ -14,7 +14,7 @@ from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_regis
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
-from server.core.principals import PUBLIC
+from server.core.principals import is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
     NamespaceRestoreInput,
@@ -373,7 +373,7 @@ async def handle_namespace_restore(
     # Grants. granted_by = caller so the restore is traceable; the
     # original granted_by stays in the snapshot payload. None is restored under the
     # reserved subject `public` (a snapshot an older build took may hold one).
-    grants = [g for g in payload.grants if g.subject.strip().lower() != PUBLIC]
+    grants = [g for g in payload.grants if not is_public(g.subject)]
     if grants:
         await grants_repo.insert_rows(
             [

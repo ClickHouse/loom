@@ -476,7 +476,8 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
 def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`code.search`, `memory.search` and `ops.capabilities` on both transports for two
     tokens of one bot with admin on `code-loom`: `granter` is grants-only, and `plain` is
-    refused by the role gate as a namespace that does not exist is."""
+    refused by a stand-in for the role gate in the words it gives a namespace that does
+    not exist (`authz._unnamed_message`)."""
     import asyncio
 
     from fastapi import FastAPI
@@ -566,10 +567,12 @@ def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_a_grants_only_bots_read_is_answered_as_a_namespace_that_does_not_exist(
     two_bots: dict[str, Any], op: str, tool: str, body: dict[str, Any]
 ) -> None:
-    """Fails when a grants-only bot's content read tells a namespace it holds a grant on
-    apart from one that does not exist: over HTTP its body carries a reason, a join hint
-    or a next step of its own, or differs from the gate's for a missing name; over MCP,
-    screen and call, it answers a namespace it holds otherwise than a missing one."""
+    """Fails when a transport tells a grants-only bot's content read apart from the gate's
+    refusal of a namespace that does not exist: over HTTP its body carries a reason, a
+    join hint or a next step the gate's refusal in those words does not; over MCP, screen
+    and call, it answers a namespace it holds otherwise than a missing one. That the words
+    are the real gate's for a missing name is checked against a server
+    (tests/integration/test_bot_flags.py)."""
     granter = two_bots["http"]("granter", op, body)
     plain = two_bots["http"]("plain", op, body)
     assert granter.status_code == plain.status_code == 403

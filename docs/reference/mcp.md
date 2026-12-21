@@ -223,11 +223,14 @@ frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`
 claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
 list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
 keeps the token and retries; so is a bot's token whose flags this server does not enforce,
-with `reason: bot_flags_pending` and `Retry-After: 30`. A grants-only bot's `prompts/get`
-and `resources/read` are refused with `code: AUTH_INSUFFICIENT` and `reason: grants_only`. **Why a 401 and not a JSON-RPC error:** clients key their
+with `reason: bot_flags_pending` and `Retry-After: 30`.
+**Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a
 JSON-RPC error body would surface as a parse or tool error instead. The token
 is an ordinary Loom JWT; see [Tokens and grants](../guides/tokens-and-grants.md).
+
+A grants-only bot's `prompts/get` and `resources/read` are refused with
+`code: AUTH_INSUFFICIENT` and `reason: grants_only`.
 
 The bearer is read from the `Authorization` header only. A token passed as `?token=` on
 the `/mcp` URL is ignored and the request is unauthenticated: request lines land in proxy

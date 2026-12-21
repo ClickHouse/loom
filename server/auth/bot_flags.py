@@ -1,11 +1,11 @@
 """A registered bot's flags: what narrows the bot below its grants.
 
-The narrowing flags (`NARROWING`) are copied into the bot's tokens at mint as the
-`bot_flags` claim, and only when one is set, so an unflagged bot's token carries no
+The narrowing flags (`BotFlags.narrowing`) are copied into the bot's tokens at mint as
+the `bot_flags` claim, and only when one is set, so an unflagged bot's token carries no
 new claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 `redirect_uris`, `reads_as`, `audience_groups`) never enter a token: a build that does
-not know a claim key refuses the token, so each is read from the bot's row
-(`for_subject`).
+not know a key or value of the `bot_flags` claim refuses the token, so each is read from
+the bot's row (`for_subject`).
 
 This build enforces `grants_only` (`ENFORCED`): a grants-only bot's content read is
 answered as a missing namespace, and every other call is refused 403 `grants_only`
@@ -31,8 +31,6 @@ if TYPE_CHECKING:
     from server.operations.base import Operation
 
 CLAIM: Final = "bot_flags"
-# The flags a token carries, which narrow what the bot's grants admit.
-NARROWING: Final = ("read_only", "grants_only", "acting_for", "require_audience")
 # The narrowing flags this build enforces; a token with any other is refused.
 ENFORCED: Final[frozenset[str]] = frozenset({"grants_only"})
 # The columns of a bot's row that hold its flags and attributes (`machines.FlagColumns`,
@@ -47,7 +45,8 @@ COLUMNS: Final = (
     "client_id_url",
     *LIST_COLUMNS,
 )
-_BOOLEANS: Final = ("read_only", "grants_only", "require_audience")
+# The claim's boolean narrowing flags; `BOOL_COLUMNS` are the row's, `public_client` too.
+_CLAIM_BOOLEANS: Final = ("read_only", "grants_only", "require_audience")
 # The words of `grants_only_max_role` and `acting_for`, on a row ('' is the default) and
 # in a claim.
 _MAX_ROLES: Final[Mapping[str, Role]] = {
@@ -87,14 +86,12 @@ class BotFlags:
     unknown: tuple[str, ...] = ()
 
     def narrowing(self) -> frozenset[str]:
-        """The narrowing flags set, and every name this build cannot read."""
-        named = {
-            "read_only": self.read_only,
-            "grants_only": self.grants_only,
-            "acting_for": self.acting_for == "strict",
-            "require_audience": self.require_audience,
-        }
-        return frozenset(n for n, on in named.items() if on) | frozenset(self.unknown)
+        """The narrowing flags set (the flags a token carries, which narrow what the bot's
+        grants admit), and every name this build cannot read."""
+        named = {n for n in _CLAIM_BOOLEANS if getattr(self, n)}
+        if self.acting_for == "strict":
+            named.add("acting_for")
+        return frozenset(named) | frozenset(self.unknown)
 
     def attributes(self) -> frozenset[str]:
         """The row-only attributes set."""
@@ -161,7 +158,7 @@ def to_claim(flags: BotFlags) -> dict[str, Any] | None:
     """The `bot_flags` claim of a bot's token: the narrowing flags set, and `true` under
     each name this build cannot read, so the token is refused rather than served wider.
     None when none is set: the token then carries no claim."""
-    claim: dict[str, Any] = {name: True for name in _BOOLEANS if getattr(flags, name)}
+    claim: dict[str, Any] = {name: True for name in _CLAIM_BOOLEANS if getattr(flags, name)}
     if flags.grants_only:
         claim["grants_only_max_role"] = flags.grants_only_max_role.name.lower()
     if flags.acting_for == "strict":
@@ -183,7 +180,7 @@ def from_claim(value: object) -> BotFlags:
     known: dict[str, Any] = {}
     unknown: list[str] = []
     for key, v in value.items():
-        if key in _BOOLEANS and isinstance(v, bool):
+        if key in _CLAIM_BOOLEANS and isinstance(v, bool):
             known[key] = v
         elif key == "grants_only_max_role" and v in ("viewer", "writer"):
             known[key] = _MAX_ROLES[v]

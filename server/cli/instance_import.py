@@ -1054,7 +1054,7 @@ async def _grants(run: _Run) -> None:
     its row, so one made after the read does not: where it blanked the granter, this
     run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
-    from server.core.principals import PUBLIC
+    from server.core.principals import is_public
     from server.operations.base import grant_rank
 
     held = await _held_grants(run)
@@ -1091,7 +1091,7 @@ async def _grants(run: _Run) -> None:
                 {k for n in (stored, *every) for k in gate_keys(n)},
             )
         stored, admits, reaches = spelled[(d.target_org, subject)]
-        if stored.lower() == PUBLIC:
+        if is_public(stored):
             # The reserved subject: a source grant to it, or to an email the target ties
             # to an account whose login handle is `public`, from before it was reserved.
             run.count(d, "grants_public_reserved")

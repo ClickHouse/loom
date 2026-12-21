@@ -140,7 +140,8 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
-    `grants.create`, `grants.approve`, an invitation's accept, a namespace adoption and
+    `grants.create`, `grants.approve`, `grants.invite` and an invitation's accept, a
+    namespace adoption, `namespace.join` (a join over a row held under `public`) and
     `namespace.register` answer it with `reason` `public_reserved` for the reserved
     subject `public`: no grant is written under it, which includes a grant to an email
     whose account signs in under the handle `public`, and no new account takes it as its

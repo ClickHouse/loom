@@ -21,7 +21,7 @@ from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
-from server.core.principals import PUBLIC
+from server.core.principals import is_public
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
@@ -41,6 +41,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app import namespace_kinds
+from server.identity.app.grants import public_reserved
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
@@ -258,12 +259,11 @@ async def _join(
     standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
         return standing, None
-    if subject.lower() == PUBLIC:
+    if is_public(subject):
         # A row an account made before `public` was reserved holds under that handle.
-        raise ValidationError(
+        raise public_reserved(
             f"your row on {quoted_name(input.namespace)} is held under the reserved name "
-            "public, so the join writes no grant over it",
-            reason="public_reserved",
+            "public, so the join writes no grant over it"
         )
 
     if gated:

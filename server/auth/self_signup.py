@@ -57,7 +57,7 @@ from server.core import (
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
-from server.core.principals import PUBLIC
+from server.core.principals import is_public
 from server.settings import settings
 
 router = APIRouter()
@@ -429,7 +429,7 @@ def claimable_namespace(name: str) -> str:
                 "message": "'personal-' names are reserved for auto-provisioned namespaces",
             },
         )
-    if namespace == PUBLIC:  # the name shape is lower case
+    if is_public(namespace):
         raise HTTPException(
             status_code=422,
             detail={
