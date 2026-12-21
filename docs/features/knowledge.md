@@ -303,7 +303,8 @@ operation.
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
-  `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
+  `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
+  Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
@@ -2298,6 +2299,21 @@ sources' states or catalogue rows could not be read, `cards_unread` when their c
 not be read and the cards answer without a description or tags, and `hits` when the
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
+
+#### The catalogue from the command line
+
+`loom sources catalog --namespace eng` prints one line a card: its namespace and name, its
+kind and type, the mode it is read at, its state and the documents you may read, then the
+first sentence of its description. The repository sets follow as cards, then one line a
+pushed set. It reads every page through `next`, asking only for the card parts it prints
+and no items. `--source` and `--kind` keep the sources named, and `--json` prints the
+answers of the pages it read as one JSON array, or a refusal's code and detail.
+
+`loom sources catalog --namespace eng --lint`, from a namespace admin, adds each card's
+findings, one line each with its action (`refuse` or `advise`), rule, field and the matched
+words, then the number of cards and findings, and exits 1 when a card holds a refusing
+finding. From anyone else, or from a server that sends no findings, the server ignores
+`lint`; the command says so and exits 1.
 
 ### Archived sources
 

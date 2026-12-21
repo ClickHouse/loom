@@ -502,8 +502,8 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
             return owed == 0
 
         await eventually(landed, description="the first write's delivery published")
-        from server.memory.domain.content_keys import key_sql
         from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+        from server.memory.domain.sealed_memory import key_sql
 
         # A sealed head opens with its content key (`head_row`).
         stored = await conn.fetchrow(

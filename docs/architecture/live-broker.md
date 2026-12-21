@@ -769,4 +769,4 @@ build serves alone ([rolling upgrades](rolling-upgrades.md#the-rules), rule 591,
 A reduction adds no table or column: its rows are the handles', and its audit rows are of
 an event type an earlier build does not write. A build before it refuses a call's
 `reduce` as an unknown key, and serves `reduce` beside `handle` as an unknown field, named
-in `ignored_args`, answering a page of the handle's rows (rule 596).
+in `ignored_args`, answering a page of the handle's rows (rule 597).

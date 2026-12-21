@@ -31,6 +31,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
+from server.auth import bot_flags
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, refused_acting_for, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
@@ -176,9 +177,10 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     (`server.auth.unmapped_person`) once the identity is known, a 422 for a value a
     trusted caller may send but malformed.
     """
-    # Counts its own refusals; an end-user token is served here.
+    # Counts its own refusals; an end-user token and a grants-only bot are served here,
+    # each judged per op by the gate.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"), acts_for_end_users=True, surface="op", op_gate=True
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")
@@ -622,15 +624,16 @@ async def _authorize(
         raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e, detail=e.extra) from e
     except PermissionError as e:
         # A code/tracker index says why, as MCP's refusal does; a subject a trusted
-        # caller may not act for is not an index's refusal.
+        # caller may not act for, and a grants-only bot's op, are not an index's refusal.
         ns = target.namespace
-        indexed = ar.is_plane_op(op.name) and not isinstance(e, ActedForRefused)
+        said = e.reason if isinstance(e, ActedForRefused) else bot_flags.said_reason(e)
+        indexed = ar.is_plane_op(op.name) and said is None
         unverified = bool(getattr(e, "unverified", False))
         why: dict[str, object] = (
             ar.reason_fields(ns, unverified=unverified)
             if ns and indexed
-            else {"reason": e.reason}
-            if isinstance(e, ActedForRefused)
+            else {"reason": said}
+            if said
             else unverified_class(gates.ROLE_REFUSAL_CODE, unverified)
         )
         raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e

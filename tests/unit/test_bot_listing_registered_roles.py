@@ -47,6 +47,9 @@ LISTED = {
     "max_agents",
     "max_access_token_s",
     "platform_admin",
+    "flags",
+    "label",
+    "redirect_uris",
     "updated_by",
 }
 

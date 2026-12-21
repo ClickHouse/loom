@@ -12,8 +12,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth.jwt import mint_token, verify_token
+from server.auth.jwt import AuthUnavailable, BotFlagsPending, mint_token, verify_token
 from server.identity.app import scim_groups
+from server.observability.metrics import auth_refusal_reason
 
 ORG = "acme"
 SECRET = "g" * 32
@@ -198,6 +199,67 @@ def test_a_token_that_is_not_one_org_s_admin_signed_in_itself_is_refused(
     token = mint_token("sa:x", org, ["*"], roles, secret=SECRET, **session)
     c.headers["Authorization"] = "Bearer " + token
     assert c.get("/scim/v2/Groups").status_code == 403
+
+
+def test_a_grants_only_bot_pushes_no_group(store: _Store) -> None:
+    """Fails when a grants-only bot, an org admin by its claim, changes who holds a group's
+    grants outside the grant ops."""
+    c = _client()
+    claim = {"grants_only": True, "grants_only_max_role": "viewer"}
+    token = mint_token("sa:idp", ORG, ["*"], ["org_admin"], secret=SECRET, bot_flags=claim)
+    c.headers["Authorization"] = "Bearer " + token
+    refused = c.get("/scim/v2/Groups")
+    assert refused.status_code == 403
+    assert "grants-only bot" in refused.text
+
+
+@pytest.mark.parametrize(
+    ("refusal", "wait", "said", "counted_as"),
+    [
+        (
+            BotFlagsPending(frozenset({"read_only"})),
+            "30",
+            "flags yet (read_only)",
+            "bot_flags_pending",
+        ),
+        (
+            AuthUnavailable("the revocation list is not loaded"),
+            "5",
+            "tokens cannot be checked yet",
+            "unavailable",
+        ),
+        (
+            AuthUnavailable("provisioning is not readable", reason="provisioning"),
+            "5",
+            "tokens cannot be checked yet",
+            "unavailable",
+        ),
+    ],
+    ids=["bot_flags_pending", "unavailable", "provisioning"],
+)
+def test_a_token_this_server_cannot_judge_yet_is_retried_after_its_wait(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: AuthUnavailable,
+    wait: str,
+    said: str,
+    counted_as: str,
+) -> None:
+    """Fails when a bot whose flags this server does not enforce is told to retry sooner
+    than its wait, in words that do not name its flags, or is left out of
+    `loom.auth.refusals`, or when any other wait shows its own text."""
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(scim_groups, "authenticate_token", AsyncMock(side_effect=refusal))
+    monkeypatch.setattr(
+        scim_groups,
+        "record_auth_refusal",
+        lambda e, *, transport: counted.append((auth_refusal_reason(e), transport)),
+    )
+    refused = _client().get("/scim/v2/Groups")
+    assert refused.status_code == 503
+    assert refused.headers["Retry-After"] == wait
+    assert said in refused.json()["detail"]
+    assert counted == [(counted_as, "scim")]
 
 
 def test_the_group_routes_served() -> None:

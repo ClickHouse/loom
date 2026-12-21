@@ -31,12 +31,14 @@ def _approval(source_id: str, generation: str, *, org: str = "org") -> tuple[str
         expires_at=2,
         creator="original-creator",
     )
+    sealed = dataclasses.asdict(claims)
+    del sealed["bot_flags"]  # a bot's flags are never sealed
     plain = json.dumps(
         {
             "format": 1,
             "scope": dataclasses.asdict(scope),
             "registrant": "registrant",
-            "claims": dataclasses.asdict(claims),
+            "claims": sealed,
         },
         sort_keys=True,
     )

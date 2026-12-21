@@ -18,8 +18,8 @@ import server.embedding
 from server.core import pg, unconfirmed
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
-from server.memory.domain.content_keys import seal_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, build_memory_version_row

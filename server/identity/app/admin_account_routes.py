@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, machines, oauth, revocation, subject_revocation
+from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
@@ -341,7 +341,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
 @router.post("/v1/admin/bots.list")
 async def bots_list(info: Admin) -> dict[str, Any]:
     """The registered bots of the orgs the caller may read: each bot's namespaces and
-    roles, key or issuer, and limits.
+    roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect
+    URIs.
 
     An org in which the subject the token acts for is refused lists no bot, as if it
     held none; a decision that cannot be read in one org answers 503. A listed bot is
@@ -353,28 +354,31 @@ async def bots_list(info: Admin) -> dict[str, Any]:
     rows = await machines.listed()
     # The registry read has no limit, so no page is cut before the orgs are decided.
     readable = set(await admitted_orgs(info, (r["org"] for r in rows)))
-    rows = [r for r in rows if r["org"] in readable]
+    return {"bots": [_listed_bot(r) for r in rows if r["org"] in readable]}
+
+
+def _listed_bot(r: dict[str, Any]) -> dict[str, Any]:
+    """One bot of `bots.list`, from its registry row."""
+    flags = bot_flags.from_row(r)
     return {
-        "bots": [
-            {
-                "name": r["name"],
-                "org": r["org"],
-                "active": bool(r["active"]),
-                "namespace_roles": [f"{ns}={role}" for ns, role in r["ns_roles"]],
-                "key": bool(r["has_key"]),
-                "issuer": r["issuer"],
-                "audience": r["audience"],
-                "claims": dict(r["claims"]),
-                "agent_claim": r["agent_claim"],
-                "jwks_uri": r["jwks_uri"],
-                "max_token_s": int(r["max_token_s"]),
-                "max_agents": int(r["max_agents"]),
-                "max_access_token_s": int(r["max_access_token_s"]),
-                "platform_admin": bool(r.get("platform_admin", 0)),
-                "updated_by": r["updated_by"],
-            }
-            for r in rows
-        ]
+        "name": r["name"],
+        "org": r["org"],
+        "active": bool(r["active"]),
+        "namespace_roles": [f"{ns}={role}" for ns, role in r["ns_roles"]],
+        "key": bool(r["has_key"]),
+        "issuer": r["issuer"],
+        "audience": r["audience"],
+        "claims": dict(r["claims"]),
+        "agent_claim": r["agent_claim"],
+        "jwks_uri": r["jwks_uri"],
+        "max_token_s": int(r["max_token_s"]),
+        "max_agents": int(r["max_agents"]),
+        "max_access_token_s": int(r["max_access_token_s"]),
+        "platform_admin": bool(r.get("platform_admin", 0)),
+        "flags": bot_flags.flags_out(flags, row=True),
+        "label": bot_flags.label(flags),
+        "redirect_uris": list(flags.redirect_uris),
+        "updated_by": r["updated_by"],
     }
 
 

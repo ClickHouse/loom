@@ -13,13 +13,15 @@ import hashlib
 import logging
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import jwt
 
-from server.auth import org_host
+from server.auth import bot_flags, org_host
 from server.auth.authz import Role, grant_role
+from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.core import claim_conditions
 from server.core.listed_names import quoted_name
 from server.core.principals import BLANK_SUBJECT, subject_refusal
@@ -78,9 +80,26 @@ def require_real_signing_secret(
 
 class AuthUnavailable(TokenError):
     """The token may be valid, but this process cannot judge it yet: a
-    retryable 503 AUTH_UNAVAILABLE, never a 401."""
+    retryable 503 AUTH_UNAVAILABLE, never a 401, sent with `Retry-After:
+    retry_after_s`."""
 
     reason = "unavailable"
+    retry_after_s = 5
+
+
+class BotFlagsPending(AuthUnavailable):
+    """The bot's token carries a flag this build does not enforce
+    (`bot_flags.check_enforced`). A replica that enforces it serves the token, so the
+    refusal clears once the rollout ends."""
+
+    reason = "bot_flags_pending"
+    retry_after_s = 30
+
+    def __init__(self, names: frozenset[str]) -> None:
+        super().__init__(
+            f"this server does not enforce this bot's flags yet ({', '.join(sorted(names))}); "
+            f"retry in {self.retry_after_s} s"
+        )
 
 
 class RevocationUnavailable(AuthUnavailable):
@@ -226,6 +245,9 @@ class AuthorizationClaims:
     # The agent an end-user token names (`agent:<id>`, signed by its issuer),
     # whose grants on a collection the request also holds; '' otherwise.
     agent_principal: str = ""
+    # `bot_flags` claim: a registered bot's narrowing flags, copied from its row at mint
+    # (server/auth/bot_flags.py); NO_FLAGS for every other token.
+    bot_flags: BotFlags = NO_FLAGS
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -364,6 +386,7 @@ def mint_token(
     answer_mirrors: bool = False,
     saves_to: str | None = None,
     issued_at: int | None = None,
+    bot_flags: Mapping[str, Any] | None = None,
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -388,7 +411,7 @@ def mint_token(
     seconds; default now) is the `iat`:
     a path that read the revocations before minting passes the time it took
     before that read, so a revocation that landed after it still postdates
-    the token.
+    the token. `bot_flags` is a bot's claim (`bot_flags.to_claim`), left out when None.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -443,6 +466,8 @@ def mint_token(
             payload[name] = True
     if saves_to:
         payload["saves_to"] = saves_to
+    if bot_flags:
+        payload["bot_flags"] = dict(bot_flags)
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -563,6 +588,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         saves_to=_optional_str_claim(decoded, "saves_to"),
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
+        bot_flags=bot_flags.from_claim(decoded.get(bot_flags.CLAIM)),
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -714,6 +740,7 @@ _NOT_FOR_END_USERS = (
     "saves_to",
     "parents",
     "capture_origin",
+    "bot_flags",
 )
 
 
@@ -750,6 +777,8 @@ async def authenticate_token(
             else await scim.refuses_auth(auth)
         )
     except login.SignInUnavailable as e:
+        # `provisioning`: MCP's open mode refuses this wait as it refuses a person SCIM
+        # refuses, never serving the call without a principal (`_served_without_token`).
         raise AuthUnavailable(
             "SCIM provisioning cannot be checked yet; retry shortly", reason="provisioning"
         ) from e
@@ -757,6 +786,7 @@ async def authenticate_token(
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"
         )
+    bot_flags.check_enforced(auth)
     return auth
 
 
@@ -996,9 +1026,14 @@ def _read_scope_claim(decoded: dict[str, Any]) -> str:
 
 
 def _creator_claim(decoded: dict[str, Any]) -> str:
+    """The account a delegated token was made from, whose live grants cap it; '' for any
+    other token. A creator no token may carry as its subject (`subject_refusal`) ends the
+    token, as it ends the creator's own."""
     creator = decoded.get("creator") or ""
     if not isinstance(creator, str):
         raise TokenError("claim 'creator' must be a string")
+    if creator and (refused := subject_refusal(creator)):
+        raise TokenError(f"claim 'creator': {refused}")
     return creator
 
 

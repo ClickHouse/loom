@@ -218,6 +218,7 @@ class _Docs:
         removed_at: Mapping[str, datetime] | None = None,
         vectors: Literal["now", "window"],
         due_by: datetime | None = None,
+        rewrite_keys: bool = True,
         ch: Any = None,
     ) -> PurgeResult:
         """`document_purge.purge_documents`, keyword for keyword: each version below an

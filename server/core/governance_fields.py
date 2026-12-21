@@ -123,10 +123,19 @@ _UNSET: Final = (None, 0)
 _NS_REDO = "namespace.register"
 _SA_REDO = "/v1/me/service_accounts.create"
 _BOT_REDO = "/v1/admin/bots.create"
+# The ClickHouse migration that adds a bot's flag columns, the one constant naming it
+# (schemas/migrations/321_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
+BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
+
+
+def _bot_flag(kind: FieldKind, **rule: Any) -> FieldRule:
+    """A bot flag column's rule: filed on the bot's org, journalled from its migration."""
+    return FieldRule(kind, "org", _BOT_REDO, since=BOT_FLAG_COLUMNS_MIGRATION, **rule)
+
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     # -- grants: a live grant is active with no revocation stamp
@@ -360,6 +369,28 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "limit", "org", _BOT_REDO, default=3600
     ),
     ("loom.machine_identities", "max_agents"): FieldRule("limit", "org", _BOT_REDO, default=1000),
+    # A bot's flags (server/auth/bot_flags.py): a narrowing flag set restricts, and an
+    # attribute that lets it act for more widens.
+    **{
+        ("loom.machine_identities", flag): _bot_flag("flag_on_restrictive", default=False)
+        for flag in ("read_only", "grants_only", "require_audience")
+    },
+    ("loom.machine_identities", "grants_only_max_role"): _bot_flag(
+        "rank", order=("", "writer"), default=""
+    ),
+    ("loom.machine_identities", "acting_for"): _bot_flag(
+        "per_value",
+        values={"": "widening", "attribution": "widening", "strict": "restrictive"},
+        default="",
+    ),
+    ("loom.machine_identities", "delegation"): _bot_flag(
+        "per_value", values={"": "restrictive", "consented": "widening"}, default=""
+    ),
+    ("loom.machine_identities", "public_client"): _bot_flag("flag_off_restrictive", default=False),
+    **{
+        ("loom.machine_identities", attribute): _bot_flag("set_diff")
+        for attribute in ("redirect_uris", "reads_as", "audience_groups")
+    },
     # -- blacklist: a lifted pattern lets its matches be written again
     ("loom.blacklist", "tombstoned_at"): FieldRule(
         "presence", "namespace", "blacklist.add", set_restricts=False
@@ -731,6 +762,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "claims",
         "agent_claim",
         "jwks_uri",
+        "client_id_url",
     ),
     **_ordinary("loom.machine_identities", _BOOK, "updated_by", "updated_at", "version"),
     **_ordinary("loom.blacklist", _KEY, "org", "namespace", "pattern_id"),

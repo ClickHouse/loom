@@ -619,7 +619,7 @@ Restore a snapshot payload into a target namespace.
 | `publication_pending` | `bool` | Some memories this call wrote are committed but ClickHouse does not hold them yet (Postgres authority): the delivery worker publishes them. |
 | `target_namespace` | `str` | The namespace written to (echoes the request). |
 | `snapshot_id` | `str` | The restored payload's id. |
-| `counts` | `dict[str, int]` | `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`, how many of its memories an erasure had removed from the target (always 0 under ClickHouse); on a replay, the counts its first restore recorded. |
+| `counts` | `dict[str, int]` | `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`, how many of its memories an erasure had removed from the target (always 0 under ClickHouse), and `grants_public_reserved`, its grants to the reserved… |
 
 ## `namespace.rollback`
 

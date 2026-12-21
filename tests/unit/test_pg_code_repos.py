@@ -26,7 +26,7 @@ from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
-ADDED = ROOT / "schemas" / "pg_migrations" / "141_code_repo_name_stem.sql"
+ADDED = ROOT / "schemas" / "pg_migrations" / "143_code_repo_name_stem.sql"
 ORG = "acme"
 
 

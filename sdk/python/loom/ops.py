@@ -34249,6 +34249,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
     access_lists: NotRequired[Literal["pending", "enforced"]]
+    bot_flags: NotRequired[Literal["pending", "enforced"]]
 
 
 class OpCapability(TypedDict, total=False):
