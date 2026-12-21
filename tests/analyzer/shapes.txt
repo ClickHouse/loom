@@ -709,6 +709,7 @@
 25ec5ad61cad	SELECT count() AS n FROM loom.memory_term_freq WHERE org = {org:String} AND namespace = {ns:String}
 25eea431dc2f	SELECT DISTINCT namespace FROM loom.chunk_vectors WHERE org = {org:String} AND user_id = {uid:String} ORDER BY namespace
 2602243148c9	SELECT count() AS n FROM loom.memory_doc_stats WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+26077b6ad792	SELECT kind, name, declared, path, qualified_name, shown_state, change_kind, confirmed_at FROM loom.ontology_code_refs FINAL WHERE tombstoned_at IS NULL AND org = {org:String} AND namespace = {ns:Stri
 26266279f46a	SELECT agent, session_id, memory_key, max(version) AS newest FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} AND agent = ? AND user_id = {u:String} AND memory_type = ? A
 2628613baaed	ALTER TABLE loom.documents UPDATE blob_erased_at = {now:DateTime} WHERE ((org = {org:String} AND namespace IN {ns:Array(String)} AND blob_path != ? AND blob_erased_at IS NULL) AND namespace NOT IN {f_
 26307b73f9f5	SELECT org, namespace, agent, user_id, session_id, memory_key FROM ( SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory WHERE (org IN {orgs:Array(String)} OR (org,

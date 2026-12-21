@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.code.domain.anchor import names_symbol
 from server.identity.domain.code_refs import split_stored
 from server.identity.domain.vocabulary import DESCRIPTION_CHARS, deliverable
 from server.identity.domain.vocabulary_fold import code_only, fold_tokens
@@ -218,12 +219,18 @@ def _ref(stored: str, state: Mapping[str, Any] | None, repo_names: Mapping[str, 
             "",
             False,
         )
+    now = str(state.get("path") or path)
+    qualified = str(state.get("qualified_name") or "")
     return VocabRef(
         stored=stored,
         repo_id=repo_id,
         repo_name=repo_names.get(repo_id, ""),
-        path=str(state.get("path") or path),
-        symbol=str(state.get("qualified_name") or symbol) if symbol else "",
+        path=now,
+        # as declared while it still names the code, wherever the code moved; the index's
+        # qualified name once the code was renamed, as the list's `now` shows it
+        symbol=qualified
+        if symbol and qualified and not names_symbol(symbol, qualified, now)
+        else symbol,
         declared_path=path,
         declared_symbol=symbol,
         shown_state=str(state.get("shown_state") or "pending"),

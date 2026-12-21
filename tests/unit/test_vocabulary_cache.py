@@ -18,6 +18,7 @@ from server.identity.domain import vocabulary_render as render
 from server.identity.domain.vocabulary_compile import CompiledVocabulary, compile_vocabulary
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.identity.store import ontology as store
+from server.identity.store import ontology_refs as refs_store
 from server.settings import settings
 
 ORG, NS = "acme", "billing"
@@ -40,8 +41,8 @@ def _row(name: str, **fields: Any) -> dict[str, Any]:
 
 
 class Store:
-    """The two reads the cache makes, counted; `present`, `rows` and the failures are
-    what they answer. A gate, when set, holds the build's read until it is opened, and
+    """The reads the cache makes, counted; `present`, `rows`, `states` and the failures
+    are what they answer. A gate, when set, holds the build's read until it is opened, and
     `started`, when set, is set as the build's read starts."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,8 +55,11 @@ class Store:
         self.gate: asyncio.Event | None = None
         self.started: asyncio.Event | None = None
         self.caps: list[int] = []
+        self.states: list[dict[str, Any]] = []
+        self.state_reads = 0
         monkeypatch.setattr(store, "any_vocabulary", self._any)
         monkeypatch.setattr(store, "read_vocabulary", self._read)
+        monkeypatch.setattr(refs_store, "delivery_states", self._states)
         monkeypatch.setattr(
             voc, "repositories_by_id", lambda org: {REPO: Repository(REPO, "acme/billing", "cns")}
         )
@@ -76,6 +80,10 @@ class Store:
         if self.build_error is not None:
             raise self.build_error
         return [{**r, "total": len(self.rows)} for r in self.rows[:cap]]
+
+    async def _states(self, org: str, namespace: str) -> list[dict[str, Any]]:
+        self.state_reads += 1
+        return self.states
 
 
 @pytest.fixture
@@ -292,6 +300,37 @@ def test_an_org_with_no_repository_compiles_and_a_namespace_without_refs_reads_n
     monkeypatch.setattr(voc, "repositories_by_id", lambda org: {})
     built = _load()
     assert built is not None and built.entries[0].refs[0].repo_name == ""
+
+
+def test_a_build_takes_each_refs_place_and_state_from_its_live_row(reads: Store) -> None:
+    """Fails when a build reads no ref state, so a changed ref is never marked, or reads
+    them for a namespace whose entries store no ref."""
+    assert _load() is not None and reads.state_reads == 0
+    voc.forget(ORG, NS)
+    declared = f"{REPO}:models/customer.py#Customer"
+    reads.rows = [_row("customer", code_refs=[declared, f"{REPO}:models/plan.py"])]
+    reads.states = [
+        {
+            "kind": "entity_type",
+            "name": "customer",
+            "declared": declared,
+            "path": "models/accounts.py",
+            "qualified_name": "Customer",
+            "shown_state": "changed",
+            "change_kind": "signature",
+            "confirmed_at": None,
+        }
+    ]
+    v = _load()
+    assert v is not None and reads.state_reads == 1
+    moved, waiting = v.entries[0].refs
+    assert (moved.path, moved.declared_path, moved.shown_state, moved.change_kind) == (
+        "models/accounts.py",
+        "models/customer.py",
+        "changed",
+        "signature",
+    )
+    assert waiting.shown_state == "pending" and v.stale_count == 1
 
 
 def test_none_only_when_nothing_compiles(reads: Store) -> None:

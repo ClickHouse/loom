@@ -789,11 +789,11 @@ def test_list_says_which_terms_are_possibly_stale_waiting_or_not_resolved(
     code, out, err = _run(capsys, "list")
     assert (code, err) == (0, "")
     assert out.splitlines() == [
-        "KIND         NAME       STATUS    REFS  STATE",
-        "entity_type  customer   accepted  3     possibly stale",
-        "entity_type  invoice    accepted  1     waiting",
-        "entity_type  plan       accepted  2     current, not resolved",
-        "entity_type  customers  retired   -     -",
+        "KIND         NAME       STATUS    DELIVERED  REFS  STATE",
+        "entity_type  customer   accepted  -          3     possibly stale",
+        "entity_type  invoice    accepted  -          1     waiting",
+        "entity_type  plan       accepted  -          2     current, not resolved",
+        "entity_type  customers  retired   -          -     -",
     ]
     code, out, err = _run(capsys, "list", "--stale")
     assert (code, err) == (0, "")
@@ -1112,9 +1112,9 @@ def test_list_says_which_terms_agents_are_told_and_what_keeps_them_back(
     monkeypatch.setattr(server, "_list", lambda body: real(body) | {"delivery": delivery})
     code, out, _ = _run(capsys, "list")
     assert out.splitlines() == [
-        "KIND         NAME      STATUS    DELIVERED  REFS",
-        "entity_type  customer  accepted  yes        -",
-        "entity_type  invoice   accepted  no         -",
+        "KIND         NAME      STATUS    DELIVERED  REFS  STATE",
+        "entity_type  customer  accepted  yes        -     -",
+        "entity_type  invoice   accepted  no         -     -",
     ]
     delivery["capped"] = 2
     assert _run(capsys, "list")[1].splitlines()[-1] == (

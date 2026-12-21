@@ -5,9 +5,11 @@ each term's lines for this reader, and the files its code refs point at
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel
+
+from server.core.content_tag import CONTENT
 
 
 class VocabularyKey(BaseModel):
@@ -29,10 +31,10 @@ class VocabularyManifestEntry(BaseModel):
     has_refs: bool
     # The line a prompt that names the term delivers, for this reader; "" past
     # `lines_complete`.
-    line: str = ""
+    line: Annotated[str, CONTENT] = ""
     # The line a read of one of its files delivers: no Code part; "" when it has no ref
     # you can read, or past `paths_complete`.
-    file_line: str = ""
+    file_line: Annotated[str, CONTENT] = ""
     # The tokens of each line, counted as the pack counts them.
     tokens: int = 0
     file_tokens: int = 0
@@ -48,7 +50,7 @@ class VocabularyManifest(BaseModel):
     first: dict[str, list[VocabularyKey]]
     # '<repo_id>:<path>' -> the entries whose readable refs point at the file, at their
     # current or their declared place.
-    paths: dict[str, list[int]]
+    paths: Annotated[dict[str, list[int]], CONTENT]
     # Every term's keys are here; false past the keys' byte bound.
     complete: bool
     # Every term here carries its lines; false past the lines' byte bound.

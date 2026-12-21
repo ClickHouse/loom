@@ -174,8 +174,12 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
         transitive=sent.transitive,
         aliases=sent.aliases,
     )
-    row, view = await preview_entry(register, status=sent.status, description=sent.description)
-    entry = compile_entry(row, (), repo_names=view.names)
+    row, view, live = await preview_entry(
+        register, status=sent.status, description=sent.description
+    )
+    # each kept ref where its live row found the code, marked as agents read it; only an
+    # accepted entry's refs are followed
+    entry = compile_entry(row, live if row["status"] == "accepted" else (), repo_names=view.names)
     reader = render.ReaderView(view.readable, admin=False)
     budget = vocabulary.section_tokens("task")
     # The line as a block of this one term prints it, or the whole line when none fits.

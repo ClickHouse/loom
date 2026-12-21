@@ -12862,7 +12862,7 @@ in ClickHouse as before.
      digest a build without field profiles computes.
 
 590. **Team vocabulary delivered to agents** (no migration: N reads the columns of
-     entry 582): N serves `context.pack`'s `vocabulary` section, the op
+     entry 582 and the ref rows of entry 588): N serves `context.pack`'s `vocabulary` section, the op
      `namespace.try_ontology`, and `delivered` and `delivery` on
      `namespace.list_ontology`. N-1 answers none of them. It names the pack's
      `include_vocabulary`, `vocabulary_seen`, `vocabulary_query` and

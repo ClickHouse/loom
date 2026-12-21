@@ -221,11 +221,12 @@ def _check_description(
 
 async def preview_entry(
     input: NamespaceRegisterOntologyInput, *, status: str | None, description: str | None
-) -> tuple[dict[str, Any], RefView]:
-    """The vocabulary fields of the row a register of `input` would store, and how the
-    caller sees its refs: `status` and `description` None keep the stored ones, and the
-    register's own checks of fields, names and refs run, with the same refusals. Nothing
-    is written. The relation fields are not checked: a preview sends none."""
+) -> tuple[dict[str, Any], RefView, list[RefRow]]:
+    """The vocabulary fields of the row a register of `input` would store, how the caller
+    sees its refs, and the stored entry's live ref rows: `status` and `description` None
+    keep the stored ones, and the register's own checks of fields, names and refs run,
+    with the same refusals. Nothing is written. The relation fields are not checked: a
+    preview sends none."""
     _refuse_misplaced(input, {})
     org, ns = input.org, input.namespace
     with sequential_reads():
@@ -256,7 +257,7 @@ async def preview_entry(
         "code_refs": refs.final,
         "transitive": kept(input.transitive, held.get("transitive"), False),
     }
-    return row, refs.view
+    return row, refs.view, live
 
 
 def _delivery(rows: Iterable[Mapping[str, Any]], *, unfiltered: bool) -> Delivery:
@@ -837,9 +838,7 @@ async def handle_namespace_list_ontology(
                 input.org, input.namespace, Role.ADMIN, hides_answer=False
             )
             view = replace(view, admin=admin)
-        entries = [
-            _served(r, view, delivery, live.get((r["kind"], r["name"]), ())) for r in shown
-        ]
+        entries = [_served(r, view, delivery, live.get((r["kind"], r["name"]), ())) for r in shown]
     if seeds:
         registered = {r["name"] for r in rows if r["kind"] == "relation_verb"}
         entries += [

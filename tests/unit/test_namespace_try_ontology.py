@@ -21,13 +21,17 @@ from server.identity.app import namespace_ontology_try as try_op
 from server.identity.app import vocabulary as voc
 from server.identity.domain import vocabulary_render as render
 from server.identity.store import ontology as store
+from server.identity.store import ontology_refs as refs_store
 from server.settings import settings
+from tests.unit.ontology_refs_fake import row
 from tests.unit.test_namespace_ontology import (  # noqa: F401 — the fixtures
     READ,
     Ontology,
+    RefRows,
     Refs,
     _stored,
     admin,
+    ref_rows,
     refs,
     table,
 )
@@ -78,6 +82,8 @@ class Vocabulary:
         monkeypatch.setattr(settings, "vocabulary_section_tokens", 250)
         monkeypatch.setattr(store, "any_vocabulary", self._any)
         monkeypatch.setattr(store, "read_vocabulary", self._read)
+        self.states: list[dict[str, Any]] = []  # the refs' live rows
+        monkeypatch.setattr(refs_store, "delivery_states", self._states)
         monkeypatch.setattr(voc, "repositories_by_id", lambda org: {READ: BILLING})
         monkeypatch.setattr(voc, "readable_repo_ids", self._readable)
         monkeypatch.setattr(code_refs, "readable_repo_ids", self._readable)
@@ -94,6 +100,9 @@ class Vocabulary:
     async def _read(self, org: str, namespace: str, *, chars: int, cap: int) -> list[Any]:
         self.reads += 1
         return [{**r, "total": len(self.rows)} for r in self.rows[:cap]]
+
+    async def _states(self, org: str, namespace: str) -> list[dict[str, Any]]:
+        return self.states
 
     async def _readable(self, org: str, ids: Any) -> frozenset[str]:
         return frozenset(i for i in ids if i in (READ, OTHER))
@@ -292,6 +301,33 @@ async def test_a_preview_renders_the_edit_over_the_stored_entry(stored: Ontology
     assert p.code_refs == ["acme/billing:models/invoice.py#Invoice"]
     assert p.code_refs_declared == [f"{READ}:models/invoice.py#Invoice"]
     assert stored.ch.inserted("namespace_ontology") == [stored.final()[0]]  # nothing written
+
+
+async def test_a_preview_shows_a_kept_ref_as_its_live_row_reads_it(
+    stored: Ontology, ref_rows: RefRows
+) -> None:
+    """Fails when the preview of an edit to a term whose code changed shows the declared
+    place and no marker, a line agents are not given."""
+    declared = f"{READ}:models/invoice.py#Invoice"
+    await stored.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored(
+                "invoice",
+                kind="entity_type",
+                description="A bill sent to a customer.",
+                code_refs=[declared],
+            )
+        ],
+    )
+    changed = {"path": "models/bills.py", "shown_state": "changed", "change_kind": "members"}
+    ref_rows.put(row(declared, kind="entity_type", name="invoice", **changed))
+    p = (await _preview(usage_notes="Totals exclude tax.")).preview
+    assert p is not None and p.line == (
+        "invoice — A bill sent to a customer. Notes: Totals exclude tax. Code: "
+        "acme/billing:models/bills.py#Invoice [possibly stale: Invoice changed since this "
+        "was accepted; read the code before relying on it]"
+    )
 
 
 async def test_a_preview_gives_the_code_part_as_the_budget_holds_it(

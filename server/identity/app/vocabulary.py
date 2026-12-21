@@ -5,8 +5,8 @@ and planned into a context.pack section or a plugin manifest
 
 A cheap presence read comes first, so a namespace without vocabulary reads nothing more.
 A register or confirm in this process moves the namespace's generation (`forget`), so the
-next read rebuilds and a build that raced the write is not kept; another replica's write
-reaches this one within the TTL.
+next read rebuilds and a build that raced the write is not kept; another replica's write,
+and a ref state the follow changed, reach this one within the TTL.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import math
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from server.auth import authz
 from server.code.app.repo_scope import repositories_by_id
@@ -39,6 +39,7 @@ from server.identity.domain.vocabulary_compile import (
 )
 from server.identity.domain.vocabulary_match import Match, match_text
 from server.identity.store import ontology as store
+from server.identity.store import ontology_refs as refs_store
 from server.memory.domain.context_layout import SECTION_TOKENS_MIN
 from server.observability import metrics
 from server.operations.base import Role
@@ -222,22 +223,24 @@ async def _build_and_keep(org: str, namespace: str, gen: int, t0: float) -> _Bui
 
 
 async def _build(org: str, namespace: str) -> CompiledVocabulary | None:
-    """The namespace's deliverable entries compiled. Each ref reads `pending` until ref
-    state rows exist. An unread repository registry fails the build (RegistryUnread), so
-    no compile without repository names is kept for the TTL."""
+    """The namespace's deliverable entries compiled, each ref at the place and state its
+    live row holds (`pending` while it has none). An unread repository registry fails the
+    build (RegistryUnread), so no compile without repository names is kept for the TTL."""
     cap = settings.vocabulary_entries_max
     rows = await store.read_vocabulary(org, namespace, chars=DESCRIPTION_READ, cap=cap)
     if not rows:
         return None
     names: dict[str, str] = {}
+    states: list[dict[str, Any]] = []
     if any(r["code_refs"] for r in rows):
         names = {rid: r.name for rid, r in repositories_by_id(org).items()}
+        states = await refs_store.delivery_states(org, namespace)
     total = int(rows[0]["total"])
     if len(rows) > _OFF_LOOP_ENTRIES:
         return await asyncio.to_thread(
-            compile_vocabulary, rows, (), repo_names=names, entries_max=cap, total=total
+            compile_vocabulary, rows, states, repo_names=names, entries_max=cap, total=total
         )
-    return compile_vocabulary(rows, (), repo_names=names, entries_max=cap, total=total)
+    return compile_vocabulary(rows, states, repo_names=names, entries_max=cap, total=total)
 
 
 def cached(org: str, namespace: str) -> CompiledVocabulary | None:

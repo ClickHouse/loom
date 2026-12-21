@@ -113,6 +113,34 @@ def test_an_alias_of_two_words_clears_the_guard_of_a_common_word() -> None:
     assert business.code_only is False
 
 
+def test_a_followed_ref_keeps_its_declared_symbol_while_that_still_names_the_code() -> None:
+    """Fails when a line shows the index's qualified name (`models.customer::Customer`)
+    for code that only moved file, or the old name for code that was renamed."""
+    moved, renamed = f"{REPO}:models/customer.py#Customer", f"{REPO}:models/customer.py#save"
+    rows = [_row("customer", code_refs=[moved, renamed])]
+
+    def state(declared: str, path: str, qualified: str, shown: str) -> dict[str, Any]:
+        return {
+            "kind": "entity_type",
+            "name": "customer",
+            "declared": declared,
+            "path": path,
+            "qualified_name": qualified,
+            "shown_state": shown,
+        }
+
+    states = [
+        state(moved, "models/accounts.py", "models.accounts::Customer", "current"),
+        state(renamed, "models/customer.py", "models.customer::Customer.save_all", "renamed"),
+    ]
+    v = compile_vocabulary(rows, states, repo_names=NAMES, entries_max=100)
+    assert v is not None
+    assert [(r.path, r.symbol) for r in v.entries[0].refs] == [
+        ("models/accounts.py", "Customer"),
+        ("models/customer.py", "models.customer::Customer.save_all"),
+    ]
+
+
 def test_a_ref_reads_pending_at_its_declared_place_until_it_has_a_state_row() -> None:
     stored = f"{REPO}:models/customer.py#Customer"
     gone = f"{REPO}:models/old.py#Old"

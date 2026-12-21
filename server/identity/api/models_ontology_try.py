@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_namespace_catalog import (
     _OntologyKind,
@@ -63,7 +64,7 @@ class _TriedEntry(BaseModel):
     name: str
     # How it matched: "name" or "alias:<alias>" in `matched`; "file" in `file_matched`.
     why: str
-    line: str
+    line: Annotated[str, CONTENT]
     tokens: int
 
 
@@ -84,14 +85,14 @@ class _SkippedEntry(BaseModel):
 class TryPreview(BaseModel):
     # The line a prompt that names the entry delivers, its Code part as a block of this
     # one entry prints it (the refs listed when no form fits), and its tokens.
-    line: str
+    line: Annotated[str, CONTENT]
     tokens: int
     # "full": the refs are listed; "count": they do not fit the budget and the line says
     # "Code: n refs; read them with ..."; "none": no ref you can read.
     code: Literal["full", "count", "none"]
     # The line an agent reading one of the entry's files gets (no Code part), and its
     # tokens.
-    file_line: str
+    file_line: Annotated[str, CONTENT]
     file_tokens: int
     # Whether agents are told the entry: accepted, with notes or refs, delivery on,
     # within vocabulary_entries_max, and a line that fits budget_tokens. False with `why`:
@@ -103,8 +104,8 @@ class TryPreview(BaseModel):
     # entry only when it writes the word as code, and a file read through its refs.
     code_only: bool = False
     # The sent refs as the server resolved them, display and id form, in order.
-    code_refs: list[str] = Field(default_factory=list)
-    code_refs_declared: list[str] = Field(default_factory=list)
+    code_refs: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    code_refs_declared: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
 class NamespaceTryOntologyOutput(BaseModel):
@@ -124,7 +125,7 @@ class NamespaceTryOntologyOutput(BaseModel):
     # tokens. Its limits are the file hook's (3 lines, each at most 200 tokens), not
     # budget_tokens.
     file_matched: list[_TriedEntry] = Field(default_factory=list)
-    file_text: str = ""
+    file_text: Annotated[str, CONTENT] = ""
     file_tokens: int = 0
     # False when delivery is off on this server (vocabulary_section_tokens is 0).
     enabled: bool

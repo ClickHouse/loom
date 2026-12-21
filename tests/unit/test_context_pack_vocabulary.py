@@ -17,6 +17,7 @@ from server.identity.app import vocabulary as voc
 from server.identity.app.namespace_ontology_try import handle_namespace_try_ontology
 from server.identity.domain import vocabulary_render as render
 from server.identity.store import ontology as store
+from server.identity.store import ontology_refs as refs_store
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.app import context_pack
 from server.memory.app.context_pack import handle_context_pack
@@ -68,6 +69,8 @@ class Vocabulary:
         self.delay = 0.0
         monkeypatch.setattr(store, "any_vocabulary", self._any)
         monkeypatch.setattr(store, "read_vocabulary", self._read)
+        self.states: list[dict[str, Any]] = []  # the refs' live rows
+        monkeypatch.setattr(refs_store, "delivery_states", self._states)
         monkeypatch.setattr(voc, "repositories_by_id", lambda org: {REPO: NS(name="acme/billing")})
 
         async def readable(org: str, ids: Any) -> frozenset[str]:
@@ -86,6 +89,9 @@ class Vocabulary:
         if self.build_error is not None:
             raise self.build_error
         return [{**r, "total": len(self.rows)} for r in self.rows[:cap]]
+
+    async def _states(self, org: str, namespace: str) -> list[dict[str, Any]]:
+        return self.states
 
 
 @pytest.fixture
@@ -136,6 +142,30 @@ def test_a_prompt_that_names_a_term_gets_its_line(vocab: Vocabulary) -> None:
     # after mentor, ahead of the memories
     assert out.rendered.index("<vocabulary>") < out.rendered.index("<memories>")
     assert out.vocabulary_manifest is None
+
+
+def test_a_changed_ref_is_served_at_its_current_place_with_the_stale_marker(
+    vocab: Vocabulary,
+) -> None:
+    """Fails when the pack's line ignores the ref's live row: the code at its declared
+    place, and no word that it changed since the term was accepted."""
+    vocab.states = [
+        {
+            "kind": "entity_type",
+            "name": "invoice",
+            "declared": f"{REPO}:models/invoice.py#Invoice",
+            "path": "models/bills.py",
+            "qualified_name": "Invoice",
+            "shown_state": "changed",
+            "change_kind": "signature",
+            "confirmed_at": None,
+        }
+    ]
+    line = (
+        f"{INVOICE} Code: acme/billing:models/bills.py#Invoice [possibly stale: Invoice's "
+        "signature changed since this was accepted; read the code before relying on it]"
+    )
+    assert _pack().sections["vocabulary"] == escape_data(render.joined([line]))
 
 
 def test_vocabulary_query_is_matched_in_place_of_the_query(vocab: Vocabulary) -> None:
