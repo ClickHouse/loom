@@ -4377,6 +4377,7 @@ def _code_search_local_head(
     ids=["timeout", "deadline"],
 )
 def test_a_code_search_head_its_deadline_shortened_is_a_budget_cut_and_neither_is_memoized(
+    installed: None,
     monkeypatch: pytest.MonkeyPatch,
     deadline_ms: int | None,
     partial_reason: str | None,
@@ -4402,7 +4403,7 @@ def test_a_code_search_head_its_deadline_shortened_is_a_budget_cut_and_neither_i
     ids=["no deadline", "deadline before the fan-out timeout"],
 )
 def test_a_code_search_fan_out_names_a_member_s_short_head_by_what_set_its_end(
-    monkeypatch: pytest.MonkeyPatch, deadline_ms: int | None, degraded: list[str]
+    installed: None, monkeypatch: pytest.MonkeyPatch, deadline_ms: int | None, degraded: list[str]
 ) -> None:
     """A code.search over two namespaces whose members' builtin:local heads are shorter
     than the units they read. With no `deadline_ms`, nothing but the rerank timeout and the
