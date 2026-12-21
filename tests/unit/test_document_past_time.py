@@ -434,6 +434,31 @@ async def test_a_search_lists_cut_for_a_document_it_could_return_under_another_m
     assert world.judged == [[URI]]
 
 
+async def test_a_search_at_a_past_time_reranks_under_the_org_it_addresses(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rerank of a search at a past time is not given the org the search
+    addresses, which builtin:local takes its turn at the process's one inference under."""
+
+    class _Reranked(Exception):
+        pass
+
+    orgs: list[str] = []
+
+    async def rerank(_endpoint: str, _query: str, hits: Any, _pool: int, *, org: str) -> Any:
+        orgs.append(org)
+        raise _Reranked  # what follows the rerank is not this case's
+
+    world = _Search(monkeypatch, now)
+    two = [SimpleNamespace(score=1.0, similarity=1.0), SimpleNamespace(score=0.5, similarity=0.5)]
+    monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "builtin:local")
+    monkeypatch.setattr(live, "_as_search_hits", lambda _rows, *, literal: list(two))
+    monkeypatch.setattr(live, "_rerank", rerank)
+    with pytest.raises(_Reranked):
+        await world.run()
+    assert orgs == [ORG]
+
+
 async def test_a_search_with_nothing_under_another_model_reads_no_more(
     now: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -563,7 +563,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by, ordered = "", 0
             if endpoint and len(results) > 1:
-                results, ordered = await live._rerank(endpoint, input.query, results, pool)
+                results, ordered = await live._rerank(endpoint, input.query, results, pool, org=org)
                 reranked_by = endpoint if ordered else ""
             hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:

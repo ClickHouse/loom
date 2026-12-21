@@ -456,6 +456,7 @@ def test_a_degraded_build_is_served_with_its_notes_and_not_stored(env):
     env["built"]["during"] = capped
     out, degraded = _call()
     assert out.nodes == 3 and degraded == ["code_index: contract_edges_capped"]
+    assert env["repo"].calls == ["all_state_many"]  # nothing to keep: no second state read
     env["built"]["during"] = None
     assert not _call()[0].cached
 

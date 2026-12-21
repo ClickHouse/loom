@@ -250,7 +250,9 @@ class _SearchRenderer:
             await proofs.check()
         reranked_by, ordered = "", 0
         if self.endpoint and len(all_hits) > 1:
-            all_hits, ordered = await _rerank(self.endpoint, self.input.query, all_hits, self.pool)
+            all_hits, ordered = await _rerank(
+                self.endpoint, self.input.query, all_hits, self.pool, org=self.input.org
+            )
             if proofs is not None:
                 await proofs.check()
             reranked_by = self.endpoint if ordered else ""
@@ -1089,6 +1091,8 @@ async def _rerank(
     query: str,
     hits: list[_SearchHit],
     top: int,
+    *,
+    org: str,
 ) -> tuple[list[_SearchHit], int]:
     """The first `top` fused hits in the reranker's order, each with the score it gave
     (`rerank_score`), the rest after it, and how many leading hits the reranker ordered:
@@ -1131,6 +1135,7 @@ async def _rerank(
                     prompt_template="",
                     query=query,
                     candidates=candidates,
+                    org=org,
                     excerpt_chars=chars,
                     timeout_s=settings.knowledge_search_rerank_timeout_s if local else None,
                     own_deadline=local,

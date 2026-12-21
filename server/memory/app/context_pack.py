@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import bm25, per_item_scope, request_work, scan_slots
+from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
@@ -2418,10 +2418,15 @@ async def _sections_by(
 ) -> list[Any]:
     """Each section's result at loop time `until`, in the dict's order. A section still
     running then yields None and is named in `cut`, and its task is cancelled; an inference
-    thread or a ClickHouse statement it started is not stopped with it."""
-    tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
+    thread or a ClickHouse statement it started is not stopped with it. The sections are
+    started with that cut declared, a fixed one (`cut_deadline`): a search's wait for the
+    local reranker's slot ends before it, and no wait is taken for an inference that would
+    end past it."""
+    loop = asyncio.get_running_loop()
+    with cut_deadline.cut_at(until):
+        tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
-        left = max(0.0, until - asyncio.get_running_loop().time())
+        left = max(0.0, until - loop.time())
         done, _ = await asyncio.wait(tasks.values(), timeout=left)
         cut.extend(name for name, task in tasks.items() if task not in done)
         return [task.result() if task in done else None for task in tasks.values()]

@@ -102,7 +102,7 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
 
         return search
 
-    async def rerank(_endpoint, _query, hits, _pool):
+    async def rerank(_endpoint, _query, hits, _pool, *, org):
         await asyncio.sleep(0)
         mirrored = any(hit.content == hydrated.row["content"] for hit in hits)
         if state["revoke"]:
