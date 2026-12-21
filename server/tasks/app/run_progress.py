@@ -172,7 +172,9 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     out = RunProgressOutput(run_id=run_id)
     if stored is not None:
         out.live_signal_at = iso_utc_ms(stored.get("live_signal_at"))
-    checks, blacklisted = await check_rows(run, drafts, now)
+    # A check that names no commit ran on the head this call names, else the run's.
+    head = (input.head_sha or "").lower() or str((stored or {}).get("head_sha") or "")
+    checks, blacklisted = await check_rows(run, drafts, now, head=head)
     if checks:
         metrics.record_run_progress(part="check", accepted=True)
     row, skipped = await _state_row(input, run, stored, checked=bool(checks))
@@ -389,12 +391,12 @@ async def admit_checks(ch: Any, org: str, ns: str, run_id: str, ids: Sequence[st
 
 
 async def check_rows(
-    run: RunLedgerRow, drafts: Mapping[str, CheckDraft], now: datetime
+    run: RunLedgerRow, drafts: Mapping[str, CheckDraft], now: datetime, *, head: str = ""
 ) -> tuple[list[RunCheckRow], list[str]]:
     """The rows the admitted `drafts` store for the run `run`, with the run's identity
-    tuple and the writer as `actor`; and each command or summary a blacklist pattern of
-    the run's namespace matches, stored empty and named as
-    `"checks[<i>].<field>: blacklisted"`."""
+    tuple, the writer as `actor` and, for a check that names no commit, `head` as the one
+    it ran against; and each command or summary a blacklist pattern of the run's namespace
+    matches, stored empty and named as `"checks[<i>].<field>: blacklisted"`."""
     if not drafts:
         return [], []
     org, ns = str(run["org"]), str(run["namespace"])
@@ -431,6 +433,7 @@ async def check_rows(
                 "duration_ms": c.duration_ms,
                 "recorded_at": now,
                 "version": version,
+                "commit_sha": c.commit_sha.lower() or head,
             }
         )
     return rows, skipped
@@ -442,13 +445,20 @@ async def record_close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[Check
     or a failed insert closes nothing and counts no usage; checks stand whatever the run's
     status, so a close that fails after them leaves rows a retry with the same ids
     replaces. A text the blacklist empties is stored empty and not named: the close's
-    answer has no `skipped`, as for its summary's texts."""
+    answer has no `skipped`, as for its summary's texts. A check that names no commit
+    ran on the run's head, read from its live state only when one does."""
     if not checks:
         return 0
+    org, ns = str(run["org"]), str(run["namespace"])
     now, run_id = naive_utc_now_ms(), str(run["run_id"])
     drafts = check_drafts(run_id, checks, now)
-    await admit_checks(ch, str(run["org"]), str(run["namespace"]), run_id, list(drafts))
-    rows, _ = await check_rows(run, drafts, now)
+    await admit_checks(ch, org, ns, run_id, list(drafts))
+    head = ""
+    if any(not c.commit_sha for c in checks):
+        with own_write_reads():
+            stored = await state_store.fetch_state(ch, org, ns, run_id)
+        head = str((stored or {}).get("head_sha") or "")
+    rows, _ = await check_rows(run, drafts, now, head=head)
     await checks_store.insert_checks(ch, rows)
     return len(rows)
 
@@ -889,7 +899,8 @@ def _check_views(rows: Sequence[Mapping[str, Any]]) -> list[CheckRowView]:
 
 async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     """The summary and requirements the run's row `run` stores, each requirement with its
-    coverage, the run's checks, the decisions recorded under its id, its live state
+    coverage, the run's checks (both stale against the head its live state names), the
+    decisions recorded under its id, its live state
     (computed with its checks), whether it is the caller's own, its intents, its commits
     and pull requests and, on the caller's own run, who sees it and its working directory.
     The reads run concurrently, and any that fails answers empty."""
@@ -901,6 +912,8 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
         questions = tg.create_task(_optional("questions", _questions(run), []))
     found = checks.result()
     state, own, intents, visible = live.result()
+    # The head the run's checks are stale against; none without live state.
+    head = state.head_sha if state is not None else ""
     # Read from the run's row, which outlives its state and its intents: a run begun
     # longer ago than intents are kept that lists none has lost any it reported. Not
     # when the read failed, or for a run that records none (None for both).
@@ -911,12 +924,12 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     return {
         "summary": stored_summary(run.get("summary")),
         "requirements": _REQUIREMENTS.validate_python(
-            requirement_views(run.get("requirements"), found.summaries)
+            requirement_views(run.get("requirements"), found.summaries, head)
         ),
         "decisions": decisions.result(),
         "state": state,
         "own": own,
-        "checks": _CHECK_SUMMARIES.validate_python(check_summary_views(found.summaries)),
+        "checks": _CHECK_SUMMARIES.validate_python(check_summary_views(found.summaries, head)),
         "check_runs": _check_views(found.rows),
         "intents": intents or [],
         "intents_expired": expired,

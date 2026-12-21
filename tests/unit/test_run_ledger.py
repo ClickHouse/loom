@@ -890,7 +890,10 @@ def _summary(name: str, latest: str, streak: int, failing: int, **over: Any) -> 
         "last_fail": epoch,
         "reqs": [],
         "req_pass": ([], []),
+        "req_seen": ([], []),
         "latest_result": latest,
+        "latest_source": "ci",
+        "latest_commit_sha": "",
         "streak_n": streak,
         "failing_n": failing,
         "failing_since_ms": 0,
@@ -913,7 +916,8 @@ def test_get_answers_the_runs_checks_their_coverage_and_a_failing_streak(env, mo
             1,
             0,
             reqs=["R1"],
-            req_pass=(["R1"], [ms(T0)]),
+            req_pass=(["R1"], [(ms(T0), "", "ci")]),
+            req_seen=(["R1"], [ms(T0)]),
             last_fail=T0 - timedelta(minutes=1),
         ),
     ]
@@ -961,6 +965,8 @@ def test_get_answers_the_runs_checks_their_coverage_and_a_failing_streak(env, mo
         "failures": 3,
         "last_ran_at": "2026-09-11T12:00:00.000Z",
         "requirements": [],
+        "latest_source": "ci",
+        "stale": False,
     }
     (listed,) = out.check_runs
     assert (listed.check_id, listed.ran_at, listed.actor) == (

@@ -15260,6 +15260,14 @@ pub struct LinkedRequirement {
     pub covered: bool,
     #[serde(default = "default_linked_requirement_text")]
     pub text: Option<String>,
+    #[serde(default = "default_linked_requirement_observed_covered")]
+    pub observed_covered: Option<bool>,
+    #[serde(default = "default_linked_requirement_stale")]
+    pub stale: Option<bool>,
+    #[serde(default = "default_linked_requirement_latest_check_commit_sha")]
+    pub latest_check_commit_sha: Option<String>,
+    #[serde(default = "default_linked_requirement_latest_check_source")]
+    pub latest_check_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15274,6 +15282,12 @@ pub struct CheckSummaryView {
     pub last_ran_at: Option<String>,
     #[serde(default = "default_check_summary_view_requirements")]
     pub requirements: Option<Vec<String>>,
+    #[serde(default = "default_check_summary_view_latest_source")]
+    pub latest_source: Option<String>,
+    #[serde(default = "default_check_summary_view_latest_commit_sha")]
+    pub latest_commit_sha: Option<String>,
+    #[serde(default = "default_check_summary_view_stale")]
+    pub stale: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98786,6 +98800,12 @@ pub struct CheckIn {
         deserialize_with = "present_value"
     )]
     pub subagent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub commit_sha: Option<String>,
 }
 impl CheckIn {
     pub fn new(name: impl Into<String>, result: CheckInResult) -> Self {
@@ -98800,6 +98820,7 @@ impl CheckIn {
             ran_at: None,
             duration_ms: None,
             subagent: None,
+            commit_sha: None,
         }
     }
     pub fn check_id(mut self, check_id: impl Into<String>) -> Self {
@@ -98836,6 +98857,10 @@ impl CheckIn {
     }
     pub fn subagent(mut self, subagent: impl Into<String>) -> Self {
         self.subagent = Some(subagent.into());
+        self
+    }
+    pub fn commit_sha(mut self, commit_sha: impl Into<String>) -> Self {
+        self.commit_sha = Some(commit_sha.into());
         self
     }
 }
@@ -99356,6 +99381,14 @@ pub struct RequirementView {
     pub text: String,
     #[serde(default = "default_requirement_view_covered")]
     pub covered: bool,
+    #[serde(default = "default_requirement_view_observed_covered")]
+    pub observed_covered: bool,
+    #[serde(default = "default_requirement_view_stale")]
+    pub stale: bool,
+    #[serde(default = "default_requirement_view_latest_check_commit_sha")]
+    pub latest_check_commit_sha: Option<String>,
+    #[serde(default = "default_requirement_view_latest_check_source")]
+    pub latest_check_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99450,6 +99483,8 @@ pub struct CheckRowView {
     pub duration_ms: Integer,
     #[serde(default = "default_check_row_view_actor")]
     pub actor: String,
+    #[serde(default = "default_check_row_view_commit_sha")]
+    pub commit_sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114329,6 +114364,18 @@ fn default_linked_run_summary() -> Option<RunSummary> {
 fn default_linked_requirement_text() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_linked_requirement_observed_covered() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_linked_requirement_stale() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_linked_requirement_latest_check_commit_sha() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_linked_requirement_latest_check_source() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_linked_run_requirements() -> Option<Vec<LinkedRequirement>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -114339,6 +114386,15 @@ fn default_check_summary_view_last_ran_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_check_summary_view_requirements() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_summary_view_latest_source() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_summary_view_latest_commit_sha() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_summary_view_stale() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_linked_run_checks() -> Option<Vec<CheckSummaryView>> {
@@ -127742,6 +127798,18 @@ fn default_requirement_view_text() -> String {
 fn default_requirement_view_covered() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_requirement_view_observed_covered() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_requirement_view_stale() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_requirement_view_latest_check_commit_sha() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_requirement_view_latest_check_source() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_get_output_requirements() -> Vec<RequirementView> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -127833,6 +127901,9 @@ fn default_check_row_view_duration_ms() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_check_row_view_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_row_view_commit_sha() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_get_output_check_runs() -> Vec<CheckRowView> {

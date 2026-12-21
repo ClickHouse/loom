@@ -621,6 +621,47 @@ async def test_checks_are_stored_with_the_runs_identity_and_the_writer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "state", "commit"),
+    [
+        ({"commit_sha": "ABC123"}, {"head_sha": "def456"}, "abc123"),
+        ({}, {"head_sha": "def456"}, "def456"),
+        ({}, {"head_sha": ""}, ""),
+    ],
+    ids=["its own commit", "the run's head", "no head known"],
+)
+async def test_a_check_is_stored_with_the_commit_it_ran_against(
+    monkeypatch: pytest.MonkeyPatch,
+    fields: dict[str, str],
+    state: dict[str, str],
+    commit: str,
+) -> None:
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state(**state))
+    await _report(checks=[_check(**fields)])
+    (row,) = ch.inserted("run_checks")
+    assert row["commit_sha"] == commit
+
+
+@pytest.mark.asyncio
+async def test_a_check_takes_the_head_its_own_call_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A report that moves the head and reports a check: the check ran on the new head,
+    whether or not the call may write the run's state (a CI job on someone's run)."""
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state(head_sha="aaa"))
+    await _report(head_sha="BBB", checks=[_check()])
+    assert ch.inserted("run_checks")[0]["commit_sha"] == "bbb"
+    other = _install(monkeypatch, ledger=_ledger(), state=_state(head_sha="aaa", actor="human:bo"))
+    out = await _report(head_sha="CCC", checks=[_check(source="ci")])
+    assert out.skipped == ["head_sha: not the run's person"]
+    assert other.inserted("run_checks")[0]["commit_sha"] == "ccc"
+
+
+@pytest.mark.parametrize("sha", ["xyz", "a" * 65, "abc def"])
+def test_a_checks_commit_is_hex(sha: str) -> None:
+    with pytest.raises(ValidationError):
+        _check(commit_sha=sha)
+
+
+@pytest.mark.asyncio
 async def test_a_check_past_the_runs_limit_stores_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

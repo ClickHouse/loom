@@ -27,6 +27,7 @@ from server.tasks.domain.run_visibility import (
 from server.tasks.store import runs as runs_store
 
 T0 = datetime(2030, 3, 1, 12, 0, 0)
+_T0_MS = int((T0 - datetime(1970, 1, 1)).total_seconds() * 1000)
 REPO_ID = "0123456789"
 CODE_NS = "code-acme-api"
 REPOSITORY = Repository(REPO_ID, "acme/api", CODE_NS)
@@ -91,8 +92,11 @@ class Reads:
         restricted: frozenset[str] = frozenset(),
         repository: Repository = REPOSITORY,
         fail: set[str] | None = None,
+        head_shas: dict[tuple[str, str], str] | None = None,
     ) -> None:
         self.heads = heads
+        self.head_shas = head_shas or {}
+        self.state_pairs: list[tuple[str, str]] = []
         self.readable = readable or {}
         self.maintainer = maintainer
         self.restricted = restricted
@@ -109,6 +113,7 @@ class Reads:
         monkeypatch.setattr(run_visibility, "repositories_by_id", self.registry)
         monkeypatch.setattr(linked_runs.runs_store, "run_heads", self.run_heads)
         monkeypatch.setattr(linked_runs.checks_store, "summaries", self.summaries)
+        monkeypatch.setattr(linked_runs.state_store, "states_of", self.states_of)
         monkeypatch.setattr(linked_runs, "decisions_for_runs", self.decisions)
 
     async def row_reach(self, org: str, ns: str, role: Role) -> bool | None:
@@ -151,8 +156,20 @@ class Reads:
                 "last_ran_at": T0,
                 "reqs": ["R1"],
                 "last_fail": datetime(1970, 1, 1),
-                "req_pass": (["R1"], [int((T0 - datetime(1970, 1, 1)).total_seconds() * 1000)]),
+                "req_pass": (["R1"], [(_T0_MS, "a" * 40, "hook")]),
+                "req_seen": (["R1"], [_T0_MS]),
+                "latest_source": "hook",
+                "latest_commit_sha": "a" * 40,
             }
+            for ns, rid in pairs
+        ]
+
+    async def states_of(self, ch: Any, org: str, pairs: Any, **kw: Any) -> list[dict[str, Any]]:
+        if "checks" in self.fail:
+            raise RuntimeError("states down")
+        self.state_pairs += list(pairs)
+        return [
+            {"namespace": ns, "run_id": rid, "head_sha": self.head_shas.get((ns, rid), "")}
             for ns, rid in pairs
         ]
 
@@ -250,14 +267,59 @@ async def test_each_flag_adds_only_its_keys(monkeypatch: pytest.MonkeyPatch) -> 
     summed = (await views_for_links("o", REPO_ID, links, with_summary=True)).by_pr[5][0]
     assert summed["summary"] == {"done": "Shipped", "dropped": []}
     assert summed["requirements"] == [
-        {"id": "R1", "covered": True, "text": "It ships"},
-        {"id": "R2", "covered": False, "text": "It is tested"},
+        {
+            "id": "R1",
+            "covered": True,
+            "text": "It ships",
+            "observed_covered": True,
+            "stale": False,
+            "latest_check_commit_sha": "a" * 40,
+            "latest_check_source": "hook",
+        },
+        {
+            "id": "R2",
+            "covered": False,
+            "text": "It is tested",
+            "observed_covered": False,
+            "stale": False,
+        },
     ]
     assert "checks" not in summed and "decisions" not in summed
     checked = (await views_for_links("o", REPO_ID, links, with_checks=True)).by_pr[5][0]
     assert [c["name"] for c in checked["checks"]] == ["pytest"] and "summary" not in checked
     decided = (await views_for_links("o", REPO_ID, links, decisions_per_run=3)).by_pr[5][0]
     assert [d["memory_key"] for d in decided["decisions"]] == ["d-r1"]
+
+
+@pytest.mark.asyncio
+async def test_a_check_on_a_commit_before_the_runs_head_reads_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1 passed on commit a…a and the run's live state is at b…b: a reviewer of the PR
+    sees R1 covered by the hook, and stale, beside the check that ran on a…a. The run
+    shown as presence has its state left unread and shows no staleness."""
+    reads = Reads(
+        monkeypatch,
+        [_head("open", "r1"), _head("closed", "r2", minute=1)],
+        readable={"closed": False},
+        maintainer=True,
+        head_shas={("open", "r1"): "b" * 40, ("closed", "r2"): "b" * 40},
+    )
+    links = [_link(8, "open", "r1"), _link(8, "closed", "r2")]
+    got = await views_for_links("o", REPO_ID, links, with_checks=True, with_summary=True)
+    whole, shown = got.by_pr[8]
+    r1 = whole["requirements"][0]
+    assert (r1["covered"], r1["observed_covered"], r1["stale"]) == (True, True, True)
+    assert r1["latest_check_commit_sha"] == "a" * 40
+    (check,) = whole["checks"]
+    assert (check["latest_source"], check["latest_commit_sha"], check["stale"]) == (
+        "hook",
+        "a" * 40,
+        True,
+    )
+    assert reads.state_pairs == [("open", "r1")]
+    assert shown["requirements"][0] == {"id": "R1", "covered": True}
+    assert shown["checks"] == [{"name": "pytest", "latest": "pass", "streak": 2}]
 
 
 @pytest.mark.asyncio

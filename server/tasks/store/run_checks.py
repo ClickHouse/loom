@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
+from server.tasks.domain.run_states import OBSERVED_SOURCES
 from server.tasks.store.rows import RunCheckRow
 
 # Every DDL column, in DDL order.
@@ -37,11 +38,12 @@ RUN_CHECK_COLUMNS: tuple[str, ...] = (
     "duration_ms",
     "recorded_at",
     "version",
+    "commit_sha",
 )
 # The columns `recent` answers: a check as `run.get` lists it.
 _RECENT = (
     "check_id, name, command, result, summary, requirement, source, subagent, ran_at, "
-    "duration_ms, actor"
+    "duration_ms, actor, commit_sha"
 )
 # The newest results of one check name the summaries read folds into its streaks.
 SUMMARY_DEPTH = 50  # not a setting: the window every reader's streaks are computed over
@@ -94,17 +96,22 @@ async def recent(
 async def summaries(
     ch: Any, org: str, pairs: Sequence[tuple[str, str]], *, concurrency: int = 1
 ) -> list[dict[str, Any]]:
-    """One row per `(namespace, run_id)` pair and check name: the newest result, its
-    streak and the failing streak over the name's `SUMMARY_DEPTH` newest results with
-    `skipped` ones removed, all failures, the newest run and failure, and the newest pass
-    of each requirement the name covers. The streaks are folded here, so no result array
-    leaves ClickHouse. `maxIf` over no row answers the epoch, which `check_summaries` reads
-    as none. The pairs are bound a slice at a time; each row depends on one pair."""
+    """One row per `(namespace, run_id)` pair and check name: the newest result with who
+    reported it and its commit, its streak and the failing streak over the name's
+    `SUMMARY_DEPTH` newest results with `skipped` ones removed, all failures, the newest
+    run and failure, and the newest pass of each requirement the name covers (its time,
+    commit and source) and the newest a hook or CI reported. The streaks are folded here,
+    so no result array leaves ClickHouse. `maxIf` over no row answers the epoch, which
+    `check_summaries` reads as none. The pairs are bound a slice at a time; each row
+    depends on one pair."""
     return await query_all_sliced(
         ch,
         f"""
         SELECT namespace, run_id, name, last_ran_at, failures, last_fail, reqs, req_pass,
+               req_seen,
                if(empty(recent), 'skipped', recent[1].2) AS latest_result,
+               if(empty(recent), '', recent[1].3) AS latest_source,
+               if(empty(recent), '', recent[1].4) AS latest_commit_sha,
                arrayFirstIndex(x -> x.2 != latest_result, recent) AS first_other,
                if(first_other = 0, toInt64(length(recent)), first_other - 1) AS streak_n,
                arrayFirstIndex(x -> x.2 NOT IN ('fail', 'error'), recent) AS first_ok,
@@ -117,12 +124,20 @@ async def summaries(
                    maxIf(ran_at, result IN ('fail', 'error')) AS last_fail,
                    groupUniqArrayIf(requirement, requirement != '') AS reqs,
                    maxMapIf(
-                       [requirement], [toUnixTimestamp64Milli(ran_at)],
+                       [requirement],
+                       [(toUnixTimestamp64Milli(ran_at), commit_sha, toString(source))],
                        result = 'pass' AND requirement != ''
                    ) AS req_pass,
+                   maxMapIf(
+                       [requirement], [toUnixTimestamp64Milli(ran_at)],
+                       result = 'pass' AND requirement != ''
+                       AND source IN {{observed:Array(String)}}
+                   ) AS req_seen,
                    arrayFilter(
                        x -> x.2 != 'skipped',
-                       groupArraySorted({SUMMARY_DEPTH})((-toUnixTimestamp64Milli(ran_at), result))
+                       groupArraySorted({SUMMARY_DEPTH})(
+                           (-toUnixTimestamp64Milli(ran_at), result, toString(source), commit_sha)
+                       )
                    ) AS recent
             FROM loom.run_checks FINAL
             PREWHERE org = {{org:String}}
@@ -131,7 +146,7 @@ async def summaries(
             LIMIT {SUMMARIES_LIMIT}
         )
         """,
-        {"org": org, "pairs": list(pairs)},
+        {"org": org, "pairs": list(pairs), "observed": list(OBSERVED_SOURCES)},
         "pairs",
         concurrency=concurrency,
     )

@@ -392,6 +392,7 @@ class RunCheckRow(TypedDict):
     duration_ms: int
     recorded_at: datetime
     version: int
+    commit_sha: str
 
 
 class RunIntentRow(TypedDict):

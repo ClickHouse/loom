@@ -468,6 +468,15 @@ def test_a_close_stores_its_checks_with_the_run_row(monkeypatch: pytest.MonkeyPa
     assert (row["agent"], row["session_id"]) == ("claude", "s1"), "the run row's identity"
 
 
+def test_a_close_stores_its_checks_on_the_runs_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A close names no head: a check that names no commit ran on the one its live state
+    holds."""
+    ch = _install(monkeypatch, _stored(status="active", head_sha="abc123"))
+    _close_with_checks(ch, monkeypatch)
+    (row,) = ch.inserted("run_checks")
+    assert row["commit_sha"] == "abc123"
+
+
 def test_a_close_past_the_runs_limit_of_checks_closes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

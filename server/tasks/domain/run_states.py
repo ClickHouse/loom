@@ -48,6 +48,9 @@ CheckResult = Literal["pass", "fail", "error", "skipped"]
 CheckSource = Literal["hook", "agent", "ci"]
 # The class a check's row is stored with, by who reported it.
 CHECK_SOURCE_CLASS: Mapping[str, str] = {"hook": "observed", "agent": "asserted", "ci": "external"}
+# The sources whose checks something other than the agent saw run: a requirement they cover
+# is `observed_covered`, one only the agent's own reports cover is not.
+OBSERVED_SOURCES: tuple[str, ...] = ("hook", "ci")
 CLOSED_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
 # The order run.active lists runs in, within the caller's own and then everyone else's:
 # what waits on a person, what is stuck, what works, what has not reported, what closed.
@@ -120,6 +123,16 @@ class StateFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckPass:
+    """A pass of a check: when it ran, the commit it ran against and who reported it, ''
+    for either when not known."""
+
+    at: datetime
+    commit_sha: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class CheckSummary:
     name: str
     latest: str  # newest non-skipped result; 'skipped' when all are
@@ -132,7 +145,25 @@ class CheckSummary:
     # When a check of the name last failed or errored, whatever its requirement.
     last_failed_at: datetime | None = None
     # The newest pass of the name naming each requirement id.
-    passed: Mapping[str, datetime] = dataclasses.field(default_factory=dict)
+    passed: Mapping[str, CheckPass] = dataclasses.field(default_factory=dict)
+    # The newest pass of the name naming each requirement id that a hook or CI reported.
+    observed_passed: Mapping[str, datetime] = dataclasses.field(default_factory=dict)
+    # Who reported the `latest` result and the commit it ran against; '' when not known.
+    latest_source: str = ""
+    latest_commit_sha: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RequirementCoverage:
+    """A requirement's coverage by a run's checks (`coverage`)."""
+
+    covered: bool = False
+    # A check a hook or CI reported covers it.
+    observed: bool = False
+    # Its newest covering pass ran on a commit other than the run's head.
+    stale: bool = False
+    # The newest covering pass, None while nothing covers it.
+    newest: CheckPass | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,7 +351,8 @@ def check_summaries(
     milliseconds, is none."""
     out: dict[tuple[str, str], list[CheckSummary]] = {}
     for row in rows:
-        names, times = row["req_pass"]
+        names, passes = row["req_pass"]
+        seen_names, seen_times = row["req_seen"]
         summary = CheckSummary(
             name=str(row["name"]),
             latest=str(row["latest_result"]),
@@ -332,38 +364,86 @@ def check_summaries(
             requirements=tuple(sorted(row["reqs"])),
             last_failed_at=_known(row["last_fail"]),
             passed={
-                str(n): _EPOCH + timedelta(milliseconds=int(t))
-                for n, t in zip(names, times, strict=True)
+                str(n): CheckPass(_EPOCH + timedelta(milliseconds=int(t)), str(sha), str(src))
+                for n, (t, sha, src) in zip(names, passes, strict=True)
             },
+            observed_passed={
+                str(n): _EPOCH + timedelta(milliseconds=int(t))
+                for n, t in zip(seen_names, seen_times, strict=True)
+            },
+            latest_source=str(row["latest_source"]),
+            latest_commit_sha=str(row["latest_commit_sha"]),
         )
         out.setdefault((str(row["namespace"]), str(row["run_id"])), []).append(summary)
     return out
 
 
-def coverage(requirement_ids: Iterable[str], checks: Sequence[CheckSummary]) -> dict[str, bool]:
-    """Whether each requirement id is covered, in the order given: a check naming it
-    passed, and no later check of that check's name failed or errored."""
-    return {
-        rid: any(
-            (passed := c.passed.get(rid)) is not None
-            and (c.last_failed_at is None or passed > c.last_failed_at)
-            for c in checks
+def same_commit(a: str, b: str) -> bool:
+    """Whether two lower-case shas name one commit: both known, and the shorter is a
+    prefix of the longer, as an abbreviated sha is."""
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
+def _covers(c: CheckSummary, passed_at: datetime | None) -> bool:
+    """Whether a pass of `c` at `passed_at` stands: no later check of its name failed or
+    errored."""
+    return passed_at is not None and (c.last_failed_at is None or passed_at > c.last_failed_at)
+
+
+def coverage(
+    requirement_ids: Iterable[str], checks: Sequence[CheckSummary], head_sha: str = ""
+) -> dict[str, RequirementCoverage]:
+    """Each requirement id's coverage, in the order given: covered when a check naming it
+    passed and no later check of that check's name failed or errored; observed when such
+    a pass was a hook's or CI's; stale when the newest such pass ran on a known commit
+    other than `head_sha`, the run's head ('' when not known: never stale)."""
+    out: dict[str, RequirementCoverage] = {}
+    for rid in requirement_ids:
+        standing = [p for c in checks if (p := c.passed.get(rid)) and _covers(c, p.at)]
+        newest = max(standing, key=lambda p: p.at, default=None)
+        out[rid] = RequirementCoverage(
+            covered=newest is not None,
+            observed=any(_covers(c, c.observed_passed.get(rid)) for c in checks),
+            stale=newest is not None
+            and bool(head_sha and newest.commit_sha)
+            and not same_commit(newest.commit_sha, head_sha),
+            newest=newest,
         )
-        for rid in requirement_ids
+    return out
+
+
+def requirement_view(rid: str, cov: RequirementCoverage) -> dict[str, Any]:
+    """The coverage fields of one `RequirementView`: the newest covering pass's commit
+    and source left out when not known."""
+    view: dict[str, Any] = {
+        "id": rid,
+        "covered": cov.covered,
+        "observed_covered": cov.observed,
+        "stale": cov.stale,
     }
+    if cov.newest is not None:
+        if cov.newest.commit_sha:
+            view["latest_check_commit_sha"] = cov.newest.commit_sha
+        if cov.newest.source:
+            view["latest_check_source"] = cov.newest.source
+    return view
 
 
-def requirement_views(stored: object, checks: Sequence[CheckSummary]) -> list[dict[str, Any]]:
-    """The requirements a run's row stores (`stored_requirements`), each `{id, text,
-    covered}` with its coverage by `checks`: what `run.get` and a linked run show."""
+def requirement_views(
+    stored: object, checks: Sequence[CheckSummary], head_sha: str = ""
+) -> list[dict[str, Any]]:
+    """The requirements a run's row stores (`stored_requirements`), each `{id, text}`
+    with its coverage by `checks` against the run's head `head_sha` (`requirement_view`):
+    what `run.get` and a linked run show."""
     items = stored_requirements(stored)
-    covered = coverage((r["id"] for r in items), checks)
-    return [{**r, "covered": covered[r["id"]]} for r in items]
+    covered = coverage((r["id"] for r in items), checks, head_sha)
+    return [{**r, **requirement_view(r["id"], covered[r["id"]])} for r in items]
 
 
-def check_summary_views(checks: Iterable[CheckSummary]) -> list[dict[str, Any]]:
+def check_summary_views(checks: Iterable[CheckSummary], head_sha: str = "") -> list[dict[str, Any]]:
     """One `CheckSummaryView` dict per check name, sorted by name: what `run.get` and a
-    linked run show of a run's checks."""
+    linked run show of a run's checks. A name is stale when its `latest` result ran on a
+    known commit other than `head_sha`, the run's head ('' when not known)."""
     return [
         {
             "name": c.name,
@@ -372,6 +452,10 @@ def check_summary_views(checks: Iterable[CheckSummary]) -> list[dict[str, Any]]:
             "failures": c.failures,
             "last_ran_at": iso_utc_ms(c.last_ran_at),
             "requirements": list(c.requirements),
+            "latest_source": c.latest_source or None,
+            "latest_commit_sha": c.latest_commit_sha or None,
+            "stale": bool(head_sha and c.latest_commit_sha)
+            and not same_commit(c.latest_commit_sha, head_sha),
         }
         for c in sorted(checks, key=lambda c: c.name)
     ]

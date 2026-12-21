@@ -74,6 +74,7 @@ async def test_a_check_reads_back_every_field_and_covers_its_requirement(agent: 
         "ran_at": ran_at.isoformat(),
         "duration_ms": 41_250,
         "subagent": "tester",
+        "commit_sha": "ABCDEF0123",
     }
     out = await agent.run.progress(run_id, checks=[sent])
     # The run's own person: its activity is written, and a check is no live signal.
@@ -86,6 +87,7 @@ async def test_a_check_reads_back_every_field_and_covers_its_requirement(agent: 
     for field in ("check_id", "name", "result", "summary", "requirement", "source", "subagent"):
         assert row[field] == sent[field], field
     assert row["duration_ms"] == 41_250 and row["actor"]
+    assert row["commit_sha"] == "abcdef0123", "stored lower-cased"
     assert datetime.fromisoformat(row["ran_at"]).replace(tzinfo=UTC) == ran_at
     (summary,) = got["checks"]
     assert summary == {
@@ -95,8 +97,61 @@ async def test_a_check_reads_back_every_field_and_covers_its_requirement(agent: 
         "failures": 0,
         "last_ran_at": row["ran_at"],
         "requirements": ["R1"],
+        "latest_source": "ci",
+        "latest_commit_sha": "abcdef0123",
+        "stale": False,
     }
-    assert got["requirements"] == [{"id": "R1", "text": "billing tests pass", "covered": True}]
+    # The run reported no head: a known commit is not stale against one not known.
+    assert got["requirements"] == [
+        {
+            "id": "R1",
+            "text": "billing tests pass",
+            "covered": True,
+            "observed_covered": True,
+            "stale": False,
+            "latest_check_commit_sha": "abcdef0123",
+            "latest_check_source": "ci",
+        }
+    ]
+
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_requirement_checked_on_an_older_commit_reads_stale(agent: Any) -> None:
+    """The agent says pytest passed for R1 on A; the run moves to C with no check since:
+    R1 is covered by the agent's word alone, and stale. CI's pass on C clears both."""
+    run_id = await _begun(agent, requirements=[{"id": "R1", "text": "it ships"}], head_sha=A)
+    await agent.run.progress(
+        run_id, checks=[{"name": "pytest", "result": "pass", "requirement": "R1"}]
+    )
+    await agent.run.progress(run_id, head_sha=B)
+    await agent.run.progress(run_id, head_sha=C)
+    got = await _got(agent, run_id)
+    assert got["state"]["head_sha"] == C
+    (r1,) = got["requirements"]
+    assert (r1["covered"], r1["observed_covered"], r1["stale"]) == (True, False, True)
+    assert (r1["latest_check_commit_sha"], r1["latest_check_source"]) == (A, "agent")
+    (row,) = got["check_runs"]
+    assert row["commit_sha"] == A, "a check that names no commit ran on the run's head"
+    assert got["checks"][0]["stale"] is True
+
+    check = {"name": "pytest", "result": "pass", "requirement": "R1", "source": "ci"}
+    await agent.run.progress(run_id, checks=[{**check, "commit_sha": C}])
+    (r1,) = (await _got(agent, run_id))["requirements"]
+    assert (r1["covered"], r1["observed_covered"], r1["stale"]) == (True, True, False)
+    assert (r1["latest_check_commit_sha"], r1["latest_check_source"]) == (C, "ci")
+
+
+@pytest.mark.asyncio
+async def test_a_closes_checks_ran_on_the_runs_head(agent: Any) -> None:
+    run_id = await _begun(agent, head_sha=B)
+    await agent.run.complete(
+        run_id, status="completed", checks=[{"name": "ruff", "result": "pass"}]
+    )
+    (row,) = (await _got(agent, run_id))["check_runs"]
+    assert row["commit_sha"] == B
 
 
 @pytest.mark.asyncio

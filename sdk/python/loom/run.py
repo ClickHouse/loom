@@ -64,13 +64,14 @@ def check(
     source: Literal["hook", "agent", "ci"] = "agent",
     check_id: str | None = None,
     ran_at: datetime | str | None = None,
+    commit_sha: str = "",
 ) -> dict[str, Any]:
     """One check for the `checks` of `RunClient.progress` or `RunClient.complete`: what
     ran (`name`, a tool or suite such as "pytest"), how it ended, the command and a one-line
     `summary`, the id of the run's `requirement` it checks, and who saw it run (`source`).
     `check_id` (letters, digits and `._:/-`, at most 64 characters) defaults to a new id,
     so the dict sent again is stored once; `ran_at` defaults to when the server receives
-    it."""
+    it; `commit_sha` (hex) to the head the call names, else the run's."""
     out: dict[str, Any] = {
         "check_id": check_id or uuid.uuid4().hex,
         "name": name,
@@ -84,6 +85,7 @@ def check(
         "duration_ms": duration_ms,
         "subagent": subagent,
         "ran_at": ran_at.isoformat() if isinstance(ran_at, datetime) else ran_at,
+        "commit_sha": commit_sha,
     }
     out.update({k: v for k, v in optional.items() if v})
     return out

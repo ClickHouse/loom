@@ -105,6 +105,21 @@ class RequirementView(BaseModel):
     # Whether a check naming it passed and no later check of that check's name failed or
     # errored; false while no check names the requirement.
     covered: bool = False
+    # Whether such a check was one a hook or CI reported (`source` `hook` or `ci`), not
+    # only the agent's own word.
+    observed_covered: bool = False
+    # Whether the newest such check ran on a commit other than the run's head: covered on
+    # an older commit and not checked again since. False when either commit is not known.
+    stale: bool = False
+    # The commit the newest such check ran against; left out when not known.
+    latest_check_commit_sha: str | None = None
+    # Who reported the newest such check: `hook`, `agent` or `ci`; left out while none
+    # covers it.
+    latest_check_source: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
 
 
 class CheckIn(BaseModel):
@@ -133,6 +148,8 @@ class CheckIn(BaseModel):
     duration_ms: int = Field(default=0, ge=0, le=86_400_000)
     # The subagent that ran it; "" for the run's own agent.
     subagent: str = Field(default="", max_length=SUBAGENT_CHARS)
+    # The commit it ran against, hex; "" takes the call's `head_sha`, else the run's head.
+    commit_sha: str = Field(default="", max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$")
 
 
 class CheckSummaryView(BaseModel):
@@ -156,6 +173,13 @@ class CheckSummaryView(BaseModel):
     last_ran_at: str | None = None
     # The requirement ids its checks named.
     requirements: list[str] | None = None
+    # Who reported its `latest` result: `hook`, `agent` or `ci`.
+    latest_source: str | None = None
+    # The commit its `latest` result ran against; left out when not known.
+    latest_commit_sha: str | None = None
+    # Whether its `latest` result ran on a commit other than the run's head. False when
+    # either commit is not known.
+    stale: bool | None = None
 
 
 class CheckRowView(BaseModel):
@@ -181,6 +205,8 @@ class CheckRowView(BaseModel):
     duration_ms: int = 0
     # The principal that reported it: a CI job's token, or the run's person.
     actor: str = ""
+    # The commit it ran against, hex; "" when not known.
+    commit_sha: str = ""
 
 
 class CommitIn(BaseModel):
@@ -275,6 +301,15 @@ class LinkedRequirement(BaseModel):
     covered: bool
     # What it requires; on a run the caller reads.
     text: str | None = None
+    # Whether such a check was a hook's or CI's; on a run the caller reads.
+    observed_covered: bool | None = None
+    # Whether the newest such check ran on a commit other than the run's head; on a run
+    # the caller reads.
+    stale: bool | None = None
+    # The commit the newest such check ran against; on a run the caller reads, when known.
+    latest_check_commit_sha: str | None = None
+    # Who reported the newest such check; on a run the caller reads, while one covers it.
+    latest_check_source: str | None = None
 
 
 class LinkedRun(BaseModel):

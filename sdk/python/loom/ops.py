@@ -9622,6 +9622,10 @@ class LinkedRequirement(TypedDict, total=False):
     id: Required[str]
     covered: Required[bool]
     text: NotRequired[Optional[str]]
+    observed_covered: NotRequired[Optional[bool]]
+    stale: NotRequired[Optional[bool]]
+    latest_check_commit_sha: NotRequired[Optional[str]]
+    latest_check_source: NotRequired[Optional[str]]
 
 
 class CheckSummaryView(TypedDict, total=False):
@@ -9633,6 +9637,9 @@ class CheckSummaryView(TypedDict, total=False):
     failures: NotRequired[Optional[int]]
     last_ran_at: NotRequired[Optional[str]]
     requirements: NotRequired[Optional[list[str]]]
+    latest_source: NotRequired[Optional[str]]
+    latest_commit_sha: NotRequired[Optional[str]]
+    stale: NotRequired[Optional[bool]]
 
 
 class DecisionRow(TypedDict, total=False):
@@ -35397,6 +35404,7 @@ class CheckIn(TypedDict, total=False):
     ran_at: NotRequired[Optional[str]]
     duration_ms: NotRequired[int]
     subagent: NotRequired[str]
+    commit_sha: NotRequired[str]
 
 
 class CommitIn(TypedDict, total=False):
@@ -35527,6 +35535,10 @@ class RequirementView(TypedDict, total=False):
     id: Required[str]
     text: NotRequired[str]
     covered: NotRequired[bool]
+    observed_covered: NotRequired[bool]
+    stale: NotRequired[bool]
+    latest_check_commit_sha: NotRequired[Optional[str]]
+    latest_check_source: NotRequired[Optional[str]]
 
 
 class RunStateView(TypedDict, total=False):
@@ -35569,6 +35581,7 @@ class CheckRowView(TypedDict, total=False):
     ran_at: NotRequired[str]
     duration_ms: NotRequired[int]
     actor: NotRequired[str]
+    commit_sha: NotRequired[str]
 
 
 class IntentView(TypedDict, total=False):

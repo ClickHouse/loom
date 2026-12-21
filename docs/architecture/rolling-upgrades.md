@@ -12419,6 +12419,21 @@ in ClickHouse as before.
      `tests/unit/test_media_lane.py` and `tests/unit/test_knowledge_transcribe_worker.py`
      check N's side; the mixed-version gate does not check this rule.
 
+579. **The commit a check ran against** (`loom.run_checks.commit_sha`, migration
+     `314_run_check_commits.sql`; the `run.progress` and `run.complete` check field
+     `commit_sha`; the `run.get` and linked-run fields `observed_covered`, `stale`,
+     `latest_check_commit_sha`, `latest_check_source`, `latest_source` and
+     `latest_commit_sha`): nothing is gated. The column defaults to `''`, which every
+     reader takes for a commit that is not known, never stale. N-1 inserts its columns by
+     name, so a check it stores, or a replay of one N stored, reads `''`, and N shows it
+     covered as before and never stale. N-1 drops a check's `commit_sha` without naming
+     it, since `ignored_args` lists a call's top-level keys alone, so a client learns
+     nothing from N-1's answer; the check is stored as one with no commit. N-1's `run.get`
+     answers none of the new fields, and a client reads a missing one as none, with
+     `covered` meaning what it did. A rollback leaves the column, which N-1 neither reads
+     nor writes. `tests/unit/test_run_checks_store.py` and `tests/unit/test_run_states.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
