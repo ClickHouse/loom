@@ -728,9 +728,8 @@ The build is a first step before the ingest pass's own code:
    (`code/store/index/seed_copy.py`), server-side, with the namespace, the `version` and the
    `indexed_commit` rewritten. Nothing of any other file enters the branch, nor a file whose
    chunks or symbols the base wrote past its manifest row (a heal that stopped), and a sibling
-   another Loom instance indexes is no base. The base's
-   `git_head` and its newest row version are read before and after; when either moved, the copy
-   is tombstoned and taken again. A copied row is what an ingest of the file at that head
+   another Loom instance indexes is no base. The base's `git_head` and its newest row version
+   are read before and after; when either moved, the copy is tombstoned and taken again. A copied row is what an ingest of the file at that head
    writes. Edges, declined sites and caller guards depend on the names other files hold, so a
    file with an edge to what the branch does not hold yet comes without them and is queued
    (`dependents_pending`). The symbols the base held for the files left out are recorded as
@@ -740,9 +739,8 @@ The build is a first step before the ingest pass's own code:
    runs the dependents step for what the base owed. The branch is ready when what it owes is
    recorded as done; the dependents queue need not be empty. What is left in it drains in
    the reconcile of the ingest pass after the first index, as it does after any first
-   index. A repair that cannot go on gives the branch
-   the full build: a tree that cannot be listed, or a call that made what the branch owes no
-   smaller.
+   index. A repair that cannot go on gives the branch the full build: a tree that cannot be
+   listed, or a call that made what the branch owes no smaller.
 3. Finish: the end of a first index (`bootstrap._finish`).
 
 The branch is built at the head it had when the base was chosen; a commit that arrives
@@ -753,9 +751,9 @@ copied: a branch built from a base runs them in full.
 
 The build's state is one document per namespace in the control-state store
 (`seed/<org>:<namespace>`, each part percent-encoded, `code/app/index/seed_state.py`): the
-phase, the base, the head and the chunk-id seed. The add creates it, every step is a compare-and-set on its `rev`, and a step
-that died is repeated from the phase it names. A call runs under the branch's
-`code_seed:<org>/<namespace>` lease (`entry_lock.pass_lease`) and takes on at most
+phase, the base, the head and the chunk-id seed. The add creates it, every step is a
+compare-and-set on its `rev`, and a step that died is repeated from the phase it names. A call runs under the
+branch's `code_seed:<org>/<namespace>` lease (`entry_lock.pass_lease`) and takes on at most
 `code_bootstrap_files_per_pass` files, as a slice of a first index. The document keeps the
 chunk-id seed as long as the namespace lives; its erasure deletes it.
 
