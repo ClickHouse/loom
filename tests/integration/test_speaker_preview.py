@@ -290,7 +290,7 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
     assert namespace == ns
     assert json.loads(subject) == {
         "namespaces": [ns],
-        "identifiers": {"emails": 1, "slack_user_ids": 1, "speaker_names": 0},
+        "identifiers": {"emails": 1, "slack_user_ids": 1, "speaker_names": 0, "upstream_ids": 0},
         "person_sha256": sorted(
             [person_hash(org, "email", EMAIL), person_hash(org, "slack_id", SLACK_ID)]
         ),

@@ -77,6 +77,7 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
+    "live.source.approve": {"digest": "a" * 64},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
     "tracker.source.add": {"namespaces": [{"namespace": "qa-canary"}]},
 }

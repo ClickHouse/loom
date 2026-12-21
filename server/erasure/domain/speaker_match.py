@@ -13,7 +13,7 @@ import difflib
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from server.core.hashing import sha256_text, sha256_value
 from server.core.principals import UNMAPPED, USER
@@ -29,7 +29,13 @@ from server.erasure.domain.person_hash import (
     text_names_person,
 )
 from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
-from server.knowledge.domain.discussion import Participant, Turn, TurnMap, speaker_key
+from server.knowledge.domain.discussion import (
+    SLACK_ITEM_TYPES,
+    Participant,
+    Turn,
+    TurnMap,
+    speaker_key,
+)
 from server.memory.domain import refusals
 
 QUOTE_RUN = refusals.ANCHOR  # consecutive words that make a decision a quote
@@ -41,6 +47,57 @@ _TURN_HASH_VERSION = "loom-turn:v1"
 # What a match names the person by, strongest first, before a name alone: an email, an
 # upstream id, a chat member id.
 STRONG_BASES = ("email", "uid", "slack_id")
+# The chat source kind: a preview takes its member ids as chat member ids, not upstream ids.
+CHAT_KIND = "slack"
+# The kind of the logins a repository's change history names its authors by: a keep-out
+# entry holds each as the upstream id `uid:github:<login>`.
+CODE_HOST_KIND = "github"
+# The kinds an upstream id given to a preview may be of: the code host's logins. A chat
+# member id is given as a chat member id.
+UPSTREAM_KINDS = (CODE_HOST_KIND,)
+# How one of the person's upstream ids was found: beside the person's email on a stored
+# item, by a chat workspace's member lookup of the email, or given in the request.
+Step = Literal["email", "slack_id", "supplied"]
+# What the person is to a listed document: a speaker of a meeting or chat, the author of a
+# written item's body, a commenter on it, or a participant with no turn of their own.
+DocRole = Literal["authored", "commented", "spoke", "participant"]
+
+
+@dataclass(frozen=True, slots=True)
+class MatchedId:
+    """One of the person's upstream ids in one source kind, and the step that found it."""
+
+    kind: str
+    id: str  # as the stored items write it: a login, a member id, an account id
+    step: Step
+
+
+def resolve(
+    emails: Iterable[str],
+    looked_up: Mapping[str, Collection[str]],
+    supplied: Iterable[str],
+    stored: Mapping[str, Collection[str]],
+) -> dict[str, MatchedId]:
+    """The person's chat member ids, keyed by id, each with the step that found it: every
+    id a chat map stores beside one of `emails` (`stored`, step `email`), every id a chat
+    workspace's lookup answered for one of them (`looked_up`, step `slack_id`), an id both
+    found keeping `email`, then each id given (`supplied`), which keeps `supplied` even
+    where an email also resolved it. An email's stored id never hides the lookup's others:
+    an account made again, or one of another workspace, is the person's too. `stored` and
+    `looked_up` are keyed by lower-cased email."""
+    wanted = sorted({e.strip().lower() for e in emails})
+    steps: tuple[tuple[Mapping[str, Collection[str]], Step], ...] = (
+        (stored, "email"),
+        (looked_up, "slack_id"),
+    )
+    found: dict[str, MatchedId] = {}
+    for by_email, step in steps:
+        for email in wanted:
+            for ident in sorted(by_email.get(email, ())):
+                found.setdefault(ident, MatchedId(CHAT_KIND, ident, step))
+    for ident in supplied:
+        found[ident] = MatchedId(CHAT_KIND, ident, "supplied")
+    return found
 
 
 class PersonKeys(Protocol):
@@ -90,6 +147,12 @@ class ClearPerson:
         """The person with more Slack member ids (found from an email)."""
         return ClearPerson(
             self.emails, self.slack_ids | _normalized("slack_id", slack_ids), self.names, self.uids
+        )
+
+    def with_uids(self, uids: Iterable[str]) -> ClearPerson:
+        """The person with more upstream ids, each `<kind>:<id>` (found from an email)."""
+        return ClearPerson(
+            self.emails, self.slack_ids, self.names, self.uids | _normalized("uid", uids)
         )
 
     def has_email(self, email: str) -> bool:
@@ -357,6 +420,61 @@ def key_basis(person: PersonKeys, keys: Iterable[str]) -> str:
         elif kind == "name" and person.has_name(value):
             found.add("name")
     return _basis(found)
+
+
+def role_of(turn_map: TurnMap, turn_ids: Collection[int]) -> DocRole:
+    """What the person is to a document: `participant` when no turn of it is theirs (an
+    attendee, a mail thread's recipient); else `spoke` in a meeting or a chat conversation,
+    and in a written item (an issue, a mail thread, a page) `authored` when its body is
+    theirs, else `commented`."""
+    if not turn_ids:
+        return "participant"
+    if turn_map.kind == "meeting" or turn_map.item_type in SLACK_ITEM_TYPES:
+        return "spoke"
+    return "authored" if _body_turn(turn_map) in turn_ids else "commented"
+
+
+def _body_turn(turn_map: TurnMap) -> int | None:
+    """The turn id of a written item's body: its first turn. An issue's map lists its
+    author first and holds no body turn when the body is empty (`issues.compose_issue`):
+    its first turn counts only when that author wrote it, so a first comment by someone
+    else never makes them its author."""
+    if not turn_map.turns:
+        return None
+    first = turn_map.turns[0]
+    if turn_map.item_type == "issue_thread" and first.speaker_ref != 0:
+        return None
+    return first.turn_id
+
+
+def upstream_id_of(turn_map: TurnMap, p: Participant) -> str:
+    """`p`'s upstream id, `<kind>:<id>`: the one its map's builder keyed, else in a chat
+    conversation its store id as a member id of the chat kind; '' when it has none."""
+    if p.upstream_id:
+        return p.upstream_id
+    return f"{CHAT_KIND}:{p.store_id}" if turn_map.slack_keyed() and p.store_id else ""
+
+
+def labels_by_id(turn_map: TurnMap, turn_ids: Collection[int]) -> dict[str, set[str]]:
+    """upstream id -> the speaker labels the turns of `turn_ids` are written under, for
+    each turn whose participant has an upstream id (`upstream_id_of`)."""
+    wanted, people = set(turn_ids), turn_map.participants
+    out: dict[str, set[str]] = {}
+    for t in turn_map.turns:
+        if t.turn_id in wanted and t.speaker.strip() and 0 <= t.speaker_ref < len(people):
+            if ident := upstream_id_of(turn_map, people[t.speaker_ref]):
+                out.setdefault(ident, set()).add(t.speaker)
+    return out
+
+
+def edits_unattributed(person: PersonKeys, turn_map: TurnMap) -> bool:
+    """Whether one of the person's participants is marked as the last editor of a passage
+    another author created: the source attributes the edit to that author, so it is no
+    unit of the person's."""
+    return any(
+        p.edits_unattributed and ((p.email and person.has_email(p.email)) or _uid_match(person, p))
+        for p in turn_map.participants
+    )
 
 
 def turn_body(text: str, turn: Turn) -> str:
@@ -647,22 +765,30 @@ def _gone_line(uri: str, doc: GoneDoc | None, turns: int, revision: int | None) 
 
 
 __all__ = [
+    "CHAT_KIND",
+    "CODE_HOST_KIND",
     "MAX_SUGGESTIONS",
     "QUOTE_RUN",
     "SAMPLE_CHARS",
     "SIMILAR_RATIO",
     "STRONG_BASES",
+    "UPSTREAM_KINDS",
     "ChangeDoc",
     "ClearPerson",
     "DocMatch",
+    "DocRole",
     "GoneDoc",
     "HashedPerson",
+    "MatchedId",
     "PersonKeys",
+    "Step",
     "SuppressionEntry",
     "change_lines",
+    "edits_unattributed",
     "given_tokens",
     "key_basis",
     "label_hash",
+    "labels_by_id",
     "leaked_windows",
     "match_turn_map",
     "mention_count",
@@ -674,6 +800,9 @@ __all__ = [
     "quotes_person",
     "removed_turn_keys",
     "resembles",
+    "resolve",
+    "role_of",
     "turn_body",
     "turn_sha256",
+    "upstream_id_of",
 ]

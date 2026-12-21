@@ -16305,7 +16305,7 @@ class MemoriesWrittenLeft(TypedDict, total=False):
 
 
 class ErasureSpeakerPreviewInput(TypedDict, total=False):
-    "Preview one person's words in the meetings and chats of one or more namespaces:"
+    "Preview one person's words and items across the sources of one or more namespaces:"
 
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -16322,10 +16322,12 @@ class SpeakerIdentifiersInput(TypedDict, total=False):
     emails: NotRequired[list[str]]
     slack_user_ids: NotRequired[list[str]]
     speaker_names: NotRequired[list[str]]
+    upstream_ids: NotRequired[list[str]]
+    left_out_slack_user_ids: NotRequired[list[str]]
 
 
 class ErasureSpeakerPreviewBody(TypedDict, total=False):
-    "Preview one person's words in the meetings and chats of one or more namespaces:"
+    "Preview one person's words and items across the sources of one or more namespaces:"
 
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -16344,6 +16346,7 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     as_of: Required[str]  # date-time as ISO-8601 text
     truncated: NotRequired[bool]
     unchecked_namespaces: NotRequired[list[str]]
+    search_forms: NotRequired[list[str]]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -16360,6 +16363,10 @@ class SpeakerPreviewNamespace(TypedDict, total=False):
     decisions_outside_scope: NotRequired[int]
     mentions: Required[int]
     changes: Required[list[str]]
+    matched_ids: NotRequired[list["SpeakerMatchedId"]]
+    code_rows: NotRequired[list["SpeakerCodeRow"]]
+    code_rows_more: NotRequired[int]
+    mirrors: NotRequired[list["SpeakerMirrorLine"]]
 
 
 class SpeakerPreviewDocument(TypedDict, total=False):
@@ -16379,6 +16386,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     hold_ids: NotRequired[list[str]]
     deleted: NotRequired[bool]
     deleted_at: NotRequired[Optional[str]]
+    role: NotRequired[Literal["authored", "commented", "spoke", "participant"]]
 
 
 class SpeakerUnchecked(TypedDict, total=False):
@@ -16391,13 +16399,17 @@ class SpeakerUnchecked(TypedDict, total=False):
             "slack_email_scope_missing",
             "slack_unreachable",
             "names_only",
-            "mirrored_source",
+            "directory_unreadable",
+            "no_author_ids",
+            "edits_unattributed",
         ]
     ]
     hint: Required[str]
 
 
 class SpeakerResolved(TypedDict, total=False):
+    "The chat member ids found from one of the person's emails."
+
     email: Required[str]
     workspace: Required[str]
     member_ids: Required[list[str]]
@@ -16441,6 +16453,33 @@ class SpeakerNamingDecision(TypedDict, total=False):
     memory_id: Required[str]
     namespace: Required[str]
     outcome: Required[str]
+
+
+class SpeakerMatchedId(TypedDict, total=False):
+    "One of the person's upstream ids, answered to the requester only and never stored."
+
+    kind: Required[str]
+    id: Required[str]
+    id_sha256: Required[str]
+    step: Required[Literal["email", "slack_id", "supplied"]]
+    display_names: NotRequired[list[str]]
+    current_name: NotRequired[str]
+    no_display_name: NotRequired[bool]
+
+
+class SpeakerCodeRow(TypedDict, total=False):
+    repository: Required[str]
+    number: Required[int]
+    row_kind: Required[Literal["change", "review_comment", "issue", "read_back"]]
+    time: NotRequired[Optional[str]]
+
+
+class SpeakerMirrorLine(TypedDict, total=False):
+    "A mirror that keeps copies of a namespace's per-item sources."
+
+    code: Required[str]
+    sources: Required[list[str]]
+    count: NotRequired[Optional[int]]
 
 
 class ErasureStatusInput(TypedDict, total=False):

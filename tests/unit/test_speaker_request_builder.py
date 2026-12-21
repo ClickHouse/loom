@@ -69,8 +69,12 @@ def test_the_request_names_what_the_preview_answered(fixture: dict[str, Any]) ->
     scope = _scope(fixture["request"])
     # The checked namespaces only: `sales` was left unchecked.
     assert scope["namespaces"] == ["eng", "support"]
-    # The resolved Slack member ids join the request's, once each, in order.
-    assert scope["identifiers"]["slack_user_ids"] == ["U0123", "U0456"]
+    # The resolved and matched chat member ids join the request's, once each, in order;
+    # a code-host login, a change-history row and a mirror line enter no request.
+    assert scope["identifiers"]["slack_user_ids"] == ["U0123", "U0456", "U0789"]
+    assert set(scope["identifiers"]) == {"emails", "slack_user_ids", "speaker_names"}
+    assert "octo-ana" not in fixture["request"]["scope_value"]
+    assert "acl-" not in fixture["request"]["scope_value"]
     # The preview's record holds the documents and turns: the selection holds only the
     # edits, the skipped document and the one with one of two names selected.
     assert scope["preview_id"] == fixture["saved"]["answer"]["preview_id"]
@@ -84,6 +88,26 @@ def test_the_request_names_what_the_preview_answered(fixture: dict[str, Any]) ->
 def test_a_keep_title_naming_no_title_refuses(fixture: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="keep_titles names no title of this preview: eng/x"):
         speaker_request_from_preview(fixture["saved"], requester="r", keep_titles=["eng/x"])
+
+
+def test_a_preview_by_upstream_ids_alone_is_refused_before_anything_is_sent() -> None:
+    """Fails when a preview by a code-host login alone, whose change-history rows and
+    mirror lines are listed for review only, builds a request the server refuses for
+    naming no one."""
+    saved = {
+        "request": {"identifiers": {"upstream_ids": ["github:octo-ana"]}},
+        "answer": {
+            "namespaces": [
+                {
+                    "namespace": "code-app",
+                    "matched_ids": [{"kind": "github", "id": "octo-ana", "step": "supplied"}],
+                }
+            ],
+            "preview_sha256": "a" * 64,
+        },
+    }
+    with pytest.raises(ValueError, match="names the person by upstream ids alone"):
+        speaker_request_from_preview(saved, requester="r")
 
 
 def test_a_preview_listing_nothing_still_builds_a_request() -> None:
