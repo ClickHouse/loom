@@ -651,37 +651,44 @@ export function TermDialog({
             )}
             <fieldset className="space-y-2">
               <legend className="mb-1 text-sm text-text">{t("ui.structure.refs")}</legend>
-              {refs.map((r, i) => (
-                <CodeRefField
-                  key={r.key}
-                  id={refId(r)}
-                  n={i + 1}
-                  value={r.text}
-                  error={refused.ref?.[r.key]}
-                  org={scope.org}
-                  repos={repos}
-                  onChange={(text) => editRef(r.key, text)}
-                  onRemove={() => removeRef(i)}
-                />
-              ))}
-              {refused.refs && (
-                <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
-                  {refused.refs}
-                </p>
+              {/* No ref fields: a save would send only the refs shown, and drop the rest. */}
+              {entry?.code_refs_unread ? (
+                <p className="m-0 text-xs text-text-muted">{t("ui.structure.refs_unread")}</p>
+              ) : (
+                <>
+                  {refs.map((r, i) => (
+                    <CodeRefField
+                      key={r.key}
+                      id={refId(r)}
+                      n={i + 1}
+                      value={r.text}
+                      error={refused.ref?.[r.key]}
+                      org={scope.org}
+                      repos={repos}
+                      onChange={(text) => editRef(r.key, text)}
+                      onRemove={() => removeRef(i)}
+                    />
+                  ))}
+                  {refused.refs && (
+                    <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
+                      {refused.refs}
+                    </p>
+                  )}
+                  {/* A refusal of the list takes the focus here, and its words are read with it. */}
+                  <Unavailable reason={refsFull ? refsMax(hidden) : null}>
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      id={`${id}ref-add`}
+                      iconLeft="plus"
+                      aria-describedby={refused.refs ? `${id}refs-error` : undefined}
+                      onClick={addRef}
+                    >
+                      {t("ui.structure.ref_add")}
+                    </Button>
+                  </Unavailable>
+                </>
               )}
-              {/* A refusal of the list takes the focus here, and its words are read with it. */}
-              <Unavailable reason={refsFull ? refsMax(hidden) : null}>
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  id={`${id}ref-add`}
-                  iconLeft="plus"
-                  aria-describedby={refused.refs ? `${id}refs-error` : undefined}
-                  onClick={addRef}
-                >
-                  {t("ui.structure.ref_add")}
-                </Button>
-              </Unavailable>
             </fieldset>
           </section>
           <div className="w-56">

@@ -41,9 +41,22 @@ describe("structure client", () => {
       usage_notes: "",
       code_refs: [],
       code_refs_hidden: 0,
+      code_refs_unread: false,
       transitive: false,
       rejected: false,
     });
+  });
+
+  // Fails if a degraded listing reads as whole: a ref edit would then drop the refs it hid.
+  it("marks a term whose refs a degraded listing hid, and only that one", async () => {
+    const listed = [
+      { kind: "entity_type", name: "Customer", status: "accepted", code_refs_hidden: 2 },
+      { kind: "entity_type", name: "Invoice", status: "accepted", code_refs_hidden: 0 },
+    ];
+    post.mockResolvedValueOnce({ entries: listed, degraded: ["identity:repo_registry_unread"] });
+    expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([true, false]);
+    post.mockResolvedValueOnce({ entries: listed });
+    expect((await listOntology(id)).map((e) => e.code_refs_unread)).toEqual([false, false]);
   });
 
   // Fails if a server that ignores `names` (which answers every term) is read as names held.
@@ -71,6 +84,7 @@ describe("structure client", () => {
     code_refs: [],
     code_refs_declared: [],
     code_refs_hidden: 0,
+    code_refs_unread: false,
     transitive: false,
     rejected: false,
   };

@@ -58,6 +58,7 @@ function term(kind: OntologyEntry["kind"], name: string, extra: Partial<Ontology
     code_refs: [],
     code_refs_declared: [],
     code_refs_hidden: 0,
+    code_refs_unread: false,
     transitive: false,
     rejected: false,
     ...extra,
@@ -538,6 +539,17 @@ describe("TermDialog", () => {
       expect(add).toHaveAccessibleDescription(reason);
       await userEvent.click(screen.getByRole("button", { name: "Remove code ref 1" }));
       expect(screen.getByRole("button", { name: "Add code ref" })).not.toHaveAttribute("aria-disabled");
+    });
+
+    // Fails if the dialog offers ref fields for a term whose refs the listing could not all read.
+    it("offers no ref change for a term a degraded listing hid refs of, and saves the rest", async () => {
+      open({ ...withRefs(1, 2), code_refs_unread: true });
+      expect(screen.getByText(/Code refs can't be changed now/)).toBeInTheDocument();
+      expect(screen.queryByRole("combobox", { name: "Code ref 1" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Add code ref" })).not.toBeInTheDocument();
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).not.toHaveProperty("code_refs");
     });
 
     it("suggests a repository, a path and a symbol, picked with the arrows and Enter", async () => {

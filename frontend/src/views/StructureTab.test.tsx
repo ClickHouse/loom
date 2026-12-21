@@ -27,6 +27,7 @@ const term = vi.hoisted(
       code_refs: [],
       code_refs_declared: [],
       code_refs_hidden: 0,
+      code_refs_unread: false,
       transitive: false,
       rejected: false,
       ...extra,

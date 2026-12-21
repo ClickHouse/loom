@@ -40,7 +40,7 @@ A ref is stored in id form, `<repo_id>:<path>[#<Symbol>]`, which survives a repo
 
 ### Who sees which refs
 
-A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden.
+A reader sees only the refs in repositories they can read. The others are counted in `code_refs_hidden` and never named. A write never changes the refs its writer cannot read: they are kept, and they count toward the 8. A repository you cannot read is refused with the words of an unknown one, so a refusal never confirms that it exists. When the repository registry cannot be read, every ref is counted as hidden. Such a listing is `degraded`, and a write may read a ref it hid, so a write that sends the refs shown would drop that one: the dashboard's term dialog offers no ref change for a term with hidden refs then, and `loom ontology set` refuses its code ref flags.
 
 ## Finding a term by name
 

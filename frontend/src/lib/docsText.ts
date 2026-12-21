@@ -652,6 +652,8 @@ export const DOCS_TEXT = {
   "ui.structure.ref_add": "Add code ref",
   "ui.structure.refs_max": "At most 8 code refs.",
   "ui.structure.refs_max_hidden": "At most 8 code refs; {h} more are in repositories you cannot read.",
+  "ui.structure.refs_unread":
+    "Code refs can't be changed now: the server could not read every ref this term stores, and a change could drop the ones it hid. Reload the page to try again.",
   "ui.structure.ref.empty": "Write <repo>:<path>#<Symbol>, or remove this ref.",
   "ui.structure.ref.no_path": "Name a file: <repo>:<path>#<Symbol>.",
   "ui.structure.ref.colon_in_path": "A path cannot hold ':'. Write <repo>:<path>#<Symbol>.",
