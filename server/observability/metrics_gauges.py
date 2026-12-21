@@ -1692,14 +1692,15 @@ def _register_health_gauges(meter: Any) -> None:
 
         return observe
 
-    # Calls met while the rate limiter raised, by op (a closed set) and outcome under
-    # ratelimit_on_error: an admitted call ran unmetered, a refused one answered 503.
+    # Rate limiter errors by op (a closed set) and outcome under ratelimit_on_error, one at
+    # each gate a call meets one at: an admitted call ran unmetered there, a refused one
+    # answered 503.
     for outcome in ("admitted", "refused"):
         meter.create_observable_counter(
             name=f"loom.ratelimit.{outcome}_on_error",
             callbacks=[_limiter_errors(outcome)],
-            description=f"Calls the rate limiter could not meter and that were {outcome}, "
-            "since start, by op",
+            description=f"Rate limiter errors at which the call was {outcome}, one per gate "
+            "it met, since start, by op",
             unit="1",
         )
 

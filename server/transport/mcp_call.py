@@ -1485,11 +1485,13 @@ class _AdmittedCall:
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
-    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, what an
-    admitted call leaves (`gates.admitted`), the read scope (which may rewrite
-    `call.input_obj`) and the per-item scope, then the history policy gate — HTTP's
-    order after authorization. Returns the refusal response, or None to run the
-    handler. The classifier and the limiter FAIL OPEN (gates); the policy gate turns only
+    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, the daily
+    cost of the bot behind the call (`gates.bot_cost`), what an admitted call leaves
+    (`gates.admitted`), the read scope (which may rewrite `call.input_obj`) and the
+    per-item scope, then the history policy gate — HTTP's order after authorization.
+    Returns the refusal response, or None to run the handler. The classifier FAILS OPEN;
+    a limiter that raises meets `ratelimit_on_error`, which refuses with a 503 by default
+    (gates); an unread bot spend refuses with a 503. The policy gate turns only
     PolicyForbiddenError, and the read-scope gate only AuthInsufficientError and
     IdentityIncompleteError, into a refusal."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments

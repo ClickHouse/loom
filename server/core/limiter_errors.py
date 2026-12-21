@@ -3,10 +3,11 @@
 `rate_limiter_unavailable`, `admit_interactive` admits a person's own interactive read and
 refuses every other call, and `admit` admits every call.
 
-Each call met is counted per (op, outcome) since the process started
-(`loom.ratelimit.admitted_on_error`, `loom.ratelimit.refused_on_error`), kept by minute for
-`ops.incidents` (an `admission` entry per gate), and logged at WARNING once per gate per
-WINDOW_S with the counts since its last line and the error's kind, never its text. An
+Each error is counted per (op, outcome) since the process started, once at each gate that
+meets it, so a call admitted at one gate and met again at the next counts at both
+(`loom.ratelimit.admitted_on_error`, `loom.ratelimit.refused_on_error`). It is kept by
+minute for `ops.incidents` (an `admission` entry per gate), and logged at WARNING once per
+gate per WINDOW_S with the counts since its last line and the error's kind, never its text. An
 error that admits nothing (a lost refund, an unread hint) is logged and listed the same way
 (`note`). The setting is read on every error, so a change applies to the next one.
 """
@@ -142,7 +143,7 @@ def _record(gate: Gate, op_name: str, exc: BaseException, mode: str, outcome: _O
 
 
 def totals() -> dict[tuple[str, str], int]:
-    """(op, 'admitted' | 'refused') -> calls met since the process started."""
+    """(op, 'admitted' | 'refused') -> errors met since the process started, one per gate."""
     return dict(_totals)
 
 

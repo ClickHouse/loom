@@ -22,7 +22,7 @@ import { axeViolations } from "../../test/axe";
 import { BotQuotaCell, botOfSubject, quotaLines, useBotQuotas } from "./BotQuota";
 
 const NONE: BotQuota = { rate_per_s: null, burst: null, daily_requests: 0, daily_cost_usd: 0, own: false };
-const SET: BotQuota = { rate_per_s: 2.5, burst: null, daily_requests: 5000, daily_cost_usd: 20, own: true };
+const SET: BotQuota = { rate_per_s: 2.5, burst: 2.5, daily_requests: 5000, daily_cost_usd: 20, own: true };
 
 beforeEach(() => {
   for (const f of Object.values(api)) f.mockReset();
@@ -49,7 +49,7 @@ describe("quotaLines", () => {
 
   it("shows a set rate with the burst it gets, and the daily bounds", () => {
     expect(quotaLines(SET)).toEqual(["2.5 calls a second, burst 2.5", "5,000 requests a day", "$20.00 a day"]);
-    expect(quotaLines({ ...SET, rate_per_s: 0.5 })[0]).toBe("0.5 calls a second, burst 1");
+    expect(quotaLines({ ...SET, rate_per_s: 0.5, burst: 1 })[0]).toBe("0.5 calls a second, burst 1");
     expect(quotaLines({ ...SET, burst: 40 })[0]).toBe("2.5 calls a second, burst 40");
   });
 });
@@ -112,6 +112,32 @@ describe("BotQuotaCell", () => {
       daily_requests: 5000,
       daily_cost_usd: 20,
     });
+  });
+
+  it("leaves a burst at its rate's default blank, so a changed rate takes its own", async () => {
+    api.setBotQuota.mockResolvedValue(undefined);
+    render(<BotQuotaCell org="acme" name="b1" quota={SET} canEdit onChanged={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
+    const dialog = await screen.findByRole("dialog", { name: "Quota of b1" });
+    expect(within(dialog).getByLabelText(/^Burst/)).toHaveValue(null);
+    const rate = within(dialog).getByLabelText("Rate (calls a second)");
+    await userEvent.clear(rate);
+    await userEvent.type(rate, "4");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.setBotQuota).toHaveBeenCalledWith("acme", "b1", {
+        rate_per_s: 4,
+        daily_requests: 5000,
+        daily_cost_usd: 20,
+      }),
+    );
+  });
+
+  it("pre-fills a burst set apart from its rate", async () => {
+    render(<BotQuotaCell org="acme" name="b1" quota={{ ...SET, burst: 40 }} canEdit onChanged={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Set… the quota of b1" }));
+    const dialog = await screen.findByRole("dialog", { name: "Quota of b1" });
+    expect(within(dialog).getByLabelText(/^Burst/)).toHaveValue(40);
   });
 
   it("clears a quota of its own after a confirm", async () => {

@@ -13,7 +13,7 @@ the one quota. The org and subject tiers still apply to every call.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.core.errors import RateLimitedError
@@ -38,14 +38,19 @@ class BotQuota:
     """A bot's bounds as set; a field left unset adds no bound of its own."""
 
     rate_per_s: float | None = None  # None: the subject tier's share (ratelimit_subject_fraction)
-    burst: float | None = None  # None with a rate: max(1, rate_per_s); `parse_quota` fills it
+    burst: float | None = None  # with a rate, never None: one second's calls unless set
     daily_requests: int = 0  # 0: none
     daily_cost_usd: float = 0.0  # 0: none
 
+    def __post_init__(self) -> None:
+        # One shape for an unset burst: a rate's bucket is one second's calls, at least one.
+        if self.rate_per_s is not None and self.burst is None:
+            object.__setattr__(self, "burst", max(1.0, self.rate_per_s))
+
     @property
     def capacity(self) -> float:
-        """The rate bucket's size: the burst, else one second's calls and at least one."""
-        return self.burst if self.burst is not None else max(1.0, self.rate_per_s or 0.0)
+        """The rate bucket's size: the burst, which a rate always has."""
+        return self.burst if self.burst is not None else 1.0
 
     def stored(self) -> dict[str, Any]:
         """The override row's value: the fields that bound something, the burst as the rate
@@ -83,10 +88,9 @@ def parse_quota(value: object) -> BotQuota | None:
             return None
         fields[name] = v if integral else float(v)
     quota = BotQuota(**fields)
-    if quota.rate_per_s is None:
-        # A burst sizes the rate bucket, which only a rate makes.
-        return None if quota.burst is not None or quota == DEFAULT else quota
-    return replace(quota, burst=quota.capacity)
+    if quota.rate_per_s is None and quota.burst is not None:
+        return None  # a burst sizes the rate bucket, which only a rate makes
+    return None if quota == DEFAULT else quota
 
 
 def quota_for(org: str, bot: str) -> BotQuota:

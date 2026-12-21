@@ -288,8 +288,9 @@ async def test_an_agent_of_a_trust_needs_the_grant_on_its_own_subject(registry) 
 
 
 async def test_each_bot_lists_its_own_quota_as_set(registry, monkeypatch) -> None:
-    """The bound as set, the same for every reader, with no use figure; a bot with none
-    lists the defaults and `own` false."""
+    """The bound as set, the same for every reader, with no use figure: a rate's unset burst
+    lists as the bucket's size, one second's calls. A bot with none lists the defaults and
+    `own` false."""
     from server.core import ratelimit
     from server.core.bot_quota import BotQuota
 
@@ -301,7 +302,7 @@ async def test_each_bot_lists_its_own_quota_as_set(registry, monkeypatch) -> Non
     listed = {b["name"]: b["quota"] for b in _listing(_platform_admin()).json()["bots"]}
     assert listed["acme-ci"] == {
         "rate_per_s": 2.0,
-        "burst": None,
+        "burst": 2.0,
         "daily_requests": 5000,
         "daily_cost_usd": 0.0,
         "own": True,

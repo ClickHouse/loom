@@ -503,10 +503,15 @@ above and never replaces them:
   It is divided across replicas as the other rates are; with none set the bot has only the
   subject tier's share.
 - **Daily requests.** A bucket of `daily_requests` refilled over a rolling 24 hours, drawn
-  in the same charge. Its capacity is divided across replicas too, so the replicas
-  together hold one day's requests. The count lives in the bucket alone: a process that
-  restarts, or a bucket evicted from a process's buckets or from the shared table, starts
-  full again, so a rolling deploy gives every bot a fresh day.
+  in the same charge. Unlike the other tiers, each replica's copy divides its capacity
+  as well as its rate, so the copies together hold one day's requests rather than one
+  day's requests each. The trade-off: a client whose calls all reach one replica (a
+  keep-alive connection, an MCP session) is refused once it has spent that replica's
+  share, while the refusal names the whole bound, and a bound below the number of copies
+  still admits one request a copy, since a copy holds at least one. The count lives in
+  the bucket alone: a process that restarts, or a bucket evicted from a process's buckets
+  or from the shared table, starts full again, so a rolling deploy gives every bot a
+  fresh day.
 - **Daily cost.** Once the op's role gate admitted the call, the bot's paid spend in the
   org since the start of the hour a day ago (the spend rollup's scope `b`, plus the ledger
   rows its last refresh has not folded) is compared with `daily_cost_usd`; at or past it
@@ -514,9 +519,7 @@ above and never replaces them:
   `bot_spend_unread`. The read is cached as the cost caps' are
   (`LOOM_BUDGET_SPEND_CACHE_SECONDS`), so a burst can pass the bound by what it spends
   within that time; a failed read is retried after the same backoff. The bound counts
-  only the ledger rows whose `bot` column names the bot. The server writes that column
-  empty (`server.observability.ledger.TurnIdentity`), so on its own rows the bound reads
-  no spend and admits every call.
+  the ledger rows whose `bot` column names the bot.
 
 A refusal is 429 `RATE_LIMITED` with reason and `tier` `bot_rate` or `bot_daily_requests`,
 or reason `bot_daily_cost`, naming the bot and its bound. A stored quota a process cannot
@@ -544,7 +547,7 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 - **Per replica.** Buckets live in the process or host. Each replica's bucket refills at
   the rate divided by the hosts with a live serving `loom.instances` row, so the
   replicas' sum approximates the rate. It keeps the whole capacity, except
-  `skill.delete`'s, which is divided too
+  `skill.delete`'s and a bot's daily request bucket, which are divided too
   ([replicas](../operations/replicas.md#rate-limits)). `LOOM_REPLICA_COUNT` is the floor
   of that count, and the count while the rows cannot be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
@@ -555,11 +558,12 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
   `BACKEND_UNAVAILABLE` with reason `rate_limiter_unavailable` and `retry_after_s` 5,
   `admit_interactive` admits only a person's own interactive read (a `read_only` op by a
   token that is no service account, no bot's and no one else's acting-for, in the
-  `interactive` class), and `admit` admits every call. Every call met is counted by op and
-  outcome (`loom.ratelimit.admitted_on_error`, `loom.ratelimit.refused_on_error`), listed
-  in `ops.incidents` as an `admission` entry per gate, and logged once per gate every 15
-  minutes with the error's kind. The setting is read at each error, so a change applies to
-  the next one.
+  `interactive` class), and `admit` admits every call. Each error is counted by op and
+  outcome at each gate that meets it (`loom.ratelimit.admitted_on_error`,
+  `loom.ratelimit.refused_on_error`), so a call admitted at the early charge that meets the
+  failed limiter again at the namespace tier counts twice. It is listed in `ops.incidents`
+  as an `admission` entry per gate, and logged once per gate every 15 minutes with the
+  error's kind. The setting is read at each error, so a change applies to the next one.
 - **Bounded.** A process on its own buckets keeps at most 10,000 per tier and evicts the
   least recently used; the shared table evicts the least recently used slot in its probe
   window and keeps a per-process memo of at most 10,000 keys. Past the live capacity the

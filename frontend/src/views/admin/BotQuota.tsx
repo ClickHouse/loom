@@ -65,12 +65,17 @@ function figure(n: number): string {
   return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
+/** The burst a rate gets when none is sent: one second's calls, at least one. */
+function defaultBurst(rate: number): number {
+  return Math.max(1, rate);
+}
+
 /** The quota's lines as the cell shows them. */
 export function quotaLines(q: BotQuota): string[] {
   const rate =
     q.rate_per_s === null
       ? "shared rate"
-      : `${figure(q.rate_per_s)} calls a second, burst ${figure(q.burst ?? Math.max(1, q.rate_per_s))}`;
+      : `${figure(q.rate_per_s)} calls a second, burst ${figure(q.burst ?? defaultBurst(q.rate_per_s))}`;
   const requests = q.daily_requests > 0 ? `${figure(q.daily_requests)} requests a day` : "no daily cap on requests";
   const cost = q.daily_cost_usd > 0 ? `${usd(q.daily_cost_usd)} a day` : "no daily cap on spend";
   return [rate, requests, cost];
@@ -184,7 +189,10 @@ export function BotQuotaDialog({
 }) {
   const shown = (n: number | null) => (n === null || n === 0 ? "" : String(n));
   const [rate, setRate] = useState(shown(quota.rate_per_s));
-  const [burst, setBurst] = useState(shown(quota.burst));
+  // A burst at its rate's default stays blank, so a changed rate takes its own default.
+  const [burst, setBurst] = useState(
+    quota.rate_per_s !== null && quota.burst !== defaultBurst(quota.rate_per_s) ? shown(quota.burst) : "",
+  );
   const [requests, setRequests] = useState(shown(quota.daily_requests));
   const [cost, setCost] = useState(shown(quota.daily_cost_usd));
   const [busy, setBusy] = useState(false);
@@ -241,8 +249,7 @@ export function BotQuotaDialog({
           <p className="text-sm text-text-muted leading-relaxed">
             Every call this bot is behind draws its quota, beside the org's and its credential's rate limits. A blank
             rate leaves it the shared rate, and a blank daily field sets no daily cap. Daily counts run over the last 24
-            hours. Daily spend counts only the spend records that name this bot, and the server's own records name none,
-            so on its own calls the spend cap refuses nothing.
+            hours. Daily spend counts the spend records that name this bot.
           </p>
           <NumberField
             id="bot-quota-rate"

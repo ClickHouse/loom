@@ -83,7 +83,9 @@ def _wire(monkeypatch: pytest.MonkeyPatch, module: Any, world: dict[str, Any]) -
     monkeypatch.setattr(module, "check_authorized", authorized, raising=False)
 
 
-async def _download(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+async def _download(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, headers: dict[str, str] = BEARER
+) -> Any:
     from server.knowledge.app import download_routes
     from server.knowledge.store import documents as documents_repo
 
@@ -96,7 +98,7 @@ async def _download(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> A
         return await c.get(
             "/v1/knowledge.download",
             params={"org": ORG, "namespace": NS, "source_uri": "a.md"},
-            headers=BEARER,
+            headers=headers,
         )
 
 
@@ -132,6 +134,45 @@ async def test_an_admitted_download_draws_its_buckets_once(
     assert world["seen"]["audit"] == ["knowledge.download"]
     org = world["limiter"]._org_buckets[(ORG, "knowledge.read")]
     assert org.tokens == pytest.approx(org.capacity - 1, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_limiter_judges_a_download_by_the_identity_it_runs_as(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Under `admit_interactive` the namespace tier asks whether the download is a person's
+    own read of the identity it runs as, as the op gate does: a trusted caller's own read is
+    one, its read acting for another subject is not, and a failed limiter refuses it."""
+    from server.core import limiter_errors
+    from server.knowledge.app import download_routes
+
+    settings_override(ratelimit_on_error="admit_interactive", trusted_callers="gateway")
+    gateway = AuthInfo(
+        subject="gateway", org=ORG, namespaces=(NS,), roles=(Role.WRITER,), is_service_account=False
+    )
+    monkeypatch.setattr(
+        "server.auth.bearer.authenticate_token", AsyncMock(side_effect=lambda token: gateway)
+    )
+
+    async def _may_act(*_a: Any, **_k: Any) -> None:
+        return None
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("bucket table unreadable")
+
+    monkeypatch.setattr(download_routes, "check_acted_for", _may_act)
+    monkeypatch.setattr(world["limiter"], "check", _boom)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    assert (await _download(world, monkeypatch)).status_code == 404  # admitted: no document
+    r = await _download(world, monkeypatch, {**BEARER, "X-Loom-On-Behalf-Of": "u1@example.com"})
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["reason"] == "rate_limiter_unavailable"
+    assert world["seen"]["audit"] == ["knowledge.download"]
+    assert limiter_errors.totals() == {
+        ("knowledge.download", "admitted"): 1,
+        ("knowledge.download", "refused"): 1,
+    }
 
 
 async def _watch(

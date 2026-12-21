@@ -73,9 +73,12 @@ async def knowledge_download(
     # knowledge.get's org and credential buckets, once per download, before anything is
     # read; the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    person_read = partial(agents.person_read, "knowledge.get", auth, cls)
     charge = ratelimit.charge_route(
-        "knowledge.get", auth, traffic_class=cls, bot=agents.bot_of(auth), person_read=person_read
+        "knowledge.get",
+        auth,
+        traffic_class=cls,
+        bot=agents.bot_of(auth),
+        person_read=partial(agents.person_read, "knowledge.get", auth, cls),
     )
     with ratelimit.charged(charge):
         token_org = ratelimit.caller_org(auth)
@@ -109,7 +112,8 @@ async def knowledge_download(
             label="knowledge.download",
             traffic_class=cls,
             org_tier=not ratelimit.org_charged(),
-            person_read=person_read,
+            # The identity the call runs as now, acting-for included, as the op gate reads it.
+            person_read=partial(agents.person_read, "knowledge.get", auth, cls),
         )
         await budget.admit_bot_of(auth, token_org or org)  # its daily cost, as an op's
         await note_restricted_access(

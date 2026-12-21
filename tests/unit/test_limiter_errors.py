@@ -222,19 +222,18 @@ def test_an_admission_incident_names_the_gate_and_counts_and_no_tenant(
 def test_the_counters_observe_each_op_by_outcome(clock: _Clock) -> None:
     from server.observability import metrics_gauges
 
-    callbacks: dict[str, Any] = {}
+    registered: dict[str, Any] = {}
 
     class _Meter:
         def create_observable_counter(self, *, name: str, callbacks: list[Any], **_k: Any) -> None:
-            seen[name] = callbacks
+            registered[name] = callbacks
 
         def __getattr__(self, _name: str) -> Any:
             return lambda *a, **k: None
 
-    seen = callbacks
     metrics_gauges._register_health_gauges(_Meter())
     limiter_errors._totals.update({("memory.get", "admitted"): 2, ("memory.set", "refused"): 3})
-    admitted = callbacks["loom.ratelimit.admitted_on_error"][0](None)
-    refused = callbacks["loom.ratelimit.refused_on_error"][0](None)
+    admitted = registered["loom.ratelimit.admitted_on_error"][0](None)
+    refused = registered["loom.ratelimit.refused_on_error"][0](None)
     assert [(o.value, o.attributes) for o in admitted] == [(2, {"op": "memory.get"})]
     assert [(o.value, o.attributes) for o in refused] == [(3, {"op": "memory.set"})]

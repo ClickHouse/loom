@@ -314,6 +314,94 @@ def test_a_limiter_that_raises_admits_when_an_operator_opts_in(
     assert probe["ran"] == 4
 
 
+@pytest.fixture
+def bot_spend(probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Bot b1 of acme calls with its own token under a daily cost bound of 20 USD. Its spend
+    reads `usd`, or raises when that is None; `reads` counts the reads and `admitted` the
+    calls that reached `gates.admitted`."""
+    from server.core.bot_quota import BotQuota
+    from server.observability import budget
+
+    spend: dict[str, Any] = {"usd": 0.0, "reads": 0, "admitted": 0}
+
+    async def _spent(org: str, bot: str) -> float:
+        assert (org, bot) == ("acme", "b1")
+        spend["reads"] += 1
+        if spend["usd"] is None:
+            raise RuntimeError("spend rollup unreadable")
+        return float(spend["usd"])
+
+    async def _admitted(*_a: Any, **_k: Any) -> None:
+        spend["admitted"] += 1
+
+    probe["tokens"]["b1"] = _principal("sa:b1", org="acme")
+    probe["limiter"].set_bot_quota("acme", "b1", BotQuota(daily_cost_usd=20.0))
+    monkeypatch.setattr(budget, "bot_spend", _spent)
+    monkeypatch.setattr("server.transport.gates.admitted", _admitted)
+    return spend
+
+
+def test_a_bots_daily_cost_refuses_after_the_rate_limit_and_before_admission(
+    probe: dict[str, Any], bot_spend: dict[str, Any]
+) -> None:
+    body = {"org": "acme", "namespace": "team"}
+    bot_spend["usd"] = 19.99
+    assert _http(probe, "b1", body).status_code == 200
+    # The namespace's one token is spent: its refusal comes first and reads no spend.
+    r = _http(probe, "b1", body)
+    assert r.status_code == 429 and r.json()["detail"]["tier"] == "namespace"
+    assert _mcp(probe, "b1", body)["result"]["structuredContent"]["tier"] == "namespace"
+    assert bot_spend["reads"] == 1
+    # In a namespace with room, the bot at its bound is refused before it is admitted.
+    bot_spend["usd"] = 20.0
+    body = {"org": "acme", "namespace": "other"}
+    r = _http(probe, "b1", body)
+    assert r.status_code == 429, r.text
+    assert r.headers["Retry-After"] == "3600"
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["bot"], detail["limit_usd"]) == (
+        "RATE_LIMITED",
+        "bot_daily_cost",
+        "b1",
+        20.0,
+    )
+    out = _mcp(probe, "b1", body)["result"]
+    assert out["isError"] and "'b1'" in out["content"][0]["text"]
+    assert (out["structuredContent"]["code"], out["structuredContent"]["reason"]) == (
+        "RATE_LIMITED",
+        "bot_daily_cost",
+    )
+    assert probe["ran"] == bot_spend["admitted"] == 1
+    assert probe["ledger"][-2:] == [("http", "RATE_LIMITED"), ("mcp", "RATE_LIMITED")]
+
+
+def test_an_unread_bot_spend_refuses_with_a_retryable_503_on_both(
+    probe: dict[str, Any], bot_spend: dict[str, Any]
+) -> None:
+    probe["limiter"].clear_namespace_limit("team", "code")
+    bot_spend["usd"] = None
+    body = {"org": "acme", "namespace": "team"}
+    r = _http(probe, "b1", body)
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["retry_after_s"]) == (
+        "BACKEND_UNAVAILABLE",
+        "bot_spend_unread",
+        5,
+    )
+    error = _mcp(probe, "b1", body)["error"]
+    assert (error["data"]["code"], error["data"]["reason"]) == (
+        "BACKEND_UNAVAILABLE",
+        "bot_spend_unread",
+    )
+    assert "did not run" in error["message"]
+    assert probe["ran"] == bot_spend["admitted"] == 0
+    assert probe["ledger"] == [("http", "BACKEND_UNAVAILABLE"), ("mcp", "BACKEND_UNAVAILABLE")]
+    # A person's call has no bot behind it and reads no spend.
+    assert _http(probe, "alice", body).status_code == 200
+    assert bot_spend["reads"] == 2
+
+
 def test_a_classifier_that_raises_is_interactive_on_both(
     probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

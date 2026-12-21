@@ -1091,12 +1091,12 @@ so a benchmark cannot spend production's budget. Limits are enforced per replica
 `LOOM_REPLICA_COUNT` in [failure and recovery](../architecture/failure-and-recovery.md).
 `POST /v1/admin/ratelimit.set` with `{namespace|org, op_class, capacity, rate}` (or
 `clear: true`) overrides a bucket, and with `{org, subject}` and any of `rate_per_s`,
-`burst`, `daily_requests` and `daily_cost_usd` sets a bot's own quota (below). A `namespace` override names no org: it applies to the
-namespace of that name in every org, so it is set or cleared with auth off, or by a
-caller that every org of the namespace directory, and on a cell every org the cell holds,
-admits (any other answers 403 `AUTH_INSUFFICIENT`;
-[who that is on a cell](#worker-status)); an `org` override is decided in the org it
-names. The override is
+`burst`, `daily_requests` and `daily_cost_usd` sets a bot's own quota (below). A
+`namespace` override names no org: it applies to the namespace of that name in every org,
+so it is set or cleared with auth off, or by a caller that every org of the namespace
+directory, and on a cell every org the cell holds, admits (any other answers 403
+`AUTH_INSUFFICIENT`; [who that is on a cell](#worker-status)); an `org` override is
+decided in the org it names. The override is
 stored in `loom.runtime_overrides`, and
 every process adopts it within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10); it
 survives a restart. `POST /v1/admin/budget.set` stores latency-budget overrides the same
@@ -1104,23 +1104,26 @@ way. Bucket fill itself stays per host.
 
 **A bot's own quota.** A platform admin can give a registered bot a rate (`rate_per_s`,
 with a `burst`), a bound on its requests in a rolling 24 hours (`daily_requests`, kept in
-the rate buckets, so a restarted process starts it full) and a bound on its paid spend in
-a rolling 24 hours (`daily_cost_usd`), counted from the ledger rows whose `bot` column
-names the bot, which the server's own rows leave empty. Every call the bot is behind draws
-them: its own `sa:` token, a delegation token it holds for a person, and a trusted caller
-acting for it. They add to the namespace, org and credential buckets, never replace them. Over one, the answer is 429 `RATE_LIMITED` with reason `bot_rate`,
-`bot_daily_requests` or `bot_daily_cost`, naming the bot and its bound; a spend that cannot
-be read answers 503 with reason `bot_spend_unread`. `/v1/admin/bots.list` lists each bot's
-quota as set. Users in the dashboard shows it beside each bot with "Include service
-accounts" on.
+the rate buckets, so a restarted process starts it full, and divided among the replicas'
+copies, so a client pinned to one replica gets that copy's share) and a bound on its paid
+spend in a rolling 24 hours (`daily_cost_usd`), counted from the ledger rows whose `bot`
+column names the bot. Every call the bot is behind draws them: its own `sa:` token, a
+delegation token it holds for a person, and a trusted caller acting for it. They add to
+the namespace, org and credential buckets, never replace them. Over one, the answer is
+429 `RATE_LIMITED` with reason `bot_rate`, `bot_daily_requests` or `bot_daily_cost`,
+naming the bot and its bound; a spend that cannot be read answers 503 with reason
+`bot_spend_unread`. `/v1/admin/bots.list` lists each bot's quota as set. Users in the
+dashboard shows it beside each bot with "Include service accounts" on.
 
 **A limiter that fails.** When the limiter itself raises (a shared bucket table it cannot
 read or write), `ratelimit_on_error` decides: `refuse` (the default) answers 503
 `BACKEND_UNAVAILABLE` with reason `rate_limiter_unavailable` and `retry_after_s` 5,
 `admit_interactive` admits only a person's own interactive read, and `admit` admits every
-call. `loom.ratelimit.admitted_on_error` and `loom.ratelimit.refused_on_error` count those
-calls by op, `ops.incidents` lists an `admission` entry per gate, and the server log has
-one line per gate every 15 minutes ([`LoomRateLimiterAdmittedOnError`](alerts.md#loomratelimiteradmittedonerror)).
+call. `loom.ratelimit.admitted_on_error` and `loom.ratelimit.refused_on_error` count the
+errors by op at each gate that meets them, so an admitted call that meets the failed
+limiter at two gates counts twice; `ops.incidents` lists an `admission` entry per gate,
+and the server log has one line per gate every 15 minutes
+([`LoomRateLimiterAdmittedOnError`](alerts.md#loomratelimiteradmittedonerror)).
 
 ## Loom call observations
 

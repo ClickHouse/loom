@@ -984,8 +984,11 @@ class Limiter:
     def _bot_limit(self, org: str, bot: str, tier: BotTier) -> Limit | None:
         """The bot's own bucket of `tier` as its quota sizes it now, or None when the quota
         sets no such bound. Each process's copy refills at its share of the rate, as every
-        tier's does; the daily bucket divides its size too, so the copies together hold one
-        day's requests. No traffic class scales either: the quota is the bot's in each."""
+        tier's does. Unlike the other tiers, the daily bucket divides its size too, so the
+        copies together hold one day's requests rather than one day's each: a client pinned
+        to one copy is refused past that copy's share, and a bound below the number of
+        copies still admits one request a copy. No traffic class scales either: the quota
+        is the bot's in each."""
         quota = self._bot_quotas.get((org, bot))
         if quota is None:
             return None

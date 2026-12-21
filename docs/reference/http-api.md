@@ -853,8 +853,9 @@ and `knowledge.source.worker.renew`), `source.worker.write`
   `subject` is a bot's `sa:<name>` or name in that org, it sets the bot's own quota from
   any of `rate_per_s` (above 0, at most 10,000), `burst` (1 to 100,000, only with a rate),
   `daily_requests` (0 to 10^9) and `daily_cost_usd` (0 to 10^6), at least one of them
-  bounding something; an unset field adds no bound. The bot's quota is listed in
-  `/v1/admin/bots.list` (`quota`).
+  bounding something; an unset field adds no bound. Each replica's copy of the daily
+  request bucket holds its share of `daily_requests`, so a client pinned to one replica is
+  refused after that share. The bot's quota is listed in `/v1/admin/bots.list` (`quota`).
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers, `detail.retry_after_s` and `detail.tier`, the bucket that
   refused the call: `namespace`, `slot`, `org`, `actor`, `subject`, `trust_domain`,

@@ -182,7 +182,9 @@ def test_set_bot_quota_installs_and_removes_in_this_process(limiter: Limiter) ->
 
 
 def test_a_quota_is_parsed_from_its_stored_value_alone() -> None:
-    # A rate's unset burst reads, and is stored, as the bucket's size.
+    # A rate's unset burst is the bucket's size, however the quota is made, and is stored.
+    assert BotQuota(rate_per_s=2.0) == BotQuota(rate_per_s=2.0, burst=2.0)
+    assert BotQuota(rate_per_s=0.25).burst == 1.0 and BotQuota(daily_requests=5).burst is None
     parsed = bot_quota.parse_quota({"rate_per_s": 2, "daily_cost_usd": 20})
     assert parsed == BotQuota(rate_per_s=2.0, burst=2.0, daily_cost_usd=20.0)
     assert parsed is not None

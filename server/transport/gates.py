@@ -78,8 +78,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   on its own errors: an unclassifiable call is `interactive`, counted and logged once
   per interval. A limiter that raises meets `ratelimit_on_error`
   (`server.core.limiter_errors`): by default the call is refused with 503
-  BACKEND_UNAVAILABLE, reason `rate_limiter_unavailable`; each call met is counted, and
-  logged and listed in `ops.incidents` once per gate per window.
+  BACKEND_UNAVAILABLE, reason `rate_limiter_unavailable`; each error is counted at the
+  gate that meets it, and logged and listed in `ops.incidents` once per gate per window.
 - `bot_cost`: after the namespace tier, the daily cost bound of the bot behind the call
   (`server.observability.budget.admit_bot`): 429 RATE_LIMITED at or past it, 503 when
   its spend cannot be read.

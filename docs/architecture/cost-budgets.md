@@ -27,12 +27,12 @@ caller holds a user to one operation's share. A row that names no user (`''` or 
 counts in the namespace's rows only. Scope `b` rows hold a bot's spend per hour across the
 org's namespaces (namespace `''`, the bot in `user_id`, from the ledger's `bot` column),
 which a bot's daily cost quota reads ([rate limits](failure-and-recovery.md#rate-limits));
-the namespace and user caps read `n` and `u` only. The refreshable view `agent_spend_hourly_refresh`
-folds both event stores once a minute, as `sli_minute_refresh` does ([request
-SLIs](../features/observability/telemetry.md)): by when ClickHouse took each row
-(`ingested_at`), at most an hour per refresh, never later than 70 seconds ago. One read
-of the event stores feeds the three scopes through `GROUPING SETS`. Its mark sits in a scope
-`w` sentinel row under org and namespace `''`, so the view, the guards' tail and the
+the namespace and user caps read `n` and `u` only. The refreshable view
+`agent_spend_hourly_refresh` folds both event stores once a minute, as
+`sli_minute_refresh` does ([request SLIs](../features/observability/telemetry.md)): by
+when ClickHouse took each row (`ingested_at`), at most an hour per refresh, never later
+than 70 seconds ago. One read of the event stores feeds the three scopes through
+`GROUPING SETS`. Its mark sits in a scope `w` sentinel row under org and namespace `''`, so the view, the guards' tail and the
 probe read it by key prefix. The view inserts with one thread and squashes its output
 into one block (`max_insert_threads = 1`, `min_insert_block_size_rows`), so a refresh
 writes one part and its rows commit with their mark. The tail is the ledger rows taken

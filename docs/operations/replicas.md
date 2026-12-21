@@ -104,6 +104,11 @@ rewrite of the one table that holds every org's skills and answers before the re
 runs, so every copy keeping the configured burst would pile up rewrites until ClickHouse
 delays, then refuses, every org's next one.
 
+A bot's daily request bucket divides its capacity too, never under one token: its
+capacity is the whole day's requests, so copies that each kept it would admit that many
+requests a copy. A client pinned to one replica is refused after that copy's share
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
 ## Code repositories
 
 Every process re-reads `loom.code_repos` every `LOOM_CODE_REPOS_REFRESH_SECONDS`
