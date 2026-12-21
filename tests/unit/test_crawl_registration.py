@@ -219,27 +219,37 @@ async def test_an_approval_holds_the_claims_a_build_without_bot_flags_seals_and_
     _auth, registrant, encoded, _raw = await _approval(state)
     frame = json.loads(unseal(registration.PURPOSE, encoded))
     every = {field.name for field in dataclasses.fields(AuthorizationClaims)}
-    assert set(frame["claims"]) == every - {"bot_flags"}
+    assert set(frame["claims"]) == every - {"bot_flags", "ceiling_bound"}
     approval = registration.load(encoded, _SCOPE, registrant=registrant)
     assert approval.claims.bot_flags == NO_FLAGS
     await approval.validate()
 
 
+@pytest.mark.parametrize(
+    ("claim", "value", "sealed"),
+    [
+        ("bot_flags", BotFlags(grants_only=True), {"grants_only": True}),
+        ("ceiling_bound", True, True),
+    ],
+)
 async def test_a_flagged_bot_seals_no_approval_and_a_sealed_flag_is_refused(
     world: Any,
     key_view: list[str],
+    claim: str,
+    value: Any,
+    sealed: Any,
 ) -> None:
-    """Fails when a bot's flags are left out of an approval it seals, which would judge it
-    wider than its token, or when a frame that carries them loads, which a build without
-    flags refuses."""
+    """Fails when a bot's flags, or a ceiling-bound call's bound, are left out of an
+    approval it seals, which would judge it wider than its token, or when a frame that
+    carries them loads, which a build without flags refuses."""
     state, _http = world
     state.grant = Role.ADMIN
-    flagged = dataclasses.replace(verify_token(_token()), bot_flags=BotFlags(grants_only=True))
+    flagged = dataclasses.replace(verify_token(_token()), **{claim: value})
     with acting_as(flagged), pytest.raises(registration.Refused):
         await registration.capture(flagged, _SCOPE)
     _auth, registrant, original, _raw = await _approval(state)
     frame = json.loads(unseal(registration.PURPOSE, original))
-    frame["claims"]["bot_flags"] = {"grants_only": True}
+    frame["claims"][claim] = sealed
     encoded = seal(registration.PURPOSE, json.dumps(frame))
     with pytest.raises(registration.Refused):
         registration.load(encoded, _SCOPE, registrant=registrant)

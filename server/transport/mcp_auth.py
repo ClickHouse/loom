@@ -586,10 +586,10 @@ async def _screen_tool_call(
     from server.transport.mcp_op import TOOLS_BY_NAME
 
     op = TOOLS_BY_NAME.get(str(tool_name or ""))
-    if op is not None and bot_flags.refuses(auth):
-        # A grants-only bot's call, which the op gate refuses whatever it names: no
-        # namespace is read for it, so a namespace that exists is answered as one that
-        # does not.
+    if op is not None and bot_flags.refuses(auth) and op.name not in bot_flags.GRANT_OPS:
+        # A grants-only bot's call outside the grant ops, which the op gate refuses
+        # whatever it names: no namespace is read for it, so a namespace that exists is
+        # answered as one that does not.
         return None
     if op is not None and nests_past(args.get("namespace"), MAX_NESTING):
         # A namespace nested too deep is no name to screen: dispatch refuses it by name

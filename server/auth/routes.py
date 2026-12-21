@@ -95,11 +95,13 @@ async def whoami(request: Request) -> dict[str, object]:
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
     with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead, and the answer lists them as
-    minted (namespace -> role; the gate caps each at a grant the subject holds
-    there). `saves_to`: where a call that names no namespace saves, when the
-    token records one. `delegated`: the token carries a `creator`, so it acts
-    within that account's live grants.
+    token with `ns_roles` acts by those instead, and the answer lists them
+    (namespace -> role; the gate caps each at a grant the subject holds there).
+    `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
+    `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
+    where a call that names no namespace saves, when the token records one.
+    `delegated`: the token carries a `creator`, so it acts within that account's live
+    grants.
     `reads_org`: the gate admits it in its own org past the namespaces its claim names
     and its grants.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
@@ -111,6 +113,10 @@ async def whoami(request: Request) -> dict[str, object]:
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
     never the token's claim of that name. `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
+    `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
+    only what that subject may read, within the caller's roles) or `attribution`.
+    `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
+    those roles, which bound every call (`[{"namespace", "role"}]`).
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -175,6 +181,10 @@ async def whoami(request: Request) -> dict[str, object]:
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
+    if acting.impersonated_by:
+        body["acting_for_mode"] = info.bot_flags.acting_for
+    if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
+        body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
         body["ns_roles"] = dict(info.ns_roles)
     if info.saves_to:

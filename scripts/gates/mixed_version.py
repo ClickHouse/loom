@@ -72,6 +72,13 @@ Then it writes from each build and reads from the other, and checks:
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
   over a row that carries a flag;
+- while N-1 serves, N refuses to register a read-only, grants-only or strict bot with a
+  422 naming the bot flag gate migration, and registers each once N-1 stops, reporting
+  `bot_flags: enforced`; N-1, started again on N's schema, refuses a read-only or strict
+  bot's token with a 503 `bot_flags_pending` and a 30-second retry, and refuses a
+  grants-only bot's code read and grant with a 403, and N serves a read by the token N-1
+  issues the read-only bot and refuses its write (that part skipped where N-1 reads no bot
+  flags; all of it where N-1 carries the gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -609,10 +616,15 @@ class StoreRows:
 
 
 def mint(
-    org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-version", person: bool = False
+    org: str,
+    ns: str,
+    role: str = "admin",
+    subject: str = "sa:mixed-version",
+    person: bool = False,
+    bot_flags: dict[str, Any] | None = None,
 ) -> str:
     """A token every build verifies; `person`: a person's, which the admin routes that
-    make lasting credentials require."""
+    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -626,6 +638,7 @@ def mint(
         ttl_seconds=3600,
         secret=JWT_SECRET,
         is_service_account=not person,
+        bot_flags=bot_flags,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -704,6 +717,7 @@ class Scenario:
         self.document_bound_waits_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
+        self.flagged_bots_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1804,10 +1818,12 @@ class Scenario:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues
         it is served by the other, as an unflagged bot's token carries no flag claim, and
         N replaces it, as it refuses to replace only a bot whose row carries a flag; N
-        reports bot flags `pending`, since it enforces only `grants_only`. N-1 registers
-        the bot on N's schema, and a refusal fails the gate."""
-        caps = self.call("N", "ops.capabilities", {})
-        self.check(caps.get("bot_flags") == "pending", "N reports bot flags pending")
+        reports bot flags `pending` while an N-1 without the gate migration serves. N-1
+        registers the bot on N's schema, and a refusal fails the gate."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_bot_flags_gate.sql")):
+            caps = self.call("N", "ops.capabilities", {})
+            self.check(caps.get("bot_flags") == "pending", "N reports bot flags pending")
         operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
         name = f"gate-bot-{uuid.uuid4().hex[:8]}"
         bot = {
@@ -1846,6 +1862,141 @@ class Scenario:
 
         login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
         return login.token()
+
+    def flagged_bots_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N refuses to register a read-only, grants-only or strict bot
+        (422 naming the gate migration): N-1 would serve its token wider than its flag
+        allows. Once N-1 stops, N registers each and reports `enforced`. N-1, started again
+        on N's schema, refuses the read-only and strict bots' tokens 503
+        `bot_flags_pending` with a 30-second retry, and the grants-only bot's code read and
+        grant 403, and N serves a read by the read-only bot's token N-1 issues and refuses
+        its write; a base build that reads no bot flags is noted for that part, not judged,
+        since a rollback to it needs those bots disabled first. A base build that carries
+        the gate migration is no such replica."""
+        from server.auth.bot_flags import BOT_FLAGS_MIGRATION
+
+        base = self.builds["N-1"]
+        migrations = base.tree / "schemas" / "migrations"
+        if any(migrations.glob("*_bot_flags_gate.sql")):
+            print("  skip  flagged bots: N-1 carries the bot flag gate")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        kinds = {
+            "read-only": {"read_only": True},
+            "grants-only": {"grants_only": True},
+            "strict": {"acting_for": "strict"},
+        }
+        names = {kind: f"gate-{kind}-{uuid.uuid4().hex[:6]}" for kind in kinds}
+
+        def register(kind: str) -> httpx.Response:
+            body = {
+                "name": names[kind],
+                "org": self.org,
+                "namespace_roles": [f"{ns}=admin"],
+                "generate_key": True,
+                **kinds[kind],
+            }
+            return httpx.post(
+                f"{self.new.url}/v1/admin/bots.create",
+                json=body,
+                headers={"Authorization": f"Bearer {operator}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        refused = register("grants-only")
+        self.check(
+            refused.status_code == 422 and f"migration {BOT_FLAGS_MIGRATION}" in refused.text,
+            f"N refuses a grants-only bot while N-1 serves ({refused.status_code})",
+        )
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            first = register("read-only")
+            while first.status_code == 422 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                first = register("read-only")
+            saved = [first.status_code] + [
+                register(k).status_code for k in kinds if k != "read-only"
+            ]
+            self.check(saved == [200] * 3, f"N registers each flagged bot once N-1 stops {saved}")
+            key = str(first.json().get("private_key_pem") or "") if first.status_code == 200 else ""
+            caps = self.call("N", "ops.capabilities", {})
+            self.check(caps.get("bot_flags") == "enforced", "N reports bot flags enforced")
+        finally:
+            base.start()
+        try:
+            if not any(migrations.glob("*_bot_flags.sql")):
+                print("  note  N-1 reads no bot flags: a rollback to it disables them first")
+                return
+            self.flagged_tokens_on_the_base(base, kinds)
+            if key:
+                self.read_only_token_of_the_base(names["read-only"], key)
+        finally:
+            for name in names.values():
+                with contextlib.suppress(AssertionError):
+                    self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def flagged_tokens_on_the_base(self, base: Server, kinds: dict[str, dict[str, Any]]) -> None:
+        """N-1's answers to the tokens of `flagged_bots_wait_for_the_fleet`'s bots."""
+        ns = self.ident["namespace"]
+
+        def post(flags: dict[str, Any], op: str, body: dict[str, Any]) -> httpx.Response:
+            token = mint(self.org, ns, subject=f"sa:gate-{uuid.uuid4().hex[:6]}", bot_flags=flags)
+            return httpx.post(
+                f"{base.url}/v1/{op}",
+                json={"org": self.org, "namespace": ns, **body},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+
+        for kind in ("read-only", "strict"):
+            for op in ("memory.search", "search.query"):
+                r = post(kinds[kind], op, {"query": "gate"})
+                reason = ""
+                with contextlib.suppress(ValueError, AttributeError, KeyError):
+                    reason = r.json()["detail"].get("reason", "")
+                self.check(
+                    (r.status_code, reason, r.headers.get("Retry-After"))
+                    == (503, "bot_flags_pending", "30"),
+                    f"N-1 refuses a {kind} bot's {op} until it enforces the flag "
+                    f"({r.status_code} {reason})",
+                )
+        grants_only = kinds["grants-only"]
+        read = post(grants_only, "code.search", {"query": "gate"})
+        self.check(
+            read.status_code == 403,
+            f"N-1 refuses a grants-only bot's code read ({read.status_code})",
+        )
+        grant = post(grants_only, "grants.create", {"subject": "p@example.com", "role": "viewer"})
+        self.check(
+            grant.status_code == 403, f"N-1 refuses a grants-only bot's grant ({grant.status_code})"
+        )
+
+    def read_only_token_of_the_base(self, name: str, key: str) -> None:
+        """N-1 issues read-only bot `name` a token carrying the flag beside the bot's
+        registered roles; N reads every role of it at viewer, so it serves the bot's read
+        and refuses its write. N-1's refusal to issue the token fails the gate."""
+        token = self.bot_token("N-1", name, key)
+
+        def post(op: str, body: dict[str, Any]) -> int:
+            return httpx.post(
+                f"{self.new.url}/v1/{op}",
+                json={**self.ident, **body},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            ).status_code
+
+        key_name = f"gate/read-only/{uuid.uuid4().hex[:6]}"
+        answers = (
+            post("memory.search", {"query": "gate"}),
+            post("memory.set", {"memory_key": key_name, "value": "a read-only bot's write"}),
+        )
+        self.check(
+            answers == (200, 403),
+            f"N serves a read by the read-only bot's token N-1 issues and refuses its write "
+            f"{answers}",
+        )
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its

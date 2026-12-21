@@ -519,7 +519,7 @@ the sandbox; an older replica does neither. A replica of the newer release that 
 stored `enforce` out, because its own listing and allowlist do not admit it, raises
 `egress_mode_ignored` on Health
 ([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out);
-[rolling upgrades](../architecture/rolling-upgrades.md), rule 599).
+[rolling upgrades](../architecture/rolling-upgrades.md), rule 600).
 
 ## Tracker audiences
 
@@ -2159,6 +2159,23 @@ Remove the `required_claims` key from every entry of `LOOM_JWT_END_USER_ISSUERS_
 or the entry itself when the issuer's tokens for other applications must stay refused: a
 previous build refuses to start with the key. Set the conditions again once the newer build
 serves alone.
+
+Before rolling back to a build older than the release that added bot flags, list the
+flagged bots. Under ClickHouse:
+
+```sql
+SELECT org, name FROM loom.machine_identities FINAL
+WHERE active AND (read_only OR grants_only OR acting_for != '' OR require_audience)
+```
+
+Under the Postgres memory authority, the same query without `FINAL`. If it returns a row,
+do not roll back yet: that build serves such a bot without its flags. Disable each one
+(`loom bot disable`) or replace it with `--clear-flags`, wait for the revocation cutoff,
+then roll back. A rollback to the release that added the flags, or a later one, needs no
+check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
+and a newer replica still serving reads every role of a read-only bot's token that build
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
+600).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
