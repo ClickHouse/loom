@@ -919,8 +919,10 @@ in ClickHouse as before.
     scopes, the `sql_v1_` views and the analytics export leave it out. N-1 admits the
     form as any other name. The migration refuses to run while any namespace of the form
     is registered or holds live rows in ClickHouse (the registry, memory, documents,
-    conversations, threads, sources and code repositories), naming up to ten as
-    `org/namespace` with their tables and counting the rest. Since N refuses every
+    conversations, threads, sources and code repositories), naming up to ten with their
+    tables, each as one quoted name of its org and namespace, `'org/namespace'`,
+    or `(name not shown)` for a pair that cannot be listed,
+    and counting the rest. Since N refuses every
     request naming such a namespace, the operator clears it with N-1: an erasure of what
     it holds, `code.repo.remove` for a repository and `namespace.delete`. The build that
     writes mirrors comes after this one, so the build beside it already refuses the
@@ -1170,7 +1172,7 @@ in ClickHouse as before.
     least the stored one, so N-1 (version 6) never puts its narrower views back over N's.
     N-1 admits the form as any other name. The
     migration refuses to run while any namespace of the form is registered or holds live
-    rows in ClickHouse, naming up to ten as `org/namespace` with their tables and counting
+    rows in ClickHouse, naming up to ten with their tables as rule 51 does and counting
     the rest; the operator clears it with N-1, as rule 51 says. N writes no such name:
     the build that creates code stores comes after this one, so the build beside it
     already refuses the form, and the one gap is a name an N-1 process registers or
