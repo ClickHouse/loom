@@ -2,9 +2,10 @@
 (org, namespace, hold_no) holding the hold's newest ClickHouse row under the same column
 names (schemas/pg_migrations/135_legal_holds.sql). Every hold write records its row after
 its ClickHouse insert (`server/knowledge/store/legal_holds.py`), each pass of the release
-leg records what a hold write left behind, and `loom reconcile` reads the record to bring
-the store that was restored up to the other (`server/knowledge/app/legal_holds_boot.py`).
-No request reads it: every hold read stays on ClickHouse.
+leg records the hold of a write whose record write failed, and `loom reconcile` reads the
+record to bring the store that was restored up to the other
+(`server/knowledge/app/legal_holds_boot.py`). No request reads it: every hold read stays on
+ClickHouse.
 
 An upsert replaces a row only with a newer version, compared by Postgres, so a write that
 repeats or arrives late changes nothing. It records nothing for an org whose deletion has

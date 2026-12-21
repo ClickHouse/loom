@@ -114,6 +114,11 @@ _loaded: set[str] = set()
 _past_batches: legal_holds_boot.PastBatches | None = None
 
 
+# The holds the levelling has named as ones whose name Postgres cannot store: it runs
+# every pass, so each is named once a process.
+_unrecordable_named: set[tuple[str, str, int]] = set()
+
+
 def use_past_batches(reader: legal_holds_boot.PastBatches | None) -> None:
     global _past_batches
     _past_batches = reader
@@ -414,15 +419,16 @@ def _source_busy(e: Exception) -> bool:
 
 async def _level_record() -> None:
     """Under the Postgres authority, record each hold's newest ClickHouse row the record
-    lacks or holds at an older version: what a hold write whose record write failed left
-    behind, a release's scrubbed row included. A failure is retried next pass; the pass
-    goes on."""
+    lacks or holds at an older version: the hold of a write whose record write failed, a
+    release's scrubbed row included. A failure is retried next pass; the pass goes on."""
     if not pg.enabled():
         return
     try:
         if _past_batches is None:
             raise RuntimeError("the reader of the orgs past their Postgres batches is not wired")
-        await legal_holds_boot.record_behind(get_client(), _past_batches, apply=True)
+        await legal_holds_boot.record_behind(
+            get_client(), _past_batches, apply=True, named=_unrecordable_named
+        )
     except Exception as e:  # noqa: BLE001 — levelling the hold record must not stop the release leg
         pass_context.note_failure(e, "legal hold record")
         log.warning("%s: levelling the legal hold record failed: %s", WORKER, type(e).__name__)

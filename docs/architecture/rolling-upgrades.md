@@ -12332,9 +12332,9 @@ in ClickHouse as before.
      out the rows of an org whose deletion has passed its Postgres batches, and leaves
      the ClickHouse rows in place; a hold of an org or namespace whose name Postgres
      cannot store is left out and logged, and stays read from ClickHouse like every
-     hold. The first pass of the release leg records what a hold
-     write left behind: each pass records the newest ClickHouse row of a hold the record
-     lacks or holds at an older version. N-1 writes a hold to ClickHouse alone: N is the
+     hold. The release leg records the hold of a write whose record write failed: each
+     pass records the newest ClickHouse row of a hold the record lacks or holds at an
+     older version, but for an org whose deletion has left its stop wait. N-1 writes a hold to ClickHouse alone: N is the
      first release after 1.4, whose upgrade is a full stop, so no N-1 process writes a
      hold beside N. Under the ClickHouse authority N writes no record and reads none. A
      missing or older record never moves a hold back: the reconcile inserts into

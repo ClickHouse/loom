@@ -360,7 +360,8 @@ one-time step `heads_copied:legal_holds`, `server/knowledge/app/legal_holds_boot
 leaving out an org whose deletion has passed its Postgres batches. A hold of an org or
 namespace whose name Postgres cannot store (a NUL or a lone surrogate in it) is left out
 by that step, by the reconcile after a Postgres restore and by the release leg, each with
-an error line that names it, as the registry's copy leaves out such a namespace. Such a
+an error line that names it, as the registry's copy leaves out such a namespace; the
+release leg, which runs every pass, writes the line once a process for each hold. Such a
 hold has no record: every read of it stays on ClickHouse, and a reconcile writes nothing
 for it.
 

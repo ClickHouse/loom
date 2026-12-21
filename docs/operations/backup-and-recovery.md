@@ -848,13 +848,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   in the restored heads and owed rows but those of a held document the erasure waits on
   (one it skipped keeps the name until its release). A name set after that second stays,
   ClickHouse is sent no rewrite, and the erasure's restored ledger row reads completed,
-  and the reconcile reports the erasure completed, only once the rewrite ran. A deployment
-  whose Postgres restore an earlier build reconciled runs
-  `loom erasure-re-verify --completed-since <a time before the restore point> --resume`,
-  which counts those rows and rewrites them ([maintenance](maintenance.md#erasure)). The
-  command selects an erasure by the time of its census, which precedes its completion,
-  so pass a time well before the point: an earlier time only re-verifies more erasures,
-  oldest first. What was written after the point is lost, as with any point-in-time
+  and the reconcile reports the erasure completed, only once the rewrite ran. What was
+  written after the point is lost, as with any point-in-time
   restore; ClickHouse still holds copies of it. Search serves none under a key Postgres
   no longer holds; under a key it still holds, a hit and `memory.history` can show the
   lost rewrite ([storage authority](../architecture/storage-authority.md#erasure));

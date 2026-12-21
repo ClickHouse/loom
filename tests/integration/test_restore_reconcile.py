@@ -975,7 +975,7 @@ async def test_a_re_verify_since_before_the_restore_point_rewrites_a_users_name_
         capsys.readouterr().out
     )
     assert await _stored_protectors(org) == ({plain: erased, owed: erased}, {owed: erased})
-    await _publish_owed(org)  # no parked row is left behind
+    await _publish_owed(org)  # no parked row stays
 
 
 @pytest.mark.parametrize("one_filter", [True, False])
@@ -1152,7 +1152,7 @@ async def test_a_name_rewrite_keeps_the_name_on_a_held_document_clickhouse_still
     assert await hygiene._re_verify_run(stores, args) == 0
     assert await _stored_protectors(org) == ({plain: erased, owed: erased}, {owed: erased})
     assert _ch_protector(ch_client, org, ns, owed) == [(erased,)]
-    await _publish_owed(org)  # no parked row is left behind
+    await _publish_owed(org)  # no parked row stays
 
 
 def _ch_document_tables() -> tuple[str, ...]:
@@ -2343,10 +2343,10 @@ async def _record_writes_fail(org: str) -> AsyncIterator[None]:
         await pg.execute(f"DROP FUNCTION loom.{name}()")
 
 
-async def test_a_pass_of_the_release_leg_records_what_a_failed_record_write_left_behind(
+async def test_a_pass_of_the_release_leg_records_the_hold_of_a_write_whose_record_write_failed(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
 ) -> None:
-    """A hold write whose record write fails fails its call and leaves its ClickHouse
+    """A hold write whose record write fails fails its call and keeps its ClickHouse
     row: a place, an update that removes a target, a release, and the release of a hold
     marked erased as its namespace's erasure marks it. One pass of the release leg then
     records every field of each hold as ClickHouse holds it, the scrubbed release with

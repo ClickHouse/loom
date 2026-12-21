@@ -24,10 +24,11 @@ the store they read, write only rows a hold write wrote, and never move a hold b
 older version; the store that was not restored is not written.
 
 The release leg runs `record_behind` once a pass, so a hold write whose record write
-failed is recorded by the next pass. It runs beside hold writes, erasures and org
-deletions: the upsert writes nothing over a row of the same or a newer version, so a row
-an erasure scrubbed meanwhile stays scrubbed, and nothing for an org whose deletion has
-left its stop wait.
+failed is recorded by the next pass, and names a hold whose name Postgres cannot store
+once a process; the boot step and a reconcile name it on every run. It runs beside hold
+writes, erasures and org deletions: the upsert writes nothing over a row of the same or a
+newer version, so a row an erasure scrubbed meanwhile stays scrubbed, and nothing for an
+org whose deletion has left its stop wait.
 """
 
 from __future__ import annotations
@@ -80,23 +81,30 @@ def _versions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int, in
     return [(*_key(r), int(r["version"])) for r in rows]
 
 
-def _recordable(rows: Sequence[dict[str, Any]], deleting: frozenset[str]) -> list[dict[str, Any]]:
+def _recordable(
+    rows: Sequence[dict[str, Any]],
+    deleting: frozenset[str],
+    named: set[tuple[str, str, int]] | None = None,
+) -> list[dict[str, Any]]:
     """The rows to record: all but those of an org in `deleting`, and those of an org or
     namespace whose name Postgres cannot store, each named in an error line. The walk goes
-    on past such a hold, so the holds after it are recorded."""
+    on past such a hold, so the holds after it are recorded. A caller that runs again and
+    again hands in `named`, the holds it has named: one in it is not named again."""
     kept = []
     for row in rows:
         if row["org"] in deleting:
             continue
-        if pg.unstorable((row["org"], row["namespace"])):
+        if not pg.unstorable((row["org"], row["namespace"])):
+            kept.append(row)
+        elif named is None or _key(row) not in named:
             log.error(
                 "the legal holds record skips %s/%s %s: Postgres cannot store its name",
                 log_value(row["org"]),
                 log_value(row["namespace"]),
                 hold_label(int(row["hold_no"])),
             )
-            continue
-        kept.append(row)
+            if named is not None:
+                named.add(_key(row))
     return kept
 
 
@@ -142,18 +150,26 @@ async def write_back(ch: Any, *, apply: bool) -> Brought:
     return Brought(compared, behind)
 
 
-async def record_behind(ch: Any, past_batches: PastBatches, *, apply: bool) -> Brought:
+async def record_behind(
+    ch: Any,
+    past_batches: PastBatches,
+    *,
+    apply: bool,
+    named: set[tuple[str, str, int]] | None = None,
+) -> Brought:
     """Each hold's newest ClickHouse row the record lacks or holds at an older version,
     recorded with `apply`, leaving out the orgs `past_batches` names: the legal holds step
     of a reconcile after a Postgres restore, and the release leg's levelling. A hold of an
     org whose deletion has left its stop wait is compared and never behind, since the
-    upsert records nothing for it. ClickHouse is not written."""
+    upsert records nothing for it. A hold whose name Postgres cannot store is named in an
+    error line on every run, or with `named`, the holds the caller has named, once.
+    ClickHouse is not written."""
     deleting = await past_batches()
     compared, behind, after = 0, [], None
     while True:
         with sequential_reads():
             rows, after = await store.copy_page(after, ch=ch)
-        kept = _recordable(rows, deleting)
+        kept = _recordable(rows, deleting, named)
         compared += len(kept)
         keys = await pg_legal_holds.behind(_versions(kept))
         late = [r for r in kept if _key(r) in keys]

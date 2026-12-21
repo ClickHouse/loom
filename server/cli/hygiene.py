@@ -1461,7 +1461,8 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Four things are counted: their orphan row links (entity_triple_rows, "
+        "Four things are counted, and a fifth for a user saga: their orphan row links "
+        "(entity_triple_rows, "
         "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
         "live row and no row written since the census), the read receipts that landed after "
         "the census (a namespace's stamped before the second the census finished in, a "
@@ -1469,10 +1470,10 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "shared_versions rows of the scope stamped before that second, and the "
         "document_parses, document_anchors, document_open_marks, document_marks, "
         "document_mark_events and discussion_turns rows of the scope written before the "
-        "census, which a build without those tables left; --resume deletes them. For a "
-        "user saga the documents of other writers that name the user are counted too "
-        "(ClickHouse's versions and the Postgres authority's heads and owed rows), and "
-        "--resume rewrites them",
+        "census, which a build without those tables left; --resume deletes them. The "
+        "fifth is the documents of other writers that name the user (ClickHouse's "
+        "versions and the Postgres authority's heads and owed rows), which --resume "
+        "rewrites",
     )
     p_erv.add_argument(
         "--purge",

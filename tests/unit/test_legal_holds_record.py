@@ -506,6 +506,39 @@ def test_a_hold_whose_name_postgres_cannot_store_is_left_out_and_the_holds_past_
     assert [r.getMessage() for r in caplog.records] == [said]
 
 
+def test_the_levelling_names_a_hold_it_cannot_record_once_and_a_reconcile_on_every_run(
+    monkeypatch: pytest.MonkeyPatch, fake_pg: FakePG, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the levelling, which runs every pass of the release leg, writes the
+    error line of a hold whose name Postgres cannot store on every pass, or when a run
+    that is not a pass (a reconcile, which hands in no set of the holds named) writes it
+    only once: the caller's set holds each hold named, and a hold in it is not named
+    again."""
+    odd = _hold(2, version=13) | {"namespace": "aa\x00a"}
+    rows = [_hold(1, version=11), odd]
+
+    async def behind(versions: list[tuple[str, str, int, int]]) -> set[tuple[str, str, int]]:
+        return set()
+
+    async def past_batches() -> frozenset[str]:
+        return frozenset()
+
+    def lines_of(**named: Any) -> int:
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger=legal_holds_boot.__name__):
+            for _ in range(2):
+                asyncio.run(
+                    legal_holds_boot.record_behind(_Walked(rows), past_batches, apply=True, **named)
+                )
+        return len(caplog.records)
+
+    monkeypatch.setattr(pg_legal_holds, "behind", behind)
+    named: set[tuple[str, str, int]] = set()
+    assert lines_of(named=named) == 1 and named == {(ORG, "aa\x00a", 2)}
+    assert lines_of(named=named) == 0
+    assert lines_of() == 2
+
+
 def test_a_postgres_restore_records_only_the_rows_the_record_is_behind_on(
     monkeypatch: pytest.MonkeyPatch, fake_pg: FakePG
 ) -> None:

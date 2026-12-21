@@ -216,7 +216,10 @@ legal hold (`erasure_hold_waits.record`).
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
 census ran at or after that time instead of the failed ones (UTC unless the timestamp
 names an offset): after a rollout, the erasures the previous build ran, and any erasure
-whose census a read receipt landed after. For those it counts, and with `--resume`
+whose census a read receipt landed after. The command selects an erasure by the time of
+its census, which precedes its completion. To reach the erasures completed since a
+moment, pass a time well before it: an earlier time only re-verifies more erasures,
+oldest first. For those it counts, and with `--resume`
 deletes, three things in the saga's scope: the orphan row links (rows of
 `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
 row and no row written since the saga's census), the read receipts that landed after the

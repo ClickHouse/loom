@@ -773,8 +773,8 @@ def _levelling(
     ran: list[Any] = []
     client = object()
 
-    async def record_behind(ch: Any, past_batches: Any, *, apply: bool) -> Any:
-        ran.append(("level", ch is client, past_batches, apply))
+    async def record_behind(ch: Any, past_batches: Any, *, apply: bool, named: Any) -> Any:
+        ran.append(("level", ch is client, past_batches, apply, named))
         if fails:
             raise ConnectionError("postgres unreachable")
         return legal_holds_boot.Brought(0, [])
@@ -802,11 +802,13 @@ def test_a_pass_under_the_postgres_authority_levels_the_hold_record_once_and_fir
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass leaves a hold write whose record write failed unrecorded, levels
-    without writing, levels over another reader than the one wired, or levels after its
-    work on the namespaces."""
+    without writing, levels over another reader than the one wired, levels after its work
+    on the namespaces, or hands the levelling another set of the holds it has named than
+    the process's one, so a hold it cannot record is named again on every pass."""
     ran = _levelling(leg, monkeypatch, postgres=True)
     r = _run_pass(leg)
-    assert ran == [("level", True, _past_batches, True), "scrubs", "namespace"]
+    assert ran == [("level", True, _past_batches, True, ran[0][4]), "scrubs", "namespace"]
+    assert ran[0][4] is hold_release._unrecordable_named
     assert r.released == 1
 
 
