@@ -430,7 +430,9 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
         "Remove the SETTINGS clause: Loom sets the statement's settings. Quote an identifier "
         "named settings."
     ),
-    "format_clause": "Remove the FORMAT clause: Loom chooses the reply format.",
+    "format_clause": (
+        "Remove the FORMAT clause: choose the reply format with the call's format field."
+    ),
     "parameter": (
         "Ad hoc SQL takes no parameters; write the value in the statement, or use a named "
         "operation."

@@ -327,7 +327,7 @@ class LiveCallResult(BaseModel):
     operation_digest: str | None = None
     # An ad hoc call's: the digest of its statement, whitespace collapsed.
     statement_digest: str | None = None
-    # The call ran a statement the caller wrote, not an approved operation.
+    # The call sent a statement the caller wrote instead of an operation.
     generated: bool = False
     # How to fix a refusal: fixed keys per reason, and a `text` sentence for a person. An
     # ad hoc refusal's `excerpt` holds the target's own table and column names and comments.

@@ -377,10 +377,11 @@ what a statement may read, and its pinned limits what it may cost.
 
 An answered ad hoc call reads as an operation's does, with `generated: true`, `op` holding
 the source's address, and `statement_digest`, the digest of the statement with its
-whitespace collapsed, in place of `operation_digest`. Its `receipt` names the source's address as `op`, with
-no `params`, and its handle stores no statement, so an expired one names no call that makes it again. A column name the result repeats
-takes a `_<n>` suffix no other column has, so `SELECT n, n` answers `n` and `n_2`. Loom
-never logs or stores the statement's text.
+whitespace collapsed, in place of `operation_digest`. Its `receipt` names the source's
+address as `op`, with no `params`, and its handle stores no statement, so an expired one
+names no call that makes it again. A column name the result repeats takes a `_<n>` suffix
+no other column has, so `SELECT n, n` answers `n` and `n_2`. Loom never logs or stores
+the statement's text.
 
 A refused statement reads `refused: sql_refused`, and its `rewrite` holds:
 
@@ -439,8 +440,6 @@ Every statement Loom sends to a source carries, in the source's `system.query_lo
 | `live_result_max_bytes`         | 64 MiB  | Row JSON one call reads; reading stops there with `cut_off: bytes`.              |
 | `live_handle_ttl_s`             | 900     | The life of a handle; a longer `handle_ttl_s` is lowered and named in `applied`. |
 | `live_handle_max_bytes_per_org` | 1 GiB   | Unexpired handle bytes of one organization; past it a cut call gets no `next`.   |
-| `live_query_deadline_max_s`     | 120     | The longest wait; a longer `deadline_ms` is lowered and named in `applied`.      |
-| `live_result_max_bytes`         | 64 MiB  | Row JSON one call reads; reading stops there with `cut_off: bytes`.              |
 | `live_sql_enabled`              | off     | Whether any live source may run ad hoc SQL.                                      |
 | `live_sql_approval_role`        | `admin` | Who may turn on a live source's ad hoc SQL: `admin` or `org_admin`.              |
 

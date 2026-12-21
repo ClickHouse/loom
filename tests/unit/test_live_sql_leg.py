@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,9 +20,11 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.clients import upstream_draw
-from server.core import upstream_budget
+from server.core import read_envelope, upstream_budget
+from server.core.errors import ValidationError
+from server.core.read_envelope import ReplyBudget
 from server.live.api.models import CALL_SHAPE, LiveCallIn, LiveQueryInput
-from server.live.app import broker, query, registrations
+from server.live.app import broker, handles, query, registrations
 from server.live.app.engines import clickhouse
 from server.live.domain import digests, jsonrows, outcomes, sqltext
 from server.live.domain.guard import GuardRefusal
@@ -46,6 +49,7 @@ from tests.fixtures.live.clickhouse import (
     compact,
     source_row,
 )
+from tests.fixtures.live.handles import MemoryHandles
 from tests.fixtures.live.registrations import ScriptedReach, reach
 from tests.unit.test_live_clickhouse_runner import client as client  # the fixture
 
@@ -67,11 +71,13 @@ def switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class SqlEngine:
-    """An ad hoc runner that answers one count row, or what the test scripts."""
+    """An ad hoc runner that answers the count rows `values` under the leg's `max_rows`
+    (one row by default), or what the test scripts."""
 
     def __init__(self) -> None:
         self.legs: list[Leg] = []
         self.answer: EngineAnswer | None = None
+        self.values: list[list[Any]] = [[3]]
 
     async def __call__(self, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
         self.legs.append(leg)
@@ -81,12 +87,14 @@ class SqlEngine:
             [("n", "UInt64")],
             fields=None,
             max_bytes=1 << 20,
-            max_rows=None,
+            max_rows=leg.max_rows,
             reserve=broker.reserve_result_bytes,
         )
-        builder.add([3])
+        for raw in self.values:
+            if not builder.add(raw):
+                break
         return EngineAnswer(
-            table=builder.build(exact=True),
+            table=builder.build(exact=builder.stopped is None),
             bytes=builder.bytes,
             stats=LegStats(elapsed_ms=1, upstream_calls=2),
         )
@@ -148,29 +156,36 @@ async def test_a_statement_runs_as_a_generated_leg(
     assert (leg.kind, leg.statement, leg.operation, leg.named) == ("sql", COUNT, None, True)
 
 
-async def test_a_statement_s_result_is_receipted_and_stored_without_its_text(
+async def test_an_ad_hoc_result_is_receipted_and_its_handle_holds_no_statement(
     caller: ScriptedReach,
     rows: dict[Any, SourceRow],
     engine: SqlEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    read: list[Any] = []
-
-    def spy(*args: Any) -> Any:
-        read.append(done := real(*args))
-        return done
-
-    real = query._read
-    monkeypatch.setattr(query, "_read", spy)
-    call = await _ask(source="team/events", sql=COUNT, max_rows=5, format="table")
+    held = MemoryHandles().install(monkeypatch)
+    monkeypatch.setattr(handles, "utc_now", held.now)
+    engine.values = [[i] for i in range(3_000)]
+    sent = LiveCallIn(source="team/events", sql=COUNT, max_rows=2_000, format="table")
+    with read_envelope.bind_budget(ReplyBudget(chars=4_000, bound_by="call")):
+        out = await query.handle_live_query(
+            LiveQueryInput(org="acme", calls=[sent], handle_ttl_s=60)
+        )
+    [call] = out.calls
     assert call.receipt is not None
-    assert (call.receipt.op, call.receipt.params, call.receipt.rows) == ("team/events", {}, 1)
-    assert call.rows == [[3]]
+    assert (call.receipt.op, call.receipt.params) == ("team/events", {})
+    assert call.receipt.rows == 2_000
     [leg] = engine.legs
-    assert leg.max_rows == 5
-    [done] = read
-    assert done.origin is not None
-    assert (done.origin.call, done.origin.digest) == (None, "")
+    assert leg.max_rows == 2_000
+    # The rows past the reply are stored, with neither the statement nor its digest.
+    assert call.cut is not None and call.cut.next is not None and call.handle is not None
+    head, *_ = held.of(call.handle.id)
+    assert (head["op_address"], head["call"], head["digest"]) == ("team/events", "", "")
+    # Expired, the handle names no call that makes it again, even to the caller that made it.
+    held.skew = timedelta(seconds=61)
+    with pytest.raises(ValidationError) as expired:
+        await query.handle_live_query(LiveQueryInput(org="acme", handle=call.handle.id))
+    assert expired.value.extra["reason"] == "handle_expired"
+    assert "next" not in expired.value.extra
 
 
 @pytest.mark.parametrize("source", ["hidden/events", "team/nothing", "team", "team/composite"])
@@ -222,6 +237,7 @@ async def test_params_fields_or_reduce_with_a_statement_are_refused(
 ) -> None:
     call = await _ask(source="team/events", sql=COUNT, **{field: value})
     assert (call.status, call.reason) == ("refused", "param_invalid")
+    assert (call.generated, call.statement_digest) == (True, digests.statement_digest(COUNT))
     assert call.rewrite["param"] == field
     assert call.rewrite["text"].startswith(f"Ad hoc SQL takes no {field}")
 
@@ -241,6 +257,17 @@ async def test_a_text_that_breaks_a_rule_sends_nothing_and_logs_only_the_rule(
     assert engine.legs == []
     assert "refused: multiple_statements, source src-team-events" in caplog.text
     assert "secret_table" not in caplog.text
+
+
+async def test_a_format_clause_is_refused_with_the_call_s_format_field(
+    caller: ScriptedReach, rows: dict[Any, SourceRow], engine: SqlEngine
+) -> None:
+    call = await _ask(source="team/events", sql=f"{COUNT} FORMAT JSON")
+    assert (call.reason, call.rewrite["rule"]) == ("sql_refused", "format_clause")
+    assert call.rewrite["text"] == (
+        "Remove the FORMAT clause: choose the reply format with the call's format field."
+    )
+    assert engine.legs == []
 
 
 async def test_a_describe_names_only_an_allowed_table(

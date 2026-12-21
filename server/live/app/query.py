@@ -464,11 +464,12 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
     text breaks a guard rule or whose DESCRIBE or SHOW names a table the source does not
     allow (`sql_refused`)."""
     address, sql = call.address, call.sql or ""
+    adhoc = {"generated": True, "statement_digest": digests.statement_digest(sql)}
     for name in ("params", "fields", "reduce"):
         if getattr(call, name):
             text = outcomes.adhoc_field_text(name)
             rewrite = {"param": name, "schema": None, "value": None, "text": text}
-            return _refused(call_id, address, None, "param_invalid", rewrite)
+            return _refused(call_id, address, None, "param_invalid", rewrite, **adhoc)
     parsed = parse_source(address)
     if parsed is None or (reach.org != org and not reach.unreadable):
         return not_found(call_id, address)
@@ -481,7 +482,6 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
         return not_found(call_id, address)
     reg = row.registration()
     source = _source(reg)
-    adhoc = {"generated": True, "statement_digest": digests.statement_digest(sql)}
     if registrations.serving_state(reg, utc_now())[0] != "ready":
         return _registration_refused(call_id, address, source, **adhoc)
     adapter = engines.adapter(reg.engine)
