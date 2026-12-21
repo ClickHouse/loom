@@ -247,7 +247,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Post-action on expiry ('' = tombstone) and its reason.
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     # Real-world time the fact became true (distinct from created_at = when recorded).
     # NULL when neither caller nor extractor supplied one.
     valid_at: datetime | None = None
@@ -407,7 +407,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
     # Why the lock was set, as the locker gave it; '' when unlocked.
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     # When the lock lapses; None = open-ended, or no lock.
     lock_until: datetime | None = None
     # Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked.
@@ -1378,7 +1378,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # Lock in force and expiry post-action.
     lock_mode: str = ""
     # Why the lock was set; '' when unlocked or lapsed.
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     # When the lock lapses; None = open-ended, or no lock.
     lock_until: datetime | None = None
     # Who set the lock (`human:<subject>` / `process:<subject>` under auth); '' when unlocked.
@@ -1387,7 +1387,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # anonymize; '' = tombstone.
     on_expire: str = ""
     # Why the expiry was set, as the writer gave it; '' when none.
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Left out when there is none.
     instruction_refs: list[InstructionRef] = Field(default_factory=list)

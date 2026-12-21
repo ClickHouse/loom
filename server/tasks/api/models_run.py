@@ -1377,7 +1377,7 @@ class RunRelianceServed(BaseModel):
     withheld: Literal["", "refused", "high"] = ""
     # Set when the revision was redacted or anonymized: the marker stands for the text.
     redacted_at: datetime | None = None
-    redaction_reason: str = ""
+    redaction_reason: Annotated[str, CONTENT] = ""
     # The stored version, as decimal text; a document's revision number.
     version: str = ""
     # When that version was recorded.

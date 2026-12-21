@@ -99,7 +99,7 @@ class Suggestion(BaseModel):
     target_set_aside: Annotated[str, CONTENT] = ""
     # Why the model suggested it, in one sentence; "" when either end is a
     # high-sensitivity row.
-    reason: str
+    reason: Annotated[str, CONTENT]
     # On a link, the words of a new row that state it; "" on a kind and when either end is
     # a high-sensitivity row.
     quote: str = ""

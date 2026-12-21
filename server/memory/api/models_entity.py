@@ -28,7 +28,7 @@ class HiddenRef(BaseModel):
     by: str
     at: datetime
     # Why, as recorded; empty when the read did not fetch it or an erasure emptied it.
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
 
 
 class PersonDecisionRef(BaseModel):
@@ -100,7 +100,7 @@ class DecisionView(BaseModel):
     # The name a `same` keeps as the cluster's display name; null for other decisions.
     display_name: Annotated[str | None, CONTENT] = None
     # Why, as recorded; empty after an erasure of its author.
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     # Who recorded it, case-folded; `<erased>` after an erasure of its author.
     actor: str
     decided_at: datetime

@@ -191,7 +191,7 @@ class DecisionRow(DecisionTrustOut):
     category: str = ""
     scenario: Annotated[str, CONTENT] = ""
     reasoning: Annotated[str, CONTENT] = ""
-    outcome: str = ""
+    outcome: Annotated[str, CONTENT] = ""
     alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
     decision_maker: str = ""
@@ -429,7 +429,7 @@ class QueueRow(DecisionTrustOut):
     # The decision row's version.
     version: int
     # What was decided; '' for a decision whose sensitivity is high.
-    outcome: str
+    outcome: Annotated[str, CONTENT]
     # The decision record's category; '' when no record stands.
     category: str
     # The situation the decision applies to; '' when no record stands or for a decision

@@ -89,7 +89,7 @@ class QuestionPrecedent(DecisionTrustOptional):
     # The question the decision answered.
     scenario: Annotated[str, CONTENT] = ""
     # What was decided.
-    outcome: str = ""
+    outcome: Annotated[str, CONTENT] = ""
     # How like this question it is, 0 to 1.
     similarity: float = 0.0
     # Who decided.
@@ -109,7 +109,7 @@ class QuestionAnswer(BaseModel):
     # The option id chosen, or `other`.
     choice: str = ""
     # The chosen option's label; for `other` and a settled question, the decision's outcome.
-    label: str = ""
+    label: Annotated[str, CONTENT] = ""
     # The answer's own words, for `other`.
     text: str = ""
     # The answerer's note.

@@ -14,11 +14,16 @@ import functools
 import operator
 import types
 from collections.abc import Iterator, Mapping
-from typing import Annotated, Any, Literal, NotRequired, Union, get_args, get_origin
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Any, Literal, NewType, NotRequired, Union, get_args, get_origin
+from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, create_model
-from typing_extensions import TypedDict
+import typing_extensions
+from pydantic import BaseModel, ConfigDict, JsonValue, create_model, with_config
+from typing_extensions import ReadOnly, TypedDict
 
 from scripts.codegen.content_census import COMMAND, output_fields, problems
 from server.code.api.models_status import CodeRecentCommitRow
@@ -28,6 +33,7 @@ from server.memory.api.models_facts import FactRow
 from server.operations import content
 from server.operations.content import (
     CONTENT,
+    EXTRA,
     NOT_CONTENT_NAMES,
     NOT_CONTENT_SUFFIXES,
     REASONS,
@@ -58,6 +64,8 @@ REQUIRED_CONTENT_OPS = frozenset({
 # other fields. A renamed model field fails here, and its path changes with it.
 REQUIRED_CONTENT_PATHS: Mapping[str, frozenset[str]] = {
     "knowledge.catalog": frozenset({"sources[].description", "sources[].items[].description"}),
+    # A plane's hit keeps its text in keys the hit does not declare.
+    "search.query": frozenset({f"memory.results[].{EXTRA}"}),
     # A call, a handle page and a reduction all answer their rows there.
     "live.query": frozenset({"calls[].rows"}),
 }
@@ -176,10 +184,30 @@ class _Parent(BaseModel):
     title: str = ""
 
 
-class _Entry(TypedDict, total=False):
+class _Entry(TypedDict, total=False, extra_items=Annotated[Any, CONTENT]):
     body: str
     seen_at: NotRequired[str]
     source: Annotated[str, CONTENT]
+    origin: ReadOnly[str]
+
+
+@with_config(ConfigDict(extra="allow"))
+class _Open(TypedDict, total=False):
+    count: int
+
+
+class _Loose(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+@dataclass
+class _Point:
+    x: int
+
+
+_Handle = NewType("_Handle", str)
+# typing_extensions' alias class, which pydantic's JsonValue is made with
+_Notes = typing_extensions.TypeAliasType("_Notes", list[Annotated[str, CONTENT]])  # noqa: UP040
 
 
 class _Outer(_Parent):
@@ -192,12 +220,22 @@ class _Outer(_Parent):
     other: str
     entries: list[_Entry]
     later: _Later | None = None  # defined below: the walk resolves it first
+    raw: JsonValue = None
+    notes: _Notes = []
+    handle: _Handle = _Handle("")
+    point: _Point | None = None
+    counts: _Open | None = None
+    spare: _Loose | None = None
+    amount: Decimal = Decimal(0)
+    day: date | None = None
+    uid: UUID | None = None
 
 
 class _Later(BaseModel):
     excerpt: str
 
 
+@pytest.mark.filterwarnings("ignore:.*`ReadOnly` qualifier:UserWarning")
 def test_the_walker_reads_tags_names_rules_and_nesting() -> None:
     assert not _Outer.__pydantic_complete__
     verdicts = {v.path: (v.verdict, v.why) for v in classify(_Outer)}
@@ -213,7 +251,17 @@ def test_the_walker_reads_tags_names_rules_and_nesting() -> None:
         "entries[].body": ("content", "name"),
         "entries[].seen_at": ("not_content", "time"),
         "entries[].source": ("content", "tag"),
+        "entries[].origin": ("unclassified", ""),
+        "entries[].*": ("content", "tag"),
         "later.excerpt": ("content", "name"),
+        # a type the walk does not know counts as text
+        "raw": ("unclassified", ""),
+        "notes": ("content", "tag"),
+        "handle": ("unclassified", ""),
+        "point": ("unclassified", ""),
+        # undeclared keys a record allows are one more field
+        "counts.*": ("unclassified", ""),
+        "spare.*": ("unclassified", ""),
     }
     # an inherited field keeps its declaring model's key
     assert field_key(_Outer, "title") == f"{__name__}:_Parent.title"

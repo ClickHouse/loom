@@ -403,7 +403,7 @@ class DecisionPartOut(BaseModel):
     scenario: Annotated[str, CONTENT] = ""
     # Its outcome now (revised), or the recorded result (outcome_recorded), cut at 100
     # characters; and whether it worked (null: not said).
-    outcome: str = ""
+    outcome: Annotated[str, CONTENT] = ""
     worked: bool | None = None
     # The decision that superseded it, as <namespace>/decision:<hex>; '' when none or
     # unreadable. successor_scenario is "a decision you cannot read" for an unreadable one.

@@ -2504,7 +2504,7 @@ class DatasetRejectedOut(BaseModel):
     # The column whose value did not fit.
     column: str
     # Why it did not fit its column's type.
-    reason: str
+    reason: Annotated[str, CONTENT]
 
 
 class DatasetOut(BaseModel):

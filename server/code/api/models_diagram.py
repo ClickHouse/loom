@@ -74,7 +74,7 @@ class DiagramNode(BaseModel):
     # The node's Mermaid id (`n1`...), as `mermaid` writes it.
     id: str
     # The label the diagram shows, unescaped.
-    label: str
+    label: Annotated[str, CONTENT]
     # A symbol's file, a directory (ending in '/', '' for the repository root), or '' for
     # a symbol outside the index or a repository.
     path: Annotated[str, CONTENT] = ""

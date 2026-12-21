@@ -133,7 +133,7 @@ class CorrectionInspected(CorrectionInput):
 class CorrectionExternal(BaseModel):
     """A source the host read under its own credentials."""
 
-    label: str
+    label: Annotated[str, CONTENT]
     address: str = Field(
         default="", description="The source's URL as scheme, host, port and path; empty with none."
     )
@@ -160,7 +160,7 @@ class CorrectionStoredCost(CorrectionStageCost):
 class CorrectionStage(BaseModel):
     stage: str
     outcome: CorrectionOutcomeWire
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     inspected: list[CorrectionInspected] = Field(default_factory=list)
     external: list[CorrectionExternal] = Field(default_factory=list)
     outputs: list[str] = Field(
@@ -493,14 +493,14 @@ class Correction(BaseModel):
         " evidence_unavailable, budget_exhausted or awaiting_review, with a change plan;"
         " empty while it is open or cancelled.",
     )
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     decided_by: str = Field(
         default="",
         description="The person who cancelled the correction, or accepted or rejected its"
         " plan, or that token's own subject when no person stands behind it; '-' with no"
         " token, empty while nobody has.",
     )
-    decision_reason: str = Field(
+    decision_reason: Annotated[str, CONTENT] = Field(
         default="",
         description="Why the plan was rejected, in the rejecter's words; empty unless"
         " plan_state is rejected, and once a redaction or the rejecter's erasure removed it.",

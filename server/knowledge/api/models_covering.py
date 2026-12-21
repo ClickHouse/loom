@@ -118,12 +118,12 @@ class CheckoutLinesOut(BaseModel):
     # `git merge-base --is-ancestor <marking_commit> HEAD` succeeds.
     marking_commit: str
     # Names the section's text cites that no longer resolve on trunk.
-    gone_names: list[str] = Field(default_factory=list)
+    gone_names: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The lines the hook chooses among, as it prints them: the checkout changes the
     # section; it changes it but still names a gone name (by that name); it predates the
     # commit that marked the section.
     changes: Annotated[str, CONTENT]
-    still_names: dict[str, str] = Field(default_factory=dict)
+    still_names: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     predates: Annotated[str, CONTENT]
 
 

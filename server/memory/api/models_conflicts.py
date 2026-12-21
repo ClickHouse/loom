@@ -285,7 +285,7 @@ class _AllowlistRow(BaseModel):
     memory_key_b: str
     allowed_at: datetime
     allowed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True when the pair exempts only the two texts it was allowed for; false for an
     # exception by key, which applies to any text under its two keys until removed.
     bound: bool = False

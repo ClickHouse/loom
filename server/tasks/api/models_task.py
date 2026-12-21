@@ -63,7 +63,7 @@ class TaskPayload(BaseModel):
     priority: int
     disclosure: Disclosure
     status: TaskStatus
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     blocked_on: str = ""
     not_before: datetime | None = None
     resume_at: datetime | None = None
@@ -79,7 +79,7 @@ class TaskPayload(BaseModel):
     attempt: int = 0
     fence: int = 0
     lease_until: datetime | None = None
-    outcome: dict[str, Any] = Field(default_factory=dict)
+    outcome: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     last_actor: str = ""
     created_at: datetime
     updated_at: datetime
@@ -97,7 +97,7 @@ class TaskEventPayload(BaseModel):
     agent: str = ""
     fence: int = 0
     version: int = 0
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     patch: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     note: Annotated[str, CONTENT] = ""
     ts: datetime

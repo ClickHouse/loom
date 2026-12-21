@@ -56,7 +56,7 @@ class _TaxonomyCommunity(BaseModel):
     the entity_communities worker has not run for this namespace."""
 
     community_id: int
-    label: str
+    label: Annotated[str, CONTENT]
     size: int
     top_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
 

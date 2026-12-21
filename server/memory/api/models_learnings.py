@@ -63,7 +63,7 @@ class _LearningEntry(BaseModel):
     proposed_at: datetime
     decided_at: datetime | None = None
     decided_by: str = ""
-    decision_reason: str = ""
+    decision_reason: Annotated[str, CONTENT] = ""
     # What was decided; '' while pending. `rewritten`, for a `curator_draft` only: its
     # reviewer wrote the fact in their own text, and `status` is `rejected`.
     decision: ListedDecision = ""

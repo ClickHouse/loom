@@ -83,7 +83,7 @@ class _OutlineHub(BaseModel):
 
 class _OutlineCommunity(BaseModel):
     community_id: int
-    label: str = ""
+    label: Annotated[str, CONTENT] = ""
     size: int = 0
     computed_at: str = ""
 
@@ -211,7 +211,7 @@ class _MemoryHistoryRow(BaseModel):
     expires_at: datetime | None = None
     tombstoned_at: datetime | None = None
     redacted_at: datetime | None = None
-    redaction_reason: str = ""
+    redaction_reason: Annotated[str, CONTENT] = ""
     content_sha256: str = ""
     actor: str = ""
     source_class: str = ""
@@ -228,7 +228,7 @@ class _MemoryHistoryRow(BaseModel):
     # The stored reason of a rejected version: `memory.reject`'s, or a proposal's
     # (`proposal rejected` when its reviewer gave none). Null for a version that is not
     # rejected or stores none, and for one whose text is not returned (redacted, `withheld`).
-    rejection_reason: str | None = None
+    rejection_reason: Annotated[str | None, CONTENT] = None
     conflict_with: list[str] = Field(default_factory=list)
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     verified_at: datetime | None = None
@@ -237,7 +237,7 @@ class _MemoryHistoryRow(BaseModel):
     # second by the same verifier differs from the one before only here.
     verified_sha256: str = ""
     lock_mode: str = ""
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     lock_until: datetime | None = None
     # `refused` when the revision's text matches a deletion and is not returned.
     withheld: Literal["refused"] | None = None

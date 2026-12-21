@@ -277,7 +277,7 @@ class SpeakerSuggestionSource(BaseModel):
 
 
 class SpeakerNameSuggestion(BaseModel):
-    label: str
+    label: Annotated[str, CONTENT]
     sources: list[SpeakerSuggestionSource]
     sample_turn: Annotated[str, CONTENT]
 
@@ -299,7 +299,7 @@ class SpeakerQuotingDecision(BaseModel):
     memory_id: str
     namespace: str
     memory_key: str
-    outcome: str  # its first 200 characters
+    outcome: Annotated[str, CONTENT]  # its first 200 characters
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
@@ -308,7 +308,7 @@ class SpeakerQuotingDecision(BaseModel):
 class SpeakerNamingDecision(BaseModel):
     memory_id: str
     namespace: str
-    outcome: str
+    outcome: Annotated[str, CONTENT]
 
 
 class SpeakerPreviewNamespace(BaseModel):

@@ -14,9 +14,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
@@ -26,9 +25,6 @@ from scripts.codegen.common import GeneratedFile, ruff_format  # noqa: E402
 from server.operations.content import REASONS, UNREVIEWED, FieldVerdict, classify  # noqa: E402
 from server.operations.content_census import NOT_CONTENT  # noqa: E402
 from server.operations.registry import ALL_OPERATIONS  # noqa: E402
-
-if TYPE_CHECKING:
-    from server.operations.base import Operation
 
 COMMAND = "python scripts/codegen/content_census.py --write"
 _PATH = "server/operations/content_census.py"
@@ -47,11 +43,11 @@ tagged `Annotated[..., CONTENT]` in its model instead.
 '''
 
 
-def output_fields(ops: Iterable[Operation] = ALL_OPERATIONS) -> dict[str, FieldVerdict]:
+def output_fields() -> dict[str, FieldVerdict]:
     """Every string-like or tagged field of every op's output model, by census key, at
     the first path that reaches it."""
     out: dict[str, FieldVerdict] = {}
-    for op in ops:
+    for op in ALL_OPERATIONS:
         for v in classify(op.output_model):
             out.setdefault(v.key, v)
     return out
@@ -86,7 +82,7 @@ def problems(census: Mapping[str, str], fields: Mapping[str, FieldVerdict]) -> l
         elif not valid_reason(value):
             out.append(f"{key}: {value!r} is neither a reason of REASONS nor 'not_content:<why>'")
     for key, field in sorted(fields.items()):
-        if field.verdict == "unclassified":
+        if field.verdict == "unclassified" and key not in census:
             out.append(f"{key} ({field.path}): unclassified; run {COMMAND}")
     return out
 

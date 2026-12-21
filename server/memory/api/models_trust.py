@@ -128,7 +128,7 @@ class ReviewEntry(BaseModel):
     before: Annotated[str | None, CONTENT] = None
     after: Annotated[str | None, CONTENT] = None
     # A reject's reason; served to writers of the namespace only, '' otherwise.
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     # The reviewer's note; served to writers of the namespace only, '' otherwise.
     note: Annotated[str, CONTENT] = ""
     # withdraw only: the review_id it undoes.

@@ -173,7 +173,7 @@ class BriefSections(BaseModel):
     merge; history sections (decisions, dead_ends, done) accumulate."""
 
     goal: Annotated[str, CONTENT] = Field(default="", max_length=GOAL_CAP)
-    status: str = Field(default="", max_length=STATUS_CAP)
+    status: Annotated[str, CONTENT] = Field(default="", max_length=STATUS_CAP)
     # The command or CI check and the result observed in the session.
     verification: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
     decisions: list[BriefDecision] = Field(default_factory=list, max_length=40)

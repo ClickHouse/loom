@@ -11,30 +11,43 @@ op's output model is classified, in this order:
 4. a name in `NOT_CONTENT_NAMES`, or a suffix in `NOT_CONTENT_SUFFIXES`: not content;
 5. otherwise unclassified, which `tests/unit/test_op_content_fields.py` refuses.
 
-A field is string-like when a leaf of its type is `str`, `bytes`, `Any` or a reference
-that does not resolve; numbers, booleans, times, enums and `Literal` values carry no
-text. The walk goes into nested pydantic models and TypedDicts. A tag marks a field of
-any type, rows of numbers included. `Operation.returns_content` is derived from this,
-never declared. `path` is in neither name rule, so each code file path is judged where
-it is declared.
+A field is string-like when a leaf of its type is not one known to hold no text:
+numbers, booleans, times, ids, enums and `Literal` values carry none, while `str`,
+`bytes`, `Any`, a reference that does not resolve and any other type count as text. The
+walk goes into nested pydantic models and TypedDicts, and a record that allows keys it
+does not declare has them classified as one more field, `*`. A tag marks a field of any
+type, rows of numbers included. `Operation.returns_content` is derived from this, never
+declared. `path` is in neither name rule, so each code file path is judged where it is
+declared.
 """
 
 from __future__ import annotations
 
-import collections.abc as abc
 import functools
 import inspect
 import types
-from collections.abc import Iterator, Mapping
+from collections.abc import (
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+    MutableSequence,
+    MutableSet,
+    Sequence,
+    Set,
+)
 from dataclasses import dataclass, field
+from datetime import date, time, timedelta
+from decimal import Decimal
 from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Annotated,
     Any,
     Final,
-    ForwardRef,
     Literal,
+    NewType,
     NotRequired,
     Required,
     TypeAliasType,
@@ -43,9 +56,10 @@ from typing import (
     get_origin,
     get_type_hints,
 )
+from uuid import UUID
 
-from pydantic import BaseModel
-from typing_extensions import is_typeddict  # knows both TypedDict classes
+import typing_extensions
+from pydantic import AwareDatetime, BaseModel, NaiveDatetime
 
 from server.core.content_tag import CONTENT, ContentTag
 from server.operations.content_census import NOT_CONTENT
@@ -56,6 +70,7 @@ if TYPE_CHECKING:
 __all__ = [
     "CONTENT",
     "CONTENT_NAMES",
+    "EXTRA",
     "NOT_CONTENT_NAMES",
     "NOT_CONTENT_SUFFIXES",
     "REASONS",
@@ -111,6 +126,10 @@ REASONS: Final = frozenset({
 # reviewed yet: it classifies nothing.
 UNREVIEWED: Final = "?"
 
+# The field a record's undeclared keys are classified as, when it allows them: a
+# TypedDict tags them `extra_items=Annotated[Any, CONTENT]`.
+EXTRA: Final = "*"
+
 Verdict = Literal["content", "not_content", "unclassified"]
 
 
@@ -129,8 +148,8 @@ class FieldVerdict:
 def field_key(model: type, name: str) -> str:
     """The census key of `model`'s field `name`: the class in its MRO that declares the
     field, so a subclass that inherits it shares its parent's key (a TypedDict, which
-    keeps no such MRO, is its own owner). A generic or created model keeps its exact
-    qualname, brackets included."""
+    keeps no such MRO, is its own owner). A parametrized generic model shares its
+    origin's key; a created model is keyed by its own qualname."""
     owner = next(
         (
             c
@@ -177,14 +196,26 @@ class _Shape:
     text: bool = False
     tagged: bool = False
     models: list[tuple[type, str]] = field(default_factory=list)
-    aliases: set[TypeAliasType] = field(default_factory=set)
+    aliases: set[object] = field(default_factory=set)
 
 
 _SEQUENCES: Final = frozenset({
-    list, tuple, set, frozenset, abc.Sequence, abc.MutableSequence, abc.Set, abc.MutableSet,
-    abc.Collection, abc.Iterable,
+    list, tuple, set, frozenset, Sequence, MutableSequence, Set, MutableSet, Collection,
+    Iterable,
 })  # fmt: skip
-_MAPPINGS: Final = frozenset({dict, abc.Mapping, abc.MutableMapping})
+_MAPPINGS: Final = frozenset({dict, Mapping, MutableMapping})
+# `type X = ...` makes the first; pydantic's JsonValue is the second, a class of its own
+# before Python 3.15.
+_ALIASES: Final = (TypeAliasType, typing_extensions.TypeAliasType)
+# The qualifiers a TypedDict key may wrap its type in.
+_QUALIFIERS: Final = frozenset({NotRequired, Required, typing_extensions.ReadOnly})
+# The leaves that hold no text (pydantic's datetime markers are classes of their own).
+# Any other leaf counts as text, so a rule or a review decides a type the walk does not
+# know.
+_NO_TEXT: Final = (
+    types.NoneType, int, float, Decimal, date, time, timedelta, UUID, Enum, AwareDatetime,
+    NaiveDatetime,
+)  # fmt: skip
 
 
 def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
@@ -192,16 +223,18 @@ def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
     if origin is Annotated:
         shape.tagged |= any(isinstance(m, ContentTag) for m in tp.__metadata__)
         _scan(tp.__origin__, suffix, shape)
-    elif isinstance(tp, TypeAliasType):
-        if tp not in shape.aliases:  # a recursive alias, such as pydantic's JsonValue
+    elif isinstance(tp, _ALIASES):
+        if tp not in shape.aliases:  # an alias may name itself, as JsonValue does
             shape.aliases.add(tp)
             _scan(tp.__value__, suffix, shape)
+    elif isinstance(tp, NewType):
+        _scan(tp.__supertype__, suffix, shape)
     elif origin is Union or origin is types.UnionType:
         for arg in get_args(tp):
             _scan(arg, suffix, shape)
     elif origin is Literal:
         return
-    elif origin is NotRequired or origin is Required:
+    elif origin in _QUALIFIERS:
         _scan(get_args(tp)[0], suffix, shape)
     elif origin in _MAPPINGS or tp in _MAPPINGS:
         args = get_args(tp)
@@ -210,24 +243,27 @@ def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
         for arg in get_args(tp) or (Any,):
             if arg is not Ellipsis:
                 _scan(arg, suffix + "[]", shape)
-    elif tp is Any or tp is object or isinstance(tp, str | ForwardRef):
-        shape.text = True  # an unresolved reference too, so a rule or a review decides it
-    elif isinstance(tp, type):
-        if issubclass(tp, BaseModel) or is_typeddict(tp):
-            shape.models.append((tp, suffix))
-        elif not issubclass(tp, Enum) and issubclass(tp, str | bytes):
-            shape.text = True
+    elif isinstance(tp, type) and (
+        issubclass(tp, BaseModel) or typing_extensions.is_typeddict(tp)  # either TypedDict
+    ):
+        shape.models.append((tp, suffix))
+    elif not (isinstance(tp, type) and issubclass(tp, _NO_TEXT)):
+        shape.text = True
 
 
 def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
     """Each field of a pydantic model or a TypedDict: its name, its type, and whether
-    pydantic moved a content tag off the type into the field's metadata."""
+    pydantic moved a content tag off the type into the field's metadata. A record that
+    allows keys it does not declare ends with them as the field `EXTRA`, typed by a
+    TypedDict's `extra_items` and otherwise untyped."""
     if issubclass(record, BaseModel):
         if not record.__pydantic_complete__:
             # Resolve forward references now, as the model's first validation would.
             record.model_rebuild(raise_errors=False)
         for name, info in record.model_fields.items():
             yield name, info.annotation, any(isinstance(m, ContentTag) for m in info.metadata)
+        if record.model_config.get("extra") == "allow":
+            yield EXTRA, Any, False
         return
     try:
         hints = get_type_hints(record, include_extras=True)
@@ -235,6 +271,11 @@ def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
         hints = dict(inspect.get_annotations(record))
     for name, tp in hints.items():
         yield name, tp, False
+    extra = getattr(record, "__extra_items__", typing_extensions.NoExtraItems)
+    if extra is not typing_extensions.NoExtraItems:
+        yield EXTRA, extra, False
+    elif getattr(record, "__pydantic_config__", {}).get("extra") == "allow":
+        yield EXTRA, Any, False
 
 
 def _verdict(model: type, name: str, path: str, tagged: bool) -> FieldVerdict:

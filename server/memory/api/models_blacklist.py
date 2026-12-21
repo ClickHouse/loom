@@ -95,7 +95,7 @@ class _BlacklistRow(BaseModel):
     pattern: Annotated[str, CONTENT]
     pattern_type: PatternType
     scope: Scope
-    reason: str
+    reason: Annotated[str, CONTENT]
     created_by: str
     hit_count: int
     last_hit_at: datetime | None = None

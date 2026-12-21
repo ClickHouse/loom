@@ -222,7 +222,7 @@ class DefinitionException(BaseModel):
     allowed_at: datetime
     # The actor of the token that recorded it.
     allowed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True while both definitions read as they did when the decision was recorded. False
     # once either was edited: the decision then allows nothing, and the pair is decided
     # again.
@@ -239,7 +239,7 @@ class DefinitionConfirmation(BaseModel):
     confirmed_at: datetime
     # The actor of the token that recorded it.
     confirmed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True while both definitions read as they did when the disagreement was confirmed.
     # False once either was edited: the confirmation then counts for nothing, and the
     # pair is looked at again.
@@ -505,7 +505,7 @@ class MemoryProvenanceLink(BaseModel):
     direction: str  # "out" = this → other; "in" = other → this
     memory_key: str  # the other endpoint
     relation: str = ""
-    label: str = ""
+    label: Annotated[str, CONTENT] = ""
     # The edge's justification as written; '' / [] / 1.0 when the author gave
     # none.
     explanation: Annotated[str, CONTENT] = ""

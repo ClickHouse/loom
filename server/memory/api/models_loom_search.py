@@ -247,8 +247,11 @@ class DecisionQuoteHit(BaseModel):
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
-class SearchSectionHit(TypedDict, total=False):
-    """A plane's hit with guidance for the maintained revision it serves."""
+class SearchSectionHit(  # type: ignore[call-arg]  # mypy does not read PEP 728 `extra_items`
+    TypedDict, total=False, extra_items=Annotated[Any, CONTENT]
+):
+    """A plane's hit with guidance for the maintained revision it serves. Its other keys
+    are the plane's own hit, text included."""
 
     use_guidance: UseGuidance | None
     # A knowledge hit of a meeting or chat: who said the cited text and when.
@@ -264,8 +267,11 @@ class SearchSectionHit(TypedDict, total=False):
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
-class SearchSection(TypedDict, total=False):
-    """A sparse plane result including its own fields, hits and leg errors."""
+class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `extra_items`
+    TypedDict, total=False, extra_items=Annotated[Any, CONTENT]
+):
+    """A sparse plane result including its own fields, hits and leg errors. Its other
+    keys are the plane's own answer, which may hold text."""
 
     results: list[Annotated[SearchSectionHit, WrapValidator(_preserve_section_order)]]
     error: str

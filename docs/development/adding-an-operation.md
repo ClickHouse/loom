@@ -47,11 +47,12 @@ Rules for the models:
 
 ### Content fields
 
-A field holds content when a document, memory, record, code file or upstream wrote its text or rows: a reader's permission governs who may see it. Every string-like field of an output model (a `str`, `bytes` or `Any` leaf, in a list or a mapping too) is classified, and `Operation.returns_content` follows from the classification (`server/operations/content.py`). `tests/unit/test_op_content_fields.py` fails on a field nothing classifies:
+A field holds content when a document, memory, record, code file or upstream wrote its text or rows: a reader's permission governs who may see it. Every string-like field of an output model (any leaf but a number, boolean, time, UUID, enum or `Literal`, in a list or a mapping too) is classified, and `Operation.returns_content` follows from the classification (`server/operations/content.py`). `tests/unit/test_op_content_fields.py` fails on a field nothing classifies:
 
 - A field named `body`, `text`, `content`, `title`, `summary`, `snippet` or another name of `CONTENT_NAMES` is content.
 - A field named `namespace`, `memory_key` or `status`, or ending in `_id`, `_at` or another suffix of `NOT_CONTENT_SUFFIXES`, is not.
 - Any other string-like field is tagged in its model when it holds content, and gets a reason in the census when it does not.
+- The keys a record allows without declaring them are one more field, `*`: a TypedDict whose undeclared keys hold content declares them `extra_items=Annotated[Any, CONTENT]`, and undeclared keys that hold none get a census reason as `<module>:<Model>.*`.
 
 Tag the field's whole type, never through `Field(...)`:
 
@@ -66,7 +67,7 @@ class NoteGetOutput(BaseModel):
     lines: Annotated[list[str] | None, CONTENT] = None
 ```
 
-The tag changes no schema, so the SDKs and the reference stay as they are. For a field that holds no content, run `python scripts/codegen/content_census.py --write`: it lists the field in `server/operations/content_census.py` as `"?"`. Replace the `"?"` with a reason of `REASONS` (`id`, `own_name`, `enum`, `hash`, `time`, `address`, `cursor`, `error`, `count`, `version`, `config`, `server_text`) or with `"not_content:<why>"` in plain words. A content-named field that holds none, such as a `code` of a closed set, gets an entry the same way. `make lint` runs the script with `--check`, which refuses a `"?"` and an entry whose field is gone or tagged.
+The tag changes no schema, so the SDKs and the reference stay as they are. For a field that holds no content, run `python scripts/codegen/content_census.py --write`: it lists the field in `server/operations/content_census.py` as `"?"`. Replace the `"?"` with a reason of `REASONS` (`id`, `own_name`, `enum`, `hash`, `time`, `address`, `cursor`, `error`, `count`, `version`, `config`, `server_text`) or with `"not_content:<why>"` in plain words. A content-named field that holds none, such as a `code` of a closed set, is never listed as `"?"`: add `"<module>:<Model>.<field>": "<reason>"` to the census by hand, and `--write` keeps it. `make lint` runs the script with `--check`, which refuses a `"?"` and an entry whose field is gone or tagged.
 
 When in doubt, tag the field: a wrong tag puts one more field under the reader's permission, while a wrong reason takes one out.
 
@@ -217,7 +218,7 @@ python scripts/codegen/sdk_rust_gen.py                     # Rust wire models, m
 python scripts/codegen/sdk_rust_gen.py --fixtures          # Rust schema mapping contracts
 python scripts/codegen/sdk_go_gen.py                       # Go wire models and grouped client methods
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
-python scripts/codegen/content_census.py --write             # server/operations/content_census.py, then review each "?"
+python scripts/codegen/content_census.py --write           # server/operations/content_census.py, then review each "?"
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
 python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
 LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py  # tests/unit/snapshots/sdk_public_api.json

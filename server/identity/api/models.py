@@ -868,7 +868,7 @@ class _SnapshotMemoryRow(BaseModel):
     cross_promoted_from_memory_id: str = ""
     cross_promoted_from_namespace: str = ""
     superseded_by: str = ""
-    rejection_reason: str = ""
+    rejection_reason: Annotated[str, CONTENT] = ""
     temporal_anchor: datetime | None = None
     temporal_confidence: float = 0.0
     invalid_at: datetime | None = None
@@ -878,14 +878,14 @@ class _SnapshotMemoryRow(BaseModel):
     mentioned_at: datetime | None = None
     sensitivity: str = ""
     redacted_at: datetime | None = None
-    redaction_reason: str = ""
+    redaction_reason: Annotated[str, CONTENT] = ""
     lock_mode: str = ""
-    lock_reason: str = ""
+    lock_reason: Annotated[str, CONTENT] = ""
     lock_until: datetime | None = None
     locked_by: str = ""
     locked_at: datetime | None = None
     on_expire: str = ""
-    expire_reason: str = ""
+    expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
 

@@ -37,7 +37,7 @@ class MemoryDemonstrateInput(ReplyChars):
 class DemonstrationRow(BaseModel):
     memory_key: str
     text: str
-    label: str
+    label: Annotated[str, CONTENT]
     similarity: float
 
 

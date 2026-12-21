@@ -243,7 +243,7 @@ class SessionBriefSummary(BaseModel):
     branch: str = ""
     agent: str = ""
     goal: Annotated[str, CONTENT] = ""
-    status: str = ""
+    status: Annotated[str, CONTENT] = ""
     author: str = ""
     # The principal that saved the revision, as on session.brief_get.
     actor: str = ""
