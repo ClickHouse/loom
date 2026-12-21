@@ -588,7 +588,7 @@ that names them. An export of a user or a namespace list that cannot tell what t
 is refused with a retryable 403 `AUTH_INSUFFICIENT`. An org admin's org-wide erasure does
 not leave them out: `erasure.request` of a user reaches every namespace that holds the
 user's rows, repositories included, and a speaker erasure's own check admits a repository it
-names (`org_view.org_wide_view` with `erasing`), since deleting a person's rows reads
+names (`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads
 none of them and an erasure must be complete. The request's answer says what it found, and a
 speaker saga that names such a repository then stays hidden from the org admin in
 `erasure.status` and `erasure.list`, as every read of the repository does.

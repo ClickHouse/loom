@@ -8742,7 +8742,7 @@ in ClickHouse as before.
      admit (`context.repositories_hidden`): those rollups, an export of a user or of a
      namespace list, `erasure.speaker_preview` across namespaces and the sagas
      `erasure.list` shows (`context.org_wide_read_hidden`), the speaker sagas
-     `erasure.status` serves (`org_view.org_wide_view`) and the namespace-list sagas it
+     `erasure.status` serves (`speaker_authz.org_wide_view`) and the namespace-list sagas it
      serves, decided by the names each holds (`context.org_wide_read_shows`), where N-1's
      export, speaker preview, legal hold list and hold waits show an org admin every
      repository. A repository there is a configured entry or a registry row whether or not

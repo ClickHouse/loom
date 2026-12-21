@@ -11,10 +11,10 @@ import pytest
 from server.auth import authz
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import OrgWideView
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
+from server.erasure.app.speaker_authz import OrgWideView
 from server.knowledge.app import speaker_documents as docs
 from server.operations.base import Role
 from server.settings import settings

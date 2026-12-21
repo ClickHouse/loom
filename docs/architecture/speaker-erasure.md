@@ -30,7 +30,7 @@ namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 | `["*"]`                      | An org admin. Loom searches the first 500 namespaces, by name, that hold a turn map or a discussion document, leaving out what the org-wide view does not reach. |
 | A mirror's or a store's name | Never: `acl-` and `crs-` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                               |
 
-The org-wide view (`server/auth/org_view.py`) is what an org admin reaches
+The org-wide view (`server/erasure/app/speaker_authz.py`) is what an org admin reaches
 without a grant, on a token its principal uses itself (`authz.org_wide_admin`): every
 namespace but the restricted ones hidden from them (`restricted_namespaces_hidden_from`),
 the repositories their reach does not cover (`repositories_hidden`) and the collections
