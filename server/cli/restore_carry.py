@@ -65,7 +65,7 @@ SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 _VALUE_KEPT = "its value kept, which the store's head still serves"
 _NOT_HELD = "skipped: the copy does not hold the version"
 # A redaction of a version the copy does not hold (`_absent_version`).
-_CACHES_ONLY = "only its key's cached answers and precedents: the copy does not hold the version"
+_KEY_ROWS = "only the rows its key and text select: the copy does not hold the version"
 # The apply's exit code when nothing failed and it names an erasure it does not carry or a
 # key it leaves that the record does not prove a delete of, or the point is older than the
 # session erasures the record holds.
@@ -974,7 +974,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
 def _redaction_entry(
     org: str, r: dict[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, str, str, str]]:
-    """A `_REDACTIONS` row's entry, with its key but for the memory key taken off it
+    """A `_REDACTIONS` row's entry, with its key less its org and namespace
     (`_record_key`)."""
     at, head_sha, head_served = r.pop("redacted_at"), r.pop("head_sha"), r.pop("head_served")
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
@@ -1142,16 +1142,10 @@ def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
 
 
 def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
-    """A redacted version's key, less its org and namespace, taken off its row but for its
-    memory key: the key its typed records are read under (`_head_records`). The entry
-    keeps the memory key, by which the apply deletes the key's cached answers and
-    precedents in a copy that lacks the version (`_absent_version`)."""
-    return (
-        str(r.pop("agent")),
-        str(r.pop("user_id")),
-        str(r.pop("session_id")),
-        str(r["memory_key"]),
-    )
+    """A redacted version's key, less its org and namespace: the key its typed records are
+    read under (`_head_records`). The entry keeps it, by which the apply reaches the rows of
+    its text the key holds in a copy that lacks the version (`_absent_version`)."""
+    return (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
 
 
 async def _head_records(
@@ -2416,6 +2410,10 @@ class _Apply:
     # in a dry run, would): a later entry of the key finds none, and one of another key
     # none that also names it (`_key_caches`).
     cleared_keys: set[tuple[str, str]] = field(default_factory=set)
+    # What this run's redactions took by a key or a text rather than by a version's rows
+    # (or, in a dry run, would), by what selects it (`_taken_by`): a later entry's
+    # `_absent_version` leaves it.
+    taken: set[tuple[str, ...]] = field(default_factory=set)
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
     # fingerprints the refusal step wrote (or would): (org, `_FINGERPRINT_KEY`).
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
@@ -2746,8 +2744,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     redaction leaves: then only what the redaction cleared beside the value that the
     store's head does not hold the same of, the version's typed records it deleted, and
     the key's cached answers and precedents, which it deleted whatever it cleared, on
-    every apply (`_scrub_beside`). Those alone when the copy does not hold the version
-    (`_absent_version`)."""
+    every apply (`_scrub_beside`). When the copy does not hold the version, what its key
+    and text select (`_absent_version`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -2779,6 +2777,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if not run.apply:
         run.redactions.add(_call(e))
         run.cleared_keys.add((org, str(e["memory_key"])))  # the call deletes its caches
+        run.taken.update(_taken_by(e))  # and scrubs what its key and text select
         return WOULD
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too. The
     # read prefers any marked row of the version, and the copy can hold one beside the
@@ -2808,6 +2807,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     versions = [(memory_id, v) for v in (version, *copies)] + built
     run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
     run.cleared_keys.add((org, target.memory_key))  # the call deleted its caches
+    run.taken.update(_taken_by(e))  # and scrubbed what its key and text select
     await _keep_history(run, e, held, target)
     await _redacted(e)
     return ISSUED
@@ -2882,14 +2882,56 @@ async def _scrub_beside(
 
 
 async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
-    """A redaction of a version the copy does not hold. A backup that copied the cache
-    tables after the memory tables can hold an answer cached or a precedent recorded from
-    the version, which the store's redaction deleted with the key's others: those of the
-    entry's memory key are deleted, on every apply, as `_scrub_beside` deletes them. The
-    dry run counts them."""
-    if not await _key_caches(run, str(e["org"]), str(e["memory_key"])):
+    """A redaction of a version the copy does not hold. A backup that copied the memory
+    tables before the version was written, and other tables after, can hold rows of its
+    text that the store's redaction scrubbed: those `memory.redact` takes by the key or by
+    the text rather than by the version's rows, which the entry's identity and hash select
+    (`scrub_absent_version`: the key's search, chunk and code-link rows, the shared copies
+    of the text promoted from it, the suggestions bound to the text), and the cached answers
+    and precedents of the key and of those copies' keys. On every apply; the dry run counts
+    them. What an earlier entry of this run took, or would have, is not counted again."""
+    from server.memory.app.curation import scrub_absent_version
+
+    org, memory_key = str(e["org"]), str(e["memory_key"])
+    found, keys = False, set[str]()
+    derived, shared, suggestions = (u not in run.taken for u in _taken_by(e))
+    if derived or shared or suggestions:
+        found, keys = await scrub_absent_version(
+            org,
+            _entry_key(e),
+            str(e["memory_id"]),
+            str(e["sha"]),
+            apply=run.apply,
+            derived=derived,
+            shared=shared,
+            suggestions=suggestions,
+        )
+        run.taken.update(_taken_by(e))
+    for key in [memory_key, *sorted(keys - {memory_key})]:
+        found = await _key_caches(run, org, key) or found
+    if not found:
         return _NOT_HELD
-    return f"{ISSUED if run.apply else WOULD}, {_CACHES_ONLY}"
+    return f"{ISSUED if run.apply else WOULD}, {_KEY_ROWS}"
+
+
+def _entry_key(e: dict[str, Any]) -> IdentityKey:
+    """A redaction entry's key, as the export reads it off the version (`_record_key`)."""
+    return (
+        str(e["org"]),
+        str(e["namespace"]),
+        str(e["agent"]),
+        str(e["user_id"]),
+        str(e["session_id"]),
+        str(e["memory_key"]),
+    )
+
+
+def _taken_by(e: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
+    """What a redaction of the entry's version takes by its key or its text, each by what
+    selects it: the key's search, chunk and code-link rows, the shared copies promoted from
+    the key that hold the text, and the suggestions bound to the text."""
+    key, sha = _entry_key(e), str(e["sha"])
+    return ("derived", *key), ("shared", *key, sha), ("suggestions", *key, str(e["memory_id"]), sha)
 
 
 async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:

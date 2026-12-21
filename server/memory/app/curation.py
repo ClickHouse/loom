@@ -88,7 +88,7 @@ from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -967,15 +967,16 @@ async def _scrub_version(
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
+    target_key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
     copies = await memory_repo.redact_versions(
-        (
-            org,
-            target.namespace,
-            target.agent,
-            target.user_id,
-            target.session_id,
-            target.memory_key,
-        ),
+        target_key,
         memory_id,
         version,
         when=now,
@@ -1009,7 +1010,7 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    shared_keys = await _scrub_shared_copies(org, target, head_now)
+    _, shared_keys = await _scrub_shared_copies(org, target_key, target.content_sha256, head_now)
     from server.memory.app.definition_review import redact_candidates
 
     await redact_candidates(org, target, head_now, copies)
@@ -1225,28 +1226,98 @@ async def _scrub_profile_derivatives(
 
 
 async def _scrub_shared_copies(
-    org: str, target: HistoryTarget, head_now: MemoryRow | None
-) -> set[str]:
-    """Scrub the shared copies promoted from the key that hold the redacted text, or that
-    an earlier run scrubbed, and their search rows; return the copies' keys."""
+    org: str,
+    key: IdentityKey,
+    content_sha256: str,
+    head_now: MemoryRow | None,
+    *,
+    apply: bool = True,
+) -> tuple[bool, set[str]]:
+    """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
+    `content_sha256`, or that an earlier run scrubbed, and their search rows; return
+    whether any held the text, and the copies' keys. Without `apply`, nothing is written."""
     import server.memory.store as memory_repo
 
-    if head_now is not None and head_now.content_sha256 == target.content_sha256:
-        return set()
-    source = promotion_source(
-        org, target.namespace, target.agent, target.user_id, target.session_id, target.memory_key
-    )
+    if head_now is not None and head_now.content_sha256 == content_sha256:
+        return False, set()
+    namespace, source = key[1], promotion_source(*key)
     shared = [
         c
-        for c in await memory_repo.shared_copies(org, target.namespace, source)
-        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == target.content_sha256
+        for c in await memory_repo.shared_copies(org, namespace, source)
+        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256
     ]
-    if not shared:
-        return set()
-    await memory_repo.scrub_shared_copies(org, target.namespace, source, shared)
-    # A mutation moves no write mark: an answer from before the scrub is not reused.
-    await namespace_write_marks.bump(org, target.namespace, "memory")
-    return {c.memory_key for c in shared}
+    if shared and apply:
+        await memory_repo.scrub_shared_copies(org, namespace, source, shared)
+        # A mutation moves no write mark: an answer from before the scrub is not reused.
+        await namespace_write_marks.bump(org, namespace, "memory")
+    return any(c.value != REDACTED_VALUE for c in shared), {c.memory_key for c in shared}
+
+
+async def scrub_absent_version(
+    org: str,
+    key: IdentityKey,
+    memory_id: str,
+    content_sha256: str,
+    *,
+    apply: bool,
+    derived: bool = True,
+    shared: bool = True,
+    suggestions: bool = True,
+) -> tuple[bool, set[str]]:
+    """What `memory.redact` scrubs of a version of `key` by the key or by its text, hashed
+    `content_sha256`, rather than by its rows: `loom restore-carry apply` runs it for a
+    version a restored copy does not hold, whose backup may have copied other tables after
+    the memory tables. Against the key's live head, read again as the redaction reads it:
+    with `derived`, the key's search, chunk and code-link rows that hold text that head does
+    not, or the version's (`key_derivative_scrubs`); with `shared`, the shared copies
+    promoted from the key that hold the version's text, and their search rows; with
+    `suggestions`, the link and kind suggestions bound to the version's text. The last two
+    leave a text the head holds too. Without `apply`, counted and left. Returns whether any
+    held text, and the keys of the shared copies matched, whose cached answers and
+    precedents the caller deletes with the key's own."""
+    import server.memory.store as memory_repo
+    from server.code.domain.index.repos import require_registry_read
+    from server.memory.app import link_suggestions
+
+    _, namespace, agent, user_id, session_id, memory_key = key
+    require_registry_read()  # the live head's link inputs read it
+    head = await memory_repo.get_by_key(
+        Identity(org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id),
+        memory_key,
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+    )
+    if head is not None and head.redacted_at is not None:
+        head = None
+    found = False
+    if derived:
+        scrubs = await memory_repo.key_derivative_scrubs(
+            org,
+            namespace,
+            agent,
+            user_id,
+            session_id,
+            memory_key,
+            head_live=head is not None,
+            live_link_inputs=await _live_link_inputs(org, head),
+            through=memory_repo.next_version(),
+            redacted_sha=content_sha256,
+            live_sha=_live_sha(head),
+            set_chunks_kept=await _kept_set_chunks(org, namespace, agent, user_id, memory_key),
+        )
+        found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
+    keys: set[str] = set()
+    if shared:
+        held, keys = await _scrub_shared_copies(org, key, content_sha256, head, apply=apply)
+        found = found or held
+    if suggestions and content_sha256 != _live_sha(head):
+        args = (org, namespace, memory_key, memory_id, content_sha256)
+        if await link_suggestions.redacted_held(*args):
+            found = True
+            if apply:
+                await link_suggestions.scrub_redacted(*args)
+    return found, keys
 
 
 def _live_sha(head: MemoryRow | None) -> str:

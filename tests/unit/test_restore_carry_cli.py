@@ -310,10 +310,10 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert (redaction["head_quotes"], redaction["head_terms"]) == ("d" * 64, "f" * 64)
     assert redaction["ended_at"] == "2000-01-01T00:00:03+00:00"
     assert "head_sha" not in redaction and "head_served" not in redaction
-    # Its memory key, by which the apply clears the key's caches in a copy without the
-    # version; the rest of the key is taken off.
-    assert redaction["head_records"] == [] and redaction["memory_key"] == "k"
-    assert not {"agent", "user_id", "session_id"} & set(redaction)
+    # Its key, by which the apply reaches the rows of its text in a copy without the
+    # version.
+    assert redaction["head_records"] == []
+    assert {c: redaction[c] for c in _KEY} == _KEY
     # An expiry's anonymized row is no redaction: its marker value under the reason's prefix.
     (redactions,) = ch.statements("redacted_at IS NOT NULL")
     assert redactions.params["anonymized"] == "expired:anonymize"
@@ -548,6 +548,9 @@ def _redaction(at: datetime) -> dict[str, Any]:
         "namespace": "n",
         "memory_id": "00000000-0000-0000-0000-0000000000a1",
         "version": 4,
+        "agent": "a",
+        "user_id": "u1",
+        "session_id": "-",
         "memory_key": "k",
         "redaction_reason": "leak|human:erin",
         "sha": "c" * 64,
@@ -604,6 +607,11 @@ class _Copy:
         self.scopes: dict[str, int] = {}
         # The history rows `keep_history_row` was asked for, each with the ops issued before.
         self.history: list[tuple[Any, ...]] = []
+        # What the copy holds of a version it lacks, by key: whether any row its key and
+        # text select, and the keys of the shared copies of the text; and each call that
+        # read it (`scrub_absent_version`), with its flags.
+        self.texts: dict[tuple[str, ...], tuple[bool, set[str]]] = {}
+        self.absent: list[tuple[Any, ...]] = []
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it
@@ -664,6 +672,15 @@ class _Copy:
         async def keep_history_row(key: Any, memory_id: str, version: int, **_: Any) -> None:
             self.history.append((key, memory_id, version, self.names()))
 
+        async def scrub_absent(
+            org: str, key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
+        ) -> tuple[bool, set[str]]:
+            self.absent.append((key, memory_id, sha, flags))
+            found, keys = self.texts.get(key, (False, set()))
+            if flags["apply"]:
+                self.texts[key] = (False, keys)
+            return found, keys
+
         erased = SimpleNamespace(status="completed", residue_count=0, failure_reason="")
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
         monkeypatch.setattr(memory_repo, "keep_history_row", keep_history_row)
@@ -678,6 +695,7 @@ class _Copy:
         scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
         redact = issuer("redaction", (scrubbed, ()))
         monkeypatch.setattr(curation, "redact_version_with_copies", redact)
+        monkeypatch.setattr(curation, "scrub_absent_version", scrub_absent)
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
 
@@ -2559,56 +2577,64 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         assert calls == [] and copy.audits == []
 
 
-def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_caches(
+def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and_text_select(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A backup that copied the cache tables after the memory tables holds an answer cached
-    from a version written in between, which the copy does not hold: the store's
-    redaction of the version deleted the cached answers and precedents of its key. The
-    dry run counts those of the entry's memory key, the apply deletes them and writes no
-    audit row, and the next apply finds none and skips the entry, as the dry run does. A
-    copy of its text on the key that the redaction marked too is an entry of its own,
-    whose key's caches the first entry's run already took."""
+    """A backup that copied the memory tables before a version was written, and other
+    tables after, holds rows of its text that the store's redaction scrubbed: the key's
+    search rows, a shared copy promoted from the key, answers cached from it. The copy does
+    not hold the version: the apply scrubs what the entry's identity and hash select, and
+    deletes the cached answers and precedents of the key and of the shared copy's key, with
+    no audit row; the dry run counts them and writes nothing; the next apply finds none and
+    skips the entry, as the dry run does. A copy of its text on the key that the redaction
+    marked too is an entry of its own, whose rows the first entry's run already took."""
     import server.memory.store as memory_repo
 
     held = {
-        "delete_llm_response_cache_by_key": 1,
-        "delete_code_answers_by_key": 0,
-        "delete_ask_precedents_by_key": 2,
+        "delete_llm_response_cache_by_key": {"k": 1, "shared-k": 1},
+        "delete_code_answers_by_key": {},
+        "delete_ask_precedents_by_key": {"k": 2},
     }
     asked: list[tuple[str, str, str]] = []
 
     def deleting(name: str) -> Any:
         async def delete(org: str, memory_key: str, *, apply: bool, **_: Any) -> int:
             asked.append((name, org, memory_key))
-            n = held[name]
+            n = held[name].get(memory_key, 0)
             if apply:
-                held[name] = 0
+                held[name][memory_key] = 0
             return n
 
         return delete
 
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
+    key = ("o", "n", "a", "u1", "-", "k")
+    copy.texts[key] = (True, {"shared-k"})
     for name in held:
         monkeypatch.setattr(memory_repo, name, deleting(name))
-    path = _record(tmp_path, _redaction(AFTER), _redaction(AFTER) | {"version": 5})
+    entry = _redaction(AFTER)
+    path = _record(tmp_path, entry, entry | {"version": 5})
     line, copied = f"v4 at {_iso(AFTER)}: ", f"v5 at {_iso(AFTER)}: "
-    only = "only its key's cached answers and precedents: the copy does not hold the version"
+    only = "only the rows its key and text select: the copy does not hold the version"
     skipped = "skipped: the copy does not hold the version\n"
-    each = [(name, "o", "k") for name in held]  # one read of the key a run
+    # One read of each key a run: the entry's own, then the shared copy's.
+    each = [(name, "o", k) for k in ("k", "shared-k") for name in held]
+    flags = {"derived": True, "shared": True, "suggestions": True}
     assert _run(path, apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"{line}would issue, {only}\n" in out and f"{copied}{skipped}" in out
-    assert asked == each
+    assert asked == each and copy.texts[key] == (True, {"shared-k"})
+    assert copy.absent == [(key, entry["memory_id"], "c" * 64, {"apply": False, **flags})]
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"{line}issued, {only}\n" in out and f"{copied}{skipped}" in out
-    assert asked == each * 2
+    assert asked == each * 2 and copy.texts[key] == (False, {"shared-k"})
+    assert copy.absent[1:] == [(key, entry["memory_id"], "c" * 64, {"apply": True, **flags})]
     for apply in (True, False):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
         assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
-    assert copy.audits == [] and copy.issued == []
+    assert len(copy.absent) == 4 and copy.audits == [] and copy.issued == []
 
 
 def test_an_answer_two_keys_share_is_counted_once_for_versions_the_copy_lacks(
@@ -2640,7 +2666,7 @@ def test_an_answer_two_keys_share_is_counted_once_for_versions_the_copy_lacks(
         monkeypatch.setattr(memory_repo, name, none)
     other = {"memory_id": "00000000-0000-0000-0000-0000000000b2", "version": 6, "memory_key": "b"}
     path = _record(tmp_path, _redaction(AFTER) | {"memory_key": "a"}, _redaction(AFTER) | other)
-    only = "only its key's cached answers and precedents: the copy does not hold the version"
+    only = "only the rows its key and text select: the copy does not hold the version"
     a, b = f"v4 at {_iso(AFTER)}: ", f"v6 at {_iso(AFTER)}: "
     skipped = "skipped: the copy does not hold the version\n"
     for apply, status in ((False, "would issue"), (True, "issued")):
@@ -2659,8 +2685,9 @@ def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy
 ) -> None:
     """The copy holds v4 of a key and not v5, a copy of its text the same redaction
     marked. v4's entry deletes the key's cached answers and precedents: beside a head
-    whose value the store's head serves, or in its redaction call. v5's entry then finds
-    none, in the dry run as in the apply."""
+    whose value the store's head serves, or in its redaction call, which also scrubs what
+    the key and the text select. v5's entry then finds none of those, in the dry run as in
+    the apply; beside the head it still scrubs what the key and the text select."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 
@@ -2724,6 +2751,9 @@ def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: {status}\n" in out and skipped in out
     assert len(asked) == reads * 2
+    flags = {"derived": True, "shared": True, "suggestions": True}
+    called = [(f["apply"], {k: f[k] for k in flags}) for *_, f in copy.absent]
+    assert called == ([(False, flags), (True, flags)] if keeps else [])
 
 
 def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(
@@ -3093,7 +3123,7 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
         "namespace": "n",
         "memory_id": str(uuid.UUID(int=7)),
         "version": 4,
-        "memory_key": "k",
+        **_KEY,
         "redaction_reason": "restore-carry|human:erin",
         "sha": "c" * 64,
         "head_keeps": 1,

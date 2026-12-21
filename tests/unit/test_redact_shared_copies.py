@@ -70,8 +70,16 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-async def _scrub(value: Any = SECRET, head: Any = None) -> set[str]:
-    return await curation._scrub_shared_copies("acme", _target(value), head)
+async def _scrub(value: Any = SECRET, head: Any = None, *, apply: bool = True) -> set[str]:
+    _, keys = await _held_and_keys(_target(value), head, apply=apply)
+    return keys
+
+
+async def _held_and_keys(
+    t: HistoryTarget, head: Any = None, *, apply: bool = True
+) -> tuple[bool, set[str]]:
+    key = ("acme", t.namespace, t.agent, t.user_id, t.session_id, t.memory_key)
+    return await curation._scrub_shared_copies("acme", key, t.content_sha256, head, apply=apply)
 
 
 async def test_the_copies_holding_the_text_are_scrubbed(calls: dict[str, Any]) -> None:
@@ -80,6 +88,18 @@ async def test_the_copies_holding_the_text_are_scrubbed(calls: dict[str, Any]) -
     assert calls["read"] == [("acme", "shop", SOURCE)]
     assert calls["scrubbed"] == [(SOURCE, [("k", 4, 6), ("old", 2, 0), ("renamed", 5, 0)])]
     assert calls["bumps"] == [("acme", "shop", "memory")]
+
+
+async def test_a_count_reads_the_copies_and_writes_nothing(calls: dict[str, Any]) -> None:
+    # `loom restore-carry apply`'s dry run: whether a copy holds the text, and the keys.
+    assert await _held_and_keys(_target(), apply=False) == (True, {"k", "old", "renamed"})
+    assert calls["read"] == [("acme", "shop", SOURCE)]
+    assert calls["scrubbed"] == [] and calls["bumps"] == []
+    # Only a copy an earlier run scrubbed: none holds the text.
+    assert await _held_and_keys(_target({"note": "never promoted"}), apply=False) == (
+        False,
+        {"old"},
+    )
 
 
 async def test_a_live_head_holding_the_text_keeps_its_copies(calls: dict[str, Any]) -> None:
@@ -137,7 +157,7 @@ async def _run(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> set[str]:
         pass
 
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
-    return await curation._scrub_shared_copies("acme", _target(), None)
+    return (await _held_and_keys(_target()))[1]
 
 
 async def _vectors(ch: KeptCH) -> list[tuple[str, int]]:

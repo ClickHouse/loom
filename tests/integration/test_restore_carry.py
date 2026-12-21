@@ -1083,7 +1083,7 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     assert not await o.served("u", "k")
 
 
-async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_quote(
+async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     control_plane_url: str,
     mint_test_token: Any,
     store: Any,
@@ -1093,11 +1093,13 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_q
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The backup copied the memory tables before the first version was written, and the
-    cache tables once an answer and a precedent quoting it were stored, the key in their
-    windows. After the backup the store replaced the version and redacted it, which
-    deleted both. The copy does not hold the version: the apply deletes the cached answer
-    and the precedent of its key, which the dry run counts and leaves, and a second apply
-    finds nothing left."""
+    search and cache tables once its search row was written and an answer and a precedent
+    quoting it were stored, the key in their windows. After the backup the store replaced
+    the version and redacted it, which scrubbed all three. The copy does not hold the
+    version: the apply scrubs the key's search row holding its text, which
+    `memory.search_trace` reads directly, and deletes the cached answer and the precedent of
+    its key; the dry run counts them and leaves them, and a second apply finds nothing
+    left."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1115,7 +1117,9 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_q
     key = f"quoted-{uuid.uuid4().hex[:8]}"
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
-    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}  # the key not written yet
+    late = ("memory_embeddings", "llm_response_cache", "memory_ask_precedents")
+    # The memory tables before the key is written; the rest once it is.
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES if t not in late}
     k = {"agent": "a", "user_id": "u", "memory_key": key}
     first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     quote = f"the answer quotes {_HEAD_SECRET}"
@@ -1137,27 +1141,39 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_q
             "window_keys",
         ],
     )
-    caches = ("llm_response_cache", "memory_ask_precedents")
-    backup |= {t: _rows(ch_client, o.org, t) for t in caches}  # copied after the memory tables
+    quoting = {
+        "llm_response_cache": "has(window_keys, {k:String})",
+        "memory_ask_precedents": "has(window_keys, {k:String})",
+        "memory_embeddings": "memory_key = {k:String} AND position(content_excerpt, {s:String}) > 0",
+    }
+
+    def held(table: str) -> int:
+        sql = f"SELECT count() FROM loom.{table} WHERE org = {{o:String}} AND {quoting[table]}"
+        return _count(ch_client, sql, o.org, k=key, s=_HEAD_SECRET)
+
+    assert all(held(t) for t in late), {t: held(t) for t in late}
+    backup |= {t: _rows(ch_client, o.org, t) for t in late}  # copied after the memory tables
     ended = datetime.now(UTC)
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
-    quoting = (
-        "SELECT count() FROM loom.{table} WHERE org = {{o:String}} "
-        "AND has(window_keys, {{k:String}})"
-    )
-    for table in caches:  # the redaction deleted both from the store
-        assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 0, table
+    assert not any(held(t) for t in late), {t: held(t) for t in late}  # the store's scrub
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
 
     for t, rows in backup.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
-    for table in caches:
-        assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 1, table
-    cleared = "only its key's cached answers and precedents: the copy does not hold"
+    copied = {t: held(t) for t in late}
+    assert all(copied.values()), copied
+
+    async def traced() -> list[str]:
+        body = {**k, "query": _HEAD_SECRET, "top_k": 20}
+        hits = (await o.call("memory.search_trace", body))["results"]
+        return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
+
+    assert await traced()
+    cleared = "only the rows its key and text select: the copy does not hold"
     # A dry run counts them and deletes none; the second apply finds nothing left.
     for n, apply in enumerate((False, True, True)):
         with pipeline_actor(cli_actor("restore-carry")):
@@ -1169,6 +1185,5 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_q
         (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v" in x]
         assert (cleared in line) is (n < 2), line
         assert line.split(": ", 1)[1].startswith("would issue") is (n == 0), line
-        for table in caches:
-            held = _count(ch_client, quoting.format(table=table), o.org, k=key)
-            assert held == (0 if apply else 1), (table, out)
+        assert {t: held(t) for t in late} == ({t: 0 for t in late} if apply else copied), out
+        assert bool(await traced()) is not apply, out

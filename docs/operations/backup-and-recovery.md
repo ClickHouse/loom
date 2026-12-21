@@ -1328,35 +1328,42 @@ and a later export carries that head by the apply's audit row, with what its ver
 as its history row keeps it, so a restore of the same backup again clears them again after
 a later write replaced the head. A head the copy holds without its history row gets one,
 as the head holds it once cleared. A record a pin copied forward with the store's head is
-the head's, which the store keeps. Of a redacted version the copy does not hold, only the
-cached answers and precedents of its key are deleted, on every apply, and the dry run
-counts them: a backup that copied the cache tables after the memory tables can hold one
-quoting the version. A redaction may have stopped when its call ended after the backup
-started, by the store's audit row of the version or of the version on its key whose call
-gave it the same mark, else by its time; or when a failed apply's call marked it. The
-apply also writes each refusal fingerprint the copy does not hold for the identity that
-recorded it, adds a pattern the copy does not hold under its own id and author, and
-revokes a grant the copy holds live, skipping one an earlier entry's revoke of the same
-account took, which the dry run lists as it would issue it. The erasure runs past the
-steps the copy's ledger shows done more than the clocks' skew before the point, with the
-counts they saved, and leaves out the external backends and a pre-copy of `loom authority
-migrate`, which the restore did not bring back. An erasure the copy holds unfinished and
-the file does not carry is named: one requested before the file's erasures, which no
-command runs again. The store may have finished it after the backup copied its ledger, an
-abandoned one with `loom erasure-re-verify --resume`, so the copy may hold rows of its
-scope that a later step deleted: the apply exits 3 and names it by its own line, as above,
-and by its row here until the copy's ledger drops it with its TTL, 90 days after its
-request, a day after the export at most. Its request is older than the ledger
-`erasure.status` reads, and that row holds the scope; a speaker's in its stored form,
-which `erasure.request` refuses: run `erasure.speaker_preview` for the speaker again, and
-send `erasure.request` with the selection it previews and its `preview_sha256`. A carried
-delete in its scope fails until the ledger's TTL drops it: run the apply again then. An
-abandoned one, a session's and a speaker's fence no write, which the refusal check leaves
-out. A session saga's row older than 6 days is left out, as every reader of the ledger
-leaves it. A session's erasure the apply runs again writes its ledger rows at the apply's
-time, which a later apply of the file reads until the ledger's TTL drops them, 7 days
-after the apply: one later than that runs it again, which removes the turns written to the
-session in between.
+the head's, which the store keeps. Of a redacted version the copy does not hold, a backup
+that copied other tables after the memory tables can hold rows of its text: what the
+store's redaction takes by the key or by the text, rather than by the version's rows, is
+scrubbed by the key and hash the record holds of the version, against the copy's head, on
+every apply, and the dry run counts it. That is the key's search, chunk and code-link rows
+that hold text the copy's head does not, or the version's; the shared copies of the text
+promoted from the key, with their search rows, and the link and kind suggestions bound to
+it, unless the copy's head holds the same text; and the cached answers and precedents of
+the key and of those copies' keys. The version's typed records, and the corrections and
+drafts made from it, are not reached: the store's redaction finds them through the
+version's own row (its type, source trace and tags). A redaction may have stopped when its
+call ended after the backup started, by the store's audit row of the version or of the
+version on its key whose call gave it the same mark, else by its time; or when a failed
+apply's call marked it. The apply also writes each refusal fingerprint the copy does not
+hold for the identity that recorded it, adds a pattern the copy does not hold under its own
+id and author, and revokes a grant the copy holds live, skipping one an earlier entry's
+revoke of the same account took, which the dry run lists as it would issue it. The
+erasure runs past the steps the copy's ledger shows done more than the clocks' skew
+before the point, with the counts they saved, and leaves out the external backends and a
+pre-copy of `loom authority migrate`, which the restore did not bring back. An erasure
+the copy holds unfinished and the file does not carry is named: one requested before the
+file's erasures, which no command runs again. The store may have finished it after the
+backup copied its ledger, an abandoned one with `loom erasure-re-verify --resume`, so the
+copy may hold rows of its scope that a later step deleted: the apply exits 3 and names it
+by its own line, as above, and by its row here until the copy's ledger drops it with its
+TTL, 90 days after its request, a day after the export at most. Its request is older than
+the ledger `erasure.status` reads, and that row holds the scope; a speaker's in its
+stored form, which `erasure.request` refuses: run `erasure.speaker_preview` for the
+speaker again, and send `erasure.request` with the selection it previews and its
+`preview_sha256`. A carried delete in its scope fails until the ledger's TTL drops it:
+run the apply again then. An abandoned one, a session's and a speaker's fence no write,
+which the refusal check leaves out. A session saga's row older than 6 days is left out,
+as every reader of the ledger leaves it. A session's erasure the apply runs again writes
+its ledger rows at the apply's time, which a later apply of the file reads until the
+ledger's TTL drops them, 7 days after the apply: one later than that runs it again, which
+removes the turns written to the session in between.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
