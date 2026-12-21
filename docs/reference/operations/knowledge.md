@@ -1984,6 +1984,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
+| `qualification` | `KnowledgeSourceWorkerQualification \| None` | `None` | With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's digest. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -1994,6 +1995,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
 | `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's copies one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `qualification` | `Literal['', 'stored', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `other_digest` when the report judged another spec than the assigned one, which is not stored; `not_last_commit` for a commit without `done`. '' for a commit without one. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
 ## `knowledge.source.worker.put`

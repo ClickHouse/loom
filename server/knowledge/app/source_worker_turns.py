@@ -115,6 +115,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerItem,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
+    KnowledgeSourceWorkerQualify,
     KnowledgeSourceWorkerRateLimitAnswer,
     KnowledgeSourceWorkerRenewInput,
     KnowledgeSourceWorkerRenewOutput,
@@ -127,6 +128,7 @@ from server.knowledge.app import (
     assigned_sources,
     catalog_probe,
     catalog_tags,
+    conformance,
     copy_freshness,
     coverage_sources,
     document_effects,
@@ -482,10 +484,12 @@ async def _claim(
 
 class _Started(NamedTuple):
     """What a claimed turn starts from: the source with the sync state read under its
-    lease, how many copies it holds, the upstream ids of its exclusion list, and the
-    turn's upstream share (None for a claim that asked for none)."""
+    lease and that state's detail, how many copies it holds, the upstream ids of its
+    exclusion list, and the turn's upstream share (None for a claim that asked for
+    none)."""
 
     found: _Due
+    detail: dict[str, Any]
     copies: int
     excluded: list[str]
     budget: KnowledgeSourceWorkerBudget | None
@@ -534,7 +538,8 @@ async def _under_lease(
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
-        return _Started(fresh, copies, exclusions.upstream_ids(src.source_id, listed), budget)
+        excluded = exclusions.upstream_ids(src.source_id, listed)
+        return _Started(fresh, detail, copies, excluded, budget)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -568,6 +573,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
     mirrored = src.access == MIRRORED_ACCESS
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
+    reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -594,6 +600,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
             excluded=started.excluded,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
+            qualify=KnowledgeSourceWorkerQualify(reason=reason) if reason else None,
         ),
         budget=started.budget,
     )
@@ -749,21 +756,27 @@ async def handle_knowledge_source_worker_commit(
     return answer
 
 
-async def _commit(
-    input: KnowledgeSourceWorkerCommitInput,
-) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
-    """Record the commit `input`: the turn it proved and the answer."""
+def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
+    """Refuse a commit whose error code, checkpoint or count of observations is out of
+    bounds, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
-    report = _reader_report(input)
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
     most = min(
         int(settings.knowledge_source_retire_documents_per_pass), source_retirements.ASSIGNED_PAGE
     )
     if len(input.observations) > most:
         raise ValidationError(f"observations: at most {most} a commit")
+
+
+async def _commit(
+    input: KnowledgeSourceWorkerCommitInput,
+) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
+    """Record the commit `input`: the turn it proved and the answer."""
+    _check_commit(input)
+    report = _reader_report(input)
     name = domain.normalize_name(input.name)
     revoked = input.done and input.error == "access_revoked"
     async with source_ops.sources_lease(input.org, input.namespace):
@@ -841,6 +854,14 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and whole),
             **report,
         )
+        if input.qualification is not None:
+            after, answer.qualification = conformance.recorded(
+                after,
+                input.qualification,
+                profile_digest=turn.config.profile_digest,
+                done=input.done,
+                now=now,
+            )
         await store.write_state(
             src.org,
             src.namespace,
@@ -849,6 +870,8 @@ async def _commit(
             state_value=turn.stored.get("state_value", ""),
             detail=after,
         )
+        if answer.qualification == "stored":
+            _qualified(src, after[conformance.REPORT_KEY])
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -856,6 +879,22 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
+    """Count and log the results of the report as stored, a held `document_permissions`
+    pass as failed: words and codes, never a value."""
+    outcomes = [result["outcome"] for result in stored["results"]]
+    for result in stored["results"]:
+        metrics.record_source_qualification(stored["stage"], result["word"], result["outcome"])
+    proven, failed = outcomes.count("proven"), outcomes.count("failed")
+    log.info(
+        "source qualification: source=%s/%s status=stored proven=%d failed=%d",
+        src.namespace,
+        src.name,
+        proven,
+        failed,
+    )
 
 
 async def _past_lease(

@@ -22916,10 +22916,18 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     excluded: NotRequired[list[str]]
     access: NotRequired[Literal["namespace", "mirrored"]]
     permission_lag_bound_s: NotRequired[int]
+    qualify: NotRequired[Optional["KnowledgeSourceWorkerQualify"]]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
     id: Required[str]
+
+
+class KnowledgeSourceWorkerQualify(TypedDict, total=False):
+    "The server asks the turn to qualify its source's spec: run the conformance harness"
+
+    stage: NotRequired[Literal["live"]]
+    reason: Required[Literal["first", "retry"]]
 
 
 class KnowledgeSourceWorkerAttention(TypedDict, total=False):
@@ -22959,6 +22967,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -22983,6 +22992,50 @@ class KnowledgeSourceWorkerObservation(TypedDict, total=False):
 
     document_id: Required[str]
     kind: Required[Literal["gone", "absent", "denied"]]
+
+
+class KnowledgeSourceWorkerQualification(TypedDict, total=False):
+    "The conformance report of the spec a turn ran: every capability word once."
+
+    spec_digest: Required[str]
+    stage: Required[Literal["offline", "live"]]
+    api_version: NotRequired[str]
+    results: Required[list["KnowledgeSourceWorkerWordResult"]]
+    checks: NotRequired[list["KnowledgeSourceWorkerCheck"]]
+    ran_at: Required[str]  # date-time as ISO-8601 text
+
+
+class KnowledgeSourceWorkerWordResult(TypedDict, total=False):
+    "One capability word as the conformance harness judged it."
+
+    word: Required[
+        Literal[
+            "listing",
+            "search",
+            "revisions",
+            "removal_evidence",
+            "subscriptions",
+            "list_changes",
+            "complete_enumeration",
+            "document_permissions",
+            "identities",
+            "service_auth",
+            "live_ops",
+            "relations",
+            "facets",
+        ]
+    ]
+    outcome: Required[Literal["proven", "failed", "not_claimed"]]
+    reason: NotRequired[str]
+    fixture: NotRequired[str]
+
+
+class KnowledgeSourceWorkerCheck(TypedDict, total=False):
+    "A check the report carries beside its words, which proves no word."
+
+    name: Required[Literal["mcp_conformance"]]
+    outcome: Required[Literal["passed", "failed", "not_run"]]
+    reason: NotRequired[str]
 
 
 class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
@@ -23011,6 +23064,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -23021,6 +23075,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    qualification: NotRequired[Literal["", "stored", "other_digest", "not_last_commit"]]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 

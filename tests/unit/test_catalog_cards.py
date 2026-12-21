@@ -22,11 +22,18 @@ from server.knowledge.api.models_catalog import (
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
 )
-from server.knowledge.app import catalog, catalog_probe, sync_health
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
+from server.knowledge.app import catalog, catalog_probe, conformance, sync_health
 from server.knowledge.domain import kinds
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    encode_assigned_source,
+)
 from server.knowledge.domain.catalog_card import access_digest, parse_examples
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.source_contract import WORDS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store.catalog import stat_row
 from server.operations.base import Role
 from server.settings import settings
@@ -419,6 +426,57 @@ def test_an_admin_reads_no_listing_where_an_admin_may_not(
     assert card.clocks is not None and card.clocks.deletion is None
     assert all(MIRROR not in nss for nss, _ in world.stats_reads)
     assert world.marks == 0
+
+
+def test_a_namespace_admin_reads_why_a_worker_sources_word_is_unproven(world: _World) -> None:
+    """A worker source's admin is shown its listing as any reader is, and still reads why
+    each capability word is unproven; a viewer reads whether each word is proven alone."""
+    digest = "ab" * 32
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="docs-1",
+        generation=1,
+        profile_digest=digest,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    worker = encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        source_id="22222222-2222-4333-8444-555555555555",
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+    outcomes = {"listing": "proven", "document_permissions": "proven"}
+    report = KnowledgeSourceWorkerQualification.model_validate(
+        {
+            "spec_digest": digest,
+            "stage": "live",
+            "results": [
+                {"word": word, "outcome": outcomes.get(word, "not_claimed")} for word in WORDS
+            ],
+            "ran_at": (NOW - timedelta(hours=1)).isoformat(),
+        }
+    )
+    detail, _ = conformance.recorded({}, report, profile_digest=digest, done=True, now=NOW)
+    world.sources[NS] = [SHARED, worker]
+    world.states[(NS, "docs")] = detail
+
+    def words() -> dict[str, tuple[bool, str]]:
+        card = _card(_ask(fields=["capabilities"]), "docs")
+        return {word: (state.proven, state.reason) for word, state in card.capabilities.items()}
+
+    assert words()["listing"] == (True, "")
+    assert words()["document_permissions"] == (False, "")
+    world.admin = {NS}
+    assert words()["document_permissions"] == (False, "failed:leak_probe_pending")
 
 
 def test_a_failed_card_read_says_so_and_the_cards_stand_bare(world: _World) -> None:

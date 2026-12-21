@@ -5658,6 +5658,11 @@ fn knowledge_source_worker_commit() {
         "knowledge.source.worker.commit:absent_held"
     );
     assert_eq!(
+        encoded["qualification"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.commit:qualification"
+    );
+    assert_eq!(
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.commit:budget"

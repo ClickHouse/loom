@@ -135,6 +135,10 @@ Then it writes from each build and reads from the other, and checks:
   after N set an override of the withhold setting;
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
+  carrying a report and served by a base build that lists no `contract_v2` in its
+  claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
+  claim of the source asks again (skipped where N-1 lists `contract_v2`);
 - `cost.summary` grouped by `model` on N books the ledger row of an op each build
   served, which named no model, under `''`, and splits a row written with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op
@@ -563,14 +567,14 @@ class StoreRows:
         sql(self.port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
 
 
-def mint(org: str, ns: str, role: str = "admin") -> str:
+def mint(org: str, ns: str, role: str = "admin", subject: str = "sa:mixed-version") -> str:
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
     from server.auth.jwt import mint_token
 
     raw = mint_token(
-        subject="sa:mixed-version",
+        subject=subject,
         org=org,
         namespaces=[ns],
         roles=[role],
@@ -666,6 +670,7 @@ class Scenario:
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
+        self.qualification_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -2583,6 +2588,87 @@ class Scenario:
             all("gate-preview" not in names for names in listed.values()),
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
+
+    def qualification_across(self) -> None:
+        """A worker turn N claimed names `qualify` and lists `contract_v2`. Its last
+        commit, carrying a report and served by a base build that does not store one,
+        is answered `ok` with `qualification` in `ignored_args`, and since that build
+        records no try, N's next claim of the source asks again. A base build whose
+        claim answer lists `contract_v2` stores reports and is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-qualify"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-qualifier"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version qualification").hexdigest()
+        source = {**scope, "name": "gate-qualify"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        try:
+            # A digest no source holds: the answer is `none`, and lists the features.
+            none = {**poll, "profile_digests": ["0" * 64]}
+            if "contract_v2" in (
+                self.call("N-1", claim, none, worker).get("server_features") or []
+            ):
+                print("  skip  qualification: N-1 lists contract_v2 and stores reports")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            asked = (turn.get("source") or {}).get("qualify")
+            self.check(
+                "contract_v2" in (turn.get("server_features") or [])
+                and asked == {"stage": "live", "reason": "first"},
+                f"N's claim lists contract_v2 and asks the turn to qualify ({asked})",
+            )
+            report = {
+                "spec_digest": digest,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            ended = self.call(
+                "N-1",
+                "knowledge.source.worker.commit",
+                {**last, "listing": "complete", "qualification": report},
+                worker,
+            )
+            self.check(
+                ended.get("status") == "ok"
+                and "qualification" in (ended.get("ignored_args") or [])
+                and not ended.get("qualification"),
+                "N-1 answers a last commit carrying a report ok and names it in ignored_args",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = self.call("N", claim, poll, worker)
+            asked = (again.get("source") or {}).get("qualify")
+            self.check(
+                asked == {"stage": "live", "reason": "first"},
+                f"N asks the next turn to qualify after N-1 dropped the report ({asked})",
+            )
+            self.call(
+                "N",
+                "knowledge.source.worker.commit",
+                {**source, "claim": again["claim"], "seq": 1, "done": True, "listing": "complete"},
+                worker,
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a qualifying turn's claim and last commit")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-qualify"}, admin
+                )
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
