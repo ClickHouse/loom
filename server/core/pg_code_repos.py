@@ -68,6 +68,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("inherits_trunk_access", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -164,7 +165,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, row_kind, active
+       ignore_file, row_kind, active, inherits_trunk_access
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -400,6 +401,34 @@ async def change_access(
             classification,
             join_policy,
             created_by,
+        )
+        if not changed:
+            return False
+        await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
+    return True
+
+
+# A branch's inheritance before the code-repos refresher decides it
+# (server/code/domain/inheritance.py, which core does not import).
+_UNDECIDED = 2
+
+
+async def decide_inheritance(org: str, namespace: str, value: int) -> bool:
+    """The undecided row's `inherits_trunk_access` set to `value` in place, every other
+    column kept; False when the key holds no undecided row."""
+    await _copied()
+    if pg.unstorable((org, namespace)):
+        return False
+    async with pg.transaction() as conn:
+        changed = await conn.fetchval(
+            "UPDATE loom.code_repos AS c SET inherits_trunk_access = $3, updated_at = now(), "
+            f"version = {_NEXT_VERSION} "
+            "WHERE org = $1 AND namespace = $2 AND inherits_trunk_access = $4 RETURNING true",
+            org,
+            namespace,
+            value,
+            _UNDECIDED,
         )
         if not changed:
             return False

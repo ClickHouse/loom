@@ -179,6 +179,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.domain.index.repos import configured_repos, repo_members
+    from server.identity.app.directory import branch_inheritance
 
     await refresh_db_repos()
     auth = current_auth()
@@ -235,6 +236,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             )
             my_role = _my_role(auth, state, key, readable=True)
             maintains = trunk_state is not None and await can_enable((cfg.org, trunk_ns))
+            inherits = await branch_inheritance(cfg.org, cfg.namespace)
             row = CodeRepoSummary(
                 org=st.org,
                 namespace=st.namespace,
@@ -267,6 +269,9 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 embedding_coverage=st.embedding_coverage,
                 searchable=is_searchable(st.embedding_coverage),
                 has_maintainer=has_maintainer,
+                inherits_trunk_access=inherits.field,
+                inheritance=inherits.state,
+                inheritance_blocked_by=inherits.blocked_by,
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
                 documents=await _documents(

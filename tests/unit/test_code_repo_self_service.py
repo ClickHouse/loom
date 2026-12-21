@@ -1054,6 +1054,32 @@ async def test_a_branch_copies_its_self_service_source_s_maintainer_link(plane, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("inherits", "column"), [(True, 1), (False, 0)])
+async def test_a_branch_is_stored_taking_its_trunks_readers_unless_the_call_says_not(
+    plane, inherits: bool, column: int
+) -> None:
+    """The source's own row is left undecided, which the refresher decides; a branch
+    stores the call's answer from creation."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets",
+            branch="release/1.2",
+            inherits_trunk_access=inherits,
+        )
+    )
+    source, branch = _registered(plane)
+    assert (source["namespace"], source["inherits_trunk_access"]) == ("code-widgets", 2)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_branch_of_a_self_service_source_ignores_an_operator_entry_of_its_name(
     plane, links, monkeypatch
 ) -> None:
@@ -2309,6 +2335,8 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "github_token_enc": "",
         "git_proxy_identity": "",
         "base_namespace": "code-widgets",
+        # a branch takes its trunk's readers unless the call says not to
+        "inherits_trunk_access": 1,
         "created_by": "alice@x",
         "active": True,
         **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),

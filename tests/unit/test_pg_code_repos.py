@@ -41,13 +41,20 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 
 
 def _postgres_columns() -> list[str]:
+    """The head's columns: the table's CREATE, then each later migration's added column."""
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
-    return [
+    columns = [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
+    for path in sorted(MIGRATION.parent.glob("*.sql")):
+        if path.name > MIGRATION.name:
+            columns += re.findall(
+                r"ALTER TABLE loom\.code_repos\s+ADD COLUMN IF NOT EXISTS (\w+)", path.read_text()
+            )
+    return columns
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
