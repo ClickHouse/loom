@@ -140,10 +140,13 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     copy carries them (`carries`), so the branch converges at its own head as the base
     does at its."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
+    from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
     from server.code.domain.index.state import STAGE_KEY
 
     if not same_repository(base, cfg) or base.namespace == cfg.namespace:
         return "it is not another branch of this repository"
+    if externally_indexed(base):
+        return f"it {INDEXED_ELSEWHERE}"
     if not _same_profile(base, cfg):
         return "its path prefixes or exclusion rules differ"
     state = await repo.all_state(base.org, base.namespace)
@@ -465,6 +468,7 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     from server.code.app.index.entry_lock import check_held
     from server.code.app.index.reconcile import symbol_keys
     from server.code.store.index.seed_copy import SeedCopyMismatch, seed_tables
+    from server.embedding.embedder import get_embedder
 
     org, ns = cfg.org, cfg.namespace
 
@@ -481,10 +485,13 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     ceilings = dict(zip((t.table for t in seed_tables()), before[1], strict=True))
     await repo.seed_discard(org, ns)
     held = {p: b for p, _c, b in await repo.file_identities(org, base_ns)}
+    model = get_embedder().model_name
+    # A file whose rows the base wrote past its manifest row is not the manifest's: it stays out.
     same = {p for p, b in held.items() if b and wanted.get(p) == b}
+    same -= await repo.seed_unsettled(org, base_ns, model)
     # A file whose chunk holds a symbol the base's one row names for a file that stays out has
     # the symbol in a full index but not in the copy; it stays out too, and so on.
-    displaced = await repo.seed_displaced(org, base_ns)
+    displaced = await repo.seed_displaced(org, base_ns, model)
     while gone := {p for p, owner in displaced if p in same and owner not in same}:
         same -= gone
     paths = sorted(same)
@@ -581,16 +588,15 @@ async def _repair(
     edges against the names the branch holds, so they wait until every file is in. The files
     the passes indexed are queued too, since a file bound before a later one was in. The
     branch is ready when the owed record is empty, the queue left as main leaves it after a
-    first index; a call of the reconcile that made the record no smaller and did no work ends
-    the call, and the next one goes on. A call takes on at
-    most `code_bootstrap_files_per_pass` files, as a slice of the first index.
+    first index. A call takes on at most `code_bootstrap_files_per_pass` files, as a slice of
+    the first index, and ends when it has spent them.
 
-    A file that cannot be indexed now does not hold the branch: a pass that gets nothing
-    done leaves the rest to the reconcile of the published branch, as a full build leaves
-    the file it failed on."""
-    from server.code.app.index.dependents import enqueue_pending, owed_in, read_pending
+    A repair that cannot go on takes the full build: a tree of the branch that cannot be
+    scanned, or a call that had the time and made the owed record no smaller (a file that
+    keeps failing would hold the files behind it). A call the pass budget cut, or one the
+    reconcile failed in, leaves the repair to the next."""
+    from server.code.app.index.dependents import owed_in, read_pending
     from server.code.app.index.ingest_pass import _UNINDEXABLE_KEPT, _maybe_reconcile
-    from server.code.app.index.ingest_resolve import forget_index_reads
     from server.code.app.index.pass_budget import PassBudget
 
     org, ns = cfg.org, cfg.namespace
@@ -606,13 +612,21 @@ async def _repair(
         )
         state = await repo.all_state(org, ns)
         record, owed = _reconcile_record(state), owed_in(state)
-        if len(result.errors) > failed or not record.get("tree_ok"):
+        if len(result.errors) > failed:
             return 1 + len(owed)  # recorded; the next call goes on
         kept = len(record.get("unindexable") or {})
-        if kept >= _UNINDEXABLE_KEPT:
-            # The record forgets the oldest refusal past this many, and would ask for it
-            # again in every pass.
-            await _give_up(repo, cfg, f"over {_UNINDEXABLE_KEPT} files have nothing to index")
+        # The record forgets the oldest refusal past this many, and would ask for it again in
+        # every pass.
+        if not record.get("tree_ok"):
+            why = "the files of the branch cannot be listed"
+        else:
+            why = (
+                f"over {_UNINDEXABLE_KEPT} files have nothing to index"
+                if kept >= _UNINDEXABLE_KEPT
+                else ""
+            )
+        if why:
+            await _give_up(repo, cfg, why)
             return None
         did = kept - refused + sum(int(record.get(k) or 0) for k in _DONE_COUNTS)
         refused = kept
@@ -626,20 +640,12 @@ async def _repair(
                 + sum(int(record[k]) for k in ("stale", "gone"))
                 - sum(int(record[k]) for k in ("healed", "gone_tombstoned"))
             )
-            if not (left > 0 and did):
-                # What the passes cached of the index was read before every file was in.
-                forget_index_reads()
+            if left > 0 and not did and not cut:
+                await _give_up(repo, cfg, "a call indexed none of the files the copy left out")
+                return None
+            if left <= 0:
                 files_only = False
-                if owed:
-                    present = {p for p, _c, _b in await repo.file_identities(org, ns)}
-                    _, _, dropped = await enqueue_pending(
-                        repo,
-                        org,
-                        ns,
-                        sorted(owed.keys() & present),
-                        head=head,
-                        pending_max=int(settings.code_ingest_dependents_pending_max),
-                    )
+                dropped = await _queue_for_binding(repo, cfg, head, owed)
                 queued = len(owed)
                 left = queued + 1  # a pass that binds is owed
         else:
@@ -654,8 +660,32 @@ async def _repair(
             return None
         if not left:
             return 0
+        if stuck and not cut:
+            await _give_up(repo, cfg, "a call made what the branch owes no smaller")
+            return None
         if room <= 0 or cut or stuck:
             return left
+
+
+async def _queue_for_binding(repo: Any, cfg: Any, head: str, owed: dict[str, Any]) -> int:
+    """Every file is in: what the passes cached of the index was read before that, and the files
+    they indexed are queued for the binding passes. The files the queue dropped."""
+    from server.code.app.index.dependents import enqueue_pending
+    from server.code.app.index.ingest_resolve import forget_index_reads
+
+    forget_index_reads()
+    if not owed:
+        return 0
+    present = {p for p, _c, _b in await repo.file_identities(cfg.org, cfg.namespace)}
+    _, _, dropped = await enqueue_pending(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        sorted(owed.keys() & present),
+        head=head,
+        pending_max=int(settings.code_ingest_dependents_pending_max),
+    )
+    return int(dropped)
 
 
 def _reconcile_record(state: Any) -> dict[str, Any]:

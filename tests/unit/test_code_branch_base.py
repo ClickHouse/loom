@@ -47,6 +47,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         _entry("code-app-secret", branch="secret"),
         _entry("code-app-hidden", branch="hidden"),
         _entry("code-other", repo="example/other"),
+        dataclasses.replace(_entry("code-app-ext", branch="ext"), indexer="external"),
     ]
     state: dict[str, Any] = {
         "unreadable": {"code-app-hidden"},
@@ -127,6 +128,16 @@ async def test_the_default_candidates_are_the_readable_branches_no_stricter(worl
         "code-app-rel",
         "code-app-secret",
     ]
+
+
+async def test_an_externally_indexed_sibling_is_no_candidate_and_no_named_base() -> None:
+    """Another instance builds its index and this one holds no clone of it: it is skipped
+    before any Git call, and the refusal of a base says why."""
+    from server.code.app.index import seed
+
+    base = dataclasses.replace(_entry("code-app-ext", branch="ext"), indexer="external")
+    target = dataclasses.replace(_entry("code-app"), namespace="code-app-feat", git_branch="feat")
+    assert await seed.base_refusal(None, base, target) == ("it is indexed by another Loom instance")
 
 
 async def test_a_base_with_other_exclusion_rules_cannot_seed_the_branch() -> None:

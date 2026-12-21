@@ -50,14 +50,19 @@ async def seed_bases(target: Any, base: str, *, restricted: bool) -> list[str]:
     added from with its own namespace and branch) may be built from, the named `base`
     alone when one is given. `restricted`: the new branch will be."""
     from server.code.app.index import seed
-    from server.code.domain.index.repos import configured_repos, repo_for_namespace
+    from server.code.domain.index.repos import (
+        configured_repos,
+        externally_indexed,
+        repo_for_namespace,
+    )
     from server.code.store.index import CodeRepo
 
     org = target.org
     if not base:
         out: list[str] = []
         for c in sorted(configured_repos(), key=lambda c: c.namespace):
-            if c.namespace in out or not seed.same_repository(c, target):
+            # another instance builds its index: this one holds no clone to read it from
+            if c.namespace in out or externally_indexed(c) or not seed.same_repository(c, target):
                 continue
             if c.namespace == target.namespace:
                 continue

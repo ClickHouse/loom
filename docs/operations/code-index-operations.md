@@ -2288,8 +2288,10 @@ and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` fo
 namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
-registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk. The
+registry row records a namespace for vector reuse (`base_namespace`, its `embed_reuse_from`).
+With an explicit `base` that is the base; without one it is the namespace the branch was added
+from, even when the worker then copies the rows from another sibling. A branch whose row
+records no base namespace embeds every chunk. The
 worker builds such a branch from an indexed branch of the repository (`base`, or the one
 whose files differ least): it copies the rows of the files whose content is the same and
 indexes the rest with the reconcile. `code.repos` shows `built_from` and the phase in

@@ -179,13 +179,44 @@ class SeedCopyMixin(CodeRepoBase):
             )
         return [str(r["path"]) for r in rows]
 
-    async def seed_displaced(self, org: str, base: str) -> list[tuple[str, str]]:
+    async def seed_unsettled(self, org: str, base: str, embedding_model: str) -> set[str]:
+        """The files of `base` whose payload is newer than their manifest row and of another
+        commit, or a symbol row is: a write that stopped before its `code_files` insert (the
+        reconcile's heal of the CLI), whose chunks and symbols are not the manifest's. A chunk
+        an edit left alone keeps its commit, and one the embedding recovery rewrote keeps it
+        too: only a chunk of another commit, or one the write retired, says so."""
+        from server.core.vectors.code_tables import code_vector_table
+
+        files = f"SELECT path, version, indexed_commit FROM loom.code_files FINAL WHERE {_BASE}"
+        with sequential_reads():
+            rows = await self._ch.query_all(
+                f"SELECT DISTINCT f.path AS path FROM ({files}) AS f INNER JOIN"
+                " (SELECT path, version, indexed_commit, tombstoned_at FROM"
+                f" {code_vector_table(embedding_model)} FINAL WHERE org = {{org:String}}"
+                " AND namespace = {base:String}) AS c USING path"
+                " WHERE c.version > f.version AND"
+                " (c.indexed_commit != f.indexed_commit OR c.tombstoned_at IS NOT NULL)"
+                f" UNION DISTINCT SELECT f.path AS path FROM ({files}) AS f INNER JOIN"
+                " (SELECT path, version FROM loom.code_symbols FINAL WHERE org = {org:String}"
+                " AND namespace = {base:String} AND tier = 'treesitter') AS s USING path"
+                " WHERE s.version > f.version",
+                {"org": org, "base": base},
+            )
+        return {str(r["path"]) for r in rows}
+
+    async def seed_displaced(
+        self, org: str, base: str, embedding_model: str
+    ) -> list[tuple[str, str]]:
         """(path, owner) for each file of `base` with a chunk that holds a symbol whose one live
-        row (the key has no path) names another file, the owner."""
+        row (the key has no path) names another file, the owner. The chunks are the model's,
+        in the table `LOOM_CODE_VECTOR_TABLES` routes its content rows to."""
+        from server.core.vectors.code_tables import code_vector_table
+
         with sequential_reads():
             rows = await self._ch.query_all(
                 "SELECT DISTINCT c.path AS path, s.path AS owner FROM"
-                f" (SELECT path, arrayJoin(symbol_ids) AS symbol_id FROM loom.code_chunks FINAL"
+                f" (SELECT path, arrayJoin(symbol_ids) AS symbol_id FROM"
+                f" {code_vector_table(embedding_model)} FINAL"
                 f" WHERE {_BASE}) AS c INNER JOIN"
                 f" (SELECT symbol_id, path FROM loom.code_symbols FINAL"
                 f" WHERE {_BASE} AND tier = 'treesitter') AS s USING symbol_id"

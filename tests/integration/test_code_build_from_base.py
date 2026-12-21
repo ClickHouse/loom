@@ -14,6 +14,7 @@ ClickHouse, a real git repository and the real ingest; skips without LOOM_CH_HOS
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -1190,6 +1191,106 @@ async def test_a_base_whose_refresh_starts_after_the_refusal_check_is_not_copied
     assert not any("newer_function_marker" in text for (text,) in texts)
 
 
+async def test_a_base_whose_heal_stopped_before_the_manifest_row_is_not_copied_for_that_file(
+    env, monkeypatch
+) -> None:
+    """The base's manifest says A for a file whose chunks and symbols are B's, as the heal of
+    the CLI leaves them when it stops at the `code_files` insert (no commit slice is written).
+    The branch at A takes the file from its own tree."""
+    from server.embedding.embedder import get_embedder
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    first = _commit(work, {"src/steady.py": _STEADY, "src/other.py": _GHOST})
+    await _build_full(repo, base, first)
+    await _build_full(repo, full, first)
+    newer = b"def newer_function_marker():\n    return 'newer'\n"
+    second = _commit(work, {"src/steady.py": newer})
+    with monkeypatch.context() as m:
+        _stop_at_the_manifest_row(m, repo, "src/steady.py")
+        with pytest.raises(_StoppedAtTheManifestRow):
+            await _ingest_at(repo, base, second, "src/steady.py")
+    model = get_embedder().model_name
+    assert await repo.seed_unsettled(base.org, base.namespace, model) == {"src/steady.py"}
+
+    steps = await _build_from_base(repo, seeded, base, first)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    await _assert_same_as_full(repo, seeded, full)
+
+
+async def test_a_base_whose_file_was_edited_in_part_is_copied_for_that_file(env) -> None:
+    """The unchanged chunk of an edited file keeps its first commit, and the embedding
+    recovery rewrites chunks with a newer version: neither leaves the file out."""
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    two = b"def one():\n    return 1\n\n\ndef two():\n    return 2\n"
+    first = _commit(work, {"src/two.py": two})
+    await _build_full(repo, base, first)
+    second = _commit(work, {"src/two.py": two.replace(b"return 2", b"return 3")})
+    await _ingest_at(repo, base, second, "src/two.py")
+    await repo.set_state(base.org, base.namespace, "git_head", second)
+    await _build_full(repo, full, second)
+    ch = get_client()
+    await ch.execute(
+        "INSERT INTO loom.code_chunks SELECT * REPLACE (version + 1 AS version)"
+        " FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND tombstoned_at IS NULL",
+        {"org": base.org, "ns": base.namespace},
+    )
+    model = get_embedder().model_name
+    assert await repo.seed_unsettled(base.org, base.namespace, model) == set()
+
+    steps = await _build_from_base(repo, seeded, base, second)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    await _assert_same_as_full(repo, seeded, full, commits=False)
+
+
+async def test_a_model_routed_to_its_own_table_has_its_displaced_files_repaired(
+    env, monkeypatch
+) -> None:
+    """Two files define `Demo::work` and the active model's chunks sit in a table of their
+    own: the displacement is read there, as it is in the default table."""
+    from server.core.ch import get_client
+    from server.core.vectors import code_tables
+    from server.embedding.embedder import get_embedder
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    ch = get_client()
+    await ch.execute("CREATE TABLE IF NOT EXISTS loom.code_chunks_routed AS loom.code_chunks")
+    model = get_embedder().model_name
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps({model: {"table": "loom.code_chunks_routed", "dim": 0}}),
+    )
+    code_tables.reset()
+    try:
+        body = b"namespace Demo {\nint work() { return 1; }\n}\n"
+        main_sha = _commit(work, {"src/a.cpp": body, "src/z.cpp": body})
+        await _build_full(repo, base, main_sha)
+        _git(work, "checkout", "-q", "-b", "feat")
+        feat_sha = _commit(work, {}, gone=("src/z.cpp",))
+        await _build_full(repo, full, feat_sha)
+
+        await _build_from_base(repo, seeded, base, feat_sha)
+
+        assert await _rows(ch, "code_symbols", seeded, "path", "AND qualified_name LIKE '%work'")
+        for table in ("code_files", "code_symbols"):
+            assert await _rows(ch, table, seeded, _KEYS[table]) == await _rows(
+                ch, table, full, _KEYS[table]
+            ), table
+    finally:
+        code_tables.reset()
+        await ch.execute("DROP TABLE IF EXISTS loom.code_chunks_routed")
+
+
 async def test_a_base_whose_backfill_has_not_bound_its_edges_is_refused(env) -> None:
     from server.code.app.index import seed
 
@@ -1549,8 +1650,51 @@ async def test_a_failed_drain_leaves_the_queue_to_the_reconcile_and_the_owed_rec
     assert failed == [1]
     assert steps[-1]["stage"] in ("ready", "embedding")
     assert await dependents.read_owed(repo, seeded.org, seeded.namespace) == {}
-    queue = (await dependents.read_pending(repo, seeded.org, seeded.namespace))[0]
-    print("\nqueue at publication:", queue)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    for _ in range(4):
+        await _a_pass_of_the_worker(monkeypatch, seeded)
+    assert not (await dependents.read_pending(repo, seeded.org, seeded.namespace))[0]
+    await _assert_same_as_full(repo, seeded, full, commits=False)
+
+
+async def test_a_branch_with_a_file_never_tried_is_not_published_over_it(env, monkeypatch) -> None:
+    """Two files are new on the branch and a call takes on one file; the first ingest of the
+    first fails. The call made nothing smaller, so the branch takes the full build instead of
+    being published without the second file."""
+    from server.code.app.index import ingest, seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    main_sha = _commit(work, {"src/steady.py": b"def steady():\n    return 1\n"})
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(
+        work,
+        {
+            "src/a.py": b"def run_a():\n    return 1\n",
+            "src/b.py": b"def run_b():\n    return 2\n",
+        },
+    )
+    await _build_full(repo, base, main_sha)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 1)
+    real, failed = ingest.ingest_file, []
+
+    async def fail_once(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("path") == "src/a.py" and not failed:
+            failed.append(1)
+            raise RuntimeError("down")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(ingest, "ingest_file", fail_once)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    with git_text_source(seeded.git_dir, feat_sha):
+        step = await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+
+    assert failed == [1] and step is None
+    assert "indexed none" in await _full_reason(env)
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == ""
+    assert await repo.seed_target_rows(seeded.org, seeded.namespace) == 0
 
 
 async def test_a_commit_during_the_build_is_the_walk_of_the_finished_branch(
@@ -1597,9 +1741,9 @@ async def test_a_head_the_clone_lost_gives_the_branch_the_full_build(env, monkey
 
 
 async def test_a_file_that_cannot_be_indexed_does_not_hold_the_branch(env, monkeypatch) -> None:
-    """One whose chunking fails keeps its error row, as in a full build, and one whose ingest
-    raises keeps none; nothing of the base's version of either is in the branch."""
-    from server.code.app.index import ingest, ingest_chunks
+    """One whose chunking fails keeps its error row, as in a full build; nothing of the base's
+    version of it is in the branch."""
+    from server.code.app.index import ingest_chunks
     from server.core.ch import get_client
 
     repo, entries, work = env
@@ -1608,21 +1752,15 @@ async def test_a_file_that_cannot_be_indexed_does_not_hold_the_branch(env, monke
     _git(work, "checkout", "-q", "-b", "feat")
     feat_sha = _commit(work, _BRANCH, gone=_GONE)
     await _build_full(repo, base, main_sha)
-    chunks_for, ingest_file = ingest_chunks._chunks_for, ingest.ingest_file
+    chunks_for = ingest_chunks._chunks_for
 
     def no_chunks(*args: Any, **kwargs: Any) -> Any:
         if "src/changed.py" in args:
             raise RuntimeError("a table this deep overflows the chunker")
         return chunks_for(*args, **kwargs)
 
-    async def no_ingest(*args: Any, **kwargs: Any) -> Any:
-        if kwargs.get("path") == "src/new.py":
-            raise RuntimeError("down")
-        return await ingest_file(*args, **kwargs)
-
     monkeypatch.setattr(ingest_chunks, "_chunks_for", no_chunks)
-    monkeypatch.setattr(ingest, "ingest_file", no_ingest)
-    await _build_full(repo, full, feat_sha, skip=("src/new.py",))
+    await _build_full(repo, full, feat_sha)
     steps = await _build_from_base(repo, seeded, base, feat_sha)
 
     assert steps[-1]["stage"] in ("ready", "embedding")

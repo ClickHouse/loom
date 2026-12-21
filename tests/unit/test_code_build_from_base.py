@@ -283,32 +283,82 @@ async def test_a_queue_the_budget_left_is_owed_and_one_that_binds_nothing_is_not
     assert left == (0 if in_time else 1)
 
 
-async def test_a_reconcile_that_makes_nothing_smaller_ends_the_call(
+async def _repair_with(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An owed record the call cannot settle, with no deadline and nothing the counts of the
-    reconcile name: the call ends with what is owed instead of measuring the branch again."""
+    state: dict[str, Any],
+    record: dict[str, Any],
+    stop: float | None = None,
+) -> tuple[int | None, list[str], list[bool]]:
+    """`seed._repair` over a reconcile that writes `record` on every call: what it answers,
+    the reasons it gave up, and the calls it made (`files_only`)."""
     from server.code.app.index import ingest_pass
-    from server.code.app.index.dependents import OWED_KEY
     from server.code.app.index.pass_budget import CodeIngestResult
 
-    owed = {"paths": {"src/a.py": [["f", "1"]]}}
-    repo = _Repo({"code-feat": {OWED_KEY: {"value": "1", "detail": json.dumps(owed)}}})
+    repo = _Repo({"code-feat": state})
     calls: list[bool] = []
+    reasons: list[str] = []
 
     async def one_pass(repo_: Any, cfg: Any, head: str, result: Any, **kw: Any) -> None:
         calls.append(kw["files_only"])
         await asyncio.sleep(0)
-        counts = ("missing", "stale", "gone", "healed", "gone_tombstoned")
-        detail = {"tree_ok": True, **dict.fromkeys(counts, 0)}
-        await repo_.set_state(cfg.org, cfg.namespace, "reconcile", "0", json.dumps(detail))
+        await repo_.set_state(cfg.org, cfg.namespace, "reconcile", "0", json.dumps(record))
+
+    async def gave_up(repo_: Any, cfg: Any, why: str, **_: Any) -> None:
+        reasons.append(why)
 
     monkeypatch.setattr(ingest_pass, "_maybe_reconcile", one_pass)
+    monkeypatch.setattr(seed, "_give_up", gave_up)
     left = await asyncio.wait_for(
-        seed._repair(repo, _cfg(), "a" * 40, CodeIngestResult(), None), timeout=5
+        seed._repair(repo, _cfg(), "a" * 40, CodeIngestResult(), stop), timeout=5
     )
-    assert left == 1
+    return left, reasons, calls
+
+
+_COUNTS = ("missing", "stale", "gone", "healed", "gone_tombstoned")
+
+
+async def test_a_reconcile_that_makes_nothing_smaller_gives_the_branch_the_full_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An owed record the call cannot settle, with no deadline and nothing the counts of the
+    reconcile name: the branch takes the full build, instead of measuring it again in every
+    call."""
+    from server.code.app.index.dependents import OWED_KEY
+
+    owed = {"paths": {"src/a.py": [["f", "1"]]}}
+    state = {OWED_KEY: {"value": "1", "detail": json.dumps(owed)}}
+    record = {"tree_ok": True, **dict.fromkeys(_COUNTS, 0)}
+    left, reasons, calls = await _repair_with(monkeypatch, state, record)
+    assert left is None and len(reasons) == 1
     assert calls == [True, False]
+
+
+async def test_a_call_that_indexed_none_of_the_files_left_out_gives_the_branch_the_full_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two files are missing and the call attempted one, which failed: the files behind it
+    would never be tried while it keeps failing."""
+    record = {"tree_ok": True, **dict.fromkeys(_COUNTS, 0), "missing": 2}
+    left, reasons, calls = await _repair_with(monkeypatch, {}, record)
+    assert left is None and len(reasons) == 1
+    assert calls == [True]
+
+
+async def test_a_call_the_budget_cut_before_any_file_goes_on_in_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = {"tree_ok": True, **dict.fromkeys(_COUNTS, 0), "missing": 2}
+    left, reasons, _ = await _repair_with(monkeypatch, {}, record, time.monotonic() - 1)
+    assert left == 2 and reasons == []
+
+
+async def test_a_branch_whose_files_cannot_be_listed_gets_the_full_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = {"tree_ok": False, **dict.fromkeys(_COUNTS, 0)}
+    left, reasons, calls = await _repair_with(monkeypatch, {}, record)
+    assert left is None and len(reasons) == 1
+    assert calls == [True]
 
 
 async def test_the_files_the_copy_left_out_are_read_in_order(
@@ -331,8 +381,11 @@ async def test_the_files_the_copy_left_out_are_read_in_order(
         async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
             return ()
 
-        async def seed_displaced(self, org: str, ns: str) -> list[Any]:
+        async def seed_displaced(self, org: str, ns: str, model: str) -> list[Any]:
             return []
+
+        async def seed_unsettled(self, org: str, ns: str, model: str) -> set[str]:
+            return set()
 
         async def seed_unbound_paths(self, org: str, base: str, ns: str) -> list[str]:
             return []
