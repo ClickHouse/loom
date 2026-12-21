@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from server.code.api.models_repos import CodeRepoAddInput
 from server.code.app.index import producer_inference as pi
 from server.code.app.index.repo_registry import row_to_config
+from server.code.domain.index.compiler_tiers import TIERS, TierSpec
 from tests.unit.code_fixtures import repo_config
 
 
@@ -72,6 +73,20 @@ def test_the_status_names_the_rule_behind_each_tier() -> None:
         "python": "scip_producer",
         "typescript": "scip_extra_producers",
     }
+
+
+@pytest.mark.parametrize("tier", TIERS, ids=lambda t: t.tool)
+def test_a_tool_name_is_its_tier_as_the_primary_an_extra_and_an_excluded_producer(
+    tier: TierSpec,
+) -> None:
+    other = "go" if tier.producer == "python" else "python"
+    primary = _Entry(scip_producer=tier.tool)
+    assert pi.tier_rules(primary, [tier.producer]) == {tier.producer: "scip_producer"}
+    extra = _Entry(scip_producer=other, scip_extra_producers=(tier.tool,))
+    assert pi.runnable_producers(extra, []) == (other, tier.producer)
+    excluded = _Entry(scip_producer=other, scip_excluded_producers=(tier.tool,))
+    assert pi.tier_rules(excluded, [tier.producer])[tier.producer] == pi.EXCLUDED
+    assert pi.runnable_producers(excluded, [tier.producer]) == (other,)
 
 
 @pytest.mark.asyncio

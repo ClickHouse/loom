@@ -44,6 +44,8 @@ def test_normalize_producer_folds_tool_names() -> None:
     assert normalize_producer("scip-typescript") == "typescript"
     assert normalize_producer("TypeScript") == "typescript"
     assert normalize_producer("cpp") == "clang"
+    assert normalize_producer("scip-java") == "jvm"
+    assert normalize_producer("java") == "java"  # a language, which names no tier
     assert normalize_producer("") == ""
 
 

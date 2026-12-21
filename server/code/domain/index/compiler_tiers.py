@@ -76,6 +76,8 @@ WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
 # Every compiler tier's producer: the loops over the checkouts an entry may have
 # (checkout_for each) walk these.
 TIER_PRODUCERS: tuple[str, ...] = tuple(t.producer for t in TIERS)
+# scip-java indexes the JVM tier: a tool's name need not hold its tier's
+_TOOL_TIERS: dict[str, str] = {t.tool: t.producer for t in TIERS}
 
 # The source files each producer emits documents for. An entry can run more than one
 # tier (Python and TypeScript in one repository); compiler rows carry no producer
@@ -109,9 +111,11 @@ def owns_path(producer: str, path: str) -> bool:
 
 
 def normalize_producer(producer: str) -> str:
-    """`scip-typescript`, `typescript` and `TypeScript` name the same tier; '' stays ''
-    (an entry that defers to its tree)."""
+    """`scip-typescript`, `typescript` and `TypeScript` name the same tier, and `scip-java`
+    names `jvm`; '' stays '' (an entry that defers to its tree)."""
     low = (producer or "").strip().lower()
+    if low in _TOOL_TIERS:
+        return _TOOL_TIERS[low]
     if low.startswith("scip-"):
         low = low[len("scip-") :]
     if low in ("cpp", "c++", "c"):
