@@ -13024,10 +13024,11 @@ in ClickHouse as before.
 596. **Reductions of live results** (no migration, no stored form; wire change on
      `live.query`): N reduces a call's result, or a stored handle, in Loom's store when
      the request sends `reduce`, storing the call's rows as a handle under rule 591's
-     gate and writing `live.reduce` audit rows, a new event type. N-1 refuses a call's
-     `reduce` as an unknown key of the call, with a 422. It serves `reduce` sent beside
-     `handle` as an unknown field, named in `ignored_args`, and answers a page of the
-     handle's raw rows; a client that finds `reduce` in `ignored_args` reads no groups.
+     gate and writing `live.reduce` audit rows, which N-1 does not write. N-1 refuses a
+     call's `reduce` as an unknown key of the call, with a 422. It serves `reduce` sent
+     beside `handle` as an unknown field, named in `ignored_args`, and answers a page of
+     the handle's raw rows; a client that finds `reduce` in `ignored_args` reads no
+     groups.
      Until every replica runs migration 318 N stores no handle, so a call with `reduce`
      answers `unavailable` with `reason: budget` and is not reduced. Nothing else is
      stored, so a rollback leaves only the handles rule 591 covers.

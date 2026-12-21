@@ -35,11 +35,12 @@ Stopped = Literal["rows", "bytes", "budget"]
 
 
 def normalise(value: Any) -> JsonValue:
-    """`value` as the JSON value a reply carries: a time as ISO 8601 UTC with `Z` (its
-    fraction only when not zero), a date as `YYYY-MM-DD`, an integer past
-    ±`SAFE_INT_MAX` and every Decimal as its exact text, a non-finite number as None, a
-    UUID, address or enum as its text, bytes as base64, a duration as seconds, a sequence
-    as a list and a mapping as an object with text keys."""
+    """`value` as the JSON value a reply carries: a time as ISO 8601, UTC with `Z` when
+    it has a date, always with six fraction digits so that times sort as their text, a
+    date as `YYYY-MM-DD`, an integer past ±`SAFE_INT_MAX` and every Decimal as its exact
+    text, a non-finite number as None, a UUID, address or enum as its text, bytes as
+    base64, a duration as seconds, a sequence as a list and a mapping as an object with
+    text keys."""
     if value is None or isinstance(value, bool | str):
         return value
     if isinstance(value, int):
@@ -51,8 +52,10 @@ def normalise(value: Any) -> JsonValue:
         return format(value, "f") if value.is_finite() else None
     if isinstance(value, datetime):
         at = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
-        return at.isoformat().replace("+00:00", "Z")
-    if isinstance(value, date | time):
+        return at.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    if isinstance(value, time):
+        return value.isoformat(timespec="microseconds")
+    if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, timedelta):
         return value.total_seconds()

@@ -234,22 +234,23 @@ The answer's `receipt` has `op: handle:<id>`, the plan with its defaults as `par
 `rows`, the groups; its `digest` is computed over the groups as any receipt is. More
 groups than `limit` answer `truncated` with `cut.reason: limit`, and while `limit` is
 below 10,000 a `cut.next` that asks for them all, in the same `format`. Groups larger
-than the reply answer a preview, and `cut.next` pages a handle of the groups. When there
-are also more groups than `limit`, that handle's pages answer `rows_total_at_least`, and
-a reduction of the answer's `handle` with the receipt's `params` and a larger `limit`
-asks for more. A call that read no row answers the reduction of nothing, with no handle:
-no rows when it groups, or one row whose counts are 0 and whose other aggregates are
-`null`. Its receipt names the operation's address as `op`, and its `params` are
+than the reply answer a preview, and `cut.next` pages a handle of the groups, which a
+reduction of a stored handle keeps no longer than that handle. When there are also more
+groups than `limit`, that handle's pages answer `rows_total_at_least`, and a reduction of
+the answer's `handle` with the receipt's `params` and a larger `limit` asks for more. A
+call that read no row answers the reduction of nothing, with no handle: no rows when it
+groups, or one row whose counts are 0 and whose other aggregates are `null`. Its receipt
+names the operation's address as `op`, and its `params` are
 `{"params": <the call's parameters as bound>, "reduce": <the plan with its defaults>}`,
 whose digest is `params_digest`, so two calls with different parameters that read nothing
 have different receipts. A reduction that runs past the request's deadline or past
 `live_result_max_bytes` of groups answers `cut_off` with `reason` `deadline` or `bytes`,
-and one whose groups the server cannot hold beside its other live rows answers
-`skipped: budget`. When Loom cannot store the call's rows, while the fleet is still
-upgrading or past the organization's handle bytes, the call answers `unavailable` with
-`reason: budget` and `retry_after_s`, and is not reduced. Each reduction writes a
-`live.reduce` audit row per namespace: the handle, the operation, the plan's digest, the
-receipt's digest and the rows read and answered, never a value.
+and a reduction of a stored handle whose groups the server cannot hold beside its other
+live rows answers `skipped: budget`. When Loom cannot store the call's rows, while the
+fleet is still upgrading or past the organization's handle bytes, the call answers
+`unavailable` with `reason: budget` and `retry_after_s`, and is not reduced. Each
+reduction writes a `live.reduce` audit row per namespace: the handle, the operation, the
+plan's digest, the receipt's digest and the rows read and answered, never a value.
 
 ## Formats
 

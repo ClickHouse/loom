@@ -171,14 +171,20 @@ class HandleRows:
 
 
 async def store(
-    org: str, results: Sequence[HandleRows], *, owner: HandleOwner, ttl_s: float
+    org: str,
+    results: Sequence[HandleRows],
+    *,
+    owner: HandleOwner,
+    ttl_s: float,
+    until: datetime | None = None,
 ) -> list[HandleRef | None]:
     """Store each of `results` as a handle `owner` may page for the lower of `ttl_s` and
-    `live_handle_ttl_s` seconds, all their pages in one insert: one org read and one part
-    a call. `live.query` calls it once for a request's cuts, and before that once for the
-    results its reduce calls read. A result's ref is None with no row to store, when not
-    every live replica runs `HANDLES_MIGRATION`, or when the org's unexpired handles, with
-    the results stored before it, would pass `live_handle_max_bytes_per_org`.
+    `live_handle_ttl_s` seconds, and never past `until`, all their pages in one insert:
+    one org read and one part a call. `live.query` calls it once for a request's cuts, and
+    before that once for the results its reduce calls read. A result's ref is None with
+    no row to store, when not every live replica runs `HANDLES_MIGRATION`, or when the
+    org's unexpired handles, with the results stored before it, would pass
+    `live_handle_max_bytes_per_org`.
 
     The bound is read once, then written: stores racing in one org may each pass it, so
     the org may hold what each concurrent store adds past it, which the next store's read
@@ -193,6 +199,8 @@ async def store(
         return refs
     held_bytes = await handles_store.org_bytes(org)
     expires_at = utc_now() + timedelta(seconds=min(ttl_s, settings.live_handle_ttl_s))
+    if until is not None:
+        expires_at = min(expires_at, until)
     stamp = _b36(int(expires_at.timestamp()))
     owned = {
         "org": org,
@@ -497,12 +505,15 @@ class ReduceAnswer:
     # The groups in the plan's order, at most its limit: each row its group keys, then
     # its aggregates. Its total is exact unless more groups exist.
     table: ResultTable
-    # More groups exist than the plan's limit.
-    truncated: bool
     # The digest of the plan as the wire writes it, defaults filled in.
     plan_digest: str
     # The receipt digest of the groups, under the address `handle:<id>`.
     receipt_digest: str
+
+    @property
+    def truncated(self) -> bool:
+        """More groups exist than the plan's limit."""
+        return not self.table.total_exact
 
 
 @dataclass(frozen=True, slots=True)
@@ -575,9 +586,10 @@ async def reduce(
     (a `time.monotonic()` instant) or the live source's `max_execution_s`, whichever comes
     first, at least a second, and at `live_result_max_bytes` of result. A page expired or
     erased since `m` was read answers as a page read does. `reserve(n)` asks the process
-    for the `n` bytes of the groups read (`broker.reserve_result_bytes`); a refusal drops
-    them. One `live.reduce` audit row per namespace of the pages names the handle, the
-    digests and the counts, never a value."""
+    for the `n` bytes of the groups read (`broker.reserve_result_bytes`, or a hold past the
+    bound for groups that stand for rows the request holds already); a refusal drops them.
+    One `live.reduce` audit row per namespace of the pages names the handle, the digests
+    and the counts, never a value."""
     resolved = resolve(plan, m.columns)
     if isinstance(resolved, ReduceRefusal):
         return resolved
@@ -611,7 +623,7 @@ async def reduce(
     receipt = receipts.result_digest_of(
         receipt_op(m.handle_id), plan_digest, table.columns, table.rows_sha256
     )
-    answer = ReduceAnswer(table, not table.total_exact, plan_digest, receipt)
+    answer = ReduceAnswer(table, plan_digest, receipt)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     log.debug(
         "live reduce %s plan %s: %d groups in %d ms",

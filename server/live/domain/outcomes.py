@@ -352,6 +352,7 @@ REDUCE_NOTHING: Final = "Send group_by, aggregates or both."
 REDUCE_UNSTORED: Final = (
     "Loom could not store this result to reduce it right now; retry after {retry_after_s} s."
 )
+REDUCE_ROUTED: Final = "A {name} operation does not reduce its rows; drop reduce."
 
 
 def reduce_unknown_text(name: str, columns: Sequence[str]) -> str:

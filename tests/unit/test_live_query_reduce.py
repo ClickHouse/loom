@@ -24,7 +24,7 @@ from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput, L
 from server.live.app import broker, handles, query
 from server.live.app.handles import HandleOrigin, HandleRows
 from server.live.domain import digests, outcomes, receipts
-from server.live.domain.jsonrows import row_text
+from server.live.domain.jsonrows import RESERVE_CHUNK, row_text
 from server.live.domain.reduce import Resolved
 from server.live.store import handles as handles_store
 from server.observability import audit
@@ -246,6 +246,47 @@ async def test_a_result_that_cannot_be_stored_is_dropped_not_reduced(
     assert c.rewrite == {"text": outcomes.REDUCE_UNSTORED.format(retry_after_s=30)}
     assert c.rows is None and c.handle is None and c.receipt is None
     assert len(engine.calls) == 1 and reducer.reads == []
+
+
+async def test_a_reduce_call_whose_read_filled_the_process_bound_answers_its_groups(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The groups stand for rows the call's read holds already, so they count past the
+    process's bound on live rows, which that read filled."""
+    _serve(monkeypatch, engine)
+    monkeypatch.setattr(broker, "result_bytes_per_process", lambda: RESERVE_CHUNK)
+    held_while_reduced: list[int] = []
+    reducer.during = lambda: held_while_reduced.append(broker._RESULTS.reserved)
+    c = _one(await _call(reduce=_PLAN))
+    assert held_while_reduced == [RESERVE_CHUNK]
+    assert (c.status, c.row_count, c.rows_total) == ("ok", 2, 3)
+    assert broker._RESULTS.reserved == 0
+
+
+async def test_a_routed_call_refuses_reduce_and_routes_nothing(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve(monkeypatch, engine)
+    routed: list[LiveCallIn] = []
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        routed.append(call)
+        return LiveCallResult(id="", op=call.op, status="ok")
+
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    call = LiveCallIn.model_validate({"op": "team/composite/weekly", "reduce": _PLAN})
+    request = LiveQueryInput(org="acme", calls=[call])
+    c = _one(await query.handle_live_query(request))
+    assert (c.status, c.reason, c.source) == ("refused", "param_invalid", None)
+    assert c.rewrite == {
+        "param": "reduce",
+        "schema": None,
+        "value": None,
+        "text": "A composite operation does not reduce its rows; drop reduce.",
+    }
+    assert routed == [] and engine.calls == [] and held.rows == []
 
 
 async def test_a_call_that_read_no_row_reduces_to_none_with_no_handle(
@@ -645,6 +686,18 @@ async def test_groups_count_against_the_process_bound_on_live_rows(
     c = _one(await _reduce(handle_id))
     assert (c.status, c.row_count) == ("ok", 2)
     assert asked == [sum(len(row_text(r)) for r in (("a", 2), ("b", 1)))] * 2
+
+
+async def test_a_group_handle_expires_no_later_than_its_input(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handle_id = await _stored(_serve(monkeypatch, engine), ttl_s=120)
+    reducer.rows = [(f'"group-{i:04d}"', i) for i in range(400)]
+    c = _one(await _reduce(handle_id, {**_PLAN, "limit": 10_000}, chars=4_000))
+    assert c.cut is not None and c.cut.next is not None and c.handle is not None
+    assert c.handle.expires_at < held.now() + timedelta(seconds=settings.live_handle_ttl_s)
+    groups = held.of(c.cut.next.arguments["handle"])
+    assert groups and {p["expires_at"] for p in groups} == {c.handle.expires_at}
 
 
 async def test_a_group_handle_makes_its_groups_again_from_the_whole_result(

@@ -39,7 +39,7 @@ _SERVED: Final[Mapping[ColumnKind, frozenset[str]]] = {
     "string": frozenset({"count", "min", "max", "uniq"}),
     "other": frozenset({"count", "uniq"}),
 }
-# Functions whose value never fits in the column's own type: counts, by output name.
+# The functions whose value is a count, UInt64 whatever the column.
 _COUNTS: Final = frozenset({"count", "uniq"})
 # not a setting: Decimal128's 38 digits, the widest decimal a 128-bit sum holds
 _DECIMAL_DIGITS_MAX: Final = 38

@@ -5,6 +5,7 @@ request."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 from server.live.api.models import LiveCallIn, LiveQueryInput, ReducePlan
 from server.live.app.query import reduction_of
 from server.live.domain import outcomes
+from server.live.domain.jsonrows import normalise
 from server.live.domain.reduce import (
     AVAILABLE_MAX,
     Aggregate,
@@ -260,6 +262,18 @@ def test_count_of_a_column_counts_its_values() -> None:
 # ---- rows
 
 
+def test_times_are_written_at_one_width_so_their_text_sorts_as_they_do() -> None:
+    """min, max and the order of a time column compare its text."""
+    noon = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    later = noon + timedelta(milliseconds=500)
+    assert [normalise(later), normalise(noon)] == [
+        "2026-01-01T12:00:00.500000Z",
+        "2026-01-01T12:00:00.000000Z",
+    ]
+    assert normalise(noon) < normalise(later)
+    assert normalise(time(12)) < normalise(time(12, 0, 0, 500_000))
+
+
 def test_a_row_parses_its_group_keys_and_normalises_its_aggregates() -> None:
     from decimal import Decimal
 
@@ -331,3 +345,6 @@ def test_every_reduction_sentence_is_a_fixed_one() -> None:
         "reduce works on the whole result; drop max_rows."
     )
     assert "{retry_after_s}" in outcomes.REDUCE_UNSTORED
+    assert outcomes.REDUCE_ROUTED.format(name="composite") == (
+        "A composite operation does not reduce its rows; drop reduce."
+    )

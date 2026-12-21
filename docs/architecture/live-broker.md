@@ -237,23 +237,27 @@ A reduction runs in Loom's store, never upstream (`server/live/domain/reduce.py`
 `handles.reduce`). Its plan is checked against the result's columns before anything
 runs; a call that sends one is stored whole as a handle, cut or not, and the handle is
 reduced. Every name resolves to a column's 1-based position in the stored row, bound as
-a parameter, so no name reaches the statement's text. The statement reads the
-handle's pages across the namespaces they were stored in, one copy of each page however
-many an insert retry wrote (`LIMIT 1 BY page`), groups by each key's raw JSON text,
-which one encoder writes one way per type, and reads each aggregated value as its
-column's kind: integers widened to 128 bits for a sum, `Decimal` at its scale. It sorts
-by the plan's order, then by each key's typed value, and reads one group past the
-plan's limit to know it cut. It runs with sequential consistency, at most the request's
-whole seconds left (at least 1) within the source's `max_execution_s`, and at most
-`live_result_max_bytes` of result, its bounds answering `cut_off`. A reduction of a
-stored handle first reads its pages' namespaces and audiences without their rows, and
-answers as a page read does for a handle the caller cannot read. The statement also
-counts the rows it read across every group; fewer than the pages hold, a page expired or
-erased since they were listed, answers as a page read of that handle does. The groups
-count against the process's bound on live rows once read, and a refusal drops them as
-`skipped: budget`. Groups cut to the reply are stored as their own handle, under the
-input's namespace, its total a lower bound when more groups exist past the plan's limit;
-an input stored across namespaces names no `next`.
+a parameter, so no name reaches the statement's text. The statement reads the handle's
+pages across the namespaces they were stored in, one copy of each page however many an
+insert retry wrote (`LIMIT 1 BY page`), groups by each key's raw JSON text, which one
+encoder writes one way per type, times at one width so that their text sorts as they do,
+and reads each aggregated value as its column's kind: integers widened to 128 bits for a
+sum, `Decimal` at its scale. It sorts by the plan's order, then by each key's typed
+value, and reads one group past the plan's limit to know it cut. It runs with sequential
+consistency, at most the request's whole seconds left (at least 1) within the source's
+`max_execution_s`, and at most `live_result_max_bytes` of result, its bounds answering
+`cut_off`. A reduction of a stored handle first reads its pages' namespaces and
+audiences without their rows, and answers as a page read does for a handle the caller
+cannot read. The statement also counts the rows it read across every group; fewer than
+the pages hold, a page expired or erased since they were listed, answers as a page read
+of that handle does. The groups of a stored handle count against the process's bound on
+live rows once read, and a refusal drops them as `skipped: budget`; a call's groups
+stand for the rows its read holds already, which may have filled that bound, so they
+count past it. A call to a reserved source name, which a router answers, refuses
+`reduce` as `param_invalid`. Groups cut to the reply are stored as their own handle,
+under the input's namespace, its total a lower bound when more groups exist past the
+plan's limit; an input stored across namespaces names no `next`. That handle lives as
+long as a call's input, and expires no later than a stored handle it reduced.
 
 ## Shared calls
 
@@ -755,7 +759,8 @@ them, within 75 minutes of `live_handle_ttl_s` and the 900 s margin passing, and
 erasure the earlier build completes meanwhile leaves them: request it again once this
 build serves alone ([rolling upgrades](rolling-upgrades.md#the-rules), rule 591, and the
 [rollback note](../operations/upgrades.md#rollback)).
-A reduction adds no table or column: its rows are the handles' and its audit rows are of
-a new event type. A build before it refuses a call's `reduce` as an unknown key, and
-serves `reduce` beside `handle` as an unknown field, named in `ignored_args`, answering a
-page of the handle's rows (rule 596).
+
+A reduction adds no table or column: its rows are the handles', and its audit rows are of
+an event type an earlier build does not write. A build before it refuses a call's
+`reduce` as an unknown key, and serves `reduce` beside `handle` as an unknown field, named
+in `ignored_args`, answering a page of the handle's rows (rule 596).
