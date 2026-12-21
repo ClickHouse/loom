@@ -272,7 +272,7 @@ async def test_the_store_of_a_repository_whose_last_shared_branch_was_pinned_is_
     await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
     REG[:] = [_reg(A, "")]
     store_sweep._own_since[(ORG, A)] = -7200.0
-    store_sweep._freed.clear()
+    store_sweep._listed_at = -store_sweep._DAY_S
     pinned = SimpleNamespace(org=ORG, repo=REPO, namespace=A, content_store="")
     monkeypatch.setattr(repos, "registry_repos", lambda: [pinned])
 
@@ -356,18 +356,29 @@ async def test_an_ordinary_namespace_that_starts_with_crs_is_not_freed_beside_a_
     assert [str(r["chunk_id"]) for r in kept] == [IDS[0]]
 
 
-async def test_a_store_that_no_repository_of_the_org_names_is_left(repo: Any) -> None:
-    """A namespace of the reserved form that is no listed repository's store and holds no
-    chunk a member row names is not freed."""
-    stranger = content_stores.store_namespace(ORG, "someone/else")
-    await repo.insert_rows("code_chunks", [_row(stranger, 1, "a.py", 1, "one")])
-
-    assert await store_sweep.free_org(ORG) == 0
-    left = await repo._ch.query_all(
-        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
-        {"o": ORG, "s": stranger},
+@pytest.mark.parametrize("way", ["erasure", "daily sweep"])
+async def test_the_store_of_a_removed_repository_is_freed_when_no_member_row_is_left(
+    repo: Any, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """The last branch is removed and its first purge leaves the store's rows: no registry row
+    lists the repository and no member row names a chunk, and the full reserved name says the
+    namespace is a store."""
+    await write_chunk_rows(repo, ORG, B, new=[_row(B, 0, "a.py", 1, "only b")])
+    await repo._ch.execute(
+        "DELETE FROM loom.code_chunk_members WHERE org = {o:String} AND namespace = {n:String}",
+        {"o": ORG, "n": B},
     )
-    assert len(left) == 1
+    REG[:] = []
+    monkeypatch.setattr(repos, "registry_repos", lambda: [])
+    assert await _store_ids(repo) == {IDS[0]}
+
+    if way == "erasure":
+        assert await store_sweep.free_org(ORG) == 1
+    else:
+        store_sweep._listed_at = -store_sweep._DAY_S
+        await store_sweep.sweep_when_due()
+
+    assert await _store_ids(repo) == set()
 
 
 async def test_free_org_frees_a_table_the_vector_mapping_no_longer_names(
@@ -460,3 +471,48 @@ async def test_a_stub_embedded_across_its_branchs_erasure_is_not_written_back(
         {"o": ORG, "s": STORE},
     )
     assert [r["embedding_dim"] for r in row] == ([] if erased else [3072])
+
+
+async def test_a_stub_whose_store_is_held_is_given_back_and_not_counted_as_written(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A freeing (or a pin) holds the store's lease while the stub is embedded: the vector is
+    not written, the call says it embedded nothing and hands the stub back, and the stub is
+    still pending, so a caller that reads the page again leaves it out instead of paying for
+    its text again."""
+    from server.code.app.index.entry_lock import pass_lease
+    from server.code.workers import embed_recovery as rec
+
+    stub = {**_row(A, 0, "a.py", 1, "text"), "embedding": [], "embedding_dim": 0}
+    await write_chunk_rows(repo, ORG, A, new=[stub])
+    rows = await repo.pending_embed_chunks(ORG, A, MODEL, 3, 10)
+
+    async def group_vectors(
+        _repo: Any, _org: Any, _ns: Any, _src: Any, group: Any, *_a: Any
+    ) -> Any:
+        return rec._Staged(group, {i: [1.0, 0.0] + [0.0] * 3070 for i in range(len(group))}, {}, [])
+
+    async def clip(texts: list[str], _embedder: Any) -> list[str]:
+        return texts
+
+    monkeypatch.setattr(rec, "_group_vectors", group_vectors)
+    monkeypatch.setattr(rec.org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr("server.code.app.index.embed_text.clip_for_embedding", clip)
+    result = rec.CodeEmbedRecoveryResult()
+
+    async with pass_lease("code_store", ORG, STORE):
+        call = await rec._embed_rows(
+            repo,
+            "code_chunks",
+            rows,
+            object(),
+            text_of=lambda r: str(r["content"]),
+            max_attempts=3,
+            result=result,
+            calls=rec.OrgCalls(),
+            refused=[],
+        )
+
+    assert (call.embedded, result.rows_written) == (0, 0)
+    assert [str(r["chunk_id"]) for r in call.unanswered] == [IDS[0]]
+    assert len(await repo.pending_embed_chunks(ORG, A, MODEL, 3, 10)) == 1

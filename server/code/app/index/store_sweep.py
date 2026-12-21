@@ -37,7 +37,7 @@ from typing import Any
 
 from server.code.app.index import retire
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
-from server.code.domain.index import content_stores, repos
+from server.code.domain.index import content_stores
 from server.code.store.index import CodeRepo, content_store
 from server.core import ch as ch_core
 from server.core import governance_journal
@@ -48,8 +48,10 @@ logger = logging.getLogger("loom.code_index.store_sweep")
 
 _RECENT_S = 3600.0  # not a setting: longer than a process takes to read the registry again
 _DAY_S = 86400.0  # not a setting: the stores are freed when a branch goes and once a day
-# (org, store) -> when this process last freed it, monotonic.
-_freed: dict[tuple[str, str], float] = {}
+# When this process last listed the stores that hold rows, monotonic, and the ones of that
+# listing it has not freed yet.
+_listed_at = -_DAY_S
+_due: list[tuple[str, str]] = []
 # (org, namespace) -> when this process first read the entry as one with rows of its own, monotonic.
 _own_since: dict[tuple[str, str], float] = {}
 
@@ -128,7 +130,6 @@ async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
     async with pass_lease("code_store", org, store):
         with governance_journal.not_journalled("code.reindex"), sequential_reads():
             freed = await _free(ch, org, store)
-    _freed[(org, store)] = time.monotonic()
     return freed
 
 
@@ -146,70 +147,66 @@ async def _free(ch: Any, org: str, store: str) -> int:
         " WHERE org = {org:String} AND namespace IN {dropped:Array(String)}",
         {"org": org, "dropped": dropped},
     ):
+        names = [str(r["namespace"]) for r in held]
+        for name in names:  # first: a branch held in the store again is copied from the start
+            await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
         await ch.execute(
             "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
             " AND namespace IN {held:Array(String)}",
-            {"org": org, "held": [str(r["namespace"]) for r in held]},
+            {"org": org, "held": names},
         )
     return freed
+
+
+async def held_stores(ch: Any, org: str | None = None) -> list[tuple[str, str]]:
+    """The (org, store) of every namespace of the reserved store form that holds chunk rows, in
+    `org` or in every org. The full name says it is a store; a repository that is gone, or a
+    branch whose member rows are gone, leaves its store listed here until it is freed."""
+    found: set[tuple[str, str]] = set()
+    for table in await store_tables(
+        ch
+    ):  # a model mapped to its own table holds its rows there alone
+        rows = await ch.query_all(
+            f"SELECT DISTINCT org, namespace FROM {table}"
+            f" WHERE {store_name_sql()}" + ("" if org is None else " AND org = {org:String}"),
+            {} if org is None else {"org": org},
+        )
+        found |= {(str(r["org"]), str(r["namespace"])) for r in rows}
+    return sorted(found)
 
 
 async def free_org(org: str, *, ch: Any | None = None) -> int:
-    """`free_store` of every store `org` holds rows in. A namespace is a store only by its full
-    reserved name, and only when it is the store of a repository the registry lists for the
-    org, or a live member row names a chunk of it."""
+    """`free_store` of every store `org` holds rows in."""
     ch = ch or ch_core.get_client()
-    tables = await store_tables(ch)
-    with sequential_reads():
-        rows = await CodeRepo(ch).registry_rows()
-    known = {content_stores.store_namespace(org, str(r["repo"])) for r in rows if r["org"] == org}
-    stores: set[str] = set()
-    for table in tables:  # a model mapped to its own table holds its rows there alone
-        found = await ch.query_all(
-            f"SELECT DISTINCT namespace FROM {table}"
-            f" WHERE org = {{org:String}} AND {store_name_sql()}",
-            {"org": org},
-        )
-        stores |= {str(r["namespace"]) for r in found}
     freed = 0
-    for store in sorted(stores):
-        if store in known or await _named_by_members(ch, org, store, tables):
-            freed += await free_store(org, store, ch=ch)
+    for _, store in await held_stores(ch, org):
+        freed += await free_store(org, store, ch=ch)
     return freed
 
 
-async def _named_by_members(ch: Any, org: str, store: str, tables: list[str]) -> bool:
-    """Whether a live member row of `org` names a chunk of `store`."""
-    for table in tables:
-        row = await ch.query_one(
-            "SELECT 1 AS one FROM loom.code_chunk_members FINAL"
-            " WHERE org = {org:String} AND tombstoned_at IS NULL"
-            f" AND (embedding_model, chunk_id) IN (SELECT {content_store.MODEL_OF}, chunk_id"
-            f" FROM {table} WHERE org = {{org:String}} AND namespace = {{store:String}}) LIMIT 1",
-            {"org": org, "store": store},
-        )
-        if row:
-            return True
-    return False
-
-
 async def sweep_when_due() -> None:
-    """Free the store of every repository the registry names that this process has not freed in
-    a day: a store whose last shared branch was pinned holds what the pinned branch's member
-    rows name, and is no branch's `content_store` any more."""
-    stores = sorted(
-        {(c.org, content_stores.store_namespace(c.org, c.repo)) for c in repos.registry_repos()}
-    )
-    for key in [k for k in _freed if k not in stores]:  # a repository that left the registry
-        del _freed[key]
-    for org, store in stores:
-        if time.monotonic() - _freed.get((org, store), -_DAY_S) < _DAY_S:
-            continue
+    """Free every store that holds rows, once a day: a store whose last shared branch was
+    pinned holds what the pinned branch's member rows name, a removed repository's store holds
+    what its last purge left. A store that was held by a pin or another freeing, or whose
+    freeing failed, is tried again on the next pass."""
+    global _listed_at, _due
+    if time.monotonic() - _listed_at >= _DAY_S:
+        try:
+            _due = await held_stores(ch_core.get_client())
+        except Exception:
+            logger.exception("listing the stores to free failed")
+            return  # the next pass lists again
+        _listed_at = time.monotonic()
+    waiting: list[tuple[str, str]] = []
+    for org, store in _due:
         try:
             await free_store(org, store)
         except EntryLockHeld:
             logger.info(
                 "store %s/%s is held by a pin or another freeing; freed on a later pass", org, store
             )
+            waiting.append((org, store))
         except Exception:
             logger.exception("freeing store %s/%s failed", org, store)
+            waiting.append((org, store))
+    _due = waiting

@@ -95,7 +95,6 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/common.py::_TRACE_TASKS": _IN_FLIGHT,
     "server/code/app/commit_cache.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index/bootstrap.py::_CHMOD_FAILED": _PER_MIRROR,
-    "server/code/app/index/store_sweep.py::_freed": "code-keyed: the store of a repository the registry lists, pruned to them at each daily sweep",
     "server/code/app/index/store_sweep.py::_own_since": "code-keyed: an active registry branch with rows of its own, pruned to them at each freeing",
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,

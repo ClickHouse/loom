@@ -585,7 +585,7 @@ async def _vectors_for(
 
 class EmbedCall(NamedTuple):
     """What `_embed_rows` did with its rows: the number it embedded, and the stubs it left
-    as they are because the provider did not answer their call."""
+    as they are because the provider did not answer their call or a freeing held their store."""
 
     embedded: int
     unanswered: list[dict[str, Any]]
@@ -638,14 +638,18 @@ async def _embed_rows(
             )
             if vectors:
                 landed.add((org, ns))
-    await _insert_replacements(repo, table, replacements)
-    result.rows_written += len(replacements)
+    written, waiting = await _insert_replacements(repo, table, replacements)
+    result.rows_written += written
     result.provider_unavailable += len(unanswered)
     if table == "code_chunks":
         landed = _branches_of(landed)
         _unpublished.update(landed)
         result.chunks_landed.update(landed)
-    return EmbedCall(embedded, unanswered)
+    # A row that waited for a freeing is no vector landed: its stub is read again, and the
+    # caller leaves it out of the pages it reads as it leaves the unanswered.
+    return EmbedCall(
+        embedded - sum(1 for r in waiting if r["embedding_dim"]), [*unanswered, *waiting]
+    )
 
 
 def _branches_of(landed: set[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -659,24 +663,33 @@ def _branches_of(landed: set[tuple[str, str]]) -> set[tuple[str, str]]:
     }
 
 
-async def _insert_replacements(repo: Any, table: str, replacements: list[dict[str, Any]]) -> None:
+async def _insert_replacements(
+    repo: Any, table: str, replacements: list[dict[str, Any]]
+) -> tuple[int, list[dict[str, Any]]]:
     """The pass's replacement rows in one insert, except the store's: a row of a store goes in
     under the store's lease and only when a live member row still names its chunk, since the
     branch the stub belonged to may have been erased while the embed call was out. A store
-    held by a freeing keeps its stubs for the next pass."""
+    held by a freeing keeps its stubs for the next pass. The number of rows written, and the
+    rows that waited for that."""
     from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
     from server.code.store.index import content_store
 
     stored = [r for r in replacements if table == "code_chunks" and is_store_name(r["namespace"])]
     held = {id(r) for r in stored}
-    await repo.insert_rows(table, [r for r in replacements if id(r) not in held])
+    plain = [r for r in replacements if id(r) not in held]
+    await repo.insert_rows(table, plain)
+    written, waiting = len(plain), []
     for org, store in sorted({(str(r["org"]), str(r["namespace"])) for r in stored}):
         try:
             async with pass_lease("code_store", org, store):
                 rows = [r for r in stored if (r["org"], r["namespace"]) == (org, store)]
-                await repo.insert_rows(table, await content_store.named_rows(repo, org, rows))
+                named = await content_store.named_rows(repo, org, rows)
+                await repo.insert_rows(table, named)
+                written += len(named)
         except EntryLockHeld:
             logger.info("code_embed_recovery: store %s/%s is held; its stubs wait", org, store)
+            waiting += [r for r in stored if (r["org"], r["namespace"]) == (org, store)]
+    return written, waiting
 
 
 def _reuse_source(table: str, org: str, ns: str) -> str:
