@@ -1068,15 +1068,17 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     cuts any stage, named in `partial_reason` with no provider failure. A waiting search
     keeps its order when its deadline passes or its caller's cut comes within 500 ms:
     the deadline of a `search.query` section or of a `code.search` over several
-    namespaces or a repository group (`code_search_fanout_timeout_ms`), the three
+    namespaces or a repository group (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`), the three
     quarters of a `context.pack`'s `deadline_ms` its sections get, the wall budget of
     memory search's read-your-writes re-read and iterative retry, or the end of an
     assistant answer whose tool call runs the search. Each of these cuts but a
     `search.query` section's is fixed: a section's moves out while the request waits on
     a provider, so it bounds only the wait, where a fixed cut, less 500 ms, also bounds
     the inference a waiting search would run (the rate, above). A search whose deadline
-    passes before the inference starts none and names
-    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`.
+    passes during the checks it makes before the inference, before it asks for the slot,
+    starts none and names
+    `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`; one
+    whose deadline passes while it waits for the slot keeps its order as `busy`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
