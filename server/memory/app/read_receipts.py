@@ -537,7 +537,7 @@ def _built_or_refused[T](name: str, queue: read_batch.Table, build: Callable[[],
     counted on `queue`'s table, when it raises."""
     try:
         return build()
-    except Exception as e:
+    except Exception as e:  # any build failure refuses the read before its reply
         _lost(name, e, refused=True)
         raise receipt_commit.refused(queue, receipt_commit.UNBUILT) from e
 

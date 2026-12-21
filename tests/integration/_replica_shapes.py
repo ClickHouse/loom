@@ -10,15 +10,17 @@ skips its test while its stack does not answer; it never starts one:
 Once a session, a fixture creates both Loom databases as Replicated on every replica, as a
 replicated deployment does before its first migration, and starts a Loom server on the
 first replica under the ClickHouse authority, whose boot migrates them. It yields the
-layout: the server's URL, a client of each replica, and the stop and start of one.
+layout: the server's URL, a client of each replica, the stop and start of one, and
+another server on the first replica.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import subprocess
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,8 @@ class ReplicaShape:
     # Each replica's HTTP port, `ch-1` (the server's) first.
     ports: tuple[int, ...]
     url: str = ""
+    # The server's environment over this process's.
+    env: Mapping[str, str] = field(default_factory=dict)
 
     def client(self, i: int) -> Any:
         """A client of replica `i`, 0 being the server's."""
@@ -63,6 +67,10 @@ class ReplicaShape:
             database="default",
             secure=False,
         )
+
+    def server(self, name: str) -> AbstractContextManager[str]:
+        """Another Loom server on the first replica, configured as the fixture's; its URL."""
+        return loom_server(name, self.env, ready_timeout=_BOOT_S)
 
     def answers(self, i: int) -> bool:
         try:
@@ -138,7 +146,7 @@ def _shape(compose: str, ports: tuple[int, ...]) -> Iterator[ReplicaShape]:
         "LOOM_STORAGE_AUTHORITY": "clickhouse",
     }
     with loom_server(f"replicas-{len(ports)}", env, ready_timeout=_BOOT_S) as url:
-        yield dataclasses.replace(shape, url=url)
+        yield dataclasses.replace(shape, url=url, env=env)
 
 
 @pytest.fixture(scope="session")

@@ -179,7 +179,7 @@ def test_all_covers_every_read_with_a_callers_token_and_off_none(
 ) -> None:
     monkeypatch.setattr(settings, "audit_reads_required", "all")
     _read(person())
-    _read(None)  # a worker, a command line, a deployment with authentication off
+    _read(None)  # no verified token: a worker, a command line, no bearer with auth off
     assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
     monkeypatch.setattr(settings, "audit_reads_required", "off")
     monkeypatch.setattr(settings, "read_receipts_enabled", True)

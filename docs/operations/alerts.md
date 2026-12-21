@@ -117,12 +117,23 @@ two-replica self-hosted ClickHouse one replica down refuses every covered read
 ([required receipts](../architecture/read-receipts.md#required-receipts)).
 
 First step: `/v1/health` and `system.replicas` (`active_replicas` below `total_replicas` for
-`read_receipts` or `read_receipts_private`), then the server log's `read receipts not
-committed` lines, which name the ClickHouse error, and `loom.read_receipts.commit_wait`
-for commits that run near their 5-second quorum wait. Bring the stopped replica back. To
-keep serving through one replica's loss, add a third replica in a third zone or move to
-shared storage; until then, `audit_reads_required` set to `off` serves the reads with
-their receipts queued after the answer (`loom settings set audit_reads_required off`).
+`read_receipts` or `read_receipts_private`), then the server log, which has a line for
+each cause but one, at most once a minute:
+
+- `read receipts not committed to <table>`: no quorum or the store did not confirm the
+  insert, with the ClickHouse error;
+- `read receipts not written`: a live replica is older than the receipts' migration, or
+  the list of live replicas was not read;
+- `read receipts of <op> not recorded (the read was refused`: the rows could not be built.
+
+A read refused because too many of the process's receipts already waited on their commit
+logs no line: `loom.read_receipts.commit_wait` shows the commits that hold them, running
+near their 5-second quorum wait.
+
+Bring the stopped replica back. To keep serving through one replica's loss, add a third
+replica in a third zone or move to shared storage; until then, `audit_reads_required` set
+to `off` serves the reads with their receipts queued after the answer (`loom settings set
+audit_reads_required off`).
 
 ## LoomRateLimiterAdmittedOnError
 

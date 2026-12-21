@@ -475,7 +475,8 @@ def test_a_notice_for_the_stored_value_is_a_warning_with_its_sentence(
 ) -> None:
     """Fails when the doctor grades the environment's value rather than the stored override
     the server applies, adopts that override into this process, takes an override the
-    server ignores, or reports a notice as other words than its own."""
+    server ignores, reports a notice as other words than its own, or reads without
+    checking the deployment it reads."""
     from server.cli import doctor
     from server.insights.app import setting_notices
     from server.settings import settings
@@ -500,6 +501,7 @@ def test_a_notice_for_the_stored_value_is_a_warning_with_its_sentence(
     capped_count["stored"] = {(REQUIRED,): "agents"}  # refused by its check: not applied
     assert doctor._doctor_settings_notices_check()[1] == doctor.PASS
     assert asked == ["off", "bots", "off"] and settings.audit_reads_required == "off"
+    assert all(kw["check_authority"] is True for kw in capped_count["connected"])
 
 
 def test_unread_notices_are_a_warning_naming_why(

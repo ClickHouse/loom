@@ -50,7 +50,8 @@ async def test_requiring_receipts_on_two_self_hosted_replicas_warns_with_the_und
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the change that makes one replica's loss refuse every covered read says
-    nothing, or its warning carries no value to go back to."""
+    nothing, its warning carries no value to go back to, or it does not say how many
+    replicas are active."""
     _layout(monkeypatch, ReplicaShape("two_replica_self_hosted", 2, 2))
     [warning] = await setting_notices.advise(
         REQUIRED, before=_row("off"), after=_row("bots", "override"), ch=object()
@@ -61,7 +62,9 @@ async def test_requiring_receipts_on_two_self_hosted_replicas_warns_with_the_und
         "off",
         "default",
     )
-    assert warning["text"].startswith(f"{REQUIRED}=bots on a two-replica self-hosted ClickHouse")
+    assert warning["text"].startswith(
+        f"{REQUIRED}=bots on a two-replica self-hosted ClickHouse (2 of 2 replicas active now)"
+    )
 
 
 @pytest.mark.asyncio
@@ -134,6 +137,7 @@ async def test_a_value_in_force_carries_its_notices_whoever_set_it(
         ("receipts_refused_while_replica_down", REQUIRED),
     ]
     assert all(n["text"] and "previous_source" not in n for n in notices)
+    assert "(1 of 2 replicas active now)" in notices[1]["text"]
     assert fleet == [setting_gates.FLEET_GATED[REQUIRED].migration]
 
     _fleet(monkeypatch, at=True)

@@ -19,6 +19,7 @@ from typing import Any, Final
 
 from server.auth import agents
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.ch import QUORUM_RETRY_CODES
 from server.core.ch_errors import error_code
 from server.core.error_summary import error_summary
@@ -42,8 +43,7 @@ _RETRY_AFTER_S: Final = 5
 # Rows of this process's commits waiting on their insert, by table.
 _in_flight: dict[str, int] = {}
 
-for _table in (store.TABLE, store.PRIVATE_TABLE):
-    metrics.start_receipt_commit_series(_table)
+metrics.start_receipt_commit_series(store.TABLE, store.PRIVATE_TABLE)
 
 
 class ReceiptsUnavailable(BackendUnavailableError):
@@ -63,8 +63,8 @@ def receipt_required(auth: AuthInfo | None) -> bool:
     """Whether a read by `auth` commits its receipts before the reply: under
     `audit_reads_required` `all` any caller's, under `bots` a call with a bot behind it
     (its own token, a delegation or a trusted caller acting for a person on its behalf).
-    A read with no caller's token (a worker, a command line, a deployment with
-    authentication off) never does."""
+    A read without a verified token (a worker's, a command line's, or one on a
+    deployment with authentication off that presents no bearer) never does."""
     required = settings.audit_reads_required
     if auth is None or required == "off":
         return False
@@ -82,31 +82,28 @@ async def commit_receipts(queue: read_batch.Table, rows: list[dict[str, Any]]) -
     """Wait until `rows` are stored in `queue`'s table, acknowledged by a majority of its
     replicas; ReceiptsUnavailable otherwise. The insert runs in the request's own context,
     so its statement counts in the request's ledger row and carries the op's query tag.
-    Past the read batch's bound of rows waiting on their insert in this process for the
-    table, a read is refused at once. A failed insert is logged at most once a minute for
-    each table, through the table's queue. Its refusal names a quorum only for the errors
-    ClickHouse answers a quorum the replicas could not form with."""
+    A read whose rows would bring this process's rows waiting on their insert into the
+    table past the read batch's bound is refused at once. A failed insert is logged at
+    most once a minute for each table, through the table's queue. Its refusal names a
+    quorum only for the errors ClickHouse answers a quorum the replicas could not form
+    with."""
     table = queue.name
     held = _in_flight.get(table, 0)
     if held + len(rows) > read_batch._MAX_QUEUED_ROWS:
         raise refused(queue, TOO_MANY)
     _in_flight[table] = held + len(rows)
-    started = time.monotonic()
+    started = time.perf_counter()
     try:
         await store.insert_committed(table, rows)
-    except Exception as e:
-        metrics.record_receipt_commit(table, _ms_since(started), refused=True)
+    except Exception as e:  # any failed insert refuses the read, which serves nothing
+        metrics.record_receipt_commit(table, request_work.ms_since(started), refused=True)
         if queue.log_due("commit"):
             log.warning("read receipts not committed to %s: %s", table, error_summary(e))
         quorum = error_code(e) in QUORUM_RETRY_CODES
         raise ReceiptsUnavailable(NO_QUORUM if quorum else UNCONFIRMED) from e
     finally:
         _in_flight[table] -= len(rows)
-    metrics.record_receipt_commit(table, _ms_since(started), refused=False)
-
-
-def _ms_since(started: float) -> float:
-    return (time.monotonic() - started) * 1000
+    metrics.record_receipt_commit(table, request_work.ms_since(started), refused=False)
 
 
 def _reset_for_tests() -> None:

@@ -3118,13 +3118,14 @@ def _init_read_receipt_instruments(meter: Any) -> None:
         _receipt_commit_refused.add(0, attributes={"table": table})
 
 
-def start_receipt_commit_series(table: str) -> None:
-    """Start `table`'s series of the refusal counter at zero, now or when the counter is
-    created, so the first refusal after a start moves increase()."""
-    _receipt_tables.add(table)
+def start_receipt_commit_series(*tables: str) -> None:
+    """Start each of `tables`' series of the refusal counter at zero, now or when the
+    counter is created, so the first refusal after a start moves increase()."""
+    _receipt_tables.update(tables)
     if _receipt_commit_refused is not None:
         try:
-            _receipt_commit_refused.add(0, attributes={"table": table})
+            for table in tables:
+                _receipt_commit_refused.add(0, attributes={"table": table})
         except Exception:  # noqa: BLE001 — telemetry must never fail the caller
             pass
 

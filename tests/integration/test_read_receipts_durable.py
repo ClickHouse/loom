@@ -66,7 +66,9 @@ def test_under_all_a_reads_receipts_survive_a_kill_right_after_its_reply(
         processes[0].kill()
         processes[0].wait(timeout=30)
     assert answer.status_code == 200, answer.text[:300]
-    assert all(r["found"] for r in answer.json()["results"]), answer.text[:300]
+    results = answer.json()["results"]
+    assert sorted(results) == sorted(MEMORIES), answer.text[:300]
+    assert all(r["found"] for r in results.values()), answer.text[:300]
     assert receipts(ch_client, rid) == sorted(MEMORIES)
 
 

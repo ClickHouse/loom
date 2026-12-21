@@ -818,7 +818,9 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     async def read() -> list[dict[str, Any]]:
         client = get_client()
         try:
-            await connect_declared(client, org_free=reads("loom doctor reads setting notices"))
+            await connect_declared(
+                client, org_free=reads("loom doctor reads setting notices"), check_authority=True
+            )
             snapshot = await runtime_overrides.load(ch=client)
             in_force = functools.partial(_in_force, snapshot)
             return await setting_notices.standing(client, in_force=in_force)

@@ -5,7 +5,7 @@ the warnings of a change (`settings_changes.change`), the settings list's `notic
 
 - `receipts_refused_while_replica_down`: `audit_reads_required` covers reads on a
   two-replica self-hosted ClickHouse, where a quorum is both replicas, so every covered
-  read is refused while one is down.
+  read is refused while one is down; it names how many are active now.
 - `fleet_not_ready`: `audit_reads_required` other than `off` is in force while a live
   process may run a release that ignores it (`setting_gates`), as a value set in a
   process's environment can be, or after a rollback.
@@ -29,10 +29,10 @@ from server.settings import AUDIT_READS_REQUIRED_SETTING, settings
 log = logging.getLogger(__name__)
 
 REPLICA_DOWN_TEXT = (
-    "{setting}={value} on a two-replica self-hosted ClickHouse: every read it covers is "
-    "refused while one replica is down, because its receipts need both replicas. Add a "
-    "third replica in a third zone, or use shared storage, to keep serving through one "
-    "replica's loss."
+    "{setting}={value} on a two-replica self-hosted ClickHouse ({active} of {replicas} "
+    "replicas active now): every read it covers is refused while one replica is down, "
+    "because its receipts need both replicas. Add a third replica in a third zone, or use "
+    "shared storage, to keep serving through one replica's loss."
 )
 SHAPE_UNREAD_TEXT = (
     "{setting}={value}: the ClickHouse replica layout could not be read, so whether one "
@@ -94,7 +94,9 @@ async def _receipt_layout(name: str, value: Any, ch: _CHClient | None) -> list[d
         return [{"code": "advice_unavailable", "setting": name, "text": text}]
     if shape.kind != "two_replica_self_hosted":
         return []
-    text = REPLICA_DOWN_TEXT.format(setting=name, value=value)
+    text = REPLICA_DOWN_TEXT.format(
+        setting=name, value=value, active=shape.active, replicas=shape.replicas
+    )
     return [{"code": "receipts_refused_while_replica_down", "setting": name, "text": text}]
 
 

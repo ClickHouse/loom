@@ -74,8 +74,9 @@ groups:
           description: "The read batch dropped receipt rows in the last 10 minutes, or one has waited over a minute: reads were answered and some are not on the record."
           runbook_url: __RUNBOOK_URL__#loomreadauditbehind
       # Reads that audit_reads_required covers, refused because their receipts were not
-      # committed before the reply: no quorum of the receipt table's replicas confirmed
-      # them, or too many waited. Each process counts its own, so they add up.
+      # committed before the reply: no quorum or no store confirmed them, too many waited,
+      # they could not be built, or an older replica could not erase them. Each process
+      # counts its own, so they add up.
       - alert: LoomReadReceiptsRefused
         expr: |
           sum(increase(loom_read_receipts_commit_refused_total{job="__JOB__"}[10m])) > 0

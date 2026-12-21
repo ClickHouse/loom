@@ -1427,8 +1427,10 @@ groups by the set of the two revisions each label was served.
 covers a bot's read: a call with a bot behind it, by the bot's own token, by a delegation
 token the bot exchanged to read as a person, or by a trusted caller acting for a person on
 the bot's behalf (`agents.bot_of`). At `all` it covers every read with a caller's token,
-over HTTP and MCP alike. A read with no caller's token, as from a worker, the command line
-or a deployment with authentication off, is never covered. At `off`, the default, every
+over HTTP and MCP alike. A read without a verified token is never covered: a worker's, the
+command line's, or a read on a deployment with authentication off that presents no
+bearer. Such a deployment still verifies a bearer it is sent, and covers that read as any
+deployment does. At `off`, the default, every
 read queues its receipts after the answer as [cost](#cost) describes.
 
 A covered read builds its rows as any read does, then sends them as one waited async
@@ -1462,9 +1464,9 @@ What acknowledges the commit depends on where the receipt tables live:
 
 A covered read whose receipts are not committed answers 503 `BACKEND_UNAVAILABLE` with
 reason `read_receipts_unavailable` and `retry_after_s` 5, and serves no part of its
-answer: no quorum confirmed the insert within its wait, the store refused it, more than
-10,000 of the process's rows wait on such inserts into the table, the rows could not be
-built, or an older replica could not erase them yet ([rolling
+answer: no quorum confirmed the insert within its wait, the store refused it, its rows
+would bring those of the process waiting on such inserts into the table past 10,000, the
+rows could not be built, or an older replica could not erase them yet ([rolling
 upgrades](#rolling-upgrades)). The refused read's rows never join the read batch, and
 nothing sends them again: a resent read is a new request with receipts of its own. While
 fewer replicas are active than the quorum needs, as on two replicas with one stopped,
@@ -1480,7 +1482,14 @@ written, and name a request whose ledger row is an error too.
 
 `read_receipts_enabled = false` does not turn a covered read's receipts off: the read
 still commits them, or is refused. Each covered read waits up to
-`audit_receipt_commit_ms` in the buffer, plus the replicas' acknowledgement.
+`audit_receipt_commit_ms` in the buffer, plus the part's write and the replicas'
+acknowledgement. At the default 50 ms, on replicas that are up, the commit adds at most
+100 ms to a covered read's p95 against the same read at `off`.
+`tests/integration/test_read_receipts_commit_rate.py` checks this bound and the part
+rate's on three replicas: two Loom processes on one of them serve covered reads twice as
+fast as the window writes parts, for ten minutes, and the replica writes no more parts a
+second than the bound, keeps the table's active parts in a partition below a tenth of
+`parts_to_delay_insert`, refuses no read, and stays within the 100 ms.
 `loom.read_receipts.commit_wait` (by table) measures the wait, and
 `loom.read_receipts.commit_refused` counts refused reads, which the
 `LoomReadReceiptsRefused` alert reads
@@ -1497,8 +1506,9 @@ an older build, escapes that check, so Deployment settings and `loom doctor`
 (`settings_notices`) name a value other than `off` in force while the fleet is not known
 to run that release. On two self-hosted replicas, a change to `bots` or `all` answers a
 warning, and Deployment settings and `loom doctor` show it while the value holds
-(`setting_notices`): add a third replica in a third zone, or use shared storage, to keep
-serving through one replica's loss.
+(`setting_notices`), each naming how many of the receipt table's replicas are active when
+it was read: add a third replica in a third zone, or use shared storage, to keep serving
+through one replica's loss.
 
 ```bash
 loom settings set audit_reads_required bots
