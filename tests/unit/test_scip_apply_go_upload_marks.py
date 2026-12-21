@@ -535,7 +535,7 @@ async def test_a_manifest_check_reads_each_newest_build_for_the_files_beside_its
     (16,004,000)."""
     reads = _manifest_reads(monkeypatch)
     builds = [f"{i + 1:040x}" for i in range(4000)]
-    reach = {f"m{i}/f.go": frozenset({f"m{i}/go.mod"}) for i in range(4000)}
+    reach = {f"m{i}/f.go": (frozenset({f"m{i}/go.mod"}),) for i in range(4000)}
     rows = {f"m{i}/f.go": {builds[i]} for i in range(4000)}
     built = await scip_delta.built_against("o", "n", C, rows, reach)
     assert built == set(reach)
@@ -558,7 +558,7 @@ async def test_a_manifest_check_past_its_bound_leaves_the_files_of_the_builds_it
     monkeypatch.setattr(scip_delta, "_BUILT_NAMES", 25)
     manifests = frozenset(f"m{i}/go.mod" for i in range(10))
     builds = [f"{i + 1:040x}" for i in range(10)]
-    reach = {f"m{i}/f.go": manifests for i in range(10)}
+    reach = {f"m{i}/f.go": (manifests,) for i in range(10)}
     rows = {f"m{i}/f.go": {builds[i]} for i in range(10)}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == {"m0/f.go"}
     assert reads == [{C: set(manifests), builds[0]: set(manifests)}]
@@ -575,7 +575,7 @@ async def test_a_manifest_check_counts_the_batch_s_commit_against_its_bound_befo
     it sends no read, and the file is not among those it shows built."""
     reads = _manifest_reads(monkeypatch)
     monkeypatch.setattr(scip_delta, "_BUILT_NAMES", 10)
-    reach = {"m0/x.go": frozenset(f"m{i}/go.mod" for i in range(11))}
+    reach = {"m0/x.go": (frozenset(f"m{i}/go.mod" for i in range(11)),)}
     rows = {"m0/x.go": {C if newest == "batch" else "d" * 40}}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == set()
     assert reads == []
@@ -612,6 +612,38 @@ async def test_a_manifest_check_below_a_workspace_counts_each_build_s_names_befo
 
 
 @pytest.mark.asyncio
+async def test_a_manifest_check_keeps_a_workspace_s_shared_modules_apart_from_each_one_s_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same bump changes a `go.work` beside each of the 2,048 `go.mod` files, so each
+    module is reached by every `go.mod` and its own `go.work`: each module's set holds the
+    shared 2,048 apart from its one `go.work` (`_reaching`), not a copy of them per module
+    (4,196,352 entries). The check charges the shared names once to the batch's commit,
+    reads it and 47 builds, 98,398 names, and its peak memory, the reach's included, stays
+    a small part of what the copies would take."""
+    import tracemalloc
+
+    reads = _manifest_reads(monkeypatch)
+    modules = {f"m{i:04}" for i in range(2048)}
+    files = sorted(f"{m}/f.go" for m in modules)
+    manifests = [f"{m}/{name}" for m in modules for name in ("go.mod", "go.work")]
+    rows = {f: {f"{i + 1:040x}"} for i, f in enumerate(files)}
+    tracemalloc.start()
+    try:
+        reach = scip_apply._reaching(files, manifests, modules, workspaces={""})
+        built = await scip_delta.built_against("o", "n", C, rows, reach)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 64 * 2**20, peak
+    (read,) = reads
+    assert sum(map(len, read.values())) == 98_398
+    assert built == set(files[:47])
+    shared = frozenset(manifests[::2])
+    assert all(reach[f"{m}/f.go"] == (shared, frozenset({f"{m}/go.work"})) for m in modules)
+
+
+@pytest.mark.asyncio
 async def test_a_manifest_check_asks_each_build_about_the_commits_beside_it_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -631,7 +663,7 @@ async def test_a_manifest_check_asks_each_build_about_the_commits_beside_it_alon
         return {s for s in shas if s != tip and (tip == base or s != base)}
 
     monkeypatch.setattr(gitrepo, "not_contained", not_contained)
-    reach = {f"m{i}/f.go": frozenset({f"m{i}/go.mod"}) for i in range(4000)}
+    reach = {f"m{i}/f.go": (frozenset({f"m{i}/go.mod"}),) for i in range(4000)}
     rows = {f"m{i}/f.go": {base, f"{i + 1:040x}"} for i in range(4000)}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == set(reach)
     assert (len(pairs), sum(pairs)) == (4001, 8000)
@@ -662,14 +694,14 @@ async def test_a_manifest_check_charges_each_set_the_pairs_it_adds_and_passes_ov
 
     monkeypatch.setattr(gitrepo, "not_contained", not_contained)
     files = [f"m{i}/f.go" for i in range(900)]
-    reach = {f: frozenset({f.replace("f.go", "go.mod")}) for f in files}
+    reach = {f: (frozenset({f.replace("f.go", "go.mod")}),) for f in files}
     rows = {f: {order[-1], order[320 + i]} for i, f in enumerate(files[1:])}
     rows[files[0]] = set(order[:320])  # first by its commits, last by its size
     assert await scip_delta.built_against("o", "n", C, rows, reach) == set(files[1:])
     monkeypatch.setattr(scip_delta, "_ANCESTRY_PAIRS", 12)
     a, b, c, d = order[:4]
     rows = {"m0/f.go": {a, b, c}, "m1/f.go": {a, b, c, d}}
-    reach = {f: frozenset({f"{f[:2]}/go.mod"}) for f in rows}
+    reach = {f: (frozenset({f"{f[:2]}/go.mod"}),) for f in rows}
     assert await scip_delta.built_against("o", "n", C, rows, reach) == set(rows)
 
 
@@ -749,10 +781,10 @@ def test_the_files_of_a_module_share_the_manifests_that_reach_them() -> None:
     manifests = [f"{m}/go.mod" for m in modules]
     reach = scip_apply._reaching(files, manifests, modules, workspaces={""})
     assert set(reach) == set(files)
-    assert all(hits == set(manifests) for hits in reach.values())
+    assert all(hits == (frozenset(manifests),) for hits in reach.values())
     assert len({id(hits) for hits in reach.values()}) == 1
     alone = scip_apply._reaching(files, manifests, modules)
-    assert all(hits == {f"{p.partition('/')[0]}/go.mod"} for p, hits in alone.items())
+    assert all(hits == (frozenset({f"{p.partition('/')[0]}/go.mod"}),) for p, hits in alone.items())
     assert len({id(hits) for hits in alone.values()}) == len(modules)
 
 

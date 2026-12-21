@@ -1092,11 +1092,12 @@ def _reaching(
     *,
     workspaces: Collection[str] = (),
     cut: bool = False,
-) -> dict[str, frozenset[str]]:
+) -> dict[str, tuple[frozenset[str], ...]]:
     """Each Go file among `paths` that a change of one of `manifests` reaches, with those
-    that reach it, by its module, the nearest of `modules` (every `go.mod` directory, ''
-    for the root) above the file (`scip_go_delta._nearest`): the module's own `go.mod` or
-    `go.sum`; a `go.work` or `go.work.sum` in the module's directory or above it, as the go
+    that reach it, in sets that share no name, by its module, the nearest of `modules`
+    (every `go.mod` directory, '' for the root) above the file (`scip_go_delta._nearest`):
+    the module's own `go.mod` or `go.sum`; a `go.work` or `go.work.sum` in the module's
+    directory or above it, as the go
     command reads the first `go.work` it finds from a module's directory up; and, below a
     workspace, one of `workspaces` (the directories of the namespace's `go.work` files) or
     of a changed `go.work`, any `go.mod` or `go.sum`, as the go command runs MVS over the
@@ -1106,10 +1107,13 @@ def _reaching(
     `modules` stopped at its cap (`go_named_dirs`), and for a file no module holds, which
     module holds a file is not known, and the file's own directories stand for its module's.
     A file costs its depth, whatever the number of manifests, and the files of a module
-    share one set of those that reach them, as do the modules below a workspace whose
-    changed workspace files are the same, their own module files among the workspace's: a
-    dependency bump of 2,048 modules below a root `go.work` holds one set of 2,048, not
-    one per module. A caller with a namespace's files calls it in a thread; pure."""
+    share the sets of those that reach them. Below a workspace the changed module files
+    are one set every module shares, their own among them, kept apart from the set of the
+    changed workspace files above each module, which the modules whose workspace files are
+    the same share too: a dependency bump of 2,048 modules below a root `go.work` holds one
+    set of 2,048, not one per module, and so does one that also changes a `go.work` beside
+    each `go.mod`, beside 2,048 sets of one. A caller with a namespace's files calls it in
+    a thread; pure."""
     from server.code.domain.index.compiler_tiers import owns_path
     from server.code.workers.scip_go_delta import (
         _MODULE_FILES,
@@ -1122,11 +1126,11 @@ def _reaching(
     named = [p.rpartition("/") for p in changed]
     works = {*workspaces, *(d for d, _, name in named if name == "go.work")}
     used = frozenset(p for p in changed if p.rpartition("/")[2] in _MODULE_FILES)
-    out: dict[str, frozenset[str]] = {}
+    out: dict[str, tuple[frozenset[str], ...]] = {}
     # (module, the directory the walk starts at) -> the manifests that reach its files
-    found_hits: dict[tuple[str | None, str], frozenset[str]] = {}
-    # the changed workspace files above a module below a workspace -> those and `used`
-    in_workspace: dict[frozenset[str], frozenset[str]] = {}
+    found_hits: dict[tuple[str | None, str], tuple[frozenset[str], ...]] = {}
+    # the changed workspace files above a module below a workspace -> `used` and those
+    in_workspace: dict[frozenset[str], tuple[frozenset[str], ...]] = {}
     for path in paths:
         if not owns_path("go", path):
             continue
@@ -1142,10 +1146,10 @@ def _reaching(
                 got |= changed.intersection(posixpath.join(d, n) for n in _WORKSPACE_FILES)
                 below = below or d in works
             if not below:
-                hits = frozenset(got)
+                hits = (frozenset(got),) if got else ()
             # below a workspace, the module's own files are among `used`
             elif (hits := in_workspace.get(extra := frozenset(got - used))) is None:
-                hits = in_workspace[extra] = used | extra
+                hits = in_workspace[extra] = tuple(part for part in (used, extra) if part)
             found_hits[(module, start)] = hits
         if hits:
             out[path] = hits
@@ -1157,7 +1161,7 @@ async def _built_at(
     org: str,
     ns: str,
     commit: str,
-    reach: dict[str, frozenset[str]],
+    reach: dict[str, tuple[frozenset[str], ...]],
     written: list[str],
 ) -> set[str]:
     """Of the files a manifest change reaches, each with the manifests that reach it
@@ -1175,7 +1179,7 @@ async def _built_at(
     if not reach:
         return set()
     later = await uncovered_of(repo, org, ns, commit, sorted(set(written))) if written else set()
-    if not (asked := {p: hits for p, hits in reach.items() if not hits & later}):
+    if not (asked := {p: hits for p, hits in reach.items() if not any(h & later for h in hits)}):
         return set()
     with own_write_reads():
         rows = await repo.scip_row_commits(org, ns, sorted(asked))

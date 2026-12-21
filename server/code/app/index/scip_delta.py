@@ -22,7 +22,7 @@ import logging
 import re
 import sys
 import time
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
@@ -1471,11 +1471,11 @@ async def built_against(
     ns: str,
     commit: str,
     rows: dict[str, set[str]],
-    reach: Mapping[str, Collection[str]],
+    reach: Mapping[str, Sequence[frozenset[str]]],
 ) -> set[str]:
     """Of the files `reach` names, each with the files beside it that its build reads (a Go
-    module's `go.mod`), those whose newest build read each of them as `commit` holds it, by
-    the entry's mirror: the commit among those of the file's compiler rows (`rows`,
+    module's `go.mod`), in sets, those whose newest build read each of them as `commit`
+    holds it, by the entry's mirror: the commit among those of the file's compiler rows (`rows`,
     `scip_row_commits`) that contains every other one holds the same blob of each, read
     through a link to the file it leads to, or the same absence, as `commit`; a link that
     leads out of the tree or to nothing at `commit` tells no bytes, and agrees with none. A
@@ -1483,9 +1483,9 @@ async def built_against(
     (`_apply_file`), so the file's rows are that build's. No file is among them where no
     mirror here holds `commit` or a read of it fails (logged), nor one whose rows hold a
     commit the mirror lacks, or none that contains the others, nor one with no such file
-    beside it or one whose name a batch read cannot carry. Files that share their set of
-    files beside them (`scip_apply._reaching` gives the modules below a workspace one) are
-    compared once per newest commit. Each newest commit is read for the files beside its
+    beside it or one whose name a batch read cannot carry. Files that share a set of files
+    beside them (`scip_apply._reaching` gives the modules below a workspace one) read and
+    compare it once per newest commit. Each newest commit is read for the files beside its
     own files alone, and `commit` for those of them all. The newest commits are taken
     `commit` first, each charged the names it adds to both reads, its sets' names counted
     before they are joined: past `_BUILT_NAMES` names, the newest commits left are not
@@ -1497,7 +1497,7 @@ async def built_against(
         return set()
     at = commit.strip().lower()
     built = {p: frozenset(c.strip().lower() for c in rows.get(p, ())) for p in reach}
-    beside = {p: frozenset(files) for p, files in reach.items()}  # a frozenset is kept as is
+    beside = {p: tuple(parts) for p, parts in reach.items()}  # each set is kept as is
     try:
         shas = {c for commits in built.values() for c in commits if _FULL_SHA.fullmatch(c)}
         held = shas - set(await gitrepo.missing_commits(git_dir, sorted(shas)))
@@ -1507,7 +1507,7 @@ async def built_against(
         reads: dict[str, set[frozenset[str]]] = {}
         for p, commits in built.items():
             if commits in newest:
-                reads.setdefault(newest[commits], set()).add(beside[p])
+                reads.setdefault(newest[commits], set()).update(beside[p])
         asked: dict[str, set[str]] = {}
         target: set[str] = set()
         left = _BUILT_NAMES
@@ -1536,15 +1536,16 @@ async def built_against(
     def agrees(last: str, files: frozenset[str]) -> bool:
         if (last, files) not in same:
             same[last, files] = (
-                bool(files)
-                and last in blobs
+                last in blobs
                 and not any("\n" in f or "\r" in f for f in files)
                 and all((b := blobs[at].get(f)) != "" and blobs[last].get(f) == b for f in files)
             )
         return same[last, files]
 
     return {
-        p for p, files in beside.items() if (last := newest.get(built[p])) and agrees(last, files)
+        p
+        for p, parts in beside.items()
+        if any(parts) and (last := newest.get(built[p])) and all(agrees(last, f) for f in parts)
     }
 
 
