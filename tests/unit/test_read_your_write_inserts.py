@@ -48,7 +48,7 @@ def _insert_settings(path: Path, table: str) -> list[dict[str, int]]:
     `mirrored_insert_settings()`, `unawaited_insert_settings()`,
     `batched_insert_settings()` resolved to its value under the current switch and
     `async_insert_settings()` (a `background=` that is not a constant reads as False),
-    the session defaults for an insert that passes none, and `{"unresolved": 1}` for any
+    each of those wrapped in `dedup_settings(token, ...)`, the session defaults for an insert that passes none, and `{"unresolved": 1}` for any
     other value."""
     files = sorted(path.rglob("*.py")) if path.is_dir() else [path]
     found: list[dict[str, int]] = []
@@ -96,7 +96,7 @@ def _module_insert_settings(tree: ast.Module, table: str) -> list[dict[str, int]
                 continue
             value = kw.value
             # A dedup token changes no batching: the settings it wraps decide.
-            while (
+            if (
                 isinstance(value, ast.Call)
                 and getattr(value.func, "id", "") == "dedup_settings"
                 and len(value.args) == 2

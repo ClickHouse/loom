@@ -197,6 +197,7 @@ UNBOUNDED: dict[str, str] = {
     "server/live/app/query.py::_ROUTERS": "code-keyed: one router per reserved live source name (`RESERVED_NAMES`)",
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
+    "server/llm/traits.py::_TRAITS": _CODE_KEYED,
     "server/memory/app/after_write.py::_SCOPES": _IN_FLIGHT,
     "server/memory/app/after_write.py::_TASKS": _IN_FLIGHT,
     "server/memory/app/blacklist_guard.py::_cache": "per-org: the patterns of an org that holds some, or whose patterns changed",
@@ -280,6 +281,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         " least recently seen leaves, and its next draw starts a new share"
     ),
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
+    "server/identity/app/ontology_refs_pass.py::released": (
+        "the repositories one ontology refs pass released with work left, each popped when"
+        " its next turn runs, and gone when the pass ends"
+    ),
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
     ),
@@ -483,10 +488,19 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     own = map_writers([(fn, method) for fn, method in functions if fn.name in handed])
     writers = {name: own.get(name, set()) | _root_writes(name) for name in handed}
     measured = _uses(nodes, own)[1]
-    # Only writes inside a function count: one at import fills the map once.
+    # Only writes inside a function count: one at import fills the map once. A local bound
+    # to a map (`learned = _TRAITS`) writes into it.
     written: set[str] = set()
     for fn, _ in functions:
-        written |= _uses(ast.walk(fn), writers)[0]
+        alias = {
+            n.targets[0].id: n.value.id
+            for n in ast.walk(fn)
+            if isinstance(n, ast.Assign)
+            and isinstance(n.targets[0], ast.Name)
+            and isinstance(n.value, ast.Name)
+            and n.value.id in maps
+        }
+        written |= {alias.get(name, name) for name in _uses(ast.walk(fn), writers)[0]}
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
