@@ -254,6 +254,12 @@ type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" |
 // A tag or expiry change refused because the row it would restate is not the one the
 // drawer shows or holds other text, or could not be read again (`keptRecheck`).
 const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
+/** The read before a save failed: nothing was sent. */
+class ReadFailed extends Error {
+  constructor(readonly error: unknown) {
+    super("the read before the save failed");
+  }
+}
 // Above the editor after its save was refused over text written since it opened.
 const EDIT_OVER = "This memory changed since the editor opened and now reads as below. Save new version replaces it.";
 
@@ -753,6 +759,7 @@ export function MemoryInspector({
         if (!live) return;
         detailOf.current = inspection.current;
         if (rowTurns.current === turn || readShown.current !== inspection.current) setDetail(res);
+        if (res.content_sha256 && res.content_sha256 === savedOver.current?.to) savedOver.current = null;
         setLoading(false);
       })
       .catch((e) => {
@@ -1561,7 +1568,11 @@ export function MemoryInspector({
   // found.
   const keptRecheck = async (d: MemoryDetail, save?: { sha?: string; session: number }) => {
     const sha = save ? save.sha : d.content_sha256;
-    const now = save ? await readMemory() : await readMemory().catch(() => null);
+    const now = save
+      ? await readMemory().catch((e: unknown) => {
+          throw new ReadFailed(e);
+        })
+      : await readMemory().catch(() => null);
     const saved = savedOver.current;
     const own =
       !!saved &&
@@ -1614,7 +1625,9 @@ export function MemoryInspector({
     const mine = inspection.current;
     const here = () => inspection.current === mine;
     const prev = detail.tags || [];
-    setDetail({ ...detail, tags: nextTags });
+    const prevKept = detail.kept_tags;
+    // The kept tags shown take the change too: a save that decides the row writes them.
+    setDetail({ ...detail, tags: nextTags, kept_tags: prevKept?.length ? change(prevKept) : prevKept });
     // A read still out answers the tags this edit replaces: the edit owes the read in its place.
     if (showChange()) tagsOwed.current = "read";
     let kept: Awaited<ReturnType<typeof keptRecheck>>["kept"] | undefined;
@@ -1638,7 +1651,7 @@ export function MemoryInspector({
       // edit's tag, so the row is read back for it instead.
       const undo = () => {
         if (!here()) return;
-        if (latest()) setDetail((d) => (d ? { ...d, tags: prev } : d));
+        if (latest()) setDetail((d) => (d ? { ...d, tags: prev, kept_tags: prevKept } : d));
         else tagsOwed.current = "read";
       };
       if (await refusedAsChanged(e, undo, latest)) return;
@@ -1712,9 +1725,32 @@ export function MemoryInspector({
     await reread();
   };
 
+  // The tags a save of new text writes over `now`, the row its read found. The person read
+  // the text and saved it: that decides a row that reads undecided by its tags (its kept
+  // tags), unless they kept it undecided to reword the idea only (`decides` false). A row
+  // decided since without its tags (a person attested the text it held, not the new text)
+  // reads no kept tags: the save takes the kept tags the drawer shows, which follow its own
+  // tag edits, with the tag changes another writer made since. The decision and role tags
+  // are the kept tags' own.
+  const savedTags = (now: MemoryDetail, decides: boolean): string[] => {
+    const tags = now.tags ?? [];
+    if (!decides && !keepUndecided && now.kept_tags?.length) return now.kept_tags;
+    if (!decides) return tags;
+    if (now.kept_tags?.length) return now.kept_tags;
+    const shown = detail?.tags ?? [];
+    const kept = detail?.kept_tags ?? [];
+    const own = (t: string) => t === PROPOSED_TAG || t.startsWith("source_role:");
+    const added = tags.filter((t) => !shown.includes(t) && !own(t) && !kept.includes(t));
+    const removed = new Set(shown.filter((t) => !tags.includes(t) && !own(t)));
+    return [...kept.filter((t) => !removed.has(t)), ...added];
+  };
+
   const onSaveEdit = async () => {
     if (!detail || setReason) return;
     const session = formSession.current;
+    // The text the editor is held to, and whether the save decides the row, as at the click.
+    const from = editedSha.current;
+    const decides = !!detail.kept_tags?.length && !keepUndecided;
     // Over a stored object, text that is no JSON is refused: saved as it is, it would
     // replace the object with a string.
     if (isStoredObject(detail.value) && !parsesAsJson(draft)) {
@@ -1730,8 +1766,6 @@ export function MemoryInspector({
     // An edge moved, or one was refused after others moved.
     if (moved === null || moved.length > 0) rereadLinks();
     if (moved === null) return;
-    // The text the editor is held to when this save was made.
-    const from = editedSha.current;
     try {
       // Parse JSON if it looks like an object/array; else keep the string.
       let nextValue: unknown = draft;
@@ -1751,12 +1785,9 @@ export function MemoryInspector({
         // gone, another row of the key or other text than the editor opened on, refuses the
         // save, and the write holds the row to that text: a delete after the read refuses it.
         const now = (await keptRecheck(detail, { sha: from, session })).row;
-        // The person read the text and saved it: that decides the row its read finds undecided
-        // by its tags, unless they kept it undecided to reword the idea only. A row decided
-        // since (a pin, an attestation) reads no kept tags and keeps its own.
         const r = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
           memoryType: detail.memory_type || "semantic",
-          tags: !keepUndecided && now.kept_tags?.length ? now.kept_tags : now.tags,
+          tags: savedTags(now, decides),
           charLimit: detail.char_limit ?? undefined,
           ifMatchSha256: now.content_sha256 || undefined,
         });
@@ -1790,10 +1821,16 @@ export function MemoryInspector({
       if (here) setEditHold(hold);
       // A suite's hold is shown under the text it refused, in place of a toast.
       if (hold) return;
+      const lost = e instanceof ReadFailed ? e.error : null;
       // The re-points stand: the failure says so.
       if (moved.length > 0) {
-        toast(editNotSaved(moved, errorLine(e)), "error");
+        const why = changedSince(e) ? CHANGED_SINCE : lost ? errorLine(lost, { read: true }) : errorLine(e);
+        toast(editNotSaved(moved, why), "error");
         if (changedSince(e)) showOver(await reread());
+        return;
+      }
+      if (lost) {
+        toastError("Save failed", lost, { read: true });
         return;
       }
       const refused = await refusedAsChanged(e);
@@ -1801,6 +1838,8 @@ export function MemoryInspector({
         showOver(refused.row);
         return;
       }
+      // A save answered PUBLICATION_PENDING committed, but names no hash: a write in turn after
+      // it finds other text than its own drawer showed, and is refused.
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
@@ -2296,7 +2335,7 @@ export function MemoryInspector({
                       {resting && <Alert state="warning" size="small" text={editAlert(resting.n)} />}
                       {editOver && (
                         <div className="space-y-1">
-                          <Alert state="warning" size="small" text={EDIT_OVER} />
+                          <Alert role="alert" state="warning" size="small" text={EDIT_OVER} />
                           <EncodedAwareValue raw={formatValue(editOver.value)} />
                         </div>
                       )}

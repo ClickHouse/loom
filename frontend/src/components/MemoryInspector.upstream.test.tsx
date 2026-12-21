@@ -281,6 +281,26 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     expect(vi.mocked(api.setMemory).mock.calls[0][3]?.ifMatchSha256).toBe("def");
   });
 
+  it("names a refusal by its hash after a re-point in the drawer's words, and shows the text written since", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    const refused = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "if_match_sha256 does not match current row (current_sha256='def')",
+      detail: { current_sha256: "def" },
+    });
+    vi.mocked(api.setMemory).mockRejectedValueOnce(refused);
+    await open();
+    // The read before the write finds the text the editor opened on; the write is refused,
+    // and the read after it finds the text written in between.
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce(FLAGGED)
+      .mockResolvedValue({ ...FLAGGED, value: "we stay on Postgres 17", content_sha256: "def" });
+    await save("we moved to MySQL");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.editNotSaved(["assumption/x2"], CHANGED_SINCE), "error"));
+    expect(await screen.findByText("we stay on Postgres 17")).toBeVisible();
+  });
+
   it("keeps a saved edit's write time in whole milliseconds", async () => {
     vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
     vi.mocked(api.setMemory).mockResolvedValue({ version: 1_765_540_000_123_456, pinned: false });

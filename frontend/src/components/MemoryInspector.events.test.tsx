@@ -1082,7 +1082,49 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.getByText("ops")).toBeVisible();
   });
 
-  it("saves an undecided memory that a Verify decided while the save waited with its tags, keeping a tag written before", async () => {
+  it("saves an undecided memory that a Verify decided while the save waited as decided, with the tag changes made before", async () => {
+    const undecided: MemoryDetail = {
+      ...MARKED,
+      events: [],
+      memory_type: "preference",
+      verification: "none",
+      verified_by: "",
+      verified_at: null,
+      stage: "undecided",
+      tags: ["source:codex", "source_role:assistant", "release"],
+      kept_tags: ["source:codex", "release", "source_role:assistant", "source_role:user"],
+    };
+    await openDrawer(undecided);
+    const row = serve(undecided);
+    const land = row.holdWrite(); // ops's write
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Remove release" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    land();
+    // The attestation decided the old text, and the row then reads no kept tags: the save
+    // decides the new text with the kept tags the drawer showed, ops added and release gone.
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(3));
+    expect(api.verifyMemory).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.setMemory).mock.calls[2][3]?.tags).toEqual([
+      "source:codex",
+      "source_role:assistant",
+      "source_role:user",
+      "ops",
+    ]);
+    await waitFor(() => expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked"));
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
+  });
+
+  it("decides the new text with a tag another writer added while a Verify ahead of the save was out", async () => {
     const undecided: MemoryDetail = {
       ...MARKED,
       events: [],
@@ -1096,27 +1138,26 @@ describe("MemoryInspector recheck due", () => {
     };
     await openDrawer(undecided);
     const row = serve(undecided);
-    const land = row.holdWrite(); // ops's write
-    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
-    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     const box = screen.getByLabelText("Memory value");
     await userEvent.clear(box);
     await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const attest = row.holdVerify();
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     await userEvent.click(
       within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
     );
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
-    land();
-    // The attestation decided the row, which then reads no kept tags: the save writes the
-    // row's own tags, with the one written before it.
-    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
-    expect(api.verifyMemory).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["source:codex", "source_role:assistant", "ops"]);
-    await waitFor(() => expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked"));
-    expect(row.stored().tags).toEqual(["source:codex", "source_role:assistant", "ops"]);
-    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
+    row.change({ tags: ["source:codex", "source_role:assistant", "q3"] });
+    attest();
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.tags).toEqual([
+      "source:codex",
+      "source_role:assistant",
+      "source_role:user",
+      "q3",
+    ]);
   });
 
   it("refuses a save whose read answers after the memory was deleted", async () => {
@@ -1183,7 +1224,7 @@ describe("MemoryInspector recheck due", () => {
     const lost = new Error("network");
     vi.mocked(api.getMemory).mockRejectedValueOnce(lost);
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Save failed", lost));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Save failed", lost, { read: true }));
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
     expect(api.setMemory).not.toHaveBeenCalled();
     expect(row.stored().value).toBe(plain.value);
@@ -1289,6 +1330,45 @@ describe("MemoryInspector recheck due", () => {
     );
     expect(api.setMemory).toHaveBeenCalledTimes(1);
     expect(row.stored().tags).toEqual(["release"]);
+  });
+
+  it("forgets its own save once a visit's first read shows it", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    const saved = "PR #4127 merged; the release is unblocked";
+    const move = await openMovable(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, saved);
+    const land = row.holdWrite(); // the save
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    // The drawer moves off before the save answers, and comes back: its first read shows it.
+    vi.mocked(api.getMemory).mockResolvedValueOnce({ ...plain, memory_id: "m-2", value: "the deploy window" });
+    move("deploy/window");
+    await screen.findByText("the deploy window");
+    land();
+    await new Promise((r) => setTimeout(r, 20));
+    move("release/blocker");
+    expect(await screen.findByText(saved)).toBeVisible();
+    // Another writer puts the old text back, the drawer reads it, and the saved text returns.
+    row.change({ value: plain.value, content_sha256: "abc" });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "q3{Enter}");
+    expect(await screen.findByText(plain.value as string)).toBeVisible();
+    row.change({ value: saved, content_sha256: "abc+" });
+    vi.mocked(toast).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Pin" }),
+    );
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.pinMemory).not.toHaveBeenCalled();
   });
 
   it("refuses a pin made while a save is out when the save's answer names no hash", async () => {

@@ -1158,8 +1158,13 @@ the memory again after it. Adding or removing a tag and changing the expiry rest
 value too, so they read the memory's recheck time again and send it back with the value,
 which leaves the time where it is; when that read fails, finds another memory of the
 key or finds other text, the drawer makes no change and says the memory changed since it
-was opened. The write carries the text's hash, so text changed after that read refuses it
-too, and the drawer then reads the memory again. A memory an event also makes out of date
+was opened. Text the drawer's own save wrote while the change waited is not other text:
+the change restates the saved text. The write carries the text's hash, so text changed
+after that read refuses it too, and the drawer then reads the memory again. **Save new
+version** holds the memory to the text its editor opened on in the same way: a save over
+text written since is refused, the editor then shows that text above the draft and keeps
+the draft, and a second save replaces what it shows. A save whose read fails says so and
+sends nothing. A memory an event also makes out of date
 shows the recheck line in its **Out of date** row, whose one **Still true** settles both.
 The worklist's **Due for a recheck** group opens these memories.
 
