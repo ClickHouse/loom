@@ -2170,8 +2170,11 @@ def sources_moved(
     two differ. A config the rewrite cannot read (`scip_ts_paths.module_suffixes`) it
     leaves as it is, as it does a project a config references (`_references`) that is not
     one it patches, so the compiler resolves a package such a config reaches through a
-    link from its own directory as it does without the rewrite. With the rewrite or
-    without it, the compiler tries each `moduleSuffixes` entry of each such config, and of
+    link from its own directory as it does without the rewrite. So does a config the
+    rewrite patches, for an entry it writes no alias of, one with no source at an end of
+    the window: a package such a config reaches through a link is read both ways. With
+    the rewrite or without it, the compiler tries each `moduleSuffixes` entry of each such
+    config, and of
     each config the rewrite patches, on each name, `src/index.native.ts` before
     the `src/index.ts` an alias names under `.native`, so a file it adds or deletes of such
     a name moves the import too (`_suffixed`). The rewrite patches the config of each of
@@ -2208,8 +2211,8 @@ def sources_moved(
     members = [root / posix_path(project).rstrip("/") for project in projects]
     seen = [*packages, *(("", member, {}) for member in members if _stubbed(member))]
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
-    # of those, the packages the compiler resolves itself, through a link from a config the
-    # rewrite leaves as it is
+    # of those, the packages the compiler can resolve itself, through a link from a config
+    # the rewrite leaves as it is, or from one it patches for an entry it writes no alias of
     linked: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
     # the module suffixes of the configs that take each package, and the packages a config
     # whose suffixes are unknown takes
@@ -2231,10 +2234,11 @@ def sources_moved(
         for pkg in rewrite.received(config, seen):
             if pkg[1] not in real:  # a stub exports nothing
                 continue
-            if left and not _linked(root, config, pkg[0], pkg[1]):
+            through = _linked(root, config, pkg[0], pkg[1])
+            if left and not through:
                 continue
             aliased[pkg[1]] = pkg
-            if left:
+            if through:
                 linked[pkg[1]] = pkg
             suffixes.setdefault(pkg[1], {""}).update(own or ())
             if own is None:

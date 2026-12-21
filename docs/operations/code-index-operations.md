@@ -1016,7 +1016,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   cannot follow as it is, and patches no project a config references unless it patches
   that project's config too, while the indexer builds such a project under its own
   options, so a package such a config or project reaches through a link from its own
-  directory counts as it does without the rewrite. With the rewrite or without it, the
+  directory counts as it does without the rewrite. So does a package a config the rewrite
+  patches reaches through a link, as the rewrite writes no alias for an entry with no
+  source and the compiler resolves that entry through the link. With the rewrite or without it, the
   compiler tries each `moduleSuffixes` entry of the config that takes the package on each
   of those names and on the file an alias names, `src/index.native.ts` before
   `src/index.ts` under `.native`, so a file of such a name counts too; where a config or

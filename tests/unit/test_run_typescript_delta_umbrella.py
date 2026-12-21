@@ -408,8 +408,9 @@ def test_an_added_earlier_source_of_an_export_rebuilds_every_member_without_the_
 
 @pytest.mark.parametrize("rewrite", ["0", "1"], ids=["linked", "rewrite"])
 @pytest.mark.parametrize("joint", [".", "/"], ids=["dotted", "directory"])
+@pytest.mark.parametrize("held", [True, False], ids=["held", "unaliased"])
 def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
-    tmp_path: Path, rewrite: str, joint: str
+    tmp_path: Path, rewrite: str, joint: str, held: bool
 ) -> None:
     """`app` sets `moduleSuffixes: [".native", ""]`, which its `base` config gives it, so
     the compiler tries `src/index.native.ts` before `src/index.ts` for the export
@@ -418,8 +419,10 @@ def test_an_added_suffixed_source_of_an_export_rebuilds_every_member(
     moves `app`'s import, though no file of `app` and no manifest changed: the window
     rebuilds every member. An added file of a suffix `app` does not set rebuilds `lib`
     alone. A suffix `/native` names a directory: the compiler joins it to the name as it
-    is, and tries `src/index/native.ts`."""
-    repo = _lib_workspace(tmp_path, {"index.ts": "export const b = 1;\n"})
+    is, and tries `src/index/native.ts`. Where the base holds no `src/index.ts`, the
+    rewrite writes no alias for the export, and the compiler resolves it through the link
+    under the rewrite too."""
+    repo = _lib_workspace(tmp_path, {"index.ts" if held else "other.ts": "export const b = 1;\n"})
     (repo / "packages/lib/package.json").write_text(_lib_manifest("./src/index.js"))
     node = {"module": "NodeNext", "moduleResolution": "NodeNext"}
     suffixes = {"compilerOptions": {"moduleSuffixes": [f"{joint}native", ""]}}
