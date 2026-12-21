@@ -275,7 +275,7 @@ def _recorded(file: Path) -> list[int]:
 
 
 def _runs(pid: int) -> bool:
-    """Whether a process of the run's user has the ID `pid` and has not ended. One
+    """Whether a process the run may signal has the ID `pid` and has not ended. One
     that ended runs nothing and holds no port, and answers a signal until its parent
     waits for it: its state says it ended, where the system tells it."""
     try:
@@ -524,8 +524,8 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(
 def test_a_recorded_process_id_that_went_to_another_user_is_left_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A recorded process that exited can leave its ID to a process of another user,
-    which the run may not signal. The cleanup takes that one for gone, at its look and
+    """A recorded process that exited can leave its ID to a process the run may not
+    signal, one of another user. The cleanup takes that one for gone, at its look and
     at its kill."""
     # Not the file of this case, whose own cleanup then signals nothing. The ID is above
     # any system's largest, and no signal is sent.
