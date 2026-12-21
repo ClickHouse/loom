@@ -1467,13 +1467,15 @@ class Scenario:
             "N serves the facts of a capture N-1 did not hold",
         )
 
-    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
         """The status `build` answers `op` with, and the detail of its refusal: empty for
         an answer that carries none."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
-            headers={"Authorization": f"Bearer {self.token}"},
+            headers={"Authorization": f"Bearer {token or self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
         detail: Any = None
@@ -2305,20 +2307,6 @@ class Scenario:
                 time.sleep(0.5)  # the page is parked by an unwaited insert
         self.check(bool(served), "N serves the memory page N-1's search.query names")
 
-    def _least_reply_chars(self, token: str, body: dict[str, Any]) -> int | None:
-        """The least `reply_chars` N serves the first page of `body` in: what N's refusal
-        of a budget of one character names; None when N names none."""
-        r = httpx.post(
-            f"{self.new.url}/v1/knowledge.catalog",
-            json={**body, "reply_chars": 1},
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=CALL_TIMEOUT_S,
-        )
-        if r.status_code != 422:
-            return None
-        least = (r.json().get("detail") or {}).get("min_reply_chars")
-        return least if isinstance(least, int) else None
-
     def catalog_cursor_across(self) -> None:
         """A `knowledge.catalog` chain over three sets pushed to a namespace, under a budget
         of one set a page, each page read on from the last one's `next` by the other
@@ -2361,9 +2349,14 @@ class Scenario:
             print(f"  {e}")
         expected = [s.get("tag") for s in whole.get("pushed_sets") or []]
         self.check(len(expected) == 3, "N lists the three sets pushed to a namespace")
-        least = self._least_reply_chars(token, scope) if len(expected) == 3 else None
-        self.check(least is not None, "N names the least budget of a catalogue page")
-        if least is None:
+        least: Any = None
+        if len(expected) == 3:
+            # The least budget N serves the first page in: what it names refusing one character.
+            one = {**scope, "reply_chars": 1}
+            status, detail = self.answer("N", "knowledge.catalog", one, token)
+            least = detail.get("min_reply_chars") if status == 422 else None
+        self.check(isinstance(least, int), "N names the least budget of a catalogue page")
+        if not isinstance(least, int):
             return
         # Room for one set a page, not two: the sets' answers differ by a few characters.
         body: dict[str, Any] = {**scope, "reply_chars": least + 16}

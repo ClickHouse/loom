@@ -169,6 +169,12 @@ class _Want:
         return self.has("items")
 
     @property
+    def sets(self) -> bool:
+        """The document sets are counts of copies, listed when the copies are counted and
+        no source is named: `fields` without `items` reads none."""
+        return self.counts and not self.sources
+
+    @property
     def item_rows(self) -> bool:
         """Whether the item rows are read: for the items, listed or summed in a line, and
         for the channels waiting for their notice."""
@@ -532,6 +538,10 @@ def _item_states(
     )
 
 
+def _description(summary: SourceCardSummary, key: str) -> str | None:
+    return (summary.item_descriptions or {}).get(key)
+
+
 def _item(
     row: ShownStat,
     shown: Sequence[ShownStat],
@@ -559,7 +569,7 @@ def _item(
     if item.visibility == "name_only":
         return item
     key = row["item_key"]
-    item.description = (summary.item_descriptions or {}).get(key)
+    item.description = _description(summary, key)
     tags = list((summary.item_tags or {}).get(key, ()))
     if channel_facet and key.startswith(CHANNEL_ITEM):
         # The tag a write gives the item's copies (`card_tags.managed`), from the name the
@@ -698,13 +708,14 @@ def _items(
         out.seen += 1
         if not want.items:
             continue
-        states = _item_states(row, clocks, mirrored, now)
-        item = _item(row, shown, visibility, summary, counted, states, channel_facet)
-        if followed is not None and followed(item.key):
+        if followed is not None and followed(row["item_key"]):
             out.follows += 1
-            if not item.description:
+            # Listed only when a description names it, which a reader of its name alone
+            # is not shown: checked before the item is built.
+            if visibility == "name_only" or not _description(summary, row["item_key"]):
                 continue
-        out.items.append(item)
+        states = _item_states(row, clocks, mirrored, now)
+        out.items.append(_item(row, shown, visibility, summary, counted, states, channel_facet))
     return out
 
 
@@ -1005,14 +1016,14 @@ async def _repository_cards(
 
 
 async def _sets(
-    input: KnowledgeCatalogInput, namespaces: Sequence[str], pin: datetime | None
+    input: KnowledgeCatalogInput, namespaces: Sequence[str], pin: datetime | None, want: _Want
 ) -> _Read:
-    """The namespaces' document sets, when the request names no source: each repository
-    set's card when it names no kind or `repository`, the pushed sets when it names no
-    kind. A namespace whose sets are not counted yet, or could not be read, is marked
-    unread."""
+    """The namespaces' document sets, when `want` lists them (`_Want.sets`): each
+    repository set's card when the request names no kind or `repository`, the pushed sets
+    when it names no kind. A namespace whose sets are not counted yet, or could not be
+    read, is marked unread."""
     read = _Read()
-    if input.sources or (input.kinds and REPOSITORY_KIND not in input.kinds):
+    if not want.sets or (input.kinds and REPOSITORY_KIND not in input.kinds):
         return read
     found: SetsRead = await catalog_sets.read(input.org, namespaces, at_or_before=pin)
     read.newest = found.newest
@@ -1140,7 +1151,7 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
             lint=input.lint,
             pin=pin,
         ),
-        _sets(input, namespaces, pin),
+        _sets(input, namespaces, pin, want),
     )
     read.add(sets)
     cards = list(read.cards)

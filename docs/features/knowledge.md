@@ -2195,7 +2195,8 @@ it to choose where to search.
   `key` to describe it. With `include_items: false`, each source's items are
   counted in one line, such as `support/handbook: 12 items, 340 documents`.
 - With no `sources`, the answer also lists each namespace's document sets, counted over
-  the documents every reader of the namespace may read (no access list, no user):
+  the documents every reader of the namespace may read (no access list, no user). They
+  are counts, read with the items' counts, so a `fields` without `items` lists none:
   - `repository_sets`: one card (`type` `repository_set`, `kind` `repository`) for each
     repository whose documents `code.repo.set_documents` writes into the namespace,
     named by its `repo:<id>` tag, with its `documents` and its card's description and

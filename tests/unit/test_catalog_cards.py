@@ -4,6 +4,7 @@ viewer sees of a mirrored item, the card's parts and filters, and the envelope."
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
-from server.core import gcra
+from server.core import cursor_envelope, gcra
 from server.core.errors import (
     CursorFiltersChangedError,
     CursorInvalidError,
@@ -217,6 +218,7 @@ class _World:
     probe_reads: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     pins: list[datetime | None] = field(default_factory=list)  # each clocks read's pin
     sets: SetsRead = field(default_factory=SetsRead)
+    sets_reads: int = 0
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
@@ -244,6 +246,7 @@ class _World:
             return newest
 
         async def read_sets(org: str, nss: Any, *, at_or_before: datetime | None) -> SetsRead:
+            self.sets_reads += 1
             return self.sets
 
         async def read_stats(org: str, keys: Any) -> Any:
@@ -662,11 +665,12 @@ def test_fields_fill_only_the_parts_listed(world: _World) -> None:
     card = _card(_ask(fields=["items"]), "chat")
     assert card.mode is None and card.clocks is None and card.capabilities == {}
     assert len(card.items) == 3
+    assert world.sets_reads == 1  # the document sets are counts, read with the items'
 
     world.stats_reads.clear()
     world.plans.clear()
     card = _card(_ask(fields=["rate"]), "chat")
-    assert world.stats_reads == [] and world.plans == []
+    assert world.stats_reads == [] and world.plans == [] and world.sets_reads == 1
     assert card.items == [] and card.mode is None and card.documents is None
 
     # The clocks alone read no count: a card with a count generation is not counted.
@@ -1437,6 +1441,19 @@ def test_a_later_page_orders_by_the_counts_its_first_page_read(
     fresh = _ask(fields=["items"])
     assert [i.key for i in _card(fresh, "chat").items] == ["channel:a", "channel:b", "channel:c"]
     assert _card(fresh, "chat").documents == 110
+
+
+def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _World) -> None:
+    """A cursor the server made, its time moved past what a datetime holds, keeps its
+    filters digest and is refused CURSOR_INVALID, never failed as an overflow."""
+    world.platform = True
+    with bind_budget(ReplyBudget(4500, "call")):
+        cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
+    fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    digest = fields.pop("f")
+    del fields["v"]
+    with pytest.raises(CursorInvalidError):
+        _ask(cursor=cursor_envelope.pack({**fields, "t": 2**53}, digest))
 
 
 def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(

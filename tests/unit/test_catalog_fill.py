@@ -224,6 +224,21 @@ def test_a_page_may_end_at_an_entry_whose_key_a_cursor_names() -> None:
     assert resumable(Entry("pushed", widest, 1))
 
 
+def test_the_longest_cursor_is_measured_in_bytes() -> None:
+    """A tag of 150 characters outside ASCII, 450 bytes of UTF-8, makes a longer cursor
+    than one of 300 ASCII characters, so the page keeps room for the longer."""
+    wide, narrow = _pushed("\u6587" * 150), _pushed("x" * 300)
+    at, generations = 1_700_000_000_000, "a" * 32
+
+    def cursor(e: Entry) -> str:
+        return encode_position(
+            CatalogPosition(PHASES.index("pushed"), e.key, at, generations), DIGEST
+        )
+
+    assert len(cursor(wide)) > len(cursor(narrow)) + 100
+    assert len(cursor(wide)) <= catalog_fill.longest_cursor([narrow, wide], at, generations)
+
+
 def _forged(fields: dict[str, Any]) -> str:
     body = {"v": 1, "f": DIGEST, **fields}
     raw = json.dumps(body, separators=(",", ":")).encode()
@@ -247,6 +262,8 @@ GOOD = {"ph": 3, "k": [-3, 0, 0, "chat", "channel:a"], "t": 5, "g": "a" * 32}
         {**GOOD, "k": [-3, 0, 0, "chat", 7]},
         {**GOOD, "k": [-3.5, 0, 0, "chat", "channel:a"]},
         {**GOOD, "t": -1},
+        {**GOOD, "t": catalog_fill._LATEST_MS + 1},  # past what a DateTime64(3) holds
+        {**GOOD, "t": 2**53},  # past what a datetime holds
         {**GOOD, "g": "not a digest"},
     ],
 )

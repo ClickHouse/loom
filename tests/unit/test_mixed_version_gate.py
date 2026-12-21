@@ -579,8 +579,16 @@ def test_a_catalogue_chain_reads_on_across_replicas_of_n(
     scenario.builds = {"N-1": old, "N": new}  # type: ignore[dict-item]
     scenario.new, scenario.next = new, replica  # type: ignore[assignment]
     scenario.org, scenario.failures = "org", []
-    scenario._least_reply_chars = lambda token, body: 900  # type: ignore[method-assign]
+    probes: list[tuple[str, dict, str | None]] = []
+
+    def answer(build: str, op: str, body: dict, token: str | None = None) -> tuple[int, dict]:
+        probes.append((build, body, token))
+        return 422, {"min_reply_chars": 900}
+
+    scenario.answer = answer  # type: ignore[method-assign]
     scenario.catalog_cursor_across()
+    # The least budget is asked of N with the gate namespace's token, under one character.
+    assert probes == [("N", {"org": "org", "namespace": "catalog-gate", "reply_chars": 1}, "token")]
     assert len(scenario.failures) == failures
     # N reads the first page, N+1 the second from N's cursor, N the third from N+1's.
     assert new.cursors[0] is None and replica.cursors[0] == "1" and len(new.cursors) == 2

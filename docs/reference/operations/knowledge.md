@@ -154,8 +154,8 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `sources` | `list[CatalogCard]` | One card a source, then a registration, in namespace and name order. |
-| `repository_sets` | `list[CatalogCard]` | One card a repository's document set, in namespace and name order. |
-| `pushed_sets` | `list[PushedSet]` | Each namespace's largest pushed sets, the most documents first. |
+| `repository_sets` | `list[CatalogCard]` | One card a repository's document set, in namespace and name order; [] when `sources` names any or `fields` leaves `items` out. |
+| `pushed_sets` | `list[PushedSet]` | Each namespace's largest pushed sets, the most documents first; [] when `sources` or `kinds` names any or `fields` leaves `items` out. |
 | `summary` | `list[str]` | One line a source whose items are not listed one by one, such as "<namespace>/<source>: follows 500 channels". |
 | `next` | `NextCall \| None` | The call that reads on when the answer was cut; the same as `cut.next`. |
 

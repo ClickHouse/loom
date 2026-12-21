@@ -513,9 +513,11 @@ class PushedSet(BaseModel):
 class KnowledgeCatalogOutput(Envelope):
     # One card a source, then a registration, in namespace and name order.
     sources: list[CatalogCard] = Field(default_factory=list)
-    # One card a repository's document set, in namespace and name order.
+    # One card a repository's document set, in namespace and name order; [] when
+    # `sources` names any or `fields` leaves `items` out.
     repository_sets: list[CatalogCard] = Field(default_factory=list)
-    # Each namespace's largest pushed sets, the most documents first.
+    # Each namespace's largest pushed sets, the most documents first; [] when `sources` or
+    # `kinds` names any or `fields` leaves `items` out.
     pushed_sets: list[PushedSet] = Field(default_factory=list)
     # One line a source whose items are not listed one by one, such as
     # "<namespace>/<source>: follows 500 channels".

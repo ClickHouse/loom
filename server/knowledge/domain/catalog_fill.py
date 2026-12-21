@@ -29,9 +29,11 @@ import json
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, get_args
 
 from server.core import cursor_envelope
+from server.core.datetimes import UNIX_EPOCH
 from server.core.errors import CursorInvalidError
 
 Phase = Literal["cards", "pending", "described", "undescribed", "summary", "pushed"]
@@ -47,7 +49,11 @@ DIGEST_CHARS: Final = 32
 # not a setting: the waiting start of a channel whose start was not recorded, past any
 # time a key holds, so it sorts after every other.
 UNKNOWN_SINCE_MS: Final = 2**53
-_LATEST_MS: Final = 2**53  # the latest time a cursor holds
+# The latest time a cursor holds: the last millisecond of a DateTime64(3), which a
+# datetime holds too, so a later time is refused rather than read past either's range.
+_LATEST_MS: Final = (
+    datetime(2299, 12, 31, 23, 59, 59, 999000, tzinfo=UTC) - UNIX_EPOCH
+) // timedelta(milliseconds=1)
 # The text a key may hold that every cursor holds, at most six JSON bytes a character:
 # only a longer key is encoded to learn whether a cursor can name it.
 _SHORT_TEXT: Final = 256
@@ -207,12 +213,18 @@ def encode_position(p: CatalogPosition, digest: str) -> str:
     return cursor_envelope.pack(fields, digest)
 
 
+def _key_bytes(e: Entry) -> int:
+    """The bytes of `e`'s key in a cursor, which `cursor_envelope.pack` writes as compact
+    UTF-8 JSON: a character outside ASCII takes two to four."""
+    return len(json.dumps(list(e.key), separators=(",", ":"), ensure_ascii=False).encode())
+
+
 def longest_cursor(entries: Sequence[Entry], at_ms: int, generations: str) -> int:
     """The characters of the longest cursor a page of `entries` can end with: its key's
-    JSON is the one part that varies, and the envelope grows with it."""
+    bytes are the one part that varies, and the envelope's base64 grows with them."""
     if not entries:
         return 0
-    longest = max(entries, key=lambda e: len(json.dumps(list(e.key), ensure_ascii=False)))
+    longest = max(entries, key=_key_bytes)
     position = CatalogPosition(_RANK[longest.phase], longest.key, at_ms, generations)
     return len(encode_position(position, "0" * 64)) + 4  # room for a longer phase or time
 
