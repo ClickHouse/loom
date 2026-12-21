@@ -153,8 +153,9 @@ behind a required inference gateway. Its aliases are `jina-v1-tiny`, the default
 Apache-2.0; each reads at most 512 tokens of the query and a candidate's excerpt
 together. It scores the first 30 candidates of the pool, or the run of them it expects
 to score within the rerank timeout or before its caller's cut, names a partial head as
-`partly_reranked` in `degraded` (in `code.search`, one its request's `deadline_ms`
-shortened in `partial_reason` instead), orders the scored ones by score (ties in fused
+`partly_reranked` in `degraded` (in `code.search`, one whose end its request's
+`deadline_ms` set, before the rerank timeout and any fixed cut such as a fan-out's own
+timeout, in `partial_reason` instead), orders the scored ones by score (ties in fused
 order) and keeps the rest after them in fused order. A deployment serves the aliases
 `LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the
 `local-embedder` extra is installed (the image and Loom Lite have it). A name the server

@@ -402,9 +402,10 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 # (org, namespace) pairs whose stored builtin:local alias this install does not serve,
 # logged once per process so an operator can find the rows to change.
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
-# The kept order's reason when the time before the inference leaves it too little.
+# A kept order's reason when the rerank timeout set the inference's end and the checks
+# before the inference took the time it needed.
 _SPENT_BEFORE_INFERENCE = "timeout spent before inference"
-# the caller's fixed cut, less CUT_RESERVE_S, set the inference's end and the checks took it
+# the same when the caller's cut set that end
 _CUT_SPENT_BEFORE_INFERENCE = "cut spent before inference"
 # what code.search's budget names when the time its deadline leaves fits no candidate
 _NONE_SCORED = "scored no candidate in the time left"
@@ -445,9 +446,11 @@ async def _rerank_with_builtin_local(
     the candidates it read, or that the time left fit none, no `degraded` entry names it,
     and the answer is kept out of caches (`degradations.unkeepable`), as a later call may
     score more. Every other short head is named `partly_reranked` in `degraded`, one a
-    deployment's cut shortened (a fan-out's deadline, a re-read's wall budget, an
-    assistant answer's end) included, and a search that starts none for want of the time
-    the checks took names what they spent: the timeout, or the caller's cut.
+    fixed cut shortened (a code.search fan-out's own timeout, a re-read's wall budget, an
+    assistant answer's end, a context.pack section's share of its `deadline_ms`, whose
+    memory search has no `partial` to name it in) included, and a search that starts
+    none for want of the time the checks took names what they spent: the timeout, or
+    the caller's cut.
 
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
@@ -470,7 +473,7 @@ async def _rerank_with_builtin_local(
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     timeout = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
     deadline = called + (timeout if left_s is None else min(timeout, left_s))
-    budget, spent = _local_end(called, timeout, left_s, deadline, budget_cut)
+    budget, spent = _budget_cut_and_spent(called, timeout, left_s, deadline, budget_cut)
     if deadline <= loop.time():
         return _none_started(candidates, budget, spent)
     try:
@@ -513,18 +516,19 @@ async def _rerank_with_builtin_local(
     return ranked + head[scored:] + tail
 
 
-def _local_end(
+def _budget_cut_and_spent(
     called: float,
     timeout: float,
     left_s: float | None,
     deadline: float,
     budget_cut: Callable[[str], None] | None,
 ) -> tuple[Callable[[str], None] | None, str]:
-    """What set a builtin:local inference's end (`local_rerank.inference_end`), for what its
-    kept order or short head names: `budget_cut` when `left_s`, the request's own deadline,
-    set it, before the timeout and the caller's fixed cut less CUT_RESERVE_S, as that cut
-    alone is the request's budget at work, else None; and what checks that took the time
-    spent, the timeout or the caller's cut."""
+    """How a builtin:local search names a head shorter than it read, or none started, by
+    what set its inference's end (`local_rerank.inference_end`): `budget_cut` when
+    `left_s`, the request's own deadline, set it, before the timeout and the caller's
+    fixed cut less CUT_RESERVE_S, as that end alone is the request's budget at work, else
+    None; and the reason a search whose checks took the time names: the timeout when it
+    set the end, else the caller's cut."""
     from server.embedding import local_rerank
 
     end = local_rerank.inference_end(deadline)
@@ -537,7 +541,7 @@ def _none_started(
     candidates: list[RerankCandidate], budget: Callable[[str], None] | None, spent: str
 ) -> list[RerankCandidate]:
     """The kept order of a builtin:local rerank that started no inference for want of time:
-    the budget's cut (`_local_end`), or a note of what the checks spent. No provider was
+    the budget's cut (`_budget_cut_and_spent`), or a note of what the checks spent. No provider was
     waited on: a kept order, not a failed call."""
     if budget is not None:
         _degradations.unkeepable()
@@ -549,7 +553,7 @@ def _none_started(
 
 def _note_short_head(what: str, budget: Callable[[str], None] | None) -> None:
     """A builtin:local head shorter than the candidates it read: the budget's cut
-    (`_local_end`), kept out of caches, or `partly_reranked` in `degraded`."""
+    (`_budget_cut_and_spent`), kept out of caches, or `partly_reranked` in `degraded`."""
     if budget is not None:
         _degradations.unkeepable()
         budget(what)

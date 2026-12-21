@@ -55,6 +55,13 @@ async def _rerank_stage(
         budget.drop("rerank skipped")
         return ranked, frozenset()
     loop = asyncio.get_running_loop()
+    named: list[str] = []  # what builtin:local scored, named as this budget's cut
+
+    def cut_head(scored: str) -> None:
+        named.append(scored)
+        if budget is not None:
+            budget.drop(f"rerank {scored}")
+
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
             async with asyncio.timeout(left_s) as cut:
@@ -73,9 +80,7 @@ async def _rerank_stage(
                         # it set before the rerank timeout and any fixed cut, is the
                         # budget's cut (`partial_reason`: `rerank first 12 of 30 scored`);
                         # a head another end shortened is `partly_reranked` in `degraded`
-                        budget_cut=None
-                        if budget is None
-                        else (lambda scored: budget.drop(f"rerank {scored}")),
+                        budget_cut=None if budget is None else cut_head,
                     )
                     said = ""
         except TimeoutError:
@@ -85,9 +90,10 @@ async def _rerank_stage(
     if not ordered and not said:
         # A kept order returned at or past the cut is the deadline's, whichever reranker
         # kept it: a stalled loop can resume a wait past the cut before the cut's timer
-        # runs, which then never fires (builtin:local's slot wait then answers busy).
+        # runs, which then never fires (builtin:local's slot wait then answers busy). One
+        # builtin:local already named as the cut (`cut_head`) is not named twice.
         when = cut.when()
-        if budget is not None and when is not None and loop.time() >= when:
+        if budget is not None and not named and when is not None and loop.time() >= when:
             budget.drop("rerank cut at the deadline")
         if picker is not None:
             work["pick_failed"] = 1  # the call or its reply: the answer is not replayed
