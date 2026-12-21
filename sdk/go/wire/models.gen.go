@@ -7468,6 +7468,7 @@ type ErasureSpeakerPreviewOutput struct {
 	AsOf                string                    `json:"as_of"`
 	Truncated           *bool                     `json:"truncated,omitempty"`
 	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
+	SearchForms         *[]string                 `json:"search_forms,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
@@ -22481,6 +22482,14 @@ type SourceWithoutReader struct {
 	Kind      string `json:"kind"`
 }
 
+// SpeakerCodeRow is a model used by Loom operations.
+type SpeakerCodeRow struct {
+	Repository string           `json:"repository"`
+	Number     int64            `json:"number"`
+	RowKind    string           `json:"row_kind"`
+	Time       Optional[string] `json:"time,omitempty"`
+}
+
 // SpeakerHeld is a model used by Loom operations.
 type SpeakerHeld struct {
 	SourceURI string   `json:"source_uri"`
@@ -22489,9 +22498,29 @@ type SpeakerHeld struct {
 
 // SpeakerIdentifiersInput is a model used by Loom operations.
 type SpeakerIdentifiersInput struct {
-	Emails       *[]string `json:"emails,omitempty"`
-	SlackUserIds *[]string `json:"slack_user_ids,omitempty"`
-	SpeakerNames *[]string `json:"speaker_names,omitempty"`
+	Emails              *[]string `json:"emails,omitempty"`
+	SlackUserIds        *[]string `json:"slack_user_ids,omitempty"`
+	SpeakerNames        *[]string `json:"speaker_names,omitempty"`
+	UpstreamIds         *[]string `json:"upstream_ids,omitempty"`
+	LeftOutSlackUserIds *[]string `json:"left_out_slack_user_ids,omitempty"`
+}
+
+// SpeakerMatchedID is a model used by Loom operations.
+type SpeakerMatchedID struct {
+	Kind          string    `json:"kind"`
+	ID            string    `json:"id"`
+	IDSHA256      string    `json:"id_sha256"`
+	Step          string    `json:"step"`
+	DisplayNames  *[]string `json:"display_names,omitempty"`
+	CurrentName   *string   `json:"current_name,omitempty"`
+	NoDisplayName *bool     `json:"no_display_name,omitempty"`
+}
+
+// SpeakerMirrorLine is a model used by Loom operations.
+type SpeakerMirrorLine struct {
+	Code    string          `json:"code"`
+	Sources []string        `json:"sources"`
+	Count   Optional[int64] `json:"count,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.
@@ -22526,6 +22555,7 @@ type SpeakerPreviewDocument struct {
 	HoldIds         *[]string        `json:"hold_ids,omitempty"`
 	Deleted         *bool            `json:"deleted,omitempty"`
 	DeletedAt       Optional[string] `json:"deleted_at,omitempty"`
+	Role            *string          `json:"role,omitempty"`
 }
 
 // SpeakerPreviewNamespace is a model used by Loom operations.
@@ -22543,6 +22573,10 @@ type SpeakerPreviewNamespace struct {
 	DecisionsOutsideScope *int64                   `json:"decisions_outside_scope,omitempty"`
 	Mentions              int64                    `json:"mentions"`
 	Changes               []string                 `json:"changes"`
+	MatchedIds            *[]SpeakerMatchedID      `json:"matched_ids,omitempty"`
+	CodeRows              *[]SpeakerCodeRow        `json:"code_rows,omitempty"`
+	CodeRowsMore          *int64                   `json:"code_rows_more,omitempty"`
+	Mirrors               *[]SpeakerMirrorLine     `json:"mirrors,omitempty"`
 }
 
 // SpeakerQuotingDecision is a model used by Loom operations.

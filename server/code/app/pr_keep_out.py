@@ -16,13 +16,10 @@ from typing import Any
 
 from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.index.remote import issue_web_url, pr_web_url
-from server.erasure.domain.speaker_match import SuppressionEntry
+from server.erasure.domain.speaker_match import CODE_HOST_KIND, SuppressionEntry
 from server.knowledge.app import suppression
 from server.knowledge.domain.discussion import speaker_key
 
-# The source kind of the logins a GitHub entry's history names: each author is keyed as
-# the upstream id `uid:github:<login>`.
-UID_KIND = "github"
 WORKER_ACTOR = "worker:code-pr-history"  # what the history worker's audit rows are written as
 # The columns of each change-history table that hold an author's words.
 TEXT_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -44,7 +41,7 @@ def _holding(s: suppression.Suppressor, author: str, address: str) -> tuple[Supp
     """The entries of `s` that keep the login `author` out of the change at `address`."""
     if not author:
         return ()
-    return s.named_by((speaker_key("uid", f"{UID_KIND}:{author}"),), address)
+    return s.named_by((speaker_key("uid", f"{CODE_HOST_KIND}:{author}"),), address)
 
 
 @dataclass(slots=True)
@@ -63,7 +60,7 @@ class KeepOut:
         SuppressionUnreadable, so the caller writes nothing rather than the person's
         words."""
         if self.suppressor is None:
-            if self.cfg.pr_source != UID_KIND:
+            if self.cfg.pr_source != CODE_HOST_KIND:
                 self.suppressor = suppression.Suppressor.of(self.cfg.org, ())
             else:
                 self.suppressor = await suppression.suppressor(self.cfg.org, self.cfg.namespace)
@@ -73,7 +70,7 @@ class KeepOut:
         """The change's web address, or for an entry whose web address is not known the
         repository id and the number, so each change keeps its own audit rows."""
         web = pr_web_url if pr else issue_web_url
-        url = web(self.cfg.repo, number, git_remote=self.cfg.git_remote, pr_source=UID_KIND)
+        url = web(self.cfg.repo, number, git_remote=self.cfg.git_remote, pr_source=CODE_HOST_KIND)
         return url or f"{repo_id_of_entry(self.cfg) or self.cfg.repo}#{number}"
 
     async def blank(self, table: str, rows: Sequence[dict[str, Any]]) -> None:
@@ -111,4 +108,4 @@ class KeepOut:
         )
 
 
-__all__ = ["ROW_KINDS", "TEXT_COLUMNS", "UID_KIND", "WORKER_ACTOR", "KeepOut"]
+__all__ = ["ROW_KINDS", "TEXT_COLUMNS", "WORKER_ACTOR", "KeepOut"]

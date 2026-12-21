@@ -1,6 +1,7 @@
-"""What a speaker preview reads of the knowledge plane: the meetings and chats that may
-hold one person's turns, each with its text and turn map, the sources of the namespaces
-it searches, and the Slack member ids of the person's emails
+"""What a speaker preview reads of the knowledge plane: the meetings, chats and other
+turn-mapped documents that may hold one person's turns, each with its text and turn map,
+the sources of the namespaces it searches, the chat member ids stored beside the person's
+emails, and the Slack member ids of the person's emails
 (docs/architecture/speaker-erasure.md).
 
 Turn maps come through `discussion_reads`, the one app-layer turn-map reader. No role is
@@ -12,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
@@ -49,7 +51,6 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
-    is_assigned,
     json_object,
     served,
     turn_lease_name,
@@ -58,12 +59,13 @@ from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR, paragrap
 from server.knowledge.domain.transcripts import drive_export_turn_map
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
-from server.knowledge.store.speaker_matches import LabelCount, Pending, TitleHit
+from server.knowledge.store.speaker_matches import LabelCount, Pending, StoredId, TitleHit
 from server.llm import customer
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
@@ -82,6 +84,7 @@ RewriteCause = Literal["erasure", "retention", "attribution_opt_out"]
 PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
+MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
 _EMAIL_SCOPE = "users:read.email"
 
 
@@ -183,6 +186,24 @@ async def titles_naming_org(
 ) -> dict[str, list[TitleHit]]:
     """S5m: S5 over every namespace of `namespaces`."""
     return await store.titles_naming_org(org, namespaces, needles, limit_by=limit_by)
+
+
+async def stored_ids(
+    org: str, namespaces: Sequence[str], emails: Collection[str]
+) -> tuple[list[StoredId], frozenset[str]]:
+    """S8: the member ids the chat maps of `namespaces` store beside one of `emails` on one
+    participant, at most MAX_STORED_IDS a namespace; and the namespaces whose ids were not
+    read in full. S8 reads one row past the bound a namespace: a namespace that holds it
+    answers none of its rows, and no other namespace's share shrinks."""
+    rows = await store.stored_ids(
+        org,
+        namespaces,
+        sorted({e.strip().lower() for e in emails}),
+        limit_by=MAX_STORED_IDS + 1,
+    )
+    held = Counter(r.namespace for r in rows)
+    cut = frozenset(ns for ns, n in held.items() if n > MAX_STORED_IDS)
+    return [r for r in rows if r.namespace not in cut], cut
 
 
 async def owed_heads(org: str, ns: str) -> list[OwedHead]:
@@ -290,37 +311,47 @@ async def heads_of(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadLabe
 class SpeakerSources:
     org: str
     slack: tuple[KnowledgeSource, ...]  # served `slack` sources
-    mirrored: Mapping[str, tuple[str, ...]]  # ns -> active gdrive sources shared per file
     kinds: Mapping[tuple[str, str], str]  # (ns, source name) -> kind
     # (ns, source name) of recording sources whose last pass could not read participants.
     participants_unavailable: frozenset[tuple[str, str]]
-    # ns -> active sources assigned to a worker subject whose copies live in the mirror
-    assigned_mirrored: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # ns -> its live mirror -> the active sources whose per-item copies it holds
+    mirrors: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
+    served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
 
 
 async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
-    """The active sources of every namespace in one read, then, when a recording source
-    is among them, their sync states in one more."""
+    """The active sources of every namespace in one read, then, when a per-item source is
+    among them, the live mirrors of their namespaces in one more, and when a recording
+    source is, their sync states in one more. A registry row names no mirror: a per-item
+    source keeps its copies in its namespace's live mirror (`mirrors.homed`), and one in a
+    namespace with none yet holds no copy, so it is in no mirror's line."""
     found = await sources_store.active_sources_in(org, list(namespaces))
-    mirrored: dict[str, list[str]] = {}
-    assigned: dict[str, list[str]] = {}
-    for s in found:
-        if s.access != MIRRORED_ACCESS:
-            continue
-        if is_assigned(s):
-            assigned.setdefault(s.namespace, []).append(s.name)
-        elif s.kind == "gdrive":
-            mirrored.setdefault(s.namespace, []).append(s.name)
+    per_item = [s for s in found if s.access == MIRRORED_ACCESS]
+    homes: dict[str, str] = {}
+    if per_item:
+        live = await mirrors_store.mirrors_of(
+            org, sorted({s.namespace for s in per_item}), live_only=True
+        )
+        for mirror, ns in live.items():
+            homes.setdefault(ns, mirror)  # the first by name, as `mirrors.live_mirror` reads
+    mirrors: dict[str, dict[str, list[str]]] = {}
+    for s in per_item:
+        if code := homes.get(s.namespace):
+            mirrors.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
     unavailable = frozenset(key for key, state in states.items() if _no_participants(state))
+    served_ = tuple(sorted((s for s in found if served(s)), key=lambda s: (s.namespace, s.name)))
     return SpeakerSources(
         org=org,
-        slack=tuple(s for s in found if s.kind == "slack" and served(s)),
-        mirrored={ns: tuple(sorted(names)) for ns, names in mirrored.items()},
-        assigned_mirrored={ns: tuple(sorted(names)) for ns, names in assigned.items()},
+        slack=tuple(s for s in served_ if s.kind == "slack"),
         kinds={(s.namespace, s.name): s.kind for s in found},
         participants_unavailable=unavailable,
+        mirrors={
+            ns: {code: tuple(sorted(names)) for code, names in sorted(by.items())}
+            for ns, by in mirrors.items()
+        },
+        served=served_,
     )
 
 
@@ -343,17 +374,36 @@ class SlackMiss:
 
 
 @dataclass(frozen=True, slots=True)
+class SlackSpace:
+    """A Slack workspace that answered `auth.test`: its token, the served source whose
+    budget its calls draw on, and the (namespace, name) of the served sources that read
+    it."""
+
+    token: str
+    drawer: KnowledgeSource
+    sources: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SlackResolution:
     by_namespace: Mapping[str, tuple[tuple[SlackFound, ...], tuple[SlackMiss, ...]]]
+    # The workspaces that answered, one a team: a preview asks them its member ids' names.
+    spaces: tuple[SlackSpace, ...] = ()
+    # (namespace, name) of the served sources whose token opens no workspace that answered:
+    # no names pass reads them, so a member id there has no known name.
+    unanswered: tuple[tuple[str, str], ...] = ()
 
     def of_namespace(self, ns: str) -> tuple[tuple[SlackFound, ...], tuple[SlackMiss, ...]]:
         return self.by_namespace.get(ns, ((), ()))
 
-    def all_resolved(self) -> list[str]:
-        """Every member id found, for the namespaces' shared match statement."""
-        return sorted(
-            {m for found, _ in self.by_namespace.values() for f in found for m in f.member_ids}
-        )
+    def found_in(self, namespaces: Iterable[str]) -> list[SlackFound]:
+        """What the lookups found for the served sources of `namespaces`, each (email,
+        workspace) once, by email then workspace."""
+        out: dict[tuple[str, str], SlackFound] = {}
+        for ns in namespaces:
+            for f in self.of_namespace(ns)[0]:
+                out.setdefault((f.email.lower(), f.workspace), f)
+        return [out[k] for k in sorted(out)]
 
 
 @dataclass
@@ -374,31 +424,40 @@ def _workspace_name(auth: slack.SlackAuth) -> str:
     return host or auth.team_id
 
 
-async def _workspace(token: str, drawer: KnowledgeSource) -> _Workspace | None:
-    """The token's workspace, drawn on `drawer`'s budget; None when Slack did not answer,
-    refused the token or its budget refused the call."""
+def _left(deadline: float) -> float:
+    """The seconds left before `deadline`, a `time.monotonic()`."""
+    return max(0.0, deadline - time.monotonic())
+
+
+async def _workspace(token: str, drawer: KnowledgeSource, deadline: float) -> _Workspace | None:
+    """The token's workspace, drawn on `drawer`'s budget by `deadline`; None when Slack did
+    not answer by then, refused the token or its budget refused the call."""
     try:
-        with source_draw.live_scope(drawer):
-            auth = await slack.auth_test(token)
+        with source_draw.live_scope(drawer, deadline=deadline):
+            async with asyncio.timeout(_left(deadline)):
+                auth = await slack.auth_test(token)
     except Exception as e:  # noqa: BLE001 — an unanswered Slack is a line, never a failed preview
         log.info("speaker preview: auth.test failed: %s", type(e).__name__)
         return None
     return _Workspace(auth.team_id, _workspace_name(auth), token, _EMAIL_SCOPE in auth.scopes)
 
 
-async def _look_up(ws: _Workspace, emails: Sequence[str], drawer: KnowledgeSource) -> None:
+async def _look_up(
+    ws: _Workspace, emails: Sequence[str], drawer: KnowledgeSource, deadline: float
+) -> None:
     """Each email's member id, while the token may read emails, drawn on `drawer`'s
-    budget. A failure is never "no member": the workspace reads unreachable, and a 429,
-    a refused draw or an outage ends its lookups."""
+    budget by `deadline`. A failure is never "no member": the workspace reads unreachable,
+    and a 429, a refused draw, an outage or the deadline ends its lookups."""
     if not ws.may_read_emails:
         return
-    with source_draw.live_scope(drawer):
+    with source_draw.live_scope(drawer, deadline=deadline):
         for email in emails:
             try:
-                member = await slack.lookup_by_email(ws.token, email)
+                async with asyncio.timeout(_left(deadline)):
+                    member = await slack.lookup_by_email(ws.token, email)
             except ValueError:
                 continue  # an address Slack does not take matches no member
-            except Exception as e:  # noqa: BLE001 — a failed lookup is a line, never a deletion signal
+            except Exception as e:  # noqa: BLE001 — a failed or late lookup is a line, never a deletion signal
                 log.info("speaker preview: users.lookupByEmail failed: %s", type(e).__name__)
                 ws.unreachable = True
                 return
@@ -421,30 +480,50 @@ def _tokens(srcs: SpeakerSources) -> dict[str, list[KnowledgeSource]]:
     return out
 
 
-async def resolve_slack_org(srcs: SpeakerSources, emails: Iterable[str]) -> SlackResolution:
+async def resolve_slack_org(
+    srcs: SpeakerSources, emails: Iterable[str], *, names_wanted: bool = False, deadline: float
+) -> SlackResolution:
     """Each email's member id in each Slack workspace the namespaces' served sources
-    read: `auth.test` once per token, a lookup once per (workspace, email), workspaces
-    side by side. With no email nothing is asked. A source whose token cannot read
-    emails, or whose workspace did not answer, is a miss of its namespace. A token's
-    calls draw from the budget of the served source with the lowest id that holds it."""
+    read, and the workspaces that answered (`spaces`): `auth.test` once per token, a lookup
+    once per (workspace, email), workspaces side by side, every call by `deadline` (a
+    `time.monotonic()`). With no email nothing is asked, unless `names_wanted` (member ids
+    given, whose names the workspaces are asked next), when only `auth.test` is. A source
+    whose token cannot read emails, or whose workspace did not answer, is a miss of its
+    namespace; one whose workspace did not answer, or that holds no usable token, is
+    `unanswered`. A token's calls draw from the budget of the served source with the
+    lowest id that holds it."""
     wanted = sorted(set(emails))
-    tokens = _tokens(srcs) if wanted else {}
-    if not tokens:
+    if not wanted and not names_wanted:
         return SlackResolution({})
+    tokens = _tokens(srcs)
+    read = {(s.namespace, s.name) for held in tokens.values() for s in held}
+    unanswered = {(s.namespace, s.name) for s in srcs.slack} - read
+    if not tokens:
+        return SlackResolution({}, unanswered=tuple(sorted(unanswered)))
     drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
-    answers = await asyncio.gather(*(_workspace(token, drawers[token]) for token in tokens))
+    answers = await asyncio.gather(
+        *(_workspace(token, drawers[token], deadline) for token in tokens)
+    )
     spaces = dict(zip(tokens, answers, strict=True))
     teams: dict[str, _Workspace] = {}
     for ws in spaces.values():
         if ws is not None:
             teams.setdefault(ws.team_id, ws)
-    await asyncio.gather(*(_look_up(ws, wanted, drawers[ws.token]) for ws in teams.values()))
+    if wanted:
+        await asyncio.gather(
+            *(_look_up(ws, wanted, drawers[ws.token], deadline) for ws in teams.values())
+        )
     found: dict[str, dict[tuple[str, str], SlackFound]] = {}
     missed: dict[str, list[SlackMiss]] = {}
+    reading: dict[str, list[tuple[str, str]]] = {}  # team -> (ns, name) of its sources
     for token, sources in tokens.items():
         asked = spaces[token]
         team = teams[asked.team_id] if asked is not None else None
-        for src in sources:
+        if team is not None:
+            reading.setdefault(team.team_id, []).extend((s.namespace, s.name) for s in sources)
+        else:
+            unanswered.update((s.namespace, s.name) for s in sources)
+        for src in sources if wanted else ():
             if miss := _miss(team):
                 missed.setdefault(src.namespace, []).append(SlackMiss(src.name, miss))
             if team is None:
@@ -457,7 +536,12 @@ async def resolve_slack_org(srcs: SpeakerSources, emails: Iterable[str]) -> Slac
         {
             ns: (tuple(found.get(ns, {}).values()), tuple(missed.get(ns, ())))
             for ns in sorted(set(found) | set(missed))
-        }
+        },
+        tuple(
+            SlackSpace(ws.token, drawers[ws.token], tuple(sorted(reading[team_id])))
+            for team_id, ws in sorted(teams.items())
+        ),
+        tuple(sorted(unanswered)),
     )
 
 
@@ -478,7 +562,9 @@ __all__ = [
     "SlackFound",
     "SlackMiss",
     "SlackResolution",
+    "SlackSpace",
     "SpeakerSources",
+    "StoredId",
     "TitleHit",
     "candidate_count",
     "candidate_uris",
@@ -493,6 +579,7 @@ __all__ = [
     "pending_uris",
     "resolve_slack_org",
     "sources_of",
+    "stored_ids",
     "titles_naming",
     "titles_naming_org",
     "top_labels",
