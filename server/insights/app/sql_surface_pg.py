@@ -266,8 +266,9 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     transaction that commits only when it leaves nothing beyond the setup's grants. Else it
     rolls back and the role is refused, as it is before any statement when `_refusal` says
     an admin acts first. A transaction that stops waiting for a lock DDL in schema loom
-    holds, or is cancelled as a deadlock, is tried again, five tries in all
-    (`pg.retry_lock_waits`)."""
+    holds is tried again, as is one whose wait ends in an internal error because that DDL
+    committed (`tuple concurrently updated`), five tries in all (`pg.retry_lock_waits`):
+    it is rolled back whole, and the last error closes the surface."""
     import asyncpg
 
     if settings.sql_surface_pg_password:
@@ -290,7 +291,7 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     after = await pg.retry_lock_waits(
         f"the setup of the Postgres role {role}",
         lambda: store.role_after(conn, role, statements, kept),
-        busy=(asyncpg.exceptions.DeadlockDetectedError,),
+        busy=(asyncpg.exceptions.InternalServerError,),
     )
     if left := surface_pg.beyond(role, after):
         raise Unprovisioned(_role_finding(role, state, limit, version, left))

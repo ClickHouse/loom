@@ -464,33 +464,37 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   when none is left. Otherwise it rolls back and refuses the role, naming each entry left
   with its grantor for an admin to remove. The transaction holds the catalog rows of schema
   `loom` that DDL there changes too, so each statement waits for a lock half of Postgres's
-  `deadlock_timeout` at most, and never more than 100 ms: when DDL then waits on the
-  transaction, the setup gives up before Postgres's deadlock check could cancel the DDL. The
-  setup tries the transaction again after such a lock wait, or after Postgres cancels it as
-  a deadlock, five tries in all, 1 to 4 s apart; past them it closes the surface, naming the
-  error. `loom doctor` runs the same statements, without the password, in a transaction it
-  always rolls back, when the role holds anything beyond the setup's grants: a statement log
-  or an audit log shows them. They wait for a lock as the setup's do, and past that the
-  doctor reports the role as not checked. It names `loom migrate` only when nothing is left
-  after them. The setup never removes `SUPERUSER`, and a Loom role that is not a superuser
-  may not alter such a role, so the setup sends a superuser role no statement and names
-  `SUPERUSER` for an admin to remove first. Postgres refuses these revokes on a relation of
-  schema `loom` that Loom's role neither owns nor holds a privilege on, so the setup names
-  such a relation and the `GRANT SELECT` that lets them run. A grant is revoked by its
-  grantor, and Postgres takes the grant of a grantor other than the object's owner with that
-  revoke only when the grantor is not a superuser and the object's ACL, or for a column its
-  table's, holds an item granting the option to the grantor itself. Otherwise it runs the
-  revoke as the owner when the grantor is a superuser, else as a role the grantor inherits
-  the option from (the owner counts) or as the grantor with no option, which revokes
-  nothing; either way the grant stays. Such a grant, for example a column grant made through
-  an option on its table that a revoke of that option leaves, is named with
-  `which a revoke by its grantor leaves`. To remove such a grant, an admin takes `SUPERUSER`
-  from the grantor if it has it and may give it back afterwards, the object's owner grants
-  the grantor the privilege on the same object `WITH GRANT OPTION` unless the grantor holds
-  that option itself, the grantor revokes its grant, and the owner takes back what its grant
-  added: the privilege, or only its grant option (`REVOKE GRANT OPTION FOR`) when the owner
-  had granted the grantor the privilege before, so the grantor keeps what it held. An admin
-  fixes every difference in an admin's role, which Loom never alters.
+  `deadlock_timeout`, at least 1 ms and at most 100 ms. When DDL waits on the transaction
+  while the transaction waits on it, the setup gives up first and the DDL goes on, unless
+  the DDL had already waited on the setup for `deadlock_timeout` less that bound when the
+  setup began to wait: Postgres's deadlock check then cancels the DDL. When the DDL commits
+  while the setup waits for its row, the statement fails with an internal error such as
+  `tuple concurrently updated`. The setup tries the transaction again after such a lock wait
+  or internal error, five tries in all, 1 to 4 s apart; past them it closes the surface,
+  naming the error. `loom doctor` runs the same statements, without the password, in a
+  transaction it always rolls back, when the role holds anything beyond the setup's grants:
+  a statement log or an audit log shows them. They wait for a lock as the setup's do, and
+  after such a lock wait or internal error the doctor reports the role as not checked. It
+  names `loom migrate` only when nothing is left after them. The setup never removes
+  `SUPERUSER`, and a Loom role that is not a superuser may not alter such a role, so the
+  setup sends a superuser role no statement and names `SUPERUSER` for an admin to remove
+  first. Postgres refuses these revokes on a relation of schema `loom` that Loom's role
+  neither owns nor holds a privilege on, so the setup names such a relation and the
+  `GRANT SELECT` that lets them run. A grant is revoked by its grantor, and Postgres takes
+  the grant of a grantor other than the object's owner with that revoke only when the
+  grantor is not a superuser and the object's ACL, or for a column its table's, holds an
+  item granting the option to the grantor itself. Otherwise it runs the revoke as the owner
+  when the grantor is a superuser, else as a role the grantor inherits the option from (the
+  owner counts) or as the grantor with no option, which revokes nothing; either way the
+  grant stays. Such a grant, for example a column grant made through an option on its table
+  that a revoke of that option leaves, is named with `which a revoke by its grantor leaves`.
+  To remove such a grant, an admin takes `SUPERUSER` from the grantor if it has it and may
+  give it back afterwards, the object's owner grants the grantor the privilege on the same
+  object `WITH GRANT OPTION` unless the grantor holds that option itself, the grantor
+  revokes its grant, and, if the owner granted it the option, the owner takes back what that
+  grant added: the privilege, or only its grant option (`REVOKE GRANT OPTION FOR`) when the
+  owner had granted the grantor the privilege before, so the grantor keeps what it held. An
+  admin fixes every difference in an admin's role, which Loom never alters.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

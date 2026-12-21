@@ -100,9 +100,10 @@ _ORPHAN_STEP = (
     "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
     "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
     "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION "
-    "unless the grantor holds that option itself, the grantor revokes its grant, and the owner "
-    "takes back what its grant added: the privilege, or only its grant option (REVOKE GRANT "
-    "OPTION FOR) when the owner had granted the grantor the privilege before"
+    "unless the grantor holds that option itself, the grantor revokes its grant, and, if the "
+    "owner granted it the option, the owner takes back what that grant added: the privilege, or "
+    "only its grant option (REVOKE GRANT OPTION FOR) when the owner had granted the grantor the "
+    "privilege before"
 )
 # What the setup's and the doctor's transactions send first under Postgres's default
 # deadlock_timeout of 1 s.
@@ -220,7 +221,7 @@ class _Conn:
         # Statements Postgres refuses, by their start.
         self.refuses = refuses
         self.deadlock_ms = deadlock_ms
-        # The lock errors the setup's first revoke raises, one per transaction, in turn.
+        # The errors that end the waits of the setup's revoke, one per transaction, in turn.
         self.waits = list(waits)
         self.sent: list[str] = []
         self.undone: list[str] = []
@@ -742,16 +743,18 @@ def naps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 @pytest.mark.parametrize(
     "wait",
     [
-        asyncpg.exceptions.DeadlockDetectedError("deadlock detected"),
         asyncpg.exceptions.LockNotAvailableError("canceling statement due to lock timeout"),
+        asyncpg.exceptions.InternalServerError("tuple concurrently updated"),
+        asyncpg.exceptions.InternalServerError("tuple concurrently deleted"),
     ],
 )
-async def test_the_setup_tries_its_transaction_again_after_a_lock_wait_or_a_deadlock(
+async def test_the_setup_tries_its_transaction_again_after_a_lock_wait_or_a_ddl_commit(
     postgres: dict[str, Any], naps: list[float], wait: Exception
 ) -> None:
     """DDL in schema loom holds a catalog row the setup's revokes change: the setup's
-    transaction gives up its wait, or Postgres cancels it as a deadlock, and it rolls back
-    and runs again with the same password, which commits."""
+    transaction gives up its wait, or its wait ends in an internal error as the DDL commits
+    a change to the row or its removal, and it rolls back and runs again with the same
+    password, which commits."""
     postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=[wait])
     assert await app.point(_fresh(), rotate=True) == OPEN
     conn = postgres["conn"]
@@ -766,10 +769,11 @@ async def test_the_setup_closes_the_surface_after_five_tries(
 ) -> None:
     """Each try rolls back; the last one's error closes the surface, as any failed setup
     does."""
-    deadlocks = [asyncpg.exceptions.DeadlockDetectedError("deadlock detected") for _ in range(5)]
-    postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=deadlocks)
+    timeout = "canceling statement due to lock timeout"
+    waits = [asyncpg.exceptions.LockNotAvailableError(timeout) for _ in range(5)]
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=waits)
     ch = _fresh()
-    assert (await app.point(ch, rotate=True)).closed == "deadlock detected"
+    assert (await app.point(ch, rotate=True)).closed == timeout
     conn = postgres["conn"]
     assert conn.sent == [] and conn.undone == _tried(conn.undone[1])[:6] * 5
     assert naps == [1, 2, 3, 4]
@@ -1715,10 +1719,12 @@ async def test_the_doctor_names_a_statement_postgres_refuses(doctor: dict[str, A
 
 
 @pytest.mark.parametrize(
-    ("deadlock_ms", "wait_ms"), [(1000, 100), (200, 100), (150, 75), (3, 1), (1, 1)]
+    ("deadlock_ms", "wait_ms"), [(1000, 100), (200, 100), (150, 75), (50, 25), (3, 1), (1, 1)]
 )
-def test_the_lock_wait_stays_under_deadlock_timeout(deadlock_ms: int, wait_ms: int) -> None:
-    """100 ms, or half of deadlock_timeout when that is less, and never 0, which would wait
+def test_the_lock_wait_is_half_of_deadlock_timeout_from_1_to_100_ms(
+    deadlock_ms: int, wait_ms: int
+) -> None:
+    """Half of deadlock_timeout, at most 100 ms, and at least 1 ms, since 0 would wait
     forever."""
     assert surface_pg.lock_wait_ms(deadlock_ms) == wait_ms
 
@@ -1727,9 +1733,9 @@ async def test_the_doctors_lock_wait_follows_deadlock_timeout(doctor: dict[str, 
     """Postgres allows a deadlock_timeout under 100 ms: the doctor's statements then wait half
     of it, so a migration waiting on them still goes on."""
     role = {**GOOD_ROLE, "entries": _with(ACCESS_SELECT)}
-    doctor["conn"] = _Conn(roles=[role, GOOD_ROLE], deadlock_ms=150)
+    doctor["conn"] = _Conn(roles=[role, GOOD_ROLE], deadlock_ms=50)
     assert (await app.doctor_checks(_doctored()))[0][2].endswith(": run `loom migrate`")
-    assert doctor["conn"].undone == ["SET LOCAL lock_timeout = '75ms'", *_SPEC]
+    assert doctor["conn"].undone == ["SET LOCAL lock_timeout = '25ms'", *_SPEC]
 
 
 async def test_a_bug_on_the_doctors_path_is_raised_not_reported(

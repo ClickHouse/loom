@@ -5,6 +5,7 @@ of them. Skips without LOOM_CH_HOST or under ClickHouse-only."""
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
@@ -46,9 +47,10 @@ _ORPHAN_STEP = (
     "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
     "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
     "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION "
-    "unless the grantor holds that option itself, the grantor revokes its grant, and the owner "
-    "takes back what its grant added: the privilege, or only its grant option (REVOKE GRANT "
-    "OPTION FOR) when the owner had granted the grantor the privilege before"
+    "unless the grantor holds that option itself, the grantor revokes its grant, and, if the "
+    "owner granted it the option, the owner takes back what that grant added: the privilege, or "
+    "only its grant option (REVOKE GRANT OPTION FOR) when the owner had granted the grantor the "
+    "privilege before"
 )
 # What a role holds itself on a relation: each privilege, `*` marking its grant option.
 _HELD = """
@@ -56,6 +58,12 @@ SELECT coalesce(array_agg(a.privilege_type || CASE WHEN a.is_grantable THEN '*' 
                           ORDER BY a.privilege_type), '{}')
 FROM pg_class c, aclexplode(c.relacl) a
 WHERE c.oid = $1::regclass AND a.grantee = $2::regrole
+"""
+# Whether another session waits for a lock this session holds.
+_WAITED_ON = """
+SELECT EXISTS (
+  SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+)
 """
 # The grants a role made on schema loom, its relations and their columns.
 _GRANTS_BY = """
@@ -328,6 +336,12 @@ async def _owners_step(privilege: str, grantor: str, grantee: str, held: str = "
             await conn.execute(f"REVOKE {privilege} FROM {grantor}")
 
 
+async def _waited_on(conn: Any) -> None:
+    """Until another session waits for a lock `conn`'s session holds."""
+    while not await conn.fetchval(_WAITED_ON):  # noqa: ASYNC110 — Postgres holds the state
+        await asyncio.sleep(0.01)
+
+
 async def _doctor(ch: Any) -> tuple[str, str, str]:
     """`loom doctor`'s line for the surface, which leaves every ACL, limit and setting as it
     found them: the setup's statements it runs roll back."""
@@ -436,36 +450,77 @@ async def test_the_setup_gives_way_to_ddl_in_schema_loom_and_tries_again(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The setup's transaction changes the same catalog rows as the doctor's. While a
-    migration holds one, the setup stops waiting for it within the bound and tries again
-    later, so the migration's next change goes on; once the migration ends, a later try
-    commits and the surface opens."""
+    migration holds one, each try stops waiting for it before deadlock_timeout, after which
+    Postgres's deadlock check would cancel DDL waiting on the setup in turn; once the
+    migration ends, a later try commits and the surface opens."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     naps: list[float] = []
-    slept = asyncio.Event()
+    started: list[float] = []
+    tried_twice = asyncio.Event()
 
     async def nap(seconds: float) -> None:
         naps.append(seconds)
-        slept.set()
+        started.append(time.monotonic())
+        if len(naps) == 2:
+            tried_twice.set()
         await asyncio.sleep(seconds)
 
     monkeypatch.setattr(pg, "sleep", nap)
     migration = await asyncpg.connect(settings.pg_dsn)
+    deadlock_s = await migration.fetchval(store._DEADLOCK_TIMEOUT_MS) / 1000
     tx = migration.transaction()
     await tx.start()
     try:
         await migration.execute("SET LOCAL lock_timeout = '5s'")
         await migration.execute("ALTER TABLE loom.sql_access SET (fillfactor = 100)")
         setup = asyncio.create_task(sql_surface_pg.point(ch, rotate=True))
-        await asyncio.wait_for(slept.wait(), 10)
-        await migration.execute("ALTER TABLE loom.namespaces SET (fillfactor = 100)")
+        await asyncio.wait_for(tried_twice.wait(), 20)
         assert not setup.done()
     finally:
         await tx.rollback()
         await migration.close()
     assert await asyncio.wait_for(setup, 60) == sql_surface_pg.Verdict()
-    assert naps[0] == 1
+    assert naps == [1, 2]
+    # The second try ran between the two naps, and most of it was its wait.
+    assert started[1] - started[0] - naps[0] < deadlock_s
     text = (await _doctor(ch))[2]
     assert "the Postgres role" not in text
+
+
+@pytest.mark.parametrize("ddl", ["ALTER TABLE {} RESET (fillfactor)", "DROP TABLE {}"])
+async def test_the_setup_tries_again_when_ddl_in_schema_loom_commits_while_it_waits(
+    ch: Any, monkeypatch: pytest.MonkeyPatch, ddl: str
+) -> None:
+    """DDL in schema loom that commits while the setup waits for a catalog row it changed,
+    such as the journal's partition drop, ends the wait in an internal error rather than a
+    lock timeout. The setup tries again after it too, and the next try commits."""
+    table = f"loom.loom_test_scratch_{uuid.uuid4().hex[:12]}"
+    async with pg.dedicated() as conn:
+        await conn.execute(f"CREATE TABLE {table} ()")
+    naps: list[float] = []
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+
+    monkeypatch.setattr(pg, "sleep", nap)
+    # The setup is still waiting when the migration commits.
+    monkeypatch.setattr(surface_pg, "lock_wait_ms", lambda _: 30_000)
+    try:
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        migration = await asyncpg.connect(settings.pg_dsn)
+        try:
+            async with migration.transaction():
+                await migration.execute("SET LOCAL lock_timeout = '5s'")
+                await migration.execute(ddl.format(table))
+                setup = asyncio.create_task(sql_surface_pg.point(ch, rotate=True))
+                await asyncio.wait_for(_waited_on(migration), 10)
+        finally:
+            await migration.close()
+        assert await asyncio.wait_for(setup, 60) == sql_surface_pg.Verdict()
+        assert naps == [1]
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 
 @pytest.mark.parametrize(
