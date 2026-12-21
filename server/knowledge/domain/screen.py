@@ -20,8 +20,8 @@ One pass over the text as received, in order:
    to `MASK_PASSES_MAX` times, and what still reads as a credential is held.
 6. HTML and Markdown comments, elements their markup hides, and each held placeholder
    become hidden spans of the stored text (`hidden_text`), which default reads leave
-   out. A marker line (`section_split.marker_lines`) is Loom's own markup, which the
-   anchor parse reads, and is left as it is.
+   out. The comment that opens a marker line (`section_split.marker_lines`) is Loom's
+   own markup, which the anchor parse reads, and is left as it is.
 7. Bidirectional controls are counted and kept.
 
 Every edit is recorded against the text as received (`Edits`), so a hidden span or a
@@ -626,9 +626,9 @@ def _place(text: str, edits: Edits, span: SecretSpan) -> tuple[int, int]:
 
 
 def hidden_spans(text: str, fmt: str) -> tuple[HiddenSpan, ...]:
-    """The hidden spans of stored `text`: its comments outside its marker lines (none in
-    code), the elements its markup hides, and every held placeholder, merged where they
-    overlap."""
+    """The hidden spans of stored `text`: its comments except those that open its marker
+    lines (none in code), the elements its markup hides, and every held placeholder,
+    merged where they overlap."""
     found: list[tuple[int, int, str, str]] = []
     if not fmt.startswith("code:"):
         comments = _outside_markers(text, _comments(text))
@@ -669,19 +669,13 @@ def _comments(text: str) -> list[tuple[int, int]]:
 
 
 def _outside_markers(text: str, comments: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """The sorted `comments` but those inside a marker line (`section_split.marker_lines`):
-    Loom's own markup, which the anchor parse would not see hidden. A comment opened
-    above a marker line and closed on it still hides it, as HTML reads it."""
-    if not comments:
+    """`comments` without the one that opens each marker line (`section_split.marker_lines`),
+    which the anchor parse reads. A second comment on the line, or one opened above it and
+    closed on it, is still hidden, as HTML reads it."""
+    if not comments or "loom:" not in text:  # no marker line: skip the line split
         return comments
-    lines = [(at, at + len(line)) for at, line in section_split.marker_lines(text)]
-    starts = [at for at, _ in lines]
-    out: list[tuple[int, int]] = []
-    for s, e in comments:
-        i = bisect_right(starts, s) - 1
-        if i < 0 or e > lines[i][1]:
-            out.append((s, e))
-    return out
+    opens = {at + line.index("<!--") for at, line in section_split.marker_lines(text)}
+    return [c for c in comments if c[0] not in opens]
 
 
 def _hidden_elements(text: str) -> list[tuple[int, int, str, str]]:

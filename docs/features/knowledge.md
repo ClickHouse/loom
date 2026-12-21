@@ -4750,8 +4750,9 @@ source worker's write, a draft's publish, and a new title or description from
 - marks HTML and Markdown comments and elements their markup hides (`hidden`,
   `aria-hidden="true"`, `display:none`, a zero font size or opacity) as
   [hidden text](#hidden-text), with the reasons `markup_comment` and
-  `invisible_markup`, and leaves a [marker line](#code-anchors)
-  (`<!-- loom:… -->` on a line of its own, outside fenced code) as it is;
+  `invisible_markup`, and leaves the comment that opens a
+  [marker line](#code-anchors) (`<!-- loom:… -->` on a line of its own, outside
+  fenced code and the frontmatter) as it is;
 - counts bidirectional control characters, which `knowledge.get` answers in
   `bidi_controls` and the dashboard notes under the document.
 
