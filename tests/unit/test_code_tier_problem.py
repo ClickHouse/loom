@@ -309,8 +309,13 @@ class _Client:
     async def disconnect(self) -> None:
         self.connected = False
 
+    async def query_one(self, sql: str, params: Any = None) -> None:
+        assert "loom.storage_authority" in sql  # the override read's deployment check
+        return None  # a ClickHouse deployment
+
 
 @pytest.mark.doctor_tier_read
+@pytest.mark.doctor_overrides_read
 @pytest.mark.parametrize("down", [False, True])
 def test_the_doctor_reads_the_failing_tiers_once_and_none_when_clickhouse_is_down(
     down: bool, monkeypatch: pytest.MonkeyPatch

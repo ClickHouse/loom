@@ -941,8 +941,8 @@ _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, n
 
 def _in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
-    (`runtime_overrides.load()`) first, read without adopting the overrides, so every
-    other line grades as it would without the one that reads it."""
+    (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
+    failed read says so on that line rather than leaving the environment's value."""
     import contextlib
 
     from server.core import runtime_overrides, settings_overrides
@@ -1006,9 +1006,10 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     """The `sources_capped` doctor line: how many mirrored sources assigned to a worker
     store a `permission_lag_bound_s` above the deployment's cap, so every read applies the
     cap to them instead, and whether the cap is below the least bound an assignment may
-    set. The cap is the one the server applies, its stored override first, read without
-    adopting the overrides, so every other line grades as it would without this one. A
-    WARN while either holds, never a FAIL: the cap is the narrower bound."""
+    set. The cap is the one the server applies, its stored override first, read on this
+    line's own connection, so a failed read says so on this line rather than leaving the
+    environment's cap. A WARN while either holds, never a FAIL: the cap is the narrower
+    bound."""
     from server.knowledge.domain.assigned_source import bound_floor_s
     from server.knowledge.store import sources as source_store
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
@@ -1219,9 +1220,11 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
 def _doctor_overrides() -> None:
     """Adopt the deployment's runtime setting overrides, read once from its stores
     (`settings_overrides.refresh`), as a server's refresh adopts them, so a LIVE setting
-    reads what a running server reads. Bounded at 5 s; where ClickHouse is not configured
-    or the read fails, the environment's values stand, as at a server's boot before its
-    first refresh."""
+    reads what a running server reads. The deployment check runs first, so overrides are
+    read only from the stores of the deployment this configuration names
+    (`pg_profile.check_configured`). Bounded at 5 s; where ClickHouse is not configured,
+    the check refuses or the read fails, the environment's values stand, as at a server's
+    boot before its first refresh."""
     import asyncio
 
     from server.core import settings_overrides
@@ -1234,7 +1237,11 @@ def _doctor_overrides() -> None:
     async def read() -> None:
         client = get_client()
         try:
-            await connect_declared(client, org_free=reads("reads"))
+            await connect_declared(
+                client,
+                org_free=reads("loom doctor reads the runtime setting overrides"),
+                check_authority=True,
+            )
             await settings_overrides.refresh()
         finally:
             first = sys.exception()

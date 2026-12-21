@@ -141,10 +141,11 @@ exit code is 1 when any line is `FAIL`. `--json` prints `{ok, checks, problems}`
 (`cell_state`, `cell_marker`, `cell_marker_everywhere`, `cell_triggers`), graded `WARN`
 at most, and `cell_deployment`, `FAIL` when the deployment check refuses
 (`LOOM_STORAGE_AUTHORITY` not `postgres`, no `LOOM_PG_DSN`, another recorded authority or
-deployment, or ClickHouse access denied). With code intelligence on and ClickHouse
-reachable it also reads the failing code-index tiers, and grades with the deployment's
-runtime overrides; `problem:code_tier_failing` is at most `WARN`, as it never degrades
-`status`. The same read finds why out-of-date checks do not run for some repositories:
+deployment, or ClickHouse access denied). With ClickHouse reachable and the deployment
+check passing, it grades every line with the deployment's runtime overrides, as a
+running server does. With code intelligence on it also reads the failing code-index
+tiers; `problem:code_tier_failing` is at most `WARN`, as it never degrades `status`. The
+same read finds why out-of-date checks do not run for some repositories:
 each `problem:out_of_date_checks_<cause>` is a `PASS` line whose detail starts
 `(optional)`, names up to five of the repositories and the forge hosts, and gives the fix
 as `set <setting>`. With ClickHouse reachable it prints the `session_search` checks of

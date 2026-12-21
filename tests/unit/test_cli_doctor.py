@@ -535,7 +535,7 @@ def test_a_saved_configuration_the_gateway_refuses_is_graded_as_the_server_holds
 
 
 @pytest.mark.doctor_models_read
-@pytest.mark.doctor_tier_read
+@pytest.mark.doctor_overrides_read
 @pytest.mark.parametrize(
     ("stored", "refused"),
     [
@@ -589,6 +589,39 @@ def test_a_saved_configuration_a_runtime_override_lets_through_is_graded_as_serv
         settings_overrides.reset()
     assert (served.models_served, served.refused) == (bool(refused), refused)
     assert not client.connected
+
+
+@pytest.mark.doctor_overrides_read
+@pytest.mark.parametrize(
+    ("authority", "read"),
+    [(None, True), (_POSTGRES_RECORD, False)],
+    ids=["this-deployment", "another-authority"],
+)
+def test_the_doctor_reads_overrides_only_from_the_deployment_it_is_configured_for(
+    monkeypatch: pytest.MonkeyPatch, authority: dict[str, Any] | None, read: bool
+) -> None:
+    """The override read runs the deployment check first: a doctor configured for
+    ClickHouse reads no override where ClickHouse records the Postgres authority, whose
+    overrides live in Postgres, and the environment's values stand."""
+    from server.cli import doctor
+    from server.core import runtime_overrides, settings_overrides
+    from server.settings import settings
+
+    client = _ConfigurationCH([], authority=authority)
+    monkeypatch.setattr(settings, "ch_host", "localhost")
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    loads: list[Any] = []
+
+    async def load(*, ch: Any = None) -> runtime_overrides.Snapshot:
+        loads.append(ch)
+        return {}
+
+    monkeypatch.setattr(runtime_overrides, "load", load)
+    try:
+        doctor._doctor_overrides()
+    finally:
+        settings_overrides.reset()
+    assert len(loads) == int(read) and not client.connected
 
 
 @pytest.mark.doctor_models_read
