@@ -1993,8 +1993,9 @@ index, so the switches act as follows:
     is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
     alias of the SSH configuration (`git@work:owner/name`) is not recognised, and a host
-    written in brackets is that host, in a URL as in `git@[2001:db8::1]:owner/name.git`;
-    `/clickhouse-loom:loom-status` shows the host it read.
+    written in brackets is that host, in a URL as in `git@[2001:db8::1]:owner/name.git`,
+    with its address compared as written, lower-cased, so the origin and the entry's
+    remote spell it the same way; `/clickhouse-loom:loom-status` shows the host it read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose

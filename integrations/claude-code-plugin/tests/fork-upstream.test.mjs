@@ -692,8 +692,9 @@ test("a checkout whose origin names a host in brackets is matched to its index e
     assert.equal(remoteAt(url), "[2001:db8::1]/acme/api", url);
     const dir = checkout([["origin", `'${url}'`]]);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brackets-"));
-    // A server that sends the entry's key, and one that sends the name alone.
-    for (const row of [listed, { ...listed, repo_key: undefined }]) {
+    // A server that sends the entry's key, with a port after the brackets and
+    // with none, and one that sends the name alone.
+    for (const row of [listed, { ...listed, repo_key: "[2001:db8::1]/acme/api" }, { ...listed, repo_key: undefined }]) {
       const { calls, post } = server([row]);
       const { entry, remotes } = await lookupIndexedRepo(dir, {
         env: NO_OVERRIDE,
@@ -710,6 +711,12 @@ test("a checkout whose origin names a host in brackets is matched to its index e
         url,
       );
     }
+    // A key that writes the host without its brackets is not the origin's
+    // text: the entry is found by its name and is not taken as the checkout's
+    // own.
+    const { post } = server([{ ...listed, repo_key: "2001:db8::1:8443/acme/api" }]);
+    const { entry } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp, cache: false });
+    assert.deepEqual([entry.indexed, entry.namespace, entry.own], [true, "code-api", false], url);
   }
   // The same owner and name on another host in brackets is another repository.
   const elsewhere = [
@@ -733,7 +740,11 @@ test("a checkout whose origin names a host in brackets is matched to its index e
     }
   }
   assert.equal(remoteAt("https://[2001:db8:0:0:0:0:0:1]/acme/api.git"), "[2001:db8:0:0:0:0:0:1]/acme/api");
-  assert.equal(remoteAt("https://[::ffff:1.2.3.4]/acme/api.git"), "[::ffff:1.2.3.4]/acme/api");
+  assert.equal(remoteAt("https://[::ffff:192.0.2.1]/acme/api.git"), "[::ffff:192.0.2.1]/acme/api");
+  // Brackets in a URL hold an address: one that holds a name, with a port or
+  // without, is no URL, so it names no host.
+  assert.equal(remoteAt("https://[v1.made-up]/acme/api.git"), "");
+  assert.equal(remoteAt("ssh://git@[v1.made-up:2222]/acme/api.git"), "");
   // A `[` that no `]` closes right before the `:` opens no host in brackets:
   // the host ends at the first `:`.
   assert.equal(remoteAt("git@[2001:db8::1]x:acme/api.git"), "[2001/db8::1]x:acme/api");
