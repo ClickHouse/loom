@@ -2159,8 +2159,8 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     it first refuses a Postgres that is not the deployment ClickHouse records, as
     `start_postgres` does: another deployment's configurations would decide the refusal.
     Under the ClickHouse authority it first refuses a ClickHouse that records another
-    authority, as `require_storage_authority` does. Neither writes. Why it runs before enrolling:
-    docs/architecture/llm-architecture.md#selection."""
+    authority, as `require_storage_authority` does. Neither writes. Why it runs before
+    enrolling: docs/architecture/llm-architecture.md#selection."""
     from server.core import pg, pg_profile
     from server.core.ch_errors import error_line
     from server.insights.app.provider_runtime import committed_setup

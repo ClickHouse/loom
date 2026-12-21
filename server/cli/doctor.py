@@ -1422,7 +1422,8 @@ def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
     no provider key, and `_read_failure` prints no Postgres driver text, which can quote
     LOOM_PG_DSN; `_doctor_models_served` opens the envelope and prints nothing of it.
     A ClickHouse that records another authority than the configured one is unread, as the
-    boot refuses it. Which store holds them: docs/architecture/llm-architecture.md#selection."""
+    boot refuses it. Which store holds them:
+    docs/architecture/llm-architecture.md#selection."""
     import asyncio
 
     from server.boot import held_configuration_rows

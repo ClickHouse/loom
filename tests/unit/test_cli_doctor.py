@@ -543,7 +543,7 @@ def test_a_saved_configuration_the_gateway_refuses_is_graded_as_the_server_holds
             {},
             "Use a loopback host or list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED",
         ),
-        ({("model_endpoint_insecure_allowed",): '{"10.0.0.5": "lab model server"}'}, ""),
+        ({("model_endpoint_insecure_allowed",): '{"192.0.2.5": "lab model server"}'}, ""),
     ],
     ids=["not-listed", "listed-by-an-override"],
 )
@@ -567,7 +567,7 @@ def test_a_saved_configuration_a_runtime_override_lets_through_is_graded_as_serv
             "llm": {
                 "provider": "local",
                 "model": "qwen3:4b",
-                "base_url": "http://10.0.0.5:11434/v1",
+                "base_url": "http://192.0.2.5:11434/v1",
             },
             "embedding": {"provider": "openai", "model": "text-embedding-3-large"},
             "keys": {"openai": "sk-test-not-real"},
