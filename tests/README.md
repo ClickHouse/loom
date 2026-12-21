@@ -28,7 +28,7 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
 
 `pytest.mark.flaky` (rerunfailures) hides a flake instead of fixing it. The inventory lists every use as a smell.
 
-A unit file whose cases run this tree's code as real processes stays in `tests/unit`, unmarked, though a case takes a few seconds: `tests/unit/test_lite_ephemeral_process.py` sends real signals and closes real pipes on the Lite supervisor. It needs no ClickHouse and no Loom server, which is what the `integration` job provides. It does need the first process of its PID namespace to wait for orphans, as an init does: some of its cases leave an orphan, and the file's cleanup waits until every process it killed is gone. Where that process does not wait, as in a container whose first process is pytest, or a `sleep` that holds the container open for `docker exec`, the cases that leave an orphan fail at the cleanup's deadline with a message that says so. No setup probe looks for an init, so those cases fail rather than skip. Run an init as the container's first process (`docker run --init`).
+A unit file whose cases run this tree's code as real processes stays in `tests/unit`, unmarked, though a case takes a few seconds: `tests/unit/test_lite_ephemeral_process.py` sends real signals and closes real pipes on the Lite supervisor. It needs no ClickHouse and no Loom server, which is what the `integration` job provides.
 
 ## Rules every test keeps
 
