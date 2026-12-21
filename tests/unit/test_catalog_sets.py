@@ -471,6 +471,7 @@ def test_a_refresh_with_no_free_slot_counts_nothing_and_leaves_its_namespace_to_
     asyncio.run(run_all())
     counted = [ns for ns in namespaces if any(r["namespace"] == ns for r in world.written)]
     assert most == len(counted) == len(world.leases) == catalog_sets.SETS_AT_ONCE
+    assert world.fleet_reads == catalog_sets.SETS_AT_ONCE  # the others read no heartbeats
     assert {name for name, _ in world.leases} == {f"catalog-sets:{ORG}:{ns}" for ns in counted}
     held = {ns for ns in namespaces if catalog_sets._STARTED.left((ORG, ns)) > 0}
     assert held == set(counted) and world.noted == []
