@@ -105,7 +105,7 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
@@ -184,21 +184,8 @@ class _SearchRenderer:
         if self.input.collapse_sections:
             all_hits = _collapse_by_section(all_hits)
         ordered = literal_first(noise_last(all_hits))
-        creation_filter = by_creation(self.input)
         found, head_lmap, replaced = await self._head(ordered, lmap)
-        ordered, folded = hit_copies.serve(
-            self.input,
-            ordered,
-            replaced=replaced,
-            lifecycles=head_lmap,
-            # A document with no creation time is left out below: it is no one's copy.
-            takes_part=(lambda hit: hit.created_at is not None) if creation_filter else None,
-        )
-        uncreated: list[tuple[int, _SearchHit]] = []
-        if creation_filter:
-            ordered, uncreated = _created_only(ordered)
-        top, position = _page(self.input, ordered, edge)
-        no_created_at = _uncreated_skipped(self.input, uncreated, top, len(ordered), position)
+        top, position, no_created_at = self._served_page(ordered, edge, replaced, head_lmap)
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         top = await dressed_hits(
@@ -240,7 +227,7 @@ class _SearchRenderer:
                 *applied,
                 *_literal_applied(self.input),
             ],
-            dedupe_collapsed=folded,
+            dedupe_collapsed=hit_copies.folds(top),
         )
         output._lexical = self.lexical.lexical_path()
         output._literal = self._literal_outcome()
@@ -257,6 +244,42 @@ class _SearchRenderer:
             )
         output._query_vec, output._missed = self.query_vec, missed
         return output
+
+    def _served_page(
+        self,
+        ordered: list[_SearchHit],
+        edge: PageEdge,
+        replaced: Mapping[Document, Document],
+        lifecycles: lifecycle_domain.LifecycleMap | None,
+    ) -> tuple[list[_SearchHit], Position | None, int]:
+        """The page of `ordered` served, the position a search ordered by date continues
+        from (`_page`) and the documents with no creation time it left out for good
+        (`_uncreated_skipped`). In relevance order the copies fold, the seen refs drop and
+        the documents collapse over the whole head before the cut, so the page still
+        fills (`hit_copies.serve`). In an order by date the seen refs drop before the cut
+        and the copies fold within the page: a copy past its cursor is served on the next
+        page, never folded into this one and served again there."""
+        input = self.input
+        creation_filter, recent = by_creation(input), input.order == "recent"
+        if not recent:
+            ordered = hit_copies.serve(
+                input,
+                ordered,
+                replaced=replaced,
+                lifecycles=lifecycles,
+                # A document with no creation time is left out below: it is no one's copy.
+                takes_part=(lambda hit: hit.created_at is not None) if creation_filter else None,
+            )
+        elif input.exclude:
+            ordered = hit_copies.drop_seen(ordered, input.exclude)
+        uncreated: list[tuple[int, _SearchHit]] = []
+        if creation_filter:
+            ordered, uncreated = _created_only(ordered)
+        top, position = _page(input, ordered, edge)
+        no_created_at = _uncreated_skipped(input, uncreated, top, len(ordered), position)
+        if recent:
+            top = hit_copies.serve(input, top, replaced={}, lifecycles=None)
+        return top, position, no_created_at
 
     async def _head(
         self, hits: list[_SearchHit], lmap: lifecycle_domain.LifecycleMap | None
@@ -285,12 +308,12 @@ class _SearchRenderer:
                 return lmap
             return await lifecycle.read(input.org, head, reach_of(input.org))
 
-        async def replacers() -> dict[Document, Document]:
+        async def replaced() -> dict[Document, Document]:
             if not dedupe or input.order == "recent":
                 return {}
-            return await hit_copies.replacers(input.org, head)
+            return await hit_copies.replaced_among_hits(input.org, head)
 
-        return await asyncio.gather(hit_documents.fill(input.org, hits), archives(), replacers())
+        return await asyncio.gather(hit_documents.fill(input.org, hits), archives(), replaced())
 
     def _literal_outcome(self) -> LiteralOutcome | None:
         """What the search's literal passes did (`KnowledgeSearchOutput._literal`)."""
@@ -644,7 +667,10 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
     with scan_slots.counting(input.org):
         if input.page.strip():
             return await _parked_page(input)
-        return await _knowledge_search(input)
+        output = await _knowledge_search(input)
+    # Once per answer, from the hits it serves: a search can render more than once.
+    hit_copies.record_folds(output.results)
+    return output
 
 
 async def _parked_page(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
