@@ -1174,14 +1174,12 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-@pg_registry.landing()
-async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
-    require_code_intel()
-    _require_self_service()
-    _require_platform_admin()
-    _require_same_org(input.org)
+async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
+    """The entry a branch is added from, with the stem the branch inherits from it, once
+    the entry can be added from at all: a repository index, one this deployment fetches,
+    every build taking the branch claim when a stem is inherited, a sandbox, and the
+    platform admin a git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
-    from server.code.store.index import CodeRepo
 
     await reg.refresh_db_repos(force=True)
     src: Any = repo_for_namespace(input.org, input.namespace)
@@ -1203,6 +1201,18 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
+    return src, stem
+
+
+@pg_registry.landing()
+async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
+    require_code_intel()
+    _require_self_service()
+    _require_platform_admin()
+    _require_same_org(input.org)
+    from server.code.store.index import CodeRepo
+
+    src, stem = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
