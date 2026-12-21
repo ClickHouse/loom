@@ -965,25 +965,15 @@ async def test_an_update_that_ends_a_memory_commits_its_span_and_reads_half_open
     assert "valid_to" not in r.json().get("ignored_args", [])
     version = r.json()["new_version"]
 
-    head = await pg_conn.fetchrow(
-        "SELECT row->>'value' AS value, row->>'valid_at' AS valid_at, "
-        "row->>'valid_to' AS valid_to, version "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2",
-        org,
-        ns,
-    )
+    (head,) = await stored_rows(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     assert head["version"] == version
-    assert "per seat" in head["value"]
-    assert head["valid_at"].startswith("2026-01-01T00:00:00")
-    assert head["valid_to"].startswith("2026-07-01T00:00:00")
-    journal = await pg_conn.fetchval(
-        "SELECT payload->'row'->>'valid_to' FROM loom.memory_journal "
-        "WHERE org = $1 AND namespace = $2 AND version = $3",
-        org,
-        ns,
-        version,
+    assert "per seat" in head["row"]["value"]
+    assert head["row"]["valid_at"] == "2026-01-01T00:00:00"
+    assert head["row"]["valid_to"] == "2026-07-01T00:00:00"
+    (journal,) = await stored_rows(
+        pg_conn, "memory_journal", "org = $1 AND namespace = $2 AND version = $3", org, ns, version
     )
-    assert journal.startswith("2026-07-01T00:00:00")
+    assert journal["row"]["valid_to"] == "2026-07-01T00:00:00"
     docs = ch_client.query(
         "SELECT valid_at, valid_to FROM loom.memory_embeddings FINAL "
         "WHERE org = {o:String} AND namespace = {n:String} AND version = {v:UInt64}",
@@ -1002,14 +992,9 @@ async def test_an_update_that_ends_a_memory_commits_its_span_and_reads_half_open
 
     r = await call("memory.update", {"namespace": ns, "memory_key": "plan", "clear_valid_to": True})
     assert r.status_code == 200, r.text
-    reopened = await pg_conn.fetchrow(
-        "SELECT row->>'valid_at' AS valid_at, row->>'valid_to' AS valid_to "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2",
-        org,
-        ns,
-    )
-    assert reopened["valid_at"].startswith("2026-01-01T00:00:00")
-    assert reopened["valid_to"] is None
+    reopened = await stored_row(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
+    assert reopened["valid_at"] == "2026-01-01T00:00:00"
+    assert "valid_to" not in reopened  # a stored row omits an open end
 
 
 async def test_two_updates_from_one_read_land_once(call: Any, pg_conn: Any) -> None:
