@@ -88,3 +88,14 @@ async def test_outside_the_block_and_for_another_org_the_fanout_is_unchanged(
     assert await namespaces_to_search(ORG, "home", "this") == Split(["home"], [])
     assert await namespaces_to_search(ORG, "home", "all_mine") == Split(["home", "mine"], [])
     assert directory_reads == ["other", ORG]
+
+
+async def test_a_request_that_names_no_namespaces_leaves_the_fanout_as_it_is(
+    directory_reads: list[str],
+) -> None:
+    """Fails when the block of a request that names no namespaces narrows or replaces
+    its fan-out."""
+    with named_scope(ORG, None):
+        assert await namespaces_to_search(ORG, "home", "this") == Split(["home"], [])
+        assert await namespaces_to_search(ORG, "home", "all_mine") == Split(["home", "mine"], [])
+    assert directory_reads == [ORG]

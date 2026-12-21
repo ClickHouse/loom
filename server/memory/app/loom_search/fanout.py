@@ -555,10 +555,12 @@ def _exact_text(plan: SearchPlan) -> bool:
 
 
 def memory_home(plan: SearchPlan) -> str:
-    """The namespace the memory search is addressed to: the request's, or the first name
-    of a named set that leaves it out, since a memory search also reads its addressed
-    namespace by itself (its term leg, its graph seeds) and must stay inside the set."""
-    if plan.named and plan.namespace not in plan.named:
+    """The namespace the memory search is addressed to and its answer is judged by: the
+    request's, or under a named set whose memory read leaves it out (unlisted, or listed
+    past the memory limit) the set's first name. A memory search also reads its addressed
+    namespace by itself (its term leg, its graph seeds), so it is addressed to one its leg
+    reads."""
+    if plan.named and plan.namespace not in plan.namespaces:
         return plan.named[0]
     return plan.namespace
 
@@ -1129,9 +1131,10 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload["memory"], models, settled, moved = _served_memory(plan, results.get("memory"))
         _serve_the_others(plan, results, payload)
 
+        home = memory_home(plan)
         lead = answer_first(
             payload,
-            plan.namespace,
+            home,
             explain=plan.input.explain,
             moved=moved,
             keep_conversations=None if _exact_text(plan) else TURNS_BESIDE_A_LEAD,
@@ -1151,12 +1154,12 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             # The block is rendered from the rows left after trimming, through their models:
             # the dumps hide the score_components the restatement notes read. The
             # repository's rows are labelled, unless the search is addressed to it.
-            label = "" if plan.repo_namespace == plan.namespace else plan.repo_namespace
+            label = "" if plan.repo_namespace == home else plan.repo_namespace
             payload["memory"]["reader_block"] = render_reader_block(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
-                namespace=plan.namespace,
+                namespace=home,
             )
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         payload[SERVED_APPLIED] = [

@@ -12,15 +12,15 @@ summary sentence, the evidence fields every document hit carries, the reply budg
 
 ## Envelope fields
 
-| Field                     | Type                    | Meaning                                                                         |
-| ------------------------- | ----------------------- | ------------------------------------------------------------------------------- |
-| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).        |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                    |
-| `truncated`               | boolean                 | The answer was shortened.                                                       |
-| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.     |
-| `ignored_args`            | list of strings or null | Request fields this server does not read.                                       |
-| `namespaces_unread_count` | integer or null         | How many namespaces the caller may read that the read did not. Never the names. |
-| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                      |
+| Field                     | Type                    | Meaning                                                                                                                                                |
+| ------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                               |
+| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                           |
+| `truncated`               | boolean                 | The answer was shortened.                                                                                                                              |
+| `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                            |
+| `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                              |
+| `namespaces_unread_count` | integer or null         | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike. Never the names. |
+| `set_changed`             | boolean or null         | The set a continuation reads changed since its first page.                                                                                             |
 
 An `applied` entry:
 

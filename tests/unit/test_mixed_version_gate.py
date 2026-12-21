@@ -2733,6 +2733,51 @@ def test_the_search_filters_are_checked_as_the_base_build_declares_them(
     assert len(scenario.failures) == failures, scenario.failures
 
 
+_SEARCH_WITH_NAMESPACES = "    namespaces: NamedNamespaces = Field(default_factory=list)\n"
+_NAMED_READ = {"namespaces_unread_count": 1}
+_NAMED_IGNORED = {
+    "ignored_args": ["namespaces", "session_ids", "source_classes", "formats", "block_types"]
+}
+
+
+@pytest.mark.parametrize(
+    ("declared", "base_answer", "failures"),
+    [
+        pytest.param("", _NAMED_IGNORED, 0, id="base-ignores-them"),
+        # A base build without the fields that answers a count, or filters silently.
+        pytest.param("", {**_NAMED_IGNORED, **_NAMED_READ}, 1, id="base-counts"),
+        pytest.param("", {"ignored_args": ["namespaces"]}, 1, id="base-filters-silently"),
+        pytest.param(_SEARCH_WITH_NAMESPACES, _NAMED_READ, 0, id="base-knows-them"),
+        pytest.param(_SEARCH_WITH_NAMESPACES, _NAMED_IGNORED, 1, id="base-knows-but-ignores"),
+    ],
+)
+def test_a_named_set_is_checked_as_the_base_build_declares_it(
+    tmp_path, declared: str, base_answer: dict[str, object], failures: int
+) -> None:
+    """Fails when a base build that declares `namespaces` is not held to N's answer, or
+    one that does not is let through without naming the named set and every document
+    filter in `ignored_args`, or with a count it cannot have made."""
+    models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert op == "search.query" and body["namespaces"][0] == "mixed"  # type: ignore[index]
+        return _NAMED_READ if build == "N" else base_answer
+
+    async def not_applied(body: dict[str, object], field: str) -> bool:
+        return field == "namespaces"
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.named_namespaces_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
 _ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"
 _WHOLE = (True, True, True)
 

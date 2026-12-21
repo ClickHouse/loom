@@ -89,7 +89,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         served = served_order(input)
     memory_page = None
     if input.page.strip():
-        # A page reads what is held now: refused beside a time field before it is read.
+        # A page reads what is held now: `page` is one of the arguments a time field is
+        # refused beside, so this refuses one before the page is read, and returns None
+        # otherwise.
         instants_asked(input, served.order)
         # A page of the memory leg's ranked tail continues the fan-out; one of the hits a
         # reply budget cut is served from its parked refs alone.
@@ -124,7 +126,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             coverage = _at_a_time(cov, past, empty=empty, view=plan.view)
         else:
             coverage = finish_coverage(cov, empty=empty, view=plan.view)
-        if plan.named == ():
+        if plan.named is not None and not plan.named:
             # A named set the caller reads none of: nothing it asked for was searched.
             coverage = coverage.model_copy(update={"complete": False})
         metrics.record_coverage("search.query", coverage)
@@ -141,6 +143,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._memory_hits = memory_hits
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
+        out._named = plan.named
         out._recent = recent
         return out
 
@@ -188,7 +191,7 @@ async def _listing(
 
     knowledge = payload.get("knowledge")
     prepared = plan.knowledge[0] if plan.knowledge is not None else None
-    args = parked.continued(input)
+    args = parked.continued(input, plan.named)
     if not isinstance(knowledge, dict) or not isinstance(prepared, RepoSearchRequest):
         return RecentNote(None, "", listed_at, args, plan.repo_namespace)
     cursor = knowledge.pop("next_cursor", None)

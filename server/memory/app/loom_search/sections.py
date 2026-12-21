@@ -29,7 +29,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -155,8 +154,8 @@ class SearchPlan:
     # The similarity under which the knowledge section leaves a hit out: `min_similarity`,
     # else `mcp_loom_search_knowledge_min_similarity`; 0 keeps every hit.
     min_similarity: float
-    # The literal filters the request sets (`plan_filters`), which each section honours
-    # or is skipped for (`filter_skip`).
+    # The literal and document filters the request sets (`plan_filters`), which each
+    # section honours or is skipped for (`filter_skip`).
     filters: frozenset[PlanFilter]
     # Seconds the live section may take: `live_deadline_ms`, else
     # `knowledge_live_search_timeout_s`, at most `knowledge_live_search_timeout_max_s`.
@@ -371,10 +370,15 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
     the sections were registered."""
     results: dict[str, SectionResult] = {}
     runs: list[Section] = []
+    none_readable = plan.named is not None and not plan.named
     for name, section in _SECTIONS.items():
         if name not in plan.sections:
             continue
-        skipped = section.applies(plan) if plan.named != () else _none_readable(name)
+        skipped = (
+            LegCoverage(leg=name, state="skipped", reason="filtered_out")
+            if none_readable
+            else section.applies(plan)
+        )
         if skipped is None:
             runs.append(section)
         else:
@@ -382,7 +386,7 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
     # A cancelled section's reads stop on the server too, not only its wait; each task
     # takes the deadline in its context (`cut_deadline`), so a wait in it bounds itself by
     # what is left, and the named set (`named_scope`), so its fan-out reads that set.
-    named = nullcontext() if plan.named is None else named_scope(plan.org, plan.named)
+    named = named_scope(plan.org, plan.named)
     with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left), named:
         tasks = {
             s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
@@ -392,12 +396,6 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
     for name, task in tasks.items():
         results[name] = _cut(name) if task in pending else _outcome(name, task)
     return [results[name] for name in _SECTIONS if name in results]
-
-
-def _none_readable(name: str) -> LegCoverage:
-    """The leg of section `name` under a named set the caller reads none of: skipped, as
-    the request narrowed it to nothing it may read."""
-    return LegCoverage(leg=name, state="skipped", reason="filtered_out")
 
 
 async def finish_section(

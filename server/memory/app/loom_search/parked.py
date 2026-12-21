@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict
 from pydantic import BaseModel
 
 from server.auth.context import current_auth, principal_of
+from server.auth.fanout import named_scope
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, error_code
 from server.core.read_envelope import (
@@ -86,7 +87,7 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import conversation_words, memory_section
-from server.memory.app.loom_search.plan import knowledge_input, named_set, within
+from server.memory.app.loom_search.plan import knowledge_input, named_set
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
@@ -385,10 +386,15 @@ def _field(hit: Any, name: str) -> Any:
     return hit.get(name) if isinstance(hit, Mapping) else getattr(hit, name, None)
 
 
-def continued(input: BaseModel) -> dict[str, Any]:
-    """The arguments of the call a page continues, as sent: those its pages read with."""
+def continued(input: BaseModel, names: Sequence[str] | None = None) -> dict[str, Any]:
+    """The arguments of the call a page continues, as sent: those its pages read with. A
+    search over named namespaces keeps the readable ones alone (`names`), so no page
+    stores or checks again a name the caller cannot read or that does not exist."""
     sent = input.model_dump(mode="json", exclude_unset=True)
-    return {k: v for k, v in sent.items() if k not in _NOT_CONTINUED}
+    arguments = {k: v for k, v in sent.items() if k not in _NOT_CONTINUED}
+    if names is not None:
+        arguments["namespaces"] = list(names)
+    return arguments
 
 
 def _next(op: str, input: BaseModel, handle: str) -> NextCall:
@@ -429,7 +435,7 @@ async def park(
     blob = {
         "v": PAGE_VERSION_REFS,
         "op": op,
-        "args": continued(input),
+        "args": continued(input, getattr(result, "_named", None)),
         "repo": getattr(result, "_repo_namespace", ""),
         "kept": kept,
         "refs": refs,
@@ -628,8 +634,8 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
     start = offset
     # The refs of a search over named namespaces are read again over those the caller
     # still reads, as that search read them.
-    named = await named_set(asked) if isinstance(asked, SearchInput) else None
-    with query_step_tag(PAGE_TAG), _unnoted(), within(asked.org, named):
+    names = (await named_set(asked)).readable if isinstance(asked, SearchInput) else None
+    with query_step_tag(PAGE_TAG), _unnoted(), named_scope(asked.org, names):
         for refill in (False, True):
             missing = first - len(answer.at())
             if start >= len(refs) or missing <= 0:
@@ -951,8 +957,8 @@ async def _served_refs(asked: SearchInput, blob_key: str, blob: Mapping[str, Any
         await narrow_to(org, namespaces)
     answer = PageAnswer(blob_key, {}, 0)
     if refs:
-        named = await named_set(asked)
-        with query_step_tag(PAGE_TAG), within(asked.org, named):
+        names = (await named_set(asked)).readable
+        with query_step_tag(PAGE_TAG), named_scope(asked.org, names):
             await _serve_window("search.query", asked, blob, list(enumerate(refs)), answer)
     return answer
 

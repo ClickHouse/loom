@@ -43,11 +43,15 @@ _NAMED: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar(
 
 
 @contextmanager
-def named_scope(org: str, names: Sequence[str]) -> Iterator[None]:
+def named_scope(org: str, names: Sequence[str] | None) -> Iterator[None]:
     """Within the block every fan-out of `org` (`resolve_fanout`, `namespaces_to_search`)
     is `names`, already checked readable, whatever scope a search asks for: no directory
     read, and each search cuts the set at its own cap. A task created inside the block
-    keeps the set; one created after it does not."""
+    keeps the set; one created after it does not. None, for a request that names no
+    namespaces, leaves every fan-out as it is."""
+    if names is None:
+        yield
+        return
     token = _NAMED.set((org, tuple(names)))
     try:
         yield

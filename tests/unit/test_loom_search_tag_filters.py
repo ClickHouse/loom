@@ -1,8 +1,8 @@
 """`search.query` carries its tag filter, `tags` with `tags_every` and `exclude_tags`,
 to every search that reads tagged rows: the memory leg, the scoped repository's
 decisions, a search at another time and the knowledge leg; the scoped repository's
-documents take `exclude_tags` alone. Each search is stood in and
-records what it was asked."""
+documents take `exclude_tags` alone, with the document filters and knowledge options of
+the knowledge leg. Each search is stood in and records what it was asked."""
 
 from __future__ import annotations
 
@@ -111,6 +111,27 @@ async def test_the_scoped_repositorys_documents_leave_out_the_excluded_tags(
         (HOME, ASKED),
         ("code-kj", ([], False, ["wip"])),
     ]
+
+
+def test_the_scoped_repositorys_documents_take_the_document_filters() -> None:
+    """Fails when the scoped repository's documents are searched without the document
+    filters or the knowledge options the request sends: a search for `sql` documents
+    would merge the repository's documents of every format into the knowledge section,
+    and its hits would be ranked, narrowed or folded otherwise than the section's."""
+    options = {
+        "session_ids": ["s1"],
+        "source_classes": ["asserted"],
+        "formats": ["sql"],
+        "block_types": ["sql_statement"],
+        "search_mode": "lexical",
+        "lexical_weight": 0.5,
+        "narrow_spans": True,
+        "collapse_sections": False,
+    }
+    know = loom_plan.knowledge_input(_input(**options), "all_mine")
+    repo = repo_docs.repo_input(know, "code-kj")
+    assert repo.namespace == "code-kj"
+    assert {name: getattr(repo, name) for name in options} == options
 
 
 async def test_a_search_at_another_time_carries_the_tag_filter(

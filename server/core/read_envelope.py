@@ -484,7 +484,8 @@ class Envelope(BaseModel):
     cut: Cut | None = None
     # Request fields this server does not read.
     ignored_args: list[str] | None = None
-    # How many namespaces the caller may read that the read did not.
+    # How many namespaces the request named that the read left out because the caller
+    # cannot read them or they do not exist, counted alike and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # True when the set a continuation reads changed since its first page.
     set_changed: bool | None = None

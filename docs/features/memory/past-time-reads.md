@@ -458,7 +458,8 @@ to a search:
   `this search does not read this kind at a past time`: conversations and tracker
   records on `search.query`, and documents there under `as_of`; at a record time its
   knowledge section answers for documents, and the block merges its entry. A read of
-  the kind itself may answer at another level. The coverage sentence says that only this namespace was searched.
+  the kind itself may answer at another level. The coverage sentence says that only
+  this namespace was searched.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
@@ -532,8 +533,9 @@ exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
-`sections` list that names no section answering then and the literal filters
-(`contains`, `match: "all"`, `uri_prefix`).
+`sections` list that names no section answering then, the literal filters
+(`contains`, `match: "all"`, `uri_prefix`) and, beside `as_of`, the document filters
+(`session_ids`, `source_classes`, `formats`, `block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 

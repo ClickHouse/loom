@@ -1195,6 +1195,39 @@ def test_a_past_time_search_whose_sections_answer_none_then_is_refused() -> None
         assert instants_asked(asked, "relevance") is not None
 
 
+@pytest.mark.parametrize(
+    "document_filter",
+    [
+        {"session_ids": ["s1"]},
+        {"source_classes": ["asserted"]},
+        {"formats": ["sql"]},
+        {"block_types": ["paragraph"]},
+    ],
+    ids=["session_ids", "source_classes", "formats", "block_types"],
+)
+def test_a_document_filter_is_refused_at_a_validity_time_alone(
+    document_filter: dict[str, list[str]],
+) -> None:
+    """Fails when a document filter is served beside `as_of`, where memory is skipped for
+    it and documents, which hold no validity time, are not read: the answer would read
+    nothing and say it was complete. At a record time the knowledge section reads
+    documents and applies it."""
+    from datetime import UTC, datetime
+
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app.loom_search.plan import instants_asked
+
+    at = datetime(2026, 1, 5, tzinfo=UTC)
+    [name] = document_filter
+    with pytest.raises(PastTimeUnsupportedError, match=name):
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", as_of=at, **document_filter),
+            "relevance",
+        )
+    asked = SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, **document_filter)
+    assert instants_asked(asked, "relevance") is not None
+
+
 async def test_conversation_search_and_skill_list_name_unread_namespaces_in_coverage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

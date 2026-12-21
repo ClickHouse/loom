@@ -30,10 +30,23 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
     return dict(r.json())
 
 
-def _without_timings(out: dict[str, Any]) -> dict[str, Any]:
-    for leg in out["coverage"]["legs"]:
-        leg.pop("ms", None)
-    return out
+def _answered(out: dict[str, Any]) -> dict[str, Any]:
+    """What two answers that read the same namespaces must share: each section's hits in
+    order, the coverage legs without the time each took, and the unread count. A
+    section's own counters and timings, and what the first search left for the second to
+    read, may differ."""
+    hits = {
+        name: [(h.get("namespace"), h.get("ref") or h.get("memory_key")) for h in section]
+        for name in ("memory", "knowledge", "profile", "conversations")
+        if (section := (out.get(name) or {}).get("results"))
+    }
+    legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+    return {
+        "hits": hits,
+        "legs": legs,
+        "complete": out["coverage"].get("complete"),
+        "unread": out.get("namespaces_unread_count"),
+    }
 
 
 async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
@@ -82,7 +95,7 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
     assert out["namespaces_unread_count"] == 2
     assert restricted not in str(out) and f"no-such-{tag}" not in str(out)
     again = search([kb, shared, other, f"missing-{tag}"])
-    assert _without_timings(again) == _without_timings(out)
+    assert _answered(again) == _answered(out)
 
 
 async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(

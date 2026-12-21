@@ -304,25 +304,79 @@ async def test_a_sent_search_mode_reaches_the_memory_search(asked: _Asked) -> No
     assert "search_mode" not in unsent.model_fields_set
 
 
-async def test_a_named_set_reads_its_readable_names_alone(
-    asked: _Asked, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a named set's consent, code repository or tracker reach past its
-    readable names, or its unread names go uncounted."""
+def _readable(monkeypatch: pytest.MonkeyPatch, readable: set[str]) -> list[list[str]]:
+    """Stand in `readable_named` with the caller reading `readable`; the name lists it
+    was asked, each counting the rest unread."""
     named: list[list[str]] = []
 
     async def readable_named(org: str, namespace: str, names: list[str]) -> Any:
         named.append(names)
-        return [n for n in names if n in {"kb", "tracker-a"}], 2
+        return [n for n in names if n in readable], len([n for n in names if n not in readable])
 
     monkeypatch.setattr(loom_plan, "readable_named", readable_named)
+    return named
+
+
+async def test_a_named_set_reads_its_readable_names_alone(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a named set's consent, code repository or tracker reach past its
+    readable names, or its unread names go uncounted. A listed repository is one of the
+    names: no repository search of its own is prepared beside the knowledge search,
+    which would read every name of the set again without the request's tags."""
+    named = _readable(monkeypatch, {"kb", "tracker-a", "repo"})
     asked.repo_namespace = "repo"
     asked.tracker = TrackerSearchPlan(ORG, ("tracker-a", "tracker-b"), math.inf, 2)
-    plan = await loom_plan.build_plan(
-        _input(namespaces=["kb", "tracker-a", "restricted", "missing"])
-    )
-    assert named == [["kb", "tracker-a", "restricted", "missing"]]
-    assert (plan.named, plan.unread_count, plan.repo_namespace) == (("kb", "tracker-a"), 2, "")
+    names = ["kb", "tracker-a", "restricted", "repo", "missing"]
+    plan = await loom_plan.build_plan(_input(namespaces=names))
+    assert named == [names]
+    assert (plan.named, plan.unread_count) == (("kb", "tracker-a", "repo"), 2)
+    assert plan.repo_namespace == ""
+    assert asked.knowledge == [("all_mine", "", 1)]
     assert isinstance(plan.tracker, TrackerSearchPlan)
     assert plan.tracker.namespaces == ("tracker-a",)
-    assert asked.consent == [(ORG, ["kb", "tracker-a"])]
+    assert asked.consent == [(ORG, ["kb", "tracker-a", "repo"])]
+
+
+async def test_a_named_set_the_caller_reads_none_of_reads_nothing(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request naming only namespaces the caller cannot read, or that do not
+    exist, reads a fan-out, a repository, its sources, the tracker or a knowledge scope,
+    or refuses a source it can no longer resolve, instead of skipping every section."""
+    from server.knowledge.app import knowledge_search
+
+    async def unresolved(_input: Any) -> Any:
+        raise AssertionError("no source is resolved over no namespace")
+
+    monkeypatch.setattr(knowledge_search, "resolve_selection", unresolved)
+    _readable(monkeypatch, set())
+    asked.repo_namespace = "repo"
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(namespaces=["restricted", "missing"], sources=["s1"]))
+    assert (plan.named, plan.unread_count) == ((), 2)
+    assert (plan.namespaces, plan.repo_namespace, plan.tracker, plan.knowledge) == (
+        (),
+        "",
+        None,
+        None,
+    )
+    assert asked.trackers == 0 and asked.knowledge == [] and asked.consent == []
+    assert "knowledge" in plan.sections
+
+
+def test_the_memory_search_is_addressed_inside_what_its_leg_reads() -> None:
+    """Fails when the memory search is addressed to a namespace its leg names unread or
+    does not read, whose rows its term leg and graph seeds would serve: under a named set
+    that leaves the addressed namespace out, or lists it past the memory limit, it is
+    addressed to the set's first name."""
+    from server.memory.app.loom_search.fanout import memory_home
+
+    plan: Any = SimpleNamespace(namespace=HOME, named=None, namespaces=(HOME, "team-x"))
+    assert memory_home(plan) == HOME
+    plan.named, plan.namespaces = ("kb", HOME, "ops"), ("kb", HOME)
+    assert memory_home(plan) == HOME
+    plan.named, plan.namespaces = ("kb", "ops", HOME), ("kb", "ops")
+    assert memory_home(plan) == "kb"
+    plan.named, plan.namespaces = ("kb", "ops"), ("kb", "ops")
+    assert memory_home(plan) == "kb"

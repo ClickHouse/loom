@@ -373,8 +373,9 @@ The text block starts with the coverage summary (`Searched memory, documents, th
 count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
 sections with hits, then a clause for anything held back. The count line counts only the sections that served a
 search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
-time it counts the memory hits alone. A `Not read: <names> (+N more); name one to search it.` line names the namespaces
-a limit left unread; when legs that left different names unread had some cut to a count, the count is `at least N more`.
+time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
+namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
+`at least N more`.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -485,11 +486,47 @@ section still reads the first name and up to its own limit of the others:
 `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` for the memory, profile and conversation
 sections, `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` for the knowledge section. The names
 past it are on that section's leg, `partial` with reason `fanout_limit`, and are not
-counted as unread. The tracker section reads the tracker namespaces among the names, and the
-scoped repository is read only when listed. When the caller may read none of the
-names, every section is skipped with reason `filtered_out` and the answer is not
-`complete`. A memory section's next page keeps the set. The MCP tool's schema does not
-name the field; a time field beside it is refused.
+counted as unread. The tracker section reads the tracker namespaces among the names. A
+code scope adds no repository: a listed one is read as any other name. When the caller
+may read none of the names, nothing is read, every section is skipped with reason
+`filtered_out` and the answer is not `complete`. A next page keeps the readable names
+alone. The MCP tool's schema does not name the field; a time field beside it is
+refused.
+
+With `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES=1`, a caller who reads `team-a`,
+`runbooks` and `oncall` but not `restricted` sends:
+
+```json
+{
+  "org": "acme",
+  "namespace": "team-a",
+  "query": "retry budget",
+  "namespaces": ["team-a", "runbooks", "oncall", "restricted", "no-such-team"]
+}
+```
+
+The answer counts `restricted` and `no-such-team` alike without naming them, and the
+memory leg names `oncall`, the readable name past its limit, which the knowledge leg
+read:
+
+```json
+{
+  "namespaces_unread_count": 2,
+  "coverage": {
+    "complete": false,
+    "legs": [
+      {
+        "leg": "memory",
+        "state": "partial",
+        "reason": "fanout_limit",
+        "namespaces": ["oncall"],
+        "hits": 4
+      },
+      { "leg": "knowledge", "state": "searched", "hits": 3 }
+    ]
+  }
+}
+```
 
 ### Knowledge options
 
@@ -522,7 +559,42 @@ result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
 "all"`, `uri_prefix`), the source filters, an order by date, and a `sections` list that
 names no section answering then are refused beside a time field with
-`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
+and so are the document filters (`session_ids`, `source_classes`, `formats`,
+`block_types`) beside `as_of`, under which no section that answers reads documents.
+
+A search of what `team-a` had recorded by 5 January:
+
+```json
+{
+  "org": "acme",
+  "namespace": "team-a",
+  "query": "retry budget",
+  "known_as_of": "2026-01-05T00:00:00Z"
+}
+```
+
+answers its memory and knowledge sections as recorded then, lists the sections that
+read only what is held now as skipped, and names the documents at the level the
+knowledge section answered them:
+
+```json
+{
+  "coverage": {
+    "known_as_of": "2026-01-05T00:00:00Z",
+    "legs": [
+      { "leg": "memory", "state": "searched", "hits": 2 },
+      { "leg": "knowledge", "state": "searched", "hits": 3 },
+      { "leg": "profile", "state": "skipped", "reason": "not_at_record_time" },
+      { "leg": "conversations", "state": "skipped", "reason": "not_at_record_time" }
+    ],
+    "kinds": [
+      { "kind": "memory", "level": "exact" },
+      { "kind": "documents", "level": "identified" }
+    ]
+  }
+}
+```
 
 ### A date window
 

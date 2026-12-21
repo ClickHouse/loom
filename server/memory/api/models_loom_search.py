@@ -279,22 +279,23 @@ class SearchInput(ReplyChars, PerItemInput):
     # the others it folded; false returns raw chunks. Default true.
     collapse_sections: bool = Field(default=True, json_schema_extra=MCP_HIDDEN)
     # Only documents written in one of these sessions; the other sections are skipped
-    # (`filtered_out`). Empty = every session.
+    # (`filtered_out`). Not with `as_of`. Empty = every session.
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         default_factory=list, max_length=64, json_schema_extra=MCP_HIDDEN
     )
     # Only document chunks of these classes, e.g. ["asserted"]; the other sections are
-    # skipped (`filtered_out`). Empty = every class.
+    # skipped (`filtered_out`). Not with `as_of`. Empty = every class.
     source_classes: list[str] = Field(
         default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
     )
     # Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with
-    # none); the other sections are skipped (`filtered_out`). Empty = every format.
+    # none); the other sections are skipped (`filtered_out`). Not with `as_of`. Empty =
+    # every format.
     formats: list[Annotated[str, Field(max_length=32)]] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
     # Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the
-    # other sections are skipped (`filtered_out`). Empty = every type.
+    # other sections are skipped (`filtered_out`). Not with `as_of`. Empty = every type.
     block_types: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
@@ -512,6 +513,9 @@ class SearchOutput(BaseModel):
     # section ("" for none): a cut parks it, and its pages read those documents' refs
     # as that leg searched them (`parked.park`). Private, never on the wire.
     _repo_namespace: str = PrivateAttr(default="")
+    # The readable names of the request's `namespaces` (None when it names none): a cut
+    # parks them in place of the names sent (`parked.park`). Private, never on the wire.
+    _named: tuple[str, ...] | None = PrivateAttr(default=None)
     # Under `order: "recent"`, where the listing continues: a cut parks the hits it left
     # out with it (`parked.parker`). Private, never on the wire.
     _recent: RecentNote | None = PrivateAttr(default=None)
