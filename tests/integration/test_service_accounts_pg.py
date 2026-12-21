@@ -151,8 +151,38 @@ def _bot(org: str, name: str, **row: Any) -> dict[str, Any]:
         "max_agents": 1000,
         "platform_admin": 0,
         "max_access_token_s": 3600,
+        **_NO_FLAGS,
         **row,
     }
+
+
+# A bot's flag columns at their defaults (server/auth/bot_flags.py), and every one set.
+_NO_FLAGS: dict[str, Any] = {
+    "read_only": False,
+    "grants_only": False,
+    "grants_only_max_role": "",
+    "acting_for": "",
+    "require_audience": False,
+    "delegation": "",
+    "public_client": False,
+    "client_id_url": "",
+    "redirect_uris": [],
+    "reads_as": [],
+    "audience_groups": [],
+}
+_EVERY_FLAG: dict[str, Any] = {
+    "read_only": True,
+    "grants_only": True,
+    "grants_only_max_role": "writer",
+    "acting_for": "strict",
+    "require_audience": True,
+    "delegation": "consented",
+    "public_client": True,
+    "client_id_url": "https://bot.example.com/client.json",
+    "redirect_uris": ["https://bot.example.com/back"],
+    "reads_as": ["support"],
+    "audience_groups": ["ops"],
+}
 
 
 def _machine(row: dict[str, Any]) -> machines.Machine:
@@ -451,6 +481,79 @@ async def test_a_bot_replaced_into_another_org_leaves_one_row_its_issuer_finds(
         await decision.ancestors(f"sa:{name}")
     # A disabled bot keeps its org; a name no bot holds has none.
     assert await pg_machines.orgs_of([name, f"{name}-none"]) == {name: second}
+
+
+@pytest.mark.usefixtures("copied")
+async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
+    admin: Any, ch: Any
+) -> None:
+    """Fails when a flag saved under the Postgres authority reads back unset on any read
+    path, or is dropped by a writer that reads the bot before it saves it: the bot would
+    then be served wider."""
+    from server.auth import bot_flags
+
+    org = unique_org("bot-flags")
+    name = f"bot-{uuid.uuid4().hex[:8]}"
+    bot = _machine(_bot(org, name, ns_roles=[("triage", "writer"), ("docs", "viewer")]))
+    await machines.save({**bot, **_EVERY_FLAG}, by="cli:test", active=True)  # type: ignore[typeddict-item]
+
+    def flags_of(row: dict[str, Any] | None) -> dict[str, Any]:
+        assert row is not None
+        return {c: row[c] for c in pg_machines.FLAG_COLUMNS}
+
+    assert flags_of(await machines.get(name)) == _EVERY_FLAG  # type: ignore[arg-type]
+    assert [flags_of(r) for r in await pg_machines.of_issuer(bot["issuer"])] == [_EVERY_FLAG]
+    assert [flags_of(r) for r in await machines.listed() if r["name"] == name] == [_EVERY_FLAG]
+    stored = await admin.fetchrow("SELECT * FROM loom.machine_identities WHERE name = $1", name)
+    assert flags_of(dict(stored)) == _EVERY_FLAG
+    claim = bot_flags.to_claim(bot_flags.from_row(await machines.get(name)))  # type: ignore[arg-type]
+    assert claim == {
+        "read_only": True,
+        "grants_only": True,
+        "grants_only_max_role": "writer",
+        "acting_for": "strict",
+        "require_audience": True,
+    }
+
+    assert await machines.forget_namespace(org, "docs", ch=ch) == [name]
+    released = await machines.get(name)
+    assert released is not None and released["ns_roles"] == [("triage", "writer")]
+    assert flags_of(released) == _EVERY_FLAG  # type: ignore[arg-type]
+    await machines.save(released, by="cli:test", active=False)
+    assert flags_of(await machines.get(name, active_only=False)) == _EVERY_FLAG  # type: ignore[arg-type]
+
+
+async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
+    """A flagged ClickHouse row reads back flagged once the upgrade's step copied it."""
+    from server.auth import bot_flags
+    from server.operations.base import Role
+
+    org = unique_org("bot-flag-copy")
+    name = f"bot-{uuid.uuid4().hex[:8]}"
+    flags = {
+        "read_only": 1,
+        "grants_only": 1,
+        "grants_only_max_role": "writer",
+        "reads_as": ["support"],
+        "redirect_uris": ["https://bot.example.com/back"],
+    }
+    row = {**_bot(org, name), **flags, "version": time.time_ns()}
+    await ch.insert("loom.machine_identities", [row], settings={"async_insert": 0})
+    assert await _boot(ch, machines) >= 1
+    copied = await machines.get(name)
+    assert copied is not None
+    assert bot_flags.from_row(copied) == bot_flags.BotFlags(
+        read_only=True,
+        grants_only=True,
+        grants_only_max_role=Role.WRITER,
+        reads_as=("support",),
+        redirect_uris=("https://bot.example.com/back",),
+    )
+    assert bot_flags.to_claim(bot_flags.from_row(copied)) == {
+        "read_only": True,
+        "grants_only": True,
+        "grants_only_max_role": "writer",
+    }
 
 
 @pytest.mark.usefixtures("copied")

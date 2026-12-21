@@ -1010,7 +1010,8 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. So is one spelled `unmapped:`, which
+signed in by their own issuer. So is the reserved subject `public`, under which no grant
+is written either. So is one spelled `unmapped:`, which
 [a read receipt](../architecture/read-receipts.md#an-unmapped-person) keeps for a person
 with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling

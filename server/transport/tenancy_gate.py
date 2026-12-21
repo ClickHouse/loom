@@ -97,6 +97,8 @@ class TenancyMiddleware:
             # The assistant's answers count as assistant.ask's requests; the rest are other.
             surface = "op" if path == ASSISTANT_PATH else "other"
             record_auth_refusal(e, transport="http", surface=surface)
+            from server.auth.bearer import unavailable_reason
+
             kind = shown_unauthenticated(log, "tenancy middleware", e)
             message = f"this server cannot judge the token yet ({kind}); retry shortly"
             await _refuse(
@@ -105,8 +107,8 @@ class TenancyMiddleware:
                 send,
                 path,
                 503,
-                {"code": "AUTH_UNAVAILABLE", "message": message},
-                {"Retry-After": "5"},
+                {"code": "AUTH_UNAVAILABLE", "message": message, **unavailable_reason(e)},
+                {"Retry-After": str(e.retry_after_s)},
             )
             return
         except TokenError:  # a malformed header or a token that does not verify

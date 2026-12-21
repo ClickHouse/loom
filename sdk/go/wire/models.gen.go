@@ -18350,6 +18350,7 @@ type OpsCapabilitiesOutput struct {
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
 	Egress              *string            `json:"egress,omitempty"`
 	AccessLists         *string            `json:"access_lists,omitempty"`
+	BotFlags            *string            `json:"bot_flags,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.

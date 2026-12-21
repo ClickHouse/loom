@@ -386,6 +386,18 @@ def _bot(updated_by: str) -> Any:
         "max_agents": 0,
         "max_access_token_s": 3600,
         "platform_admin": False,
+        # Its flags, each "no flag" (server/auth/bot_flags.py).
+        "read_only": False,
+        "grants_only": False,
+        "grants_only_max_role": "",
+        "acting_for": "",
+        "require_audience": False,
+        "delegation": "",
+        "public_client": False,
+        "client_id_url": "",
+        "redirect_uris": [],
+        "reads_as": [],
+        "audience_groups": [],
         "updated_by": updated_by,
     }
 

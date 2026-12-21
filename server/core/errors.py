@@ -140,6 +140,11 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
+    `grants.create`, `grants.approve`, an invitation's accept, a namespace adoption and
+    `namespace.register` answer it with `reason` `public_reserved` for the reserved
+    subject `public`: no grant is written under it, which includes a grant to an email
+    whose account signs in under the handle `public`, and no new account takes it as its
+    owner or its name (self-signup and an org claim too); nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
